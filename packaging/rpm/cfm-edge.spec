@@ -61,6 +61,7 @@ Source25:       cfm-edge.tmpfiles
 # Our own patches, one change each (patches/<component>/ in the repo).
 Patch1:         nginx-0001-server-name-cfm-edge.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
+Patch200:       openssl-0001-client-hello-extensions-raw.patch
 
 BuildRequires:  gcc
 BuildRequires:  make
@@ -112,6 +113,10 @@ popd
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}
 %patch -P 100 -p1
+popd
+
+pushd openssl-%{openssl_version}
+%patch -P 200 -p1
 popd
 
 # Compile CFM's default Lua search path into ngx_lua (what OpenResty's own

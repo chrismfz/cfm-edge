@@ -107,6 +107,6 @@ step lands; delete a section once the code and README say the same thing.
 - **Mainline vs stable nginx.** We track mainline (1.31.x), like OpenResty
   and Angie. check-deps reports a newer minor line but never moves to it on
   its own.
-- **Real JA4.** Needs the ClientHello extension list, which is a module or a
-  patch (`cfm/configs/lua/cfm_tlsfp.lua` header). This repo is now where it
-  would live. It should be its own design, not a quick add.
+- **Real JA4: built (2026-12-05).** `patches/openssl/0001` hands the raw
+  extensions block to `cfm/configs/lua/cfm_ja4.lua` (SHADOW). Design and
+  measurements: `cfm:docs/abuse-defense-master-plan.md` N6.

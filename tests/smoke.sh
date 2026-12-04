@@ -55,7 +55,12 @@ check "OPENSSLDIR is the private /usr/lib/cfm-edge/ssl" bash -c \
 # OpenSSL is static, so LuaJIT FFI users (resty.sha256 = cfm_clearance's
 # HMAC backend on this edge: there is no ngx.hmac_sha256 in stock ngx_lua)
 # reach it only if the binary exports its symbols (nginx links with -Wl,-E).
-for sym in SHA256_Init SHA256_Update SHA256_Final ngx_http_lua_ffi_get_ctx_ref; do
+# SSL_client_hello_get0_extensions_raw is our OpenSSL patch (patches/openssl):
+# without it cfm_ja4.lua writes no JA4 at all. SSL_client_hello_get0_ciphers
+# and _get0_legacy_version are its other FFI reads.
+for sym in SHA256_Init SHA256_Update SHA256_Final ngx_http_lua_ffi_get_ctx_ref \
+           SSL_client_hello_get0_extensions_raw SSL_client_hello_get0_ciphers \
+           SSL_client_hello_get0_legacy_version; do
     check "exports $sym for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw $sym"
 done
 
@@ -238,6 +243,7 @@ http {
             }
         }
         location = /hello { return 200 "hello\n"; }
+        location = /hello_types { content_by_lua_block { ngx.say(ngx.shared.smoke:get("hello_types")) } }
         location = /e404  { return 404; }
         location = /tokens { server_tokens on; return 404; }
     }
@@ -261,6 +267,22 @@ http {
             assert(ssl.clear_certs())
             assert(ssl.set_cert(assert(ssl.parse_pem_cert(slurp("$P/certs/lua.test.crt")))))
             assert(ssl.set_priv_key(assert(ssl.parse_pem_priv_key(slurp("$P/certs/lua.test.key")))))
+        }
+        # cfm_ja4.lua's read: the raw extensions block from our OpenSSL patch
+        # (patches/openssl), every type in wire order, unknown ones included.
+        ssl_client_hello_by_lua_block {
+            local ffi = require "ffi"
+            local ssl = require "ngx.ssl"
+            pcall(ffi.cdef, "size_t SSL_client_hello_get0_extensions_raw(void *s, const unsigned char **out);")
+            local out = ffi.new("const unsigned char *[1]")
+            local n = tonumber(ffi.C.SSL_client_hello_get0_extensions_raw(ssl.get_req_ssl_pointer(), out))
+            local b = n > 0 and ffi.string(out[0], n) or ""
+            local types, i = {}, 1
+            while i + 3 <= #b do
+                types[#types + 1] = b:byte(i) * 256 + b:byte(i + 1)
+                i = i + 4 + b:byte(i + 2) * 256 + b:byte(i + 3)
+            end
+            ngx.shared.smoke:set("hello_types", "," .. table.concat(types, ",") .. ",")
         }
         location / { return 200 "proto=\$server_protocol\n"; }
     }
@@ -294,6 +316,12 @@ check "ssl_certificate_by_lua swaps the cert by SNI" bash -c \
     "curl -sSkv --resolve lua.test:9443:127.0.0.1 https://lua.test:9443/ 2>&1 | grep -q 'CN=lua.test'"
 check "default cert without that SNI" bash -c \
     "curl -sSkv --resolve other.test:9443:127.0.0.1 https://other.test:9443/ 2>&1 | grep -q 'CN=default.test'"
+# The OpenSSL patch: a hand-made ClientHello with GREASE (0x0a0a = 2570),
+# record_size_limit (28) and ALPS (17613), none of which OpenSSL knows, must
+# reach the hook whole. Without the patch OpenSSL's own accessors drop all three.
+HELLO='\x16\x03\x01\x00\x96\x01\x00\x00\x92\x03\x03\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x00\x00\x02\x13\x01\x01\x00\x00\x67\x0a\x0a\x00\x00\x00\x00\x00\x0f\x00\x0d\x00\x00\x0a\x73\x6d\x6f\x6b\x65\x2e\x74\x65\x73\x74\x00\x2b\x00\x03\x02\x03\x04\x00\x0a\x00\x04\x00\x02\x00\x1d\x00\x0d\x00\x04\x00\x02\x08\x04\x00\x33\x00\x26\x00\x24\x00\x1d\x00\x20\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x00\x1c\x00\x02\x40\x01\x44\xcd\x00\x05\x00\x03\x02\x68\x32'
+check "raw ClientHello extensions: unknown types reach the hook (patches/openssl)" bash -c \
+    "exec 3<>/dev/tcp/127.0.0.1/9443 && printf '$HELLO' >&3 && timeout 2 cat <&3 >/dev/null; exec 3>&-; t=\$(curl -fsS http://127.0.0.1:9099/hello_types); [ \"\$t\" = ',2570,0,43,10,13,51,28,17613,' ]"
 check "UDP 9443 bound for QUIC" bash -c "grep -qi ':24E3 ' /proc/net/udp"
 if curl --version | grep -q HTTP3; then
     check "HTTP/3 request" bash -c "curl -fsSk --http3-only https://127.0.0.1:9443/ | grep -q 'proto=HTTP/3.0'"
