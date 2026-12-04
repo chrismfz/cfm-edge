@@ -55,12 +55,12 @@ check "OPENSSLDIR is the private /usr/lib/cfm-edge/ssl" bash -c \
 # OpenSSL is static, so LuaJIT FFI users (resty.sha256 = cfm_clearance's
 # HMAC backend on this edge: there is no ngx.hmac_sha256 in stock ngx_lua)
 # reach it only if the binary exports its symbols (nginx links with -Wl,-E).
-# SSL_client_hello_get0_extensions_raw is our OpenSSL patch (patches/openssl):
-# without it cfm_ja4.lua writes no JA4 at all. SSL_client_hello_get0_ciphers
-# and _get0_legacy_version are its other FFI reads.
+# cfm_SSL_client_hello_get0_extensions_raw is our OpenSSL patch (patches/openssl):
+# without it cfm_ja4.lua writes no JA4 at all. SSL_client_hello_get0_ciphers,
+# _get0_legacy_version and _isv2 are its other FFI reads.
 for sym in SHA256_Init SHA256_Update SHA256_Final ngx_http_lua_ffi_get_ctx_ref \
-           SSL_client_hello_get0_extensions_raw SSL_client_hello_get0_ciphers \
-           SSL_client_hello_get0_legacy_version; do
+           cfm_SSL_client_hello_get0_extensions_raw SSL_client_hello_get0_ciphers \
+           SSL_client_hello_get0_legacy_version SSL_client_hello_isv2; do
     check "exports $sym for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw $sym"
 done
 
@@ -273,9 +273,9 @@ http {
         ssl_client_hello_by_lua_block {
             local ffi = require "ffi"
             local ssl = require "ngx.ssl"
-            pcall(ffi.cdef, "size_t SSL_client_hello_get0_extensions_raw(void *s, const unsigned char **out);")
+            pcall(ffi.cdef, "size_t cfm_SSL_client_hello_get0_extensions_raw(void *s, const unsigned char **out);")
             local out = ffi.new("const unsigned char *[1]")
-            local n = tonumber(ffi.C.SSL_client_hello_get0_extensions_raw(ssl.get_req_ssl_pointer(), out))
+            local n = tonumber(ffi.C.cfm_SSL_client_hello_get0_extensions_raw(ssl.get_req_ssl_pointer(), out))
             local b = n > 0 and ffi.string(out[0], n) or ""
             local types, i = {}, 1
             while i + 3 <= #b do

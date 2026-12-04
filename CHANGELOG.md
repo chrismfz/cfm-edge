@@ -14,7 +14,7 @@ Fixed / Hardened / Security / Removed**.
   the extensions OpenSSL knows. That drops what real browsers send and OpenSSL
   does not implement (record_size_limit, delegated_credentials, ALPS, ECH),
   and those are exactly the extensions that tell Firefox from Chrome. The patch
-  adds `SSL_client_hello_get0_extensions_raw`, the extensions block as the
+  adds `cfm_SSL_client_hello_get0_extensions_raw`, the extensions block as the
   client sent it, which CFM's `cfm_ja4.lua` reads over the FFI in
   `ssl_client_hello_by_lua`. It is read-only: the block OpenSSL already keeps
   for the ClientHello callback, with no new parsing in C. The smoke test

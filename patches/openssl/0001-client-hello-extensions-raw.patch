@@ -1,5 +1,5 @@
 From: cfm-edge
-Subject: [PATCH] SSL_client_hello_get0_extensions_raw: the raw extensions block
+Subject: [PATCH] cfm_SSL_client_hello_get0_extensions_raw: the raw extensions block
 
 For CFM's JA4 (cfm_ja4.lua, read over LuaJIT FFI in ssl_client_hello_by_lua).
 OpenSSL's ClientHello accessors (SSL_client_hello_get1_extensions_present,
@@ -21,7 +21,7 @@ Exported because nginx links with -Wl,-E and ssl_lib.o is always linked.
      const unsigned char **out);
  int SSL_client_hello_get1_extensions_present(SSL *s, int **out, size_t *outlen);
 +/* cfm-edge: the raw extensions block, unknown extensions included (JA4) */
-+size_t SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out);
++size_t cfm_SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out);
  int SSL_client_hello_get_extension_order(SSL *s, uint16_t *exts,
      size_t *num_exts);
  int SSL_client_hello_get0_ext(SSL *s, unsigned int type,
@@ -41,7 +41,7 @@ Exported because nginx links with -Wl,-E and ssl_lib.o is always linked.
 + * ClientHello callback, like the other SSL_client_hello_get0_* functions.
 + * Returns the block's length, 0 when there is none.
 + */
-+size_t SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out)
++size_t cfm_SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out)
 +{
 +    const SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
 +

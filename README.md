@@ -85,7 +85,7 @@ install script does not add it either. cfm_clearance's HMAC runs on
   making its own package require `libmaxminddb-devel`. cfm-edge loads the
   runtime soname `.so.0` first, so the edge does not depend on a -devel
   package.
-- `patches/openssl/0001`: `SSL_client_hello_get0_extensions_raw`, the
+- `patches/openssl/0001`: `cfm_SSL_client_hello_get0_extensions_raw`, the
   ClientHello's extensions block as sent, for CFM's JA4 (`cfm_ja4.lua`).
   OpenSSL's own accessors hide the extensions it does not know, which are the
   ones that tell browsers apart. On an OpenSSL bump, re-apply it (the
