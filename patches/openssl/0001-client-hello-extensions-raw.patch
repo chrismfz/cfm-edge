@@ -1,0 +1,57 @@
+From: cfm-edge
+Subject: [PATCH] cfm_SSL_client_hello_get0_extensions_raw: the raw extensions block
+
+For CFM's JA4 (cfm_ja4.lua, read over LuaJIT FFI in ssl_client_hello_by_lua).
+OpenSSL's ClientHello accessors (SSL_client_hello_get1_extensions_present,
+SSL_client_hello_get0_ext) return only the extensions OpenSSL itself knows:
+tls_collect_extensions() records nothing for an unknown type. Real browsers
+send several of those (record_size_limit 28, delegated_credentials 34, ALPS
+17613, ECH 65037), exactly the ones that tell Firefox from Chrome, so a JA4
+built from them is not the standard JA4 (measured on ngm-debian 2026-12-05: a
+16-extension hello read as t13d1514, tshark t13d1516).
+
+The block is already kept in the CLIENTHELLO_MSG (collect works on a copy of
+the PACKET), so this only returns it. Read-only, no state, no new parsing.
+Exported because nginx links with -Wl,-E and ssl_lib.o is always linked.
+
+--- a/include/openssl/ssl.h.in	2026-12-04 23:36:08.502156964 +0000
++++ b/include/openssl/ssl.h.in	2026-12-04 23:36:08.534369553 +0000
+@@ -1926,6 +1926,8 @@
+ size_t SSL_client_hello_get0_compression_methods(SSL *s,
+     const unsigned char **out);
+ int SSL_client_hello_get1_extensions_present(SSL *s, int **out, size_t *outlen);
++/* cfm-edge: the raw extensions block, unknown extensions included (JA4) */
++size_t cfm_SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out);
+ int SSL_client_hello_get_extension_order(SSL *s, uint16_t *exts,
+     size_t *num_exts);
+ int SSL_client_hello_get0_ext(SSL *s, unsigned int type,
+--- a/ssl/ssl_lib.c	2026-12-04 23:36:08.493748051 +0000
++++ b/ssl/ssl_lib.c	2026-12-04 23:36:08.535179076 +0000
+@@ -6865,6 +6865,27 @@
+     return sc->clienthello->compressions_len;
+ }
+ 
++/*
++ * cfm-edge: the ClientHello's extensions block as the client sent it (the
++ * bytes after its 2-byte length): every extension in wire order, the ones this
++ * OpenSSL does not know and GREASE included. SSL_client_hello_get1_extensions_
++ * present() and SSL_client_hello_get0_ext() see only the extensions OpenSSL
++ * knows, so a JA4 computed from them miscounts real browsers (record_size_limit,
++ * delegated_credentials, ALPS, ECH are dropped). Valid only inside the
++ * ClientHello callback, like the other SSL_client_hello_get0_* functions.
++ * Returns the block's length, 0 when there is none.
++ */
++size_t cfm_SSL_client_hello_get0_extensions_raw(SSL *s, const unsigned char **out)
++{
++    const SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
++
++    if (sc == NULL || sc->clienthello == NULL)
++        return 0;
++    if (out != NULL)
++        *out = PACKET_data(&sc->clienthello->extensions);
++    return PACKET_remaining(&sc->clienthello->extensions);
++}
++
+ int SSL_client_hello_get1_extensions_present(SSL *s, int **out, size_t *outlen)
+ {
+     RAW_EXTENSION *ext;

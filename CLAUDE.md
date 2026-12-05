@@ -31,7 +31,9 @@ a canary**.
   released with, and OpenResty CI-tests only their combination.
 - **The OpenSSL pin follows chrismfz/php.** Same 3.5 LTS line, so bump both
   together. It is static, so an OpenSSL CVE means a cfm-edge rebuild:
-  check-deps reports it.
+  check-deps reports it. It carries `patches/openssl/0001` (the raw
+  ClientHello extensions for CFM's JA4): a bump re-applies it, and the
+  smoke test's raw-hello check fails if it is lost.
 - **A module goes in when CFM needs it.** Before adding an nginx module, a
   `--with-*`, or a Lua library, show where CFM uses it (`configs/`, or Go
   that renders edge config). Every module is attack surface nobody audits for

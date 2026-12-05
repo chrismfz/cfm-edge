@@ -9,6 +9,17 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **The raw ClientHello extensions, for CFM's real JA4**
+  (`patches/openssl/0001`). OpenSSL's own ClientHello accessors return only
+  the extensions OpenSSL knows. That drops what real browsers send and OpenSSL
+  does not implement (record_size_limit, delegated_credentials, ALPS, ECH),
+  and those are exactly the extensions that tell Firefox from Chrome. The patch
+  adds `cfm_SSL_client_hello_get0_extensions_raw`, the extensions block as the
+  client sent it, which CFM's `cfm_ja4.lua` reads over the FFI in
+  `ssl_client_hello_by_lua`. It is read-only: the block OpenSSL already keeps
+  for the ClientHello callback, with no new parsing in C. The smoke test
+  sends a hand-made hello carrying GREASE, 28 and 17613 and checks that all
+  three reach the hook. Without this build, CFM writes no JA4 at all.
 - **`make deb`: a .deb for Debian 12+ / Ubuntu 22.04+**
   (`cfm-edge_<v>-<r>_amd64.deb`). It is the shipped EL8 rpm repacked, not a
   second build, so Debian runs the very binary the EL8 build checked.
