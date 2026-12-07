@@ -71,15 +71,16 @@ truncation mark, so a hostile preface cannot grow it.
  struct ngx_http_v2_connection_s {
      ngx_connection_t                *connection;
      ngx_http_connection_t           *http_connection;
-@@ -163,6 +204,8 @@
- 
-     time_t                           lingering_time;
- 
-+    ngx_http_v2_fp_t                 fp;           /* cfm-edge */
-+
-     unsigned                         settings_ack:1;
+@@ -167,6 +208,9 @@
      unsigned                         table_update:1;
      unsigned                         blocked:1;
+     unsigned                         goaway:1;
++
++    /* cfm-edge: last, so every stock field keeps its offset */
++    ngx_http_v2_fp_t                 fp;
+ };
+ 
+ 
 --- a/src/http/v2/ngx_http_v2.c
 +++ b/src/http/v2/ngx_http_v2.c
 @@ -147,6 +147,8 @@
@@ -251,12 +252,12 @@ truncation mark, so a hostile preface cannot grow it.
        ngx_http_v2_variable, 0, 0, 0 },
  
 +    { ngx_string("cfm_h2fp"), NULL,
-+      ngx_http_v2_fp_variable, 0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
++      ngx_http_v2_fp_variable, 0, 0, 0 },
 +
        ngx_http_null_variable
  };
  
-@@ -273,6 +278,117 @@
+@@ -273,6 +278,119 @@
  
      return NGX_OK;
  }
@@ -282,7 +283,9 @@ truncation mark, so a hostile preface cannot grow it.
 + * Everything is read before (or in) the first HEADERS frame, so every
 + * request of a connection gets the same string. Empty on HTTP/1.x and
 + * HTTP/3. The values are what the client SENT, unvalidated: a field nginx
-+ * rejects still shows here.
++ * rejects still shows here. Cacheable per request, like $http2: the value
++ * is frozen before any request of the connection is run, so a second read
++ * (Lua in a loop) costs no new allocation.
 + */
 +
 +#define NGX_HTTP_V2_FP_LEN                                                    \
@@ -365,7 +368,7 @@ truncation mark, so a hostile preface cannot grow it.
 +
 +    v->len = p - start;
 +    v->valid = 1;
-+    v->no_cacheable = 1;
++    v->no_cacheable = 0;
 +    v->not_found = 0;
 +    v->data = start;
 +
