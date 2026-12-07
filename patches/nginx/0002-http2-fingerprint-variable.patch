@@ -257,7 +257,7 @@ truncation mark, so a hostile preface cannot grow it.
        ngx_http_null_variable
  };
  
-@@ -273,6 +278,122 @@
+@@ -273,6 +278,123 @@
  
      return NGX_OK;
  }
@@ -288,7 +288,8 @@ truncation mark, so a hostile preface cannot grow it.
 + * second read (Lua in a loop) costs no new allocation. One exception: a
 + * first request refused inside that block (400) may read a shorter
 + * pseudo-header list than the connection's later requests, cached or not;
-+ * after the refusal only indexed pseudo-headers are still recorded.
++ * after the refusal only pseudo-headers sent indexed, or added to the HPACK
++ * table, are still recorded.
 + */
 +
 +#define NGX_HTTP_V2_FP_LEN                                                    \
