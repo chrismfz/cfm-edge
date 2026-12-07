@@ -60,6 +60,7 @@ Source25:       cfm-edge.tmpfiles
 
 # Our own patches, one change each (patches/<component>/ in the repo).
 Patch1:         nginx-0001-server-name-cfm-edge.patch
+Patch2:         nginx-0002-http2-fingerprint-variable.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 
@@ -109,6 +110,7 @@ OpenResty or Angie edge, and the CFM install script switches between them.
 
 pushd nginx-%{nginx_version}
 %patch -P 1 -p1
+%patch -P 2 -p1
 popd
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}

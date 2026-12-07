@@ -9,6 +9,22 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_h2fp`: the client's passive HTTP/2 fingerprint**
+  (`patches/nginx/0002`), for CFM's stack-consistency readings next to JA4.
+  It is Akamai's format plus one field:
+  `SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS|HEADERS_PRIORITY`, read from
+  the frames before the first request and from that request's HEADERS frame,
+  then frozen, so every request on a connection reads the same value. It is
+  empty on HTTP/1.1 and HTTP/3. Nothing is validated or refused differently.
+  The record has a fixed size: at most 16 settings, 8 PRIORITY frames and 8
+  pseudo-headers, and anything more only sets a truncation mark. Tested under
+  AddressSanitizer with:
+  - 1 000 settings in one frame;
+  - 50 PRIORITY frames;
+  - a preface written one byte at a time;
+  - an unknown pseudo-header.
+
+  The smoke test checks the shape on HTTP/2 and the empty value on HTTP/1.1.
 - **The raw ClientHello extensions, for CFM's real JA4**
   (`patches/openssl/0001`). OpenSSL's own ClientHello accessors return only
   the extensions OpenSSL knows. That drops what real browsers send and OpenSSL
