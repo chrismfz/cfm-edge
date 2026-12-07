@@ -257,7 +257,7 @@ truncation mark, so a hostile preface cannot grow it.
        ngx_http_null_variable
  };
  
-@@ -273,6 +278,119 @@
+@@ -273,6 +278,122 @@
  
      return NGX_OK;
  }
@@ -284,8 +284,11 @@ truncation mark, so a hostile preface cannot grow it.
 + * request of a connection gets the same string. Empty on HTTP/1.x and
 + * HTTP/3. The values are what the client SENT, unvalidated: a field nginx
 + * rejects still shows here. Cacheable per request, like $http2: the value
-+ * is frozen before any request of the connection is run, so a second read
-+ * (Lua in a loop) costs no new allocation.
++ * is fixed once the first request's header block has been parsed, so a
++ * second read (Lua in a loop) costs no new allocation. One exception: a
++ * first request refused inside that block (400) may read a shorter
++ * pseudo-header list than the connection's later requests, cached or not;
++ * after the refusal only indexed pseudo-headers are still recorded.
 + */
 +
 +#define NGX_HTTP_V2_FP_LEN                                                    \
