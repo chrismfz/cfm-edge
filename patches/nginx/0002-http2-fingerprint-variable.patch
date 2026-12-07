@@ -1,0 +1,376 @@
+From: cfm-edge
+Subject: [PATCH] $cfm_h2fp: the client's passive HTTP/2 fingerprint
+
+CFM's stack-consistency readings (cfm master plan N6/N3) need the HTTP/2
+connection preface a client sends, next to its JA4: a UA is one header,
+while TLS and HTTP/2 that both match the browser it claims are expensive
+for a farm to fake together. This records, per h2 connection, Akamai's
+fingerprint (Shuster & Segal, Black Hat EU 2017) plus one field of ours:
+
+  SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS|HEADERS_PRIORITY
+
+read from the frames sent before the first HEADERS frame and from that
+frame (its priority block and pseudo-header order); frozen after it, so
+every request of a connection reads the same value. Exposed as
+$cfm_h2fp, empty on HTTP/1.x and HTTP/3.
+
+No behaviour change: nothing is validated, refused or reordered; the one
+new control-flow path is a PRIORITY frame split across reads before the
+first request, which is now buffered (ngx_http_v2_state_save, as HEADERS
+already does) instead of skipped. Fixed size: at most 16 settings, 8
+PRIORITY frames and 8 pseudo-headers are kept, the rest only set a
+truncation mark, so a hostile preface cannot grow it.
+
+--- a/src/http/v2/ngx_http_v2.h
++++ b/src/http/v2/ngx_http_v2.h
+@@ -121,6 +121,47 @@
+ } ngx_http_v2_hpack_t;
+ 
+ 
++/*
++ * cfm-edge: the client's passive HTTP/2 fingerprint (Akamai's format, see
++ * ngx_http_v2_fp_variable). Recorded from the frames a client sends before
++ * its first HEADERS frame, plus that frame's pseudo-header order; frozen
++ * after that, so every request of a connection reads the same value. Fixed
++ * size: a client cannot grow it (extra entries only set a truncation bit).
++ */
++#define NGX_HTTP_V2_FP_MAX_SETTINGS      16
++#define NGX_HTTP_V2_FP_MAX_PRIORITIES    8
++#define NGX_HTTP_V2_FP_MAX_PSEUDO        8
++
++typedef struct {
++    uint32_t                         sid;
++    uint32_t                         dep;
++    u_char                           weight;
++    u_char                           excl;
++} ngx_http_v2_fp_prio_t;
++
++typedef struct {
++    uint16_t                         set_id[NGX_HTTP_V2_FP_MAX_SETTINGS];
++    uint32_t                         set_val[NGX_HTTP_V2_FP_MAX_SETTINGS];
++    uint32_t                         window;
++    uint32_t                         hdr_sid;
++    uint32_t                         hdr_dep;
++    ngx_http_v2_fp_prio_t            prio[NGX_HTTP_V2_FP_MAX_PRIORITIES];
++    u_char                           pseudo[NGX_HTTP_V2_FP_MAX_PSEUDO];
++    u_char                           nset;
++    u_char                           nprio;
++    u_char                           npseudo;
++    u_char                           hdr_weight;
++
++    unsigned                         set_seen:1;   /* first SETTINGS read */
++    unsigned                         set_trunc:1;
++    unsigned                         prio_trunc:1;
++    unsigned                         pseudo_trunc:1;
++    unsigned                         frozen:1;     /* first HEADERS seen */
++    unsigned                         hdr_prio:1;   /* it had the flag */
++    unsigned                         hdr_excl:1;
++} ngx_http_v2_fp_t;
++
++
+ struct ngx_http_v2_connection_s {
+     ngx_connection_t                *connection;
+     ngx_http_connection_t           *http_connection;
+@@ -163,6 +204,8 @@
+ 
+     time_t                           lingering_time;
+ 
++    ngx_http_v2_fp_t                 fp;           /* cfm-edge */
++
+     unsigned                         settings_ack:1;
+     unsigned                         table_update:1;
+     unsigned                         blocked:1;
+--- a/src/http/v2/ngx_http_v2.c
++++ b/src/http/v2/ngx_http_v2.c
+@@ -147,6 +147,8 @@
+     ngx_http_v2_header_t *header);
+ static ngx_int_t ngx_http_v2_pseudo_header(ngx_http_request_t *r,
+     ngx_http_v2_header_t *header);
++static void ngx_http_v2_fp_pseudo(ngx_http_v2_connection_t *h2c,
++    ngx_str_t *name);
+ static ngx_int_t ngx_http_v2_parse_path(ngx_http_request_t *r,
+     ngx_str_t *value);
+ static ngx_int_t ngx_http_v2_parse_method(ngx_http_request_t *r,
+@@ -1232,6 +1234,19 @@
+         h2c->state.length -= h2c->state.padding;
+     }
+ 
++    if (!h2c->fp.frozen) {
++        /* cfm-edge: the first HEADERS frame ends the fingerprint's preface */
++        h2c->fp.frozen = 1;
++        h2c->fp.hdr_sid = (uint32_t) h2c->state.sid;
++
++        if (priority) {
++            h2c->fp.hdr_prio = 1;
++            h2c->fp.hdr_excl = (pos[0] & 0x80) ? 1 : 0;
++            h2c->fp.hdr_dep = ngx_http_v2_parse_sid(pos);
++            h2c->fp.hdr_weight = pos[4];
++        }
++    }
++
+     if (priority) {
+         /* skip the ignored RFC 7540 priority data */
+         pos += sizeof(uint32_t) + 1;
+@@ -1761,6 +1776,13 @@
+         h2c->state.index = 0;
+     }
+ 
++    if (h2c->state.sid == h2c->fp.hdr_sid
++        && header->name.len > 1 && header->name.data[0] == ':')
++    {
++        /* cfm-edge: pseudo-header order of the first request */
++        ngx_http_v2_fp_pseudo(h2c, &header->name);
++    }
++
+     if (h2c->state.stream == NULL) {
+         return ngx_http_v2_state_header_complete(h2c, pos, end);
+     }
+@@ -2008,6 +2030,27 @@
+         return ngx_http_v2_connection_error(h2c, NGX_HTTP_V2_PROTOCOL_ERROR);
+     }
+ 
++    if (!h2c->fp.frozen) {
++        /* cfm-edge: PRIORITY frames before the first HEADERS frame */
++
++        if (end - pos < NGX_HTTP_V2_PRIORITY_SIZE) {
++            return ngx_http_v2_state_save(h2c, pos, end,
++                                          ngx_http_v2_state_priority);
++        }
++
++        if (h2c->fp.nprio < NGX_HTTP_V2_FP_MAX_PRIORITIES) {
++            ngx_http_v2_fp_prio_t  *p = &h2c->fp.prio[h2c->fp.nprio++];
++
++            p->sid = (uint32_t) h2c->state.sid;
++            p->excl = (pos[0] & 0x80) ? 1 : 0;
++            p->dep = ngx_http_v2_parse_sid(pos);
++            p->weight = pos[4];
++
++        } else {
++            h2c->fp.prio_trunc = 1;
++        }
++    }
++
+     return ngx_http_v2_state_skip(h2c, pos, end);
+ }
+ 
+@@ -2269,6 +2312,19 @@
+         id = ngx_http_v2_parse_uint16(pos);
+         value = ngx_http_v2_parse_uint32(&pos[2]);
+ 
++        if (!h2c->fp.set_seen && !h2c->fp.frozen) {
++            /* cfm-edge: the client's first SETTINGS, in the order sent */
++
++            if (h2c->fp.nset < NGX_HTTP_V2_FP_MAX_SETTINGS) {
++                h2c->fp.set_id[h2c->fp.nset] = (uint16_t) id;
++                h2c->fp.set_val[h2c->fp.nset] = (uint32_t) value;
++                h2c->fp.nset++;
++
++            } else {
++                h2c->fp.set_trunc = 1;
++            }
++        }
++
+         ngx_log_debug2(NGX_LOG_DEBUG_HTTP, h2c->connection->log, 0,
+                        "http2 setting %ui:%ui", id, value);
+ 
+@@ -2343,6 +2399,8 @@
+         pos += NGX_HTTP_V2_SETTINGS_PARAM_SIZE;
+     }
+ 
++    h2c->fp.set_seen = 1;  /* cfm-edge */
++
+     frame = ngx_http_v2_get_frame(h2c, NGX_HTTP_V2_SETTINGS_ACK_SIZE,
+                                   NGX_HTTP_V2_SETTINGS_FRAME,
+                                   NGX_HTTP_V2_ACK_FLAG, 0);
+@@ -2511,6 +2569,11 @@
+         return ngx_http_v2_connection_error(h2c, NGX_HTTP_V2_PROTOCOL_ERROR);
+     }
+ 
++    if (h2c->state.sid == 0 && !h2c->fp.frozen && h2c->fp.window == 0) {
++        /* cfm-edge: the first connection WINDOW_UPDATE increment */
++        h2c->fp.window = (uint32_t) window;
++    }
++
+     if (h2c->state.sid) {
+         node = ngx_http_v2_get_node_by_id(h2c, h2c->state.sid, 0);
+ 
+@@ -3334,6 +3397,40 @@
+ }
+ 
+ 
++static void
++ngx_http_v2_fp_pseudo(ngx_http_v2_connection_t *h2c, ngx_str_t *name)
++{
++    u_char  ch;
++
++    /* cfm-edge: one letter per pseudo-header, Akamai's m/a/s/p */
++
++    switch (name->len) {
++    case 5:
++        ch = ngx_strncmp(name->data, ":path", 5) == 0 ? 'p' : '?';
++        break;
++    case 7:
++        ch = ngx_strncmp(name->data, ":method", 7) == 0 ? 'm'
++             : ngx_strncmp(name->data, ":scheme", 7) == 0 ? 's' : '?';
++        break;
++    case 9:
++        ch = ngx_strncmp(name->data, ":protocol", 9) == 0 ? 'r' : '?';
++        break;
++    case 10:
++        ch = ngx_strncmp(name->data, ":authority", 10) == 0 ? 'a' : '?';
++        break;
++    default:
++        ch = '?';
++    }
++
++    if (h2c->fp.npseudo < NGX_HTTP_V2_FP_MAX_PSEUDO) {
++        h2c->fp.pseudo[h2c->fp.npseudo++] = ch;
++
++    } else {
++        h2c->fp.pseudo_trunc = 1;
++    }
++}
++
++
+ static ngx_int_t
+ ngx_http_v2_pseudo_header(ngx_http_request_t *r, ngx_http_v2_header_t *header)
+ {
+--- a/src/http/v2/ngx_http_v2_module.c
++++ b/src/http/v2/ngx_http_v2_module.c
+@@ -15,6 +15,8 @@
+ 
+ static ngx_int_t ngx_http_v2_variable(ngx_http_request_t *r,
+     ngx_http_variable_value_t *v, uintptr_t data);
++static ngx_int_t ngx_http_v2_fp_variable(ngx_http_request_t *r,
++    ngx_http_variable_value_t *v, uintptr_t data);
+ 
+ static ngx_int_t ngx_http_v2_module_init(ngx_cycle_t *cycle);
+ 
+@@ -218,6 +220,9 @@
+     { ngx_string("http2"), NULL,
+       ngx_http_v2_variable, 0, 0, 0 },
+ 
++    { ngx_string("cfm_h2fp"), NULL,
++      ngx_http_v2_fp_variable, 0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
++
+       ngx_http_null_variable
+ };
+ 
+@@ -273,6 +278,117 @@
+ 
+     return NGX_OK;
+ }
++
++
++/*
++ * cfm-edge: $cfm_h2fp, the client's HTTP/2 fingerprint in Akamai's format
++ * (Shuster & Segal, Black Hat EU 2017), plus a fifth field of our own:
++ *
++ *   SETTINGS|WINDOW_UPDATE|PRIORITY|PSEUDO_HEADERS|HEADERS_PRIORITY
++ *
++ *   SETTINGS        id:value;... of the client's first SETTINGS frame, in
++ *                   the order sent ("" if it sent none); ";~" marks more
++ *                   than NGX_HTTP_V2_FP_MAX_SETTINGS
++ *   WINDOW_UPDATE   the first connection-level increment, 0 if none
++ *   PRIORITY        sid:exclusive:dependency:weight,... of the PRIORITY
++ *                   frames before the first request, 0 if none ("~" = more)
++ *   PSEUDO_HEADERS  m,a,s,p in the first request's order (r = :protocol,
++ *                   ? = unknown)
++ *   HEADERS_PRIO    exclusive:dependency:weight of the first HEADERS
++ *                   frame's priority block, 0 if it had none
++ *
++ * Everything is read before (or in) the first HEADERS frame, so every
++ * request of a connection gets the same string. Empty on HTTP/1.x and
++ * HTTP/3. The values are what the client SENT, unvalidated: a field nginx
++ * rejects still shows here.
++ */
++
++#define NGX_HTTP_V2_FP_LEN                                                    \
++    (NGX_HTTP_V2_FP_MAX_SETTINGS * (5 + 1 + 10 + 1) + 2                       \
++     + 1 + 10                                                                 \
++     + 1 + NGX_HTTP_V2_FP_MAX_PRIORITIES * (10 + 1 + 1 + 1 + 10 + 1 + 3 + 1)  \
++     + 2                                                                      \
++     + 1 + NGX_HTTP_V2_FP_MAX_PSEUDO * 2 + 1                                  \
++     + 1 + 1 + 1 + 10 + 1 + 3)
++
++static ngx_int_t
++ngx_http_v2_fp_variable(ngx_http_request_t *r,
++    ngx_http_variable_value_t *v, uintptr_t data)
++{
++    u_char                    *p, *start;
++    ngx_uint_t                 i;
++    ngx_http_v2_fp_t          *fp;
++
++    if (r->stream == NULL) {
++        *v = ngx_http_variable_null_value;
++        return NGX_OK;
++    }
++
++    fp = &r->stream->connection->fp;
++
++    start = ngx_pnalloc(r->pool, NGX_HTTP_V2_FP_LEN);
++    if (start == NULL) {
++        return NGX_ERROR;
++    }
++
++    p = start;
++
++    for (i = 0; i < fp->nset; i++) {
++        p = ngx_sprintf(p, "%s%uD:%uD", i ? ";" : "",
++                        (uint32_t) fp->set_id[i], fp->set_val[i]);
++    }
++
++    if (fp->set_trunc) {
++        p = ngx_cpymem(p, ";~", 2);
++    }
++
++    p = ngx_sprintf(p, "|%uD|", fp->window);
++
++    if (fp->nprio == 0) {
++        *p++ = '0';
++    }
++
++    for (i = 0; i < fp->nprio; i++) {
++        p = ngx_sprintf(p, "%s%uD:%ui:%uD:%ui", i ? "," : "",
++                        fp->prio[i].sid, (ngx_uint_t) fp->prio[i].excl,
++                        fp->prio[i].dep,
++                        (ngx_uint_t) fp->prio[i].weight + 1);
++    }
++
++    if (fp->prio_trunc) {
++        p = ngx_cpymem(p, ",~", 2);
++    }
++
++    *p++ = '|';
++
++    for (i = 0; i < fp->npseudo; i++) {
++        if (i) {
++            *p++ = ',';
++        }
++
++        *p++ = fp->pseudo[i];
++    }
++
++    if (fp->pseudo_trunc) {
++        p = ngx_cpymem(p, ",~", 2);
++    }
++
++    if (fp->hdr_prio) {
++        p = ngx_sprintf(p, "|%ui:%uD:%ui", (ngx_uint_t) fp->hdr_excl,
++                        fp->hdr_dep, (ngx_uint_t) fp->hdr_weight + 1);
++
++    } else {
++        p = ngx_cpymem(p, "|0", 2);
++    }
++
++    v->len = p - start;
++    v->valid = 1;
++    v->no_cacheable = 1;
++    v->not_found = 0;
++    v->data = start;
++
++    return NGX_OK;
++}
+ 
+ 
+ static ngx_int_t

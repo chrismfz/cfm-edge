@@ -284,6 +284,7 @@ http {
             end
             ngx.shared.smoke:set("hello_types", "," .. table.concat(types, ",") .. ",")
         }
+        location = /h2fp { return 200 "h2fp=[\$cfm_h2fp]\n"; }
         location / { return 200 "proto=\$server_protocol\n"; }
     }
 }
@@ -312,6 +313,13 @@ check "server_tokens on: Server: cfm-edge/<nginx version>" bash -c \
 check "error page footer says cfm-edge, never nginx" bash -c \
     "body=\$(curl -sS http://127.0.0.1:9099/e404); grep -q '<center>cfm-edge</center>' <<<\"\$body\" && ! grep -qi 'nginx' <<<\"\$body\""
 check "TLS + HTTP/2" bash -c "curl -fsSk --http2 https://127.0.0.1:9443/ | grep -q 'proto=HTTP/2.0'"
+# \$cfm_h2fp (patches/nginx/0002): curl's h2 preface reads as Akamai's
+# SETTINGS|WINDOW_UPDATE|PRIORITY|m/a/s/p|HEADERS-priority shape on HTTP/2,
+# and the variable is empty on HTTP/1.1. CFM's h2 reading depends on both.
+check "\$cfm_h2fp on HTTP/2" bash -c \
+    "curl -fsSk --http2 https://127.0.0.1:9443/h2fp | grep -qE '^h2fp=\\[[0-9:;]+\\|[0-9]+\\|0\\|[masp,]+\\|0\\]\$'"
+check "\$cfm_h2fp empty on HTTP/1.1" bash -c \
+    "curl -fsSk --http1.1 https://127.0.0.1:9443/h2fp | grep -qx 'h2fp=\\[\\]'"
 check "ssl_certificate_by_lua swaps the cert by SNI" bash -c \
     "curl -sSkv --resolve lua.test:9443:127.0.0.1 https://lua.test:9443/ 2>&1 | grep -q 'CN=lua.test'"
 check "default cert without that SNI" bash -c \
