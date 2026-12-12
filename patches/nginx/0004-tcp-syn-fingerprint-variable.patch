@@ -10,18 +10,29 @@ pools solver farms rent) sends its own SYN, so a Windows browser UA over
 a Linux SYN is either such a relay or a person behind one. With
 $cfm_tls_rtt (patch 0003) this is the second reading of the same relay.
 
-The HTTP listening sockets get TCP_SAVE_SYN (Linux >= 4.2); right after
-accept, ngx_http_init_connection reads the saved IP and TCP headers once
+The TCP HTTP listening sockets (IPv4 and IPv6, not UNIX, not QUIC) get
+TCP_SAVE_SYN (Linux >= 4.2), set on every configure, inherited sockets
+included, and never switched off. A saved SYN holds ~150 bytes from
+the SYN until it is read after accept, or until the connection closes
+where nothing reads it: a PROXY protocol listener (CFM runs none), or a
+binary without this patch during a USR2 upgrade or a rollback. Right
+after accept, ngx_http_init_connection reads the saved IP and TCP headers once
 (TCP_SAVED_SYN, which also frees them) and keeps
 
     WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS
 
 in the HTTP connection, so keepalive requests and HTTP/2 streams read
-the same value. The first part is JA4T (FoxIO). TTL is as received (the
-sender's initial value minus the hops); FLAGS are "d" (IPv4 DF), "e"
-(ECN setup) or "-". Exposed as $cfm_tcpfp; empty without a saved SYN (a
-SYN cookie, a socket inherited from a binary without the option, a UNIX
-socket) and on HTTP/3.
+the same value. The first part is JA4T (FoxIO): EOL padding is listed
+like NOP, as in FoxIO's mapping (an Apple SYN ends "-4-0-0"), and MSS
+and the window scale are decimal ("00" when absent). TTL is as received
+(the sender's initial value minus the hops); FLAGS are "d" (IPv4 DF),
+"e" (ECN setup) or "-". Exposed as $cfm_tcpfp; empty without a saved
+SYN (a SYN cookie), on a UNIX socket, on HTTP/3 and on a PROXY protocol
+listener (the SYN there is the proxy's). A client behind a trusted
+proxy (Cloudflare) carries the proxy's SYN too.
+
+The new fields are the last of ngx_listening_t and
+ngx_http_connection_t, so no existing field moves.
 
 No behaviour change: nothing is refused. One getsockopt per HTTP
 connection; the parser reads at most the 512 bytes the kernel returned,
@@ -30,7 +41,7 @@ only shortens the value.
 
 --- a/src/core/ngx_connection.c
 +++ b/src/core/ngx_connection.c
-@@ -894,6 +894,29 @@
+@@ -894,6 +894,38 @@
              }
          }
  
@@ -40,9 +51,18 @@ only shortens the value.
 +         * cfm-edge: keep each connection's SYN for $cfm_tcpfp. The kernel
 +         * holds the IP and TCP headers until they are read once, right
 +         * after accept (ngx_http_init_connection), or the socket closes.
++         * Never switched off: a socket that later serves a binary or a
++         * listener that does not read it keeps one SYN (~150 bytes) per
++         * connection in the kernel until that connection closes.
 +         */
 +
-+        if (ls[i].cfm_save_syn && ls[i].type == SOCK_STREAM) {
++        if (ls[i].cfm_save_syn && ls[i].type == SOCK_STREAM
++            && (ls[i].sockaddr->sa_family == AF_INET
++#if (NGX_HAVE_INET6)
++                || ls[i].sockaddr->sa_family == AF_INET6
++#endif
++               ))
++        {
 +            value = 1;
 +
 +            if (setsockopt(ls[i].fd, IPPROTO_TCP, TCP_SAVE_SYN,
@@ -62,14 +82,15 @@ only shortens the value.
           * because code may prematurely continue cycle on failure
 --- a/src/core/ngx_connection.h
 +++ b/src/core/ngx_connection.h
-@@ -77,6 +77,7 @@
-     unsigned            change_protocol:1;
+@@ -90,6 +90,8 @@
+     int                 fastopen;
+ #endif
  
-     unsigned            deferred_accept:1;
++    /* cfm-edge: TCP_SAVE_SYN for $cfm_tcpfp (last: no offset moves) */
 +    unsigned            cfm_save_syn:1;
-     unsigned            delete_deferred:1;
-     unsigned            add_deferred:1;
- #if (NGX_HAVE_DEFERRED_ACCEPT && defined SO_ACCEPTFILTER)
+ };
+ 
+ 
 --- a/src/http/ngx_http.c
 +++ b/src/http/ngx_http.c
 @@ -1880,6 +1880,7 @@
@@ -91,16 +112,16 @@ only shortens the value.
  static ngx_http_request_t *ngx_http_alloc_request(ngx_connection_t *c);
  static void ngx_http_process_request_line(ngx_event_t *rev);
  static void ngx_http_process_request_headers(ngx_event_t *rev);
-@@ -231,6 +233,8 @@
- 
-     c->data = hc;
+@@ -308,6 +310,8 @@
+     /* the default server configuration for the address:port */
+     hc->conf_ctx = hc->addr_conf->default_server->ctx;
  
 +    ngx_http_cfm_read_syn(c, hc);
 +
-     /* find the server configuration for the address:port */
- 
-     port = c->listening->servers;
-@@ -373,6 +377,189 @@
+     ctx = ngx_palloc(c->pool, sizeof(ngx_http_log_ctx_t));
+     if (ctx == NULL) {
+         ngx_http_close_connection(c);
+@@ -373,6 +377,194 @@
  }
  
  
@@ -116,8 +137,13 @@ only shortens the value.
 + * initial value minus the hops). FLAGS: "d" IPv4 don't-fragment, "e" an
 + * ECN setup (ECE and CWR), "-" neither. Read once per connection, so
 + * every request on it (keepalive, HTTP/2 streams) reads the same value.
-+ * Empty when the kernel kept no SYN: a SYN cookie under a SYN flood, a
-+ * socket inherited from a binary without the option, a UNIX socket.
++ * Empty when the kernel kept no SYN (a SYN cookie under a SYN flood), on
++ * a UNIX socket, on HTTP/3, and on a PROXY protocol listener, whose SYN
++ * is the proxy's. A client behind a trusted proxy (Cloudflare) carries
++ * the proxy's SYN too: the reader ignores the value for those.
++ * Options are listed in wire order; an end-of-list (0) and the padding
++ * after it are listed too, one "0" per byte, as FoxIO's mapping does
++ * (an Apple SYN ends "-4-0-0").
 + * A SYN carries no secret and the client can choose every field: it is a
 + * reading of the TCP stack that opened the connection (a relay's, when
 + * there is one), never a proof of anything.
@@ -133,7 +159,11 @@ only shortens the value.
 +    ngx_uint_t   ttl, win, mss, ws, have_mss, have_ws, df, ecn;
 +    socklen_t    len;
 +
-+    if (!c->listening->cfm_save_syn || c->type != SOCK_STREAM) {
++    if (!c->listening->cfm_save_syn
++        || c->listening->type != SOCK_STREAM
++        || c->type != SOCK_STREAM
++        || hc->addr_conf->proxy_protocol)
++    {
 +        return;
 +    }
 +
@@ -218,11 +248,7 @@ only shortens the value.
 +
 +        p = ngx_slprintf(p, last, "%ui", (ngx_uint_t) opt[0]);
 +
-+        if (opt[0] == 0) {          /* end of option list */
-+            break;
-+        }
-+
-+        if (opt[0] == 1) {          /* NOP */
++        if (opt[0] == 0 || opt[0] == 1) {   /* end of list (padding), NOP */
 +            opt++;
 +            continue;
 +        }
@@ -292,16 +318,16 @@ only shortens the value.
  {
 --- a/src/http/ngx_http_request.h
 +++ b/src/http/ngx_http_request.h
-@@ -337,6 +337,9 @@
+@@ -339,6 +339,9 @@
  
-     ngx_msec_t                        keepalive_timeout;
- 
-+    /* cfm-edge: the client's SYN, see ngx_http_cfm_read_syn() */
-+    ngx_str_t                         cfm_tcpfp;
-+
      unsigned                          ssl:1;
      unsigned                          proxy_protocol:1;
++
++    /* cfm-edge: the client's SYN, see ngx_http_cfm_read_syn() */
++    ngx_str_t                         cfm_tcpfp;
  } ngx_http_connection_t;
+ 
+ 
 --- a/src/http/ngx_http_variables.c
 +++ b/src/http/ngx_http_variables.c
 @@ -59,6 +59,8 @@
