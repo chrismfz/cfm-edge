@@ -62,6 +62,7 @@ Source25:       cfm-edge.tmpfiles
 Patch1:         nginx-0001-server-name-cfm-edge.patch
 Patch2:         nginx-0002-http2-fingerprint-variable.patch
 Patch3:         nginx-0003-tls-handshake-rtt-variable.patch
+Patch4:         nginx-0004-tcp-syn-fingerprint-variable.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 
@@ -113,6 +114,7 @@ pushd nginx-%{nginx_version}
 %patch -P 1 -p1
 %patch -P 2 -p1
 %patch -P 3 -p1
+%patch -P 4 -p1
 popd
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}

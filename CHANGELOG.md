@@ -9,6 +9,14 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_tcpfp`: the client's TCP SYN** (`patches/nginx/0004`), for CFM's
+  stack-consistency readings next to JA4 and `$cfm_h2fp`. The format is
+  `WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS`: JA4T, plus the TTL as received and
+  `d` (DF) / `e` (ECN) / `-`. The SYN is the operating system's own, so a
+  relay that carries TCP shows its own stack under a client's UA. It is read
+  once per connection (`TCP_SAVE_SYN` on the HTTP listeners, one
+  `getsockopt` after accept), and it is empty on HTTP/3 and when the kernel
+  kept no SYN (a SYN cookie). Nothing is refused.
 - **`$cfm_tls_rtt`: the handshake's round trip, through TLS and through TCP**
   (`patches/nginx/0003`), for CFM's relay reading: a CONNECT or SOCKS proxy
   carries the TCP connection but not the TLS session, so the kernel's RTT is
