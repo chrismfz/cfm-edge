@@ -9,6 +9,14 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_tls_rtt`: the handshake's round trip, through TLS and through TCP**
+  (`patches/nginx/0003`), for CFM's relay reading: a CONNECT or SOCKS proxy
+  carries the TCP connection but not the TLS session, so the kernel's RTT is
+  to the proxy while the TLS round trip reaches the real client. Format
+  `tls_us/tcp_srtt_us/tcp_rttvar_us/retrans`, read once per connection at the
+  client's reply to the server's last handshake flight; empty before that and
+  on HTTP/3. The TLS figure includes the client's own handshake work, so it is
+  compared with the TCP one, never read alone. Nothing is refused.
 - **`$cfm_h2fp`: the client's passive HTTP/2 fingerprint**
   (`patches/nginx/0002`), for CFM's stack-consistency readings next to JA4.
   It is Akamai's format plus one field:

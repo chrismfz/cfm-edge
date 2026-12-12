@@ -285,6 +285,7 @@ http {
             ngx.shared.smoke:set("hello_types", "," .. table.concat(types, ",") .. ",")
         }
         location = /h2fp { return 200 "h2fp=[\$cfm_h2fp]\n"; }
+        location = /tlsrtt { return 200 "rtt=[\$cfm_tls_rtt]\n"; }
         location / { return 200 "proto=\$server_protocol\n"; }
     }
 }
@@ -320,6 +321,13 @@ check "\$cfm_h2fp on HTTP/2" bash -c \
     "curl -fsSk --http2 https://127.0.0.1:9443/h2fp | grep -qE '^h2fp=\\[[0-9:;]+\\|[0-9]+\\|0\\|[masp,]+\\|0\\]\$'"
 check "\$cfm_h2fp empty on HTTP/1.1" bash -c \
     "curl -fsSk --http1.1 https://127.0.0.1:9443/h2fp | grep -qx 'h2fp=\\[\\]'"
+# \$cfm_tls_rtt (patches/nginx/0003): tls_us/tcp_srtt_us/tcp_rttvar_us/retrans
+# on a full TLS 1.2 and 1.3 handshake (each version ends its flight with a
+# different message), read as integers; CFM's relay reading needs both halves.
+check "\$cfm_tls_rtt on TLS 1.3" bash -c \
+    "curl -fsSk --tlsv1.3 https://127.0.0.1:9443/tlsrtt | grep -qE '^rtt=\\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\\]\$'"
+check "\$cfm_tls_rtt on TLS 1.2" bash -c \
+    "curl -fsSk --tlsv1.2 --tls-max 1.2 https://127.0.0.1:9443/tlsrtt | grep -qE '^rtt=\\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\\]\$'"
 check "ssl_certificate_by_lua swaps the cert by SNI" bash -c \
     "curl -sSkv --resolve lua.test:9443:127.0.0.1 https://lua.test:9443/ 2>&1 | grep -q 'CN=lua.test'"
 check "default cert without that SNI" bash -c \
