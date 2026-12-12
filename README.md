@@ -80,6 +80,14 @@ install script does not add it either. cfm_clearance's HMAC runs on
   version with `server_tokens off`) on HTTP/1, HTTP/2 and HTTP/3 and in the
   default error pages, so a curl shows at once that the edge, not the origin,
   answered. `-v` still prints `nginx/X` for tools that parse it.
+- `patches/nginx/0002`: `$cfm_h2fp`, the client's HTTP/2 fingerprint
+  (SETTINGS, WINDOW_UPDATE, PRIORITY, pseudo-header order) for CFM's
+  stack-consistency readings.
+- `patches/nginx/0003`: `$cfm_tls_rtt`, the handshake's round trip through
+  TLS (to the client's Finished) against the kernel's TCP RTT: a relay that
+  carries TCP but not TLS shows its client leg as the gap.
+- `patches/nginx/0004`: `$cfm_tcpfp`, the client's SYN as JA4T, TTL and
+  DF / ECN flags (TCP_SAVE_SYN), the operating system's own stack.
 - `patches/lua-resty-maxminddb/0001`: upstream loads `libmaxminddb.so`,
   which only the -devel package ships. CFM solved that on 2026-04-15 by
   making its own package require `libmaxminddb-devel`. cfm-edge loads the

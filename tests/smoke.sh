@@ -330,6 +330,19 @@ check "\$cfm_tls_rtt on TLS 1.3" bash -c \
     "curl -fsSk --tlsv1.3 https://127.0.0.1:9443/tlsrtt | grep -qE '^rtt=\\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\\]\$'"
 check "\$cfm_tls_rtt on TLS 1.2" bash -c \
     "curl -fsSk --tlsv1.2 --tls-max 1.2 https://127.0.0.1:9443/tlsrtt | grep -qE '^rtt=\\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\\]\$'"
+# A TLS 1.2 resumption ends the server's flight with Finished, not
+# ServerHelloDone: the third path, and the one the TLS 1.2 fix (only the
+# client's Finished ends the measurement) changed most.
+tlsrtt_resumed() {
+    openssl s_client -connect 127.0.0.1:9443 -tls1_2 -sess_out "$P/sess12" \
+        </dev/null >/dev/null 2>&1 || return 1
+    printf 'GET /tlsrtt HTTP/1.0\r\n\r\n' \
+        | openssl s_client -connect 127.0.0.1:9443 -tls1_2 -sess_in "$P/sess12" \
+              -ign_eof >"$P/res12" 2>&1
+    grep -q '^Reused, TLSv1.2' "$P/res12" \
+        && grep -qE '^rtt=\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\]$' "$P/res12"
+}
+check "\$cfm_tls_rtt on a TLS 1.2 resumption" tlsrtt_resumed
 # \$cfm_tcpfp (patches/nginx/0004): the client's SYN as JA4T|ttl|flags on
 # plain HTTP and TLS. curl's SYN on loopback carries MSS, SACK, timestamps,
 # NOP and window scale, so the option list is never empty; empty here means

@@ -13,10 +13,10 @@ $cfm_tls_rtt (patch 0003) this is the second reading of the same relay.
 The TCP HTTP listening sockets (IPv4 and IPv6, not UNIX, not QUIC) get
 TCP_SAVE_SYN (Linux >= 4.2), set on every configure, inherited sockets
 included, and never switched off. A saved SYN holds ~150 bytes from
-the SYN until it is read after accept, or until the connection closes
-where nothing reads it: a PROXY protocol listener (CFM runs none), or a
-binary without this patch during a USR2 upgrade or a rollback. Right
-after accept, ngx_http_init_connection reads the saved IP and TCP headers once
+the SYN until it is read after accept (every HTTP connection reads it,
+a PROXY protocol listener and one too large for the buffer included, so
+the kernel frees it), or until the connection closes under a binary
+without this patch (a USR2 upgrade, a rollback). Right after accept, ngx_http_init_connection reads the saved IP and TCP headers once
 (TCP_SAVED_SYN, which also frees them) and keeps
 
     WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS
@@ -31,8 +31,10 @@ SYN (a SYN cookie), on a UNIX socket, on HTTP/3 and on a PROXY protocol
 listener (the SYN there is the proxy's). A client behind a trusted
 proxy (Cloudflare) carries the proxy's SYN too.
 
-The new fields are the last of ngx_listening_t and
-ngx_http_connection_t, so no existing field moves.
+The listening flag sits in ngx_listening_t's existing bit field, so its
+size does not change (dynamic modules walk cycle->listening as an
+array); the value is appended to ngx_http_connection_t, which only
+nginx core allocates, so no field moves.
 
 No behaviour change: nothing is refused. One getsockopt per HTTP
 connection; the parser reads at most the 512 bytes the kernel returned,
@@ -51,9 +53,9 @@ only shortens the value.
 +         * cfm-edge: keep each connection's SYN for $cfm_tcpfp. The kernel
 +         * holds the IP and TCP headers until they are read once, right
 +         * after accept (ngx_http_init_connection), or the socket closes.
-+         * Never switched off: a socket that later serves a binary or a
-+         * listener that does not read it keeps one SYN (~150 bytes) per
-+         * connection in the kernel until that connection closes.
++         * Never switched off: a socket that later serves a binary
++         * without this patch keeps one SYN (~150 bytes) per connection in
++         * the kernel until that connection closes.
 +         */
 +
 +        if (ls[i].cfm_save_syn && ls[i].type == SOCK_STREAM
@@ -82,12 +84,20 @@ only shortens the value.
           * because code may prematurely continue cycle on failure
 --- a/src/core/ngx_connection.h
 +++ b/src/core/ngx_connection.h
-@@ -90,6 +90,8 @@
+@@ -73,6 +73,8 @@
+     unsigned            add_reuseport:1;
+     unsigned            keepalive:2;
+     unsigned            quic:1;
++    /* cfm-edge: TCP_SAVE_SYN for $cfm_tcpfp (in the bit field: no size change) */
++    unsigned            cfm_save_syn:1;
+ 
+     unsigned            change_protocol:1;
+ 
+@@ -89,7 +91,6 @@
+ #if (NGX_HAVE_TCP_FASTOPEN)
      int                 fastopen;
  #endif
- 
-+    /* cfm-edge: TCP_SAVE_SYN for $cfm_tcpfp (last: no offset moves) */
-+    unsigned            cfm_save_syn:1;
+-
  };
  
  
@@ -121,7 +131,7 @@ only shortens the value.
      ctx = ngx_palloc(c->pool, sizeof(ngx_http_log_ctx_t));
      if (ctx == NULL) {
          ngx_http_close_connection(c);
-@@ -373,6 +377,194 @@
+@@ -373,6 +377,214 @@
  }
  
  
@@ -161,8 +171,7 @@ only shortens the value.
 +
 +    if (!c->listening->cfm_save_syn
 +        || c->listening->type != SOCK_STREAM
-+        || c->type != SOCK_STREAM
-+        || hc->addr_conf->proxy_protocol)
++        || c->type != SOCK_STREAM)
 +    {
 +        return;
 +    }
@@ -176,11 +185,32 @@ only shortens the value.
 +        return;
 +    }
 +
++    /*
++     * Always read it, the PROXY protocol case too: the kernel frees a
++     * saved SYN only when it is read (or the connection closes). One
++     * larger than our buffer (IPv6 extension headers) fails with EINVAL
++     * and the kernel's length; read it into a buffer of that size to
++     * free it, and leave the value empty (the parser reads no extension
++     * header anyway).
++     */
++
 +    len = sizeof(syn);
 +
-+    if (getsockopt(c->fd, IPPROTO_TCP, TCP_SAVED_SYN, syn, &len) == -1
-+        || len < 20 || len > sizeof(syn))
-+    {
++    if (getsockopt(c->fd, IPPROTO_TCP, TCP_SAVED_SYN, syn, &len) == -1) {
++
++        if (ngx_errno == NGX_EINVAL && len > sizeof(syn) && len <= 65536) {
++            p = ngx_alloc(len, c->log);
++
++            if (p != NULL) {
++                (void) getsockopt(c->fd, IPPROTO_TCP, TCP_SAVED_SYN, p, &len);
++                ngx_free(p);
++            }
++        }
++
++        return;
++    }
++
++    if (hc->addr_conf->proxy_protocol || len < 20 || len > sizeof(syn)) {
 +        return;
 +    }
 +

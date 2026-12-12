@@ -22,7 +22,8 @@ Fixed / Hardened / Security / Removed**.
   carries the TCP connection but not the TLS session, so the kernel's RTT is
   to the proxy while the TLS round trip reaches the real client. Format
   `tls_us/tcp_srtt_us/tcp_rttvar_us/retrans`, read once per connection at the
-  client's reply to the server's last handshake flight; empty before that and
+  client's Finished (the one client record that cannot be sent before the
+  server's flight arrives); empty before that and
   on HTTP/3. The TLS figure includes the client's own handshake work, so it is
   compared with the TCP one, never read alone. Nothing is refused.
 - **`$cfm_h2fp`: the client's passive HTTP/2 fingerprint**
