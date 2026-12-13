@@ -25,6 +25,13 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ExecStartPre=/usr/sbin/cfm-edge -t -q
 ExecStart=/usr/sbin/cfm-edge
+# Records the unit this start runs with (/run/cfm-edge/unit.digest). An
+# upgrade then replaces the binary in place (nginx's USR2, no time out of the
+# path) only while the unit is still that one: the new master keeps the old
+# one's sandbox. "+": as root outside the sandbox (/run is read-only in it,
+# and it asks systemd for the unit); "-": a failed record never fails the
+# start, the next upgrade then restarts instead.
+ExecStartPost=-+/usr/lib/cfm-edge/upgrade-restart.sh --record-unit
 ExecReload=/usr/sbin/cfm-edge -t -q
 ExecReload=/bin/kill -s HUP $MAINPID
 KillSignal=SIGQUIT

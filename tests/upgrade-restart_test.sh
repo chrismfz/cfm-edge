@@ -58,6 +58,21 @@ mkdir -p "$W/bin"
 #   deferred    run the script as its transient unit does (--deferred)
 #   lockheld    another run holds the lock (and CFM_EDGE_DEFER_MAX is 1)
 #   killonrestart  the script gets SIGTERM during the restart
+# The hot binary upgrade (master 1001, new master 2002):
+#   master      a running master: pid file and MainPID 1001
+#   recorded    master + the unit recorded at its start (--record-unit)
+#   unitchanged the unit changed after the record
+#   staledigest the record is older than the master
+#   nohot       the hot-upgrade opt-out file exists
+#   mainother   systemd follows another pid than the pid file's
+#   oldbin      a cfm-edge.pid.oldbin is left over
+#   usr2dead    USR2 brings no new master up
+#   noworkers   the new master starts no workers
+#   norepoint   systemd keeps the old MainPID after the reload
+#   confchange  a config file changes between the USR2 and the reload
+#   hotbroken   after the old master's QUIT the edge does not serve (a
+#               restart fixes it)
+#   killonusr2  the script gets SIGTERM right after the USR2
 cat >"$W/bin/systemctl" <<'EOF'
 #!/bin/sh
 S="$STUB_STATE"; echo "systemctl $*" >>"$S/calls"
@@ -70,12 +85,18 @@ case "$1" in
   show) case "$*" in
           *"cfm.service -p Markers"*) [ -e "$S/cfmmarker" ] && echo needs-restart ;;
           *"cfm.service -p MainPID"*) if [ -e "$S/cfmage" ]; then echo 4242; else echo 0; fi ;;
+          *"cfm-edge.service -p MainPID"*) cat "$S/mainpid" 2>/dev/null || echo 0 ;;
+          *"cfm-edge.service -p NeedDaemonReload"*) echo no ;;
         esac ;;
-  cat) printf '[Service]\nProtectSystem=strict\nReadWritePaths=/var/log/cfm-edge /var/cache/nginx\nNoNewPrivileges=yes\nProtectClock=yes\n' ;;
+  cat) printf '[Service]\nProtectSystem=strict\nReadWritePaths=/var/log/cfm-edge /var/cache/nginx\nNoNewPrivileges=yes\nProtectClock=yes\n'
+       if [ -e "$S/unitchanged_now" ]; then printf 'ProtectHostname=yes\n'; fi ;;
+  reload) [ -e "$S/norepoint" ] || cp "$S/rundir/cfm-edge.pid" "$S/mainpid" 2>/dev/null; exit 0 ;;
   restart|start) if [ -e "$S/startfail" ]; then echo inactive >"$S/unit"; exit 1; fi
-                 # The restart must never happen while cfm-edge is in the path.
-                 if [ "$(cat "$S/enginename")" = cfm-edge ] && ! { grep -qx OFF "$S/web" && grep -qx OFF "$S/panel"; }; then
+                 # The restart must never happen while cfm-edge is in the path,
+                 # unless it serves nothing there (a hot upgrade gone wrong).
+                 if [ "$(cat "$S/enginename")" = cfm-edge ] && [ ! -e "$S/notserving.hot" ] && ! { grep -qx OFF "$S/web" && grep -qx OFF "$S/panel"; }; then
                    echo "RESTART-WHILE-IN-PATH" >>"$S/calls"; fi
+                 rm -f "$S/notserving.hot"
                  if [ -e "$S/killonrestart" ] && [ ! -e "$S/killed" ]; then : >"$S/killed"; kill -TERM "$PPID"; fi
                  echo active >"$S/unit" ;;
 esac
@@ -143,15 +164,37 @@ if [ "$1" = -T ]; then
 fi
 exit 0
 EOF
+# kill: the script's CFM_EDGE_KILL (the shell's kill is a builtin). Masters:
+# 1001 the running one, 2002 the one USR2 starts.
+cat >"$W/bin/killstub" <<'EOF'
+#!/bin/sh
+S="$STUB_STATE"; R="$S/rundir"; echo "kill $*" >>"$S/calls"
+case "$1" in
+  -0) [ -e "$S/alive.$2" ]; exit ;;
+  -USR2) [ -e "$S/usr2dead" ] && exit 0
+         mv "$R/cfm-edge.pid" "$R/cfm-edge.pid.oldbin"; echo 2002 >"$R/cfm-edge.pid"; : >"$S/alive.2002"
+         if [ -e "$S/confchange" ]; then : >"$S/conf/cfm.lua"; fi
+         if [ -e "$S/killonusr2" ]; then kill -TERM "$PPID"; fi ;;
+  -QUIT) rm -f "$S/alive.$2"
+         if [ "$2" = 2002 ] && [ -e "$R/cfm-edge.pid.oldbin" ]; then mv "$R/cfm-edge.pid.oldbin" "$R/cfm-edge.pid"; fi
+         if [ "$2" = 1001 ]; then rm -f "$R/cfm-edge.pid.oldbin"; if [ -e "$S/hotbroken" ]; then : >"$S/notserving.hot"; fi; fi ;;
+esac
+exit 0
+EOF
+cat >"$W/bin/pgrep" <<'EOF'
+#!/bin/sh
+if [ -e "$STUB_STATE/noworkers" ]; then echo 0; exit 1; fi
+echo 4
+EOF
 cat >"$W/bin/ss" <<'EOF'
 #!/bin/sh
-[ "$(cat "$STUB_STATE/unit")" = active ] && [ ! -e "$STUB_STATE/notserving" ] && [ ! -e "$STUB_STATE/nolisten" ] && echo 'LISTEN 0 511 0.0.0.0:9043 0.0.0.0:* users:(("cfm-edge",pid=1,fd=12))'
+[ "$(cat "$STUB_STATE/unit")" = active ] && [ ! -e "$STUB_STATE/notserving" ] && [ ! -e "$STUB_STATE/notserving.hot" ] && [ ! -e "$STUB_STATE/nolisten" ] && echo 'LISTEN 0 511 0.0.0.0:9043 0.0.0.0:* users:(("cfm-edge",pid=1,fd=12))'
 exit 0
 EOF
 cat >"$W/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >>"$STUB_STATE/calls"
-if [ "$(cat "$STUB_STATE/unit")" = active ] && [ ! -e "$STUB_STATE/notserving" ] && [ ! -e "$STUB_STATE/noanswer" ]; then printf 200; else printf 000; fi
+if [ "$(cat "$STUB_STATE/unit")" = active ] && [ ! -e "$STUB_STATE/notserving" ] && [ ! -e "$STUB_STATE/notserving.hot" ] && [ ! -e "$STUB_STATE/noanswer" ]; then printf 200; else printf 000; fi
 EOF
 printf '#!/bin/sh\nexit 0\n' >"$W/bin/logger"
 cat >"$W/bin/sleep" <<'STUB'
@@ -164,11 +207,22 @@ exit 0
 STUB
 cat >"$W/bin/ps" <<'STUB'
 #!/bin/sh
-cat "$STUB_STATE/cfmage" 2>/dev/null || echo 999
+case "$*" in
+  *ppid=*) echo 1001 ;;        # the new master is the old one's child
+  *"-p 1001"*) echo 100 ;;     # the running master's age
+  *) cat "$STUB_STATE/cfmage" 2>/dev/null || echo 999 ;;
+esac
 STUB
 chmod +x "$W/bin/"*
 
-n=0
+n=0; OUT=""; CALLS=""
+# script_env CFMBIN DEFERMAX [ARG]: the script, with only the stubs on its PATH.
+script_env() {
+  env -i PATH="$W/bin:/usr/bin:/bin" STUB_STATE="$S" CFM_EDGE_BIN="$W/bin/cfm-edge" CFM_BIN="$1" \
+    CFM_EDGE_OPTOUT="$S/optout" CFM_EDGE_UPGRADE_WAIT=3 CFM_EDGE_LOCK="$S/lock" CFM_EDGE_RUNDIR="$S/rundir" CFM_EDGE_DEFER_MAX="$2" \
+    CFM_EDGE_KILL="$W/bin/killstub" CFM_EDGE_NOHOT="$S/nohot" CFM_EDGE_HOT_WAIT=3 CFM_EDGE_CONF_DIRS="$S/conf" \
+    sh "$SCRIPT" ${3:+"$3"}
+}
 fail() { echo "FAIL: $*"; echo "--- output:"; echo "$OUT"; echo "--- calls:"; echo "$CALLS"; exit 1; }
 # run NAME UNIT WEB PANEL ENGINE [knob...]   (ENGINE: cfm-edge | any other name | ambiguous)
 run() {
@@ -188,9 +242,21 @@ run() {
     if [ "$k" = lockheld ]; then defermax=1; fi
   done
   if [ -e "$S/lockheld" ]; then flock "$S/lock" sleep 5 & sleep 0.3; fi
+  mkdir -p "$S/conf"
+  if [ -e "$S/master" ] || [ -e "$S/recorded" ]; then
+    mkdir -p "$S/rundir"; echo 1001 >"$S/rundir/cfm-edge.pid"; : >"$S/alive.1001"
+    if [ -e "$S/mainother" ]; then echo 999 >"$S/mainpid"; else echo 1001 >"$S/mainpid"; fi
+    if [ -e "$S/oldbin" ]; then echo 777 >"$S/rundir/cfm-edge.pid.oldbin"; fi
+  fi
+  if [ -e "$S/recorded" ]; then
+    script_env "$cfmbin" "$defermax" --record-unit >/dev/null 2>&1 || :
+    [ -s "$S/rundir/unit.digest" ] || fail "$CURRENT: --record-unit wrote no unit.digest"
+    if [ -e "$S/staledigest" ]; then touch -d '1 hour ago' "$S/rundir/unit.digest"; fi
+    if [ -e "$S/unitchanged" ]; then : >"$S/unitchanged_now"; fi
+    : >"$S/calls"
+  fi
   set +e
-  OUT="$(env -i PATH="$W/bin:/usr/bin:/bin" STUB_STATE="$S" CFM_EDGE_BIN="$W/bin/cfm-edge" CFM_BIN="$cfmbin" \
-         CFM_EDGE_OPTOUT="$S/optout" CFM_EDGE_UPGRADE_WAIT=3 CFM_EDGE_LOCK="$S/lock" CFM_EDGE_RUNDIR="$S/rundir" CFM_EDGE_DEFER_MAX="$defermax" sh "$SCRIPT" $arg 2>&1)"
+  OUT="$(script_env "$cfmbin" "$defermax" $arg 2>&1)"
   RC=$?
   set -e
   CALLS="$(cat "$S/calls")"
@@ -381,4 +447,72 @@ says "no answer within 60s, stopped by the timeout (before it: Error: nft: timed
 run "a CLI error is logged by its error line, not the script's tail" active ON ON cfm-edge onfails=1
 says "Error: nft: timed out (slot busy)"
 
-echo "OK: upgrade-restart: $n scenarios (restarts only on a DNAT read OFF, never starts a stopped edge, refused config / sandbox / a config pid / old cfm / unreadable state / opt-out keep the old edge, another engine's DNAT untouched, live priority restored, a restart that does not serve keeps the DNAT off, a failing cfm edge on/off retried and a DNAT not back reported as an ERROR, an off that does not read OFF retried, a cfm daemon just started waited for, its restart still to come handed to a transient unit, one run at a time, a signal after the off puts the DNAT back only to an edge that serves)"
+# --- The hot binary upgrade -------------------------------------------------
+# The unit runs --record-unit on every start (as root, its failure ignored).
+grep -qx 'ExecStartPost=-+/usr/lib/cfm-edge/upgrade-restart.sh --record-unit' packaging/rpm/cfm-edge.service \
+  || { echo "FAIL: cfm-edge.service does not record its unit at start (ExecStartPost=-+... --record-unit)"; exit 1; }
+
+run "hot upgrade: in the path, the unit unchanged" active ON ON cfm-edge recorded
+has "kill -USR2 1001"; has "kill -QUIT 1001"; hasnt "kill -QUIT 2002"; hasnt "systemctl restart"; hasnt "cfm edge"
+order "cfm-edge -t" "kill -USR2 1001"; order "kill -USR2 1001" "kill -QUIT 1001"; order "kill -QUIT 1001" "systemctl reload"
+[ "$(grep -c '^systemctl reload' <<<"$CALLS")" = 1 ] || fail "$CURRENT: want 1 reload (the re-point), got $(grep -c '^systemctl reload' <<<"$CALLS")"
+state mainpid 2002; state web ON; state panel ON; says "hot upgrade done: master 2002 serves"
+
+run "hot upgrade needs no cfm (the DNAT never moves)" active ON ON cfm-edge recorded nocfm
+has "kill -QUIT 1001"; hasnt "systemctl restart"; says "hot upgrade done"
+
+run "hot upgrade: a config written during it gets one more reload" active ON ON cfm-edge recorded confchange
+[ "$(grep -c '^systemctl reload' <<<"$CALLS")" = 2 ] || fail "$CURRENT: want 2 reloads, got $(grep -c '^systemctl reload' <<<"$CALLS")"
+says "changed during the upgrade: reloading"; hasnt "systemctl restart"
+
+run "hot upgrade: systemd keeps the old MainPID, no reload is sent to it" active ON ON cfm-edge recorded norepoint confchange
+[ "$(grep -c '^systemctl reload' <<<"$CALLS")" = 1 ] || fail "$CURRENT: a config reload went to the quitting master"
+says "systemd still follows the old master"; hasnt "systemctl restart"; says "hot upgrade done"
+
+run "the unit changed since the start: a full restart, out of the path" active ON ON cfm-edge recorded unitchanged
+hasnt "kill -USR2"; says "the unit changed since cfm-edge started"; order "cfm edge off" "systemctl restart"; state web ON
+
+run "no unit record (an edge started by an older package): a full restart" active ON ON cfm-edge master
+hasnt "kill -USR2"; says "no record of the unit"; order "cfm edge off" "systemctl restart"; state web ON
+
+run "a unit record older than the master: a full restart" active ON ON cfm-edge recorded staledigest
+hasnt "kill -USR2"; says "older than the running cfm-edge"; has "systemctl restart"
+
+run "the hot-upgrade opt-out: a full restart" active ON ON cfm-edge recorded nohot
+hasnt "kill -USR2"; says "no hot upgrade"; has "systemctl restart"
+
+run "the pid file is not systemd's MainPID: a full restart" active ON ON cfm-edge recorded mainother
+hasnt "kill -USR2"; says "not the master systemd follows"; has "systemctl restart"
+
+run "a .oldbin left over: a full restart" active ON ON cfm-edge recorded oldbin
+hasnt "kill -USR2"; says "did not finish"; has "systemctl restart"
+
+run "a stopped edge: no hot upgrade either" inactive ON ON cfm-edge recorded
+hasnt "kill -USR2"; hasnt "systemctl restart"
+
+run "a config the new binary refuses: no USR2" active ON ON cfm-edge recorded cfgbad
+hasnt "kill -USR2"; hasnt "systemctl restart"; says "refuses the live config"
+
+run "USR2 brings no new master: the old one serves, then a full restart" active ON ON cfm-edge recorded usr2dead
+has "kill -USR2 1001"; hasnt "kill -QUIT 1001"; says "did not come up"; order "kill -USR2" "cfm edge off"; has "systemctl restart"; state web ON
+
+run "the new master starts no workers: it is stopped, the old one serves, then a full restart" active ON ON cfm-edge recorded noworkers
+has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "did not start its workers"; state rundir/cfm-edge.pid 1001
+order "kill -QUIT 2002" "cfm edge off"; has "systemctl restart"; state web ON
+
+run "after the QUIT the new edge does not serve: restarted out of the path" active ON ON cfm-edge recorded hotbroken
+says "does not serve after the hot upgrade"; order "kill -QUIT 1001" "cfm edge off"; order "cfm edge off" "systemctl restart"
+state web ON; state panel ON; says "restarted;"
+
+run "after the QUIT the new edge does not serve, and no cfm: restarted in place" active ON ON cfm-edge recorded hotbroken nocfm
+says "no cfm on this node"; says "restarting it in place"; has "systemctl restart"
+
+run "SIGTERM right after the USR2: the new master is stopped, the old one serves" active ON ON cfm-edge recorded killonusr2
+has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; hasnt "systemctl restart"; hasnt "cfm edge off"; says "interrupted during the hot upgrade"
+
+# --record-unit: nothing without the pid dir; the digest of an empty answer is never written.
+n=$((n + 1)); S="$W/s$n"; mkdir -p "$S"; : >"$S/calls"; echo active >"$S/unit"
+script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 || :
+[ ! -e "$S/rundir" ] || { echo "FAIL: --record-unit made the pid dir"; exit 1; }
+
+echo "OK: upgrade-restart: $n scenarios (restarts only on a DNAT read OFF, never starts a stopped edge, refused config / sandbox / a config pid / old cfm / unreadable state / opt-out keep the old edge, another engine's DNAT untouched, live priority restored, a restart that does not serve keeps the DNAT off, a failing cfm edge on/off retried and a DNAT not back reported as an ERROR, an off that does not read OFF retried, a cfm daemon just started waited for, its restart still to come handed to a transient unit, one run at a time, a signal after the off puts the DNAT back only to an edge that serves; the hot upgrade only for the unit the edge started with, every failed step falling back to the restart, a signal before the old master's QUIT stopping the new one)"
