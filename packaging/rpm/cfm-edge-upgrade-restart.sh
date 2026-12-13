@@ -456,6 +456,9 @@ hot_upgrade() {
         say "WARNING: systemd still follows the old master (${main:-none}, not $new): until it exits, a reload of cfm-edge is lost (it reaches the quitting master); reload cfm-edge once the old workers are gone"
     fi
     rm -f "$mark"
+    # The new master writes its pid file under the old one's umask(0) (nginx
+    # clears it when it daemonizes): 0644 where a start leaves 0640 (UMask=).
+    chmod o-rwx "$PIDF" 2>/dev/null || :
     # The new master runs the sandbox the record describes: it stays valid.
     touch "$DIGEST" 2>/dev/null || :
     trap - TERM INT HUP

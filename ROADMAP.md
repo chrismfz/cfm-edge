@@ -295,24 +295,44 @@ Done (spec `--without-*`):
 - [x] Workers run as `cfm` (`/sbin/nologin`, home `/var/lib/cfm`); the config
   is `root:root 0644` and the Lua token files `root:cfm 0640`; CFM's config
   keeps `worker_rlimit_nofile 65535` (read on virgo, 2026-11-23).
-- [ ] **Later: a hot binary upgrade, so an update needs no time out of the
-  path.** Today `upgrade-restart.sh` takes the edge out of the path, then
-  restarts it. The graceful stop waits for every in-flight request, and
-  CFM's config has none of `worker_shutdown_timeout` and allows requests up
-  to an hour long (`proxy_read_timeout 1h` / `600s`: account transfers,
-  uploads). So the stop often runs to `TimeoutStopSec=90` and a SIGKILL.
-  Measured on the 2026-11-23 rollout: 27 to 129 s out of the path. The
-  origin serves meanwhile, without WAF or challenge; no request is refused.
-  The OpenResty and WebShield units restart the same way, but in the path.
-  - **The idea:** nginx's own USR2 / WINCH / QUIT. The new binary inherits
-    the listening sockets, the old workers drain in the background, and
-    the DNAT never moves.
-  - **Limits:**
-    - the new master is forked from the old one, so it keeps the old
-      unit's sandbox: only for an upgrade that changes no unit file, with a
-      real restart otherwise;
-    - systemd (`Type=forking`, `PIDFile=`) must follow the MainPID change;
-    - every path needs its own canary.
+- [x] **A hot binary upgrade, so an update needs no time out of the path**
+  (2026-12-13, `upgrade-restart.sh`). Before it, the script took the edge
+  out of the path and restarted it: the graceful stop waits for every
+  in-flight request (CFM's config allows requests up to an hour long, no
+  `worker_shutdown_timeout`), so it often ran to `TimeoutStopSec=90` and a
+  SIGKILL; the 2026-11-23 rollout measured 27 to 129 s out of the path, the
+  origin serving without WAF or challenge.
+  - **Now:** nginx's own USR2, then QUIT to the old master (no WINCH). The
+    new binary inherits the listening sockets, the old workers drain in the
+    background, the DNAT never moves. A `systemctl reload` right after the
+    QUIT makes systemd read the pid file again, so the reloads CFM sends
+    during the drain reach the new master (without it, systemd HUPs the
+    quitting one and the reload is lost: measured).
+  - **Only for the unit the edge started with:** the new master is forked
+    from the old one and keeps its sandbox, limits and environment. The
+    unit's `ExecStartPost` records its digest at every start
+    (`/run/cfm-edge/unit.digest`); a different unit, no record (an edge
+    started by an older package: the first upgrade to this version) or a
+    record older than the master means the out-of-path restart.
+  - **Every failed step falls back to that restart:** no new master within
+    10 s, a new master without workers (stopped; the old one serves), an edge
+    that does not serve after the QUIT (restarted; in place if CFM cannot say
+    where the DNAT is, since it serves nothing anyway).
+    `/etc/cfm-edge/no-hot-upgrade` turns it off.
+  - **Measured:** ngm-debian (Debian 13, systemd 257), 2026-12-13: 4 hot
+    upgrades under load (new connections every 50 ms through the DNAT, a
+    200 MB download), no request failed, the download finished; a `kill -9`
+    of the new master was noticed by systemd and restarted in 2.5 s.
+  - **Open:**
+    - EL8 (systemd 239) and EL9 (252): a canary each before the fleet;
+    - about one HTTP/3 handshake per worker swap is lost, the same as on any
+      reload (`quic_bpf on` would fix both; it needs CAP_BPF, a hardening
+      decision of its own);
+    - the shared dicts start empty in the new master, as after a restart,
+      and two sets coexist while the old workers drain (memory on the large
+      nodes);
+    - an upgrade while the previous one's old workers still drain
+      (`cfm-edge.pid.oldbin` present) takes the restart, which ends them.
   - **Not** `worker_shutdown_timeout`: it would also cut long requests (an
     account transfer) on every reload, and CFM reloads the edge often.
 

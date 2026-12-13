@@ -242,7 +242,11 @@ hours before any other node upgrades. The rpm never restarts blindly
 (`%systemd_postun`, not `_with_restart`): `%posttrans` runs
 `upgrade-restart.sh`, which restarts only a running edge, after the new
 binary passes `-t`, and out of CFM's DNAT (`cfm edge off` → restart → check
-→ `cfm edge on`). `/etc/cfm-edge/no-upgrade-restart` opts a node out. Today `/el/` is a single channel
+→ `cfm edge on`). When the unit is the one the running edge started with,
+it replaces the binary in place instead (nginx's USR2 / QUIT: the DNAT never
+moves, the old workers drain in the background), and falls back to that
+restart on any failure. `/etc/cfm-edge/no-upgrade-restart` opts a node out;
+`/etc/cfm-edge/no-hot-upgrade` keeps only the restart. Today `/el/` is a single channel
 for every nixpal package. A separate `cfm-edge-testing` channel is an open
 decision (HANDOFF.md).
 

@@ -62,9 +62,17 @@ a canary**.
   only after the new binary passes `-t`, and takes it out of CFM's DNAT first
   when it is in the path (`cfm edge off` → restart → check → `cfm edge on`;
   a failed restart leaves the DNAT off, the origin serving).
+  First it tries nginx's hot binary upgrade (USR2, then QUIT to the old
+  master; the DNAT never moves), but only while the unit is the one the
+  edge started with: the unit's `ExecStartPost` records it
+  (`/run/cfm-edge/unit.digest`), because the new master keeps the old one's
+  sandbox. A changed unit, a missing record, or any failed step takes the
+  out-of-path restart. A new property in the unit therefore reaches a
+  running edge only through that restart, which the changed digest forces.
   `tests/upgrade-restart_test.sh` (`make lint`) pins every branch; keep it
   passing when the script changes. `/etc/cfm-edge/no-upgrade-restart` opts a
-  node out.
+  node out of both; `/etc/cfm-edge/no-hot-upgrade` out of the hot upgrade
+  only.
 - **The unit's sandbox is measured, never assumed** (ROADMAP.md §2). A new
   hardening directive, or a new write path in CFM's edge config, goes
   first as a drop-in on a canary, run by the recipe in ROADMAP.md §2:
