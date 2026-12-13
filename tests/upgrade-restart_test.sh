@@ -170,7 +170,7 @@ chmod +x "$W/bin/"*
 
 n=0
 fail() { echo "FAIL: $*"; echo "--- output:"; echo "$OUT"; echo "--- calls:"; echo "$CALLS"; exit 1; }
-# run NAME UNIT WEB PANEL ENGINE [knob...]   (ENGINE: cfm-edge | openresty | ambiguous)
+# run NAME UNIT WEB PANEL ENGINE [knob...]   (ENGINE: cfm-edge | any other name | ambiguous)
 run() {
   CURRENT="$1"; local unit="$2" web="$3" panel="$4" engine="$5"; shift 5
   n=$((n + 1)); S="$W/s$n"; mkdir -p "$S"
@@ -266,6 +266,11 @@ run "dnat off" active OFF OFF cfm-edge
 has "systemctl restart cfm-edge.service"; hasnt "cfm edge off"; hasnt "cfm edge on"; order "cfm-edge -t" "systemctl restart"
 
 run "another engine in the path" active ON ON openresty
+has "systemctl restart cfm-edge.service"; hasnt "cfm edge off"; hasnt "cfm edge panel off"; hasnt "cfm edge on"; state web ON; state panel ON
+
+# Any other running engine is "another engine", not only the names an older
+# CFM knew (no list of names in the script).
+run "an unnamed engine in the path" active ON ON edge2
 has "systemctl restart cfm-edge.service"; hasnt "cfm edge off"; hasnt "cfm edge panel off"; hasnt "cfm edge on"; state web ON; state panel ON
 
 run "engine ambiguous" active ON ON ambiguous

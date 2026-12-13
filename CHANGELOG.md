@@ -140,6 +140,10 @@ Fixed / Hardened / Security / Removed**.
   inside its scratch prefix (it would otherwise write the live pid file). The
   `make doctor` and `container-build.sh` checkout checks accept either file.
   This lets CFM drop `openresty.conf` without breaking `test-all`.
+- **The upgrade restart treats any other running engine as "another engine
+  in the path"**, not only `openresty` and `angie` by name: CFM dropped both
+  (2026-12-13), and an older CFM can still report either. cfm-edge is then
+  restarted without touching the DNAT, as before.
 
 ### Fixed
 - **A failed `cfm edge` call is logged with its real error.** The log kept

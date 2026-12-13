@@ -26,8 +26,8 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 
 CFM="${1:?usage: $0 /path/to/cfm-checkout}"
 BIN="${BIN:-/usr/sbin/cfm-edge}"
-# cfm-edge.conf is what adopted nodes run (rendered from openresty.conf until
-# CFM makes it the source); openresty.conf only for a cfm checkout without it.
+# cfm-edge.conf is what adopted nodes run (CFM's source since 2026-12-13, when
+# it dropped OpenResty); openresty.conf only for a cfm checkout without it.
 if [ -z "${CONF_SRC:-}" ]; then
     CONF_SRC="$CFM/configs/cfm-edge.conf"
     [ -f "$CONF_SRC" ] || CONF_SRC="$CFM/configs/openresty.conf"

@@ -58,8 +58,10 @@ step lands; delete a section once the code and README say the same thing.
    `/root/repos-update.sh` to sign and publish to `/el/` and `/debian/`
    (README, "Release flow").
 3. **CFM integration** (cfm repo, one small PR each):
-   - `scripts/install-edge.sh`, modelled on `install-angie.sh`. It renders
-     `configs/openresty.conf` with the path map `tests/cfm-conf.sh` already
+   - `scripts/install-edge.sh`, modelled on `install-angie.sh`. It rendered
+     `configs/openresty.conf` (since 2026-12-13 CFM keeps
+     `configs/cfm-edge.conf` as the source and has dropped Angie and
+     OpenResty) with the path map `tests/cfm-conf.sh` already
      proves (`/usr/local/openresty/nginx/{conf,logs}` → `/etc/cfm-edge`,
      `/var/log/cfm-edge`), rather than adding a third template that would
      drift. One change to that map: the `pid` line goes (cfm PR #1755, 2026-11-22;
