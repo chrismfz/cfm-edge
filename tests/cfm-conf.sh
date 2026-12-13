@@ -6,10 +6,13 @@
 # This is the contract between the two repos: when CFM adds a directive, a
 # module or a Lua dependency the edge does not have, THIS fails, not a node.
 #
-#   1. render cfm's configs/openresty.conf into a scratch prefix (paths only:
+#   1. render cfm's configs/cfm-edge.conf (the config the package runs on
+#      every node; configs/openresty.conf on a cfm checkout older than it) into
+#      a scratch prefix (paths only: /etc/cfm-edge, /var/log/cfm-edge,
 #      /usr/local/openresty/nginx, /var/lib/cfm, /var/cache/nginx are moved;
-#      `user cfm` becomes nobody and its group; nothing else is edited) and
-#      `-t` it;
+#      `user cfm` becomes nobody and its group; a pid line in the prefix is
+#      added where the config leaves the pid to the package; nothing else is
+#      edited) and `-t` it;
 #   2. start it and send HTTP (9080) and HTTPS (9043, h2) requests through
 #      cfm.lua; the CFM daemon is absent, so this proves the Lua LOADS and runs
 #      its fail paths, not what it decides;
@@ -23,7 +26,12 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 
 CFM="${1:?usage: $0 /path/to/cfm-checkout}"
 BIN="${BIN:-/usr/sbin/cfm-edge}"
-CONF_SRC="${CONF_SRC:-$CFM/configs/openresty.conf}"
+# cfm-edge.conf is what adopted nodes run (rendered from openresty.conf until
+# CFM makes it the source); openresty.conf only for a cfm checkout without it.
+if [ -z "${CONF_SRC:-}" ]; then
+    CONF_SRC="$CFM/configs/cfm-edge.conf"
+    [ -f "$CONF_SRC" ] || CONF_SRC="$CFM/configs/openresty.conf"
+fi
 [ -f "$CONF_SRC" ] || { echo "no $CONF_SRC" >&2; exit 2; }
 
 fail=0
@@ -56,16 +64,26 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cfm-edge-selftest" 
     -keyout "$R/lib/certs/selfsigned/privkey.pem" -out "$R/lib/certs/selfsigned/fullchain.pem" >/dev/null 2>&1
 chmod -R a+rX "$R/lib" "$R/conf"
 
-sed -e "s#/usr/local/openresty/nginx/conf/#$R/conf/#g" \
+sed -e "s#/etc/cfm-edge/#$R/conf/#g" \
+    -e "s#/var/log/cfm-edge/#$R/logs/#g" \
+    -e "s#/usr/local/openresty/nginx/conf/#$R/conf/#g" \
     -e "s#/usr/local/openresty/nginx/logs/#$R/logs/#g" \
     -e "s#/usr/local/openresty/nginx/lua/#$R/lua-legacy/#g" \
     -e "s#/var/lib/cfm/#$R/lib/#g" \
     -e "s#/var/cache/nginx/#$R/cache/#g" \
     -e "s#^user cfm;#user nobody $NOBODY_GROUP;#" \
     "$CONF_SRC" >"$R/conf/nginx.conf"
+# cfm-edge.conf has no pid line (the package's compiled --pid-path, its unit's
+# PIDFile=, owns it): without one here the test master would write the LIVE
+# pid file. Put it in the prefix, where the start/stop below look for it.
+if ! grep -qE '^[[:space:]]*pid[[:space:]]' "$R/conf/nginx.conf"; then
+    sed -i "0,/^user /s#^user .*#&\npid $R/logs/nginx.pid;#" "$R/conf/nginx.conf"
+fi
+grep -qE "^[[:space:]]*pid[[:space:]]+$R/logs/nginx\.pid;" "$R/conf/nginx.conf" \
+    || { bad "the test config's pid is not in the scratch prefix"; grep -nE '^[[:space:]]*pid' "$R/conf/nginx.conf"; exit 1; }
 
 echo "== cfm config ($(basename "$CONF_SRC")) on $("$BIN" -v 2>&1)"
-left="$(grep -nE '/usr/local/openresty|/etc/angie|/var/lib/cfm/' "$R/conf/nginx.conf" | grep -vE '^\s*[0-9]+:\s*#' || true)"
+left="$(grep -nE '/usr/local/openresty|/etc/angie|/etc/cfm-edge|/var/log/cfm-edge|/var/lib/cfm/|/var/lib/cfm-edge|/run/' "$R/conf/nginx.conf" | grep -vE '^\s*[0-9]+:\s*#' || true)"
 # A live path left in the config would make -t read (or miss) THIS host's file:
 # map every new prefix in the sed above instead.
 if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; fi

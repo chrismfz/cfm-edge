@@ -133,6 +133,14 @@ Fixed / Hardened / Security / Removed**.
     journal (`journalctl -t cfm-edge-upgrade`).
   - The transaction never fails because of it.
 
+### Changed
+- **`tests/cfm-conf.sh` tests CFM's `configs/cfm-edge.conf`**, the config
+  adopted nodes run, and falls back to `openresty.conf` only on a cfm checkout
+  without it. That config leaves the pid to the package, so the test adds one
+  inside its scratch prefix (it would otherwise write the live pid file). The
+  `make doctor` and `container-build.sh` checkout checks accept either file.
+  This lets CFM drop `openresty.conf` without breaking `test-all`.
+
 ### Fixed
 - **A failed `cfm edge` call is logged with its real error.** The log kept
   the first two lines matching "error", and CFM's structured log lines

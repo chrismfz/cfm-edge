@@ -181,7 +181,7 @@ doctor: ## Does this host have what a build needs?
 	. ./versions.env; curl -fsL -o /dev/null --max-time 20 \
 	  "https://github.com/openssl/openssl/releases/download/openssl-$$OPENSSL_VERSION/openssl-$$OPENSSL_VERSION.tar.gz.sha256" \
 	  && echo "✓ GitHub release downloads (OpenSSL)" || { echo "✗ GitHub release downloads (OpenSSL tarball)"; miss=1; }; \
-	cfm="$(or $(CFM_DIR),../cfm)"; [ -f "$$cfm/configs/openresty.conf" ] && echo "✓ cfm checkout: $$cfm" \
+	cfm="$(or $(CFM_DIR),../cfm)"; { [ -f "$$cfm/configs/cfm-edge.conf" ] || [ -f "$$cfm/configs/openresty.conf" ]; } && echo "✓ cfm checkout: $$cfm" \
 	  || { echo "✗ no cfm checkout at $$cfm (clone chrismfz/cfm there, or CFM_DIR=): test-all runs CFM's real edge config"; miss=1; }; \
 	[ $$miss = 0 ] && echo "ready: make release   (ENGINE=$(ENGINE))" || { echo "missing pieces above"; exit 1; }
 

@@ -91,7 +91,7 @@ if [ "$EL" = deb ]; then
         ;;
     cfm-conf)
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
-        [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
+        [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
         # shellcheck disable=SC2016
         "$ENGINE" "${args[@]}" -v "${OUT}:/debs:ro${Z}" -v "${CFM_DIR}:/cfm:ro${Z}" "$IMAGE" bash -c "$deb_prologue"'
             bash /src/tests/cfm-conf.sh /cfm
@@ -139,7 +139,7 @@ smoke)
 cfm-conf)
     # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
     CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
-    [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
+    [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
     # shellcheck disable=SC2016
     "$ENGINE" "${args[@]}" -v "${OUT}:/rpms:ro${Z}" -v "${CFM_DIR}:/cfm:ro${Z}" "$IMAGE" bash -c "$prologue"'
         dnf -q -y install --allowerasing curl procps-ng openssl /rpms/cfm-edge-[0-9]*.x86_64.rpm >/dev/null
