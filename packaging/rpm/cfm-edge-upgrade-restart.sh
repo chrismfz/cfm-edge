@@ -280,8 +280,11 @@ fi
 
 case "$engine_line" in
     *"Engine:"*" cfm-edge (running)"*) ;;
-    *"Engine:"*" openresty (running)"*|*"Engine:"*" angie (running)"*)
-        # The DNAT is another engine's: cfm-edge takes no traffic here.
+    *"Engine:"*" (running)"*)
+        # The DNAT is another engine's: cfm-edge takes no traffic here. No
+        # list of names: CFM dropped Angie and OpenResty (2026-12-13), but an
+        # older CFM can still report either, and any other running engine
+        # means the same.
         say "the edge in the path is another engine (${engine_line#*Engine: }); restarting cfm-edge without touching the DNAT"
         systemctl restart "$UNIT" || say "WARNING: systemctl restart cfm-edge failed (it is not the edge in the path)"
         exit 0 ;;
