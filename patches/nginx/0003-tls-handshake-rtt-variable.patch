@@ -1,0 +1,270 @@
+From: cfm-edge
+Subject: [PATCH] $cfm_tls_rtt: the handshake's round trip, through TLS and TCP
+
+CFM wants to tell a client that talks to the edge from its own address
+from one whose TCP connection a relay carries (a CONNECT or SOCKS proxy,
+the residential proxy pools solver farms rent). The relay terminates
+TCP but not TLS, so two round trips taken during the same handshake
+disagree: the kernel's smoothed RTT is to the relay, the TLS round trip
+is to the real client behind it. Measured on the spike host
+(2026-12-12): direct clients read TLS - TCP of about 2 ms, a client
+behind a one-hop TCP relay read the whole client-to-relay leg (37 ms).
+
+A message callback (SSL_CTX_set_msg_callback) notes when the server
+writes the last message of its flight (ServerHelloDone, or Finished in
+TLS 1.3 and a TLS 1.2 resumption) and when the client's Finished
+arrives, then reads TCP_INFO once. The info callback cannot do this:
+in TLS 1.3 OpenSSL's state machine passes the dummy EARLY_DATA state
+right after the server's Finished, with no read in between.
+
+Exposed as $cfm_tls_rtt = "tls_us/tcp_srtt_us/tcp_rttvar_us/retrans"
+("tls_us/-/-/-" without TCP_INFO), empty until a handshake completed the
+measurement and on QUIC. The TLS figure includes the client's own
+handshake work (certificate verification, key exchange): a few ms for a
+browser, tens of ms for a CLI tool loading a CA bundle, so a reader
+compares the two, never reads the TLS figure alone.
+
+Only the client's Finished ends the measurement. It covers the
+server's random and the transcript, so it cannot leave before the
+server's flight arrived. Every earlier client record can: a TLS 1.2
+ClientKeyExchange needs nothing from the server's flight (the client's
+own ECDHE share, or a premaster secret encrypted to the certificate),
+TLS 1.3's dummy ChangeCipherSpec may follow the ClientHello at once (RFC
+8446 D.4), EndOfEarlyData uses only the early keys. Sent in the same
+write as the ClientHello, any of them waited in the buffer and read
+about 0 through a relay (reviews, 2026-12-12: a pipelined ClientKeyExchange
+read 0.1 ms where the honest client read 301 ms). A request served from
+0-RTT early data reads empty.
+
+No behaviour change: nothing is refused; the callback removes itself at
+the client's Finished, and on client (proxy_ssl) and QUIC connections at
+their first message. Fixed size: five integers and two bits per TLS
+connection, appended to ngx_ssl_connection_t (allocated by nginx core
+only; no field moves). Cost while it is set: a few calls per handshake
+message, and OpenSSL copies the callback into each record layer created
+meanwhile, so the TLS 1.3 application keys keep two no-op indirect calls
+per record, and a TLS 1.2 connection's handshake turns off multi-block
+writes (legacy AES-CBC-SHA ciphers only).
+
+
+
+--- a/src/event/ngx_event_openssl.c
++++ b/src/event/ngx_event_openssl.c
+@@ -33,6 +33,9 @@
+ static int ngx_ssl_verify_callback(int ok, X509_STORE_CTX *x509_store);
+ static void ngx_ssl_info_callback(const ngx_ssl_conn_t *ssl_conn, int where,
+     int ret);
++static void ngx_ssl_cfm_rtt_msg_callback(int write_p, int version,
++    int content_type, const void *buf, size_t len, ngx_ssl_conn_t *ssl_conn,
++    void *arg);
+ static int ngx_ssl_cmp_x509_name(const X509_NAME *const *a,
+     const X509_NAME *const *b);
+ static void ngx_ssl_passwords_cleanup(void *data);
+@@ -443,6 +446,7 @@
+     SSL_CTX_set_read_ahead(ssl->ctx, 1);
+ 
+     SSL_CTX_set_info_callback(ssl->ctx, ngx_ssl_info_callback);
++    SSL_CTX_set_msg_callback(ssl->ctx, ngx_ssl_cfm_rtt_msg_callback);
+ 
+     return NGX_OK;
+ }
+@@ -1267,6 +1271,154 @@
+ }
+ 
+ 
++/*
++ * cfm-edge: $cfm_tls_rtt. The server's last handshake flight ends with
++ * ServerHelloDone (TLS 1.2, full) or Finished (TLS 1.3, and a TLS 1.2
++ * resumption); the client cannot answer before it has that flight. So
++ * the time from writing that message to reading the client's
++ * Finished is one round trip to the TLS peer, plus the client's
++ * own handshake work (a key exchange, a certificate chain to verify).
++ * At that moment the kernel's smoothed RTT is a round trip to the TCP
++ * peer. Measured once per connection; the callback then removes itself,
++ * so it never sees an application record.
++ *
++ * Both ends are taken when nginx handles the event, so a busy worker,
++ * or a server flight larger than the initial congestion window, adds to
++ * the TLS figure for a direct client too: a reader compares it with the
++ * TCP one with a margin, never reads it alone.
++ */
++
++static void
++ngx_ssl_cfm_rtt_msg_callback(int write_p, int version, int content_type,
++    const void *buf, size_t len, ngx_ssl_conn_t *ssl_conn, void *arg)
++{
++    uint64_t            now, d;
++    struct timespec     ts;
++    ngx_connection_t   *c;
++#if (NGX_HAVE_TCP_INFO)
++    socklen_t           tlen;
++    struct tcp_info     ti;
++#endif
++
++    if (!SSL_is_server(ssl_conn)) {
++        /* an upstream (proxy_ssl) connection: never measured */
++        SSL_set_msg_callback(ssl_conn, NULL);
++        return;
++    }
++
++    c = ngx_ssl_get_connection(ssl_conn);
++
++    if (c == NULL || c->ssl == NULL) {
++        return;
++    }
++
++    if (c->type != SOCK_STREAM || c->ssl->cfm_rtt_state == 2) {
++        c->ssl->cfm_rtt_state = 2;
++        SSL_set_msg_callback(ssl_conn, NULL);
++        return;
++    }
++
++    if (c->ssl->cfm_rtt_state == 0) {
++        if (!write_p || content_type != SSL3_RT_HANDSHAKE || len == 0) {
++            return;
++        }
++
++        switch (((const u_char *) buf)[0]) {
++        case SSL3_MT_SERVER_DONE:
++        case SSL3_MT_FINISHED:
++            break;
++        default:
++            return;
++        }
++
++        if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1) {
++            c->ssl->cfm_rtt_state = 2;
++            SSL_set_msg_callback(ssl_conn, NULL);
++            return;
++        }
++
++        c->ssl->cfm_rtt_t1 = (uint64_t) ts.tv_sec * 1000000
++                             + ts.tv_nsec / 1000;
++        c->ssl->cfm_rtt_state = 1;
++        return;
++    }
++
++    /*
++     * state 1: the client's Finished. It covers the server's random and
++     * the whole transcript, so the client cannot send it before it has
++     * our flight. Any earlier record could be: a TLS 1.2 ClientKeyExchange
++     * needs nothing from our flight (the client's own ECDHE share, or a
++     * premaster secret encrypted to the certificate), TLS 1.3's dummy
++     * ChangeCipherSpec may follow the ClientHello at once (RFC 8446 D.4),
++     * and EndOfEarlyData uses only the early keys. Pipelined with the
++     * ClientHello, such a record waits in the buffer when our flight goes
++     * out and would read no relay at all.
++     */
++
++    if (write_p || content_type != SSL3_RT_HANDSHAKE || len == 0
++        || ((const u_char *) buf)[0] != SSL3_MT_FINISHED)
++    {
++        return;
++    }
++
++    c->ssl->cfm_rtt_state = 2;
++    SSL_set_msg_callback(ssl_conn, NULL);
++
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) == -1) {
++        return;
++    }
++
++    now = (uint64_t) ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++    d = now - c->ssl->cfm_rtt_t1;
++    c->ssl->cfm_rtt_tls = d > 0xffffffff ? 0xffffffff : (uint32_t) d;
++
++#if (NGX_HAVE_TCP_INFO)
++    tlen = sizeof(struct tcp_info);
++
++    if (getsockopt(c->fd, IPPROTO_TCP, TCP_INFO, &ti, &tlen) == 0) {
++        c->ssl->cfm_rtt_tcp = ti.tcpi_rtt;
++        c->ssl->cfm_rtt_tcpvar = ti.tcpi_rttvar;
++        c->ssl->cfm_rtt_retrans = ti.tcpi_total_retrans;
++        c->ssl->cfm_rtt_tcp_ok = 1;
++    }
++#endif
++}
++
++
++ngx_int_t
++ngx_ssl_get_cfm_tls_rtt(ngx_connection_t *c, ngx_pool_t *pool, ngx_str_t *s)
++{
++    u_char  *p;
++
++    s->len = 0;
++
++    if (c->ssl == NULL || c->ssl->cfm_rtt_state != 2
++        || c->ssl->cfm_rtt_t1 == 0)
++    {
++        return NGX_OK;
++    }
++
++    p = ngx_pnalloc(pool, 4 * NGX_INT32_LEN + 3);
++    if (p == NULL) {
++        return NGX_ERROR;
++    }
++
++    if (c->ssl->cfm_rtt_tcp_ok) {
++        s->len = ngx_sprintf(p, "%uD/%uD/%uD/%uD", c->ssl->cfm_rtt_tls,
++                             c->ssl->cfm_rtt_tcp, c->ssl->cfm_rtt_tcpvar,
++                             c->ssl->cfm_rtt_retrans)
++                 - p;
++
++    } else {
++        s->len = ngx_sprintf(p, "%uD/-/-/-", c->ssl->cfm_rtt_tls) - p;
++    }
++
++    s->data = p;
++
++    return NGX_OK;
++}
++
++
+ static void
+ ngx_ssl_info_callback(const ngx_ssl_conn_t *ssl_conn, int where, int ret)
+ {
+--- a/src/event/ngx_event_openssl.h
++++ b/src/event/ngx_event_openssl.h
+@@ -145,6 +145,21 @@
+     unsigned                    early_preread:1;
+     unsigned                    write_blocked:1;
+     unsigned                    sni_accepted:1;
++
++    /*
++     * cfm-edge: the handshake's round trip, measured twice (see
++     * ngx_ssl_cfm_rtt_msg_callback): end to end through TLS, and to the
++     * TCP peer through the kernel. A relay that carries the TCP
++     * connection but not the TLS session (a CONNECT or SOCKS proxy)
++     * makes the first longer than the second.
++     */
++    uint64_t                    cfm_rtt_t1;
++    uint32_t                    cfm_rtt_tls;
++    uint32_t                    cfm_rtt_tcp;
++    uint32_t                    cfm_rtt_tcpvar;
++    uint32_t                    cfm_rtt_retrans;
++    unsigned                    cfm_rtt_state:2;
++    unsigned                    cfm_rtt_tcp_ok:1;
+ };
+ 
+ 
+@@ -323,6 +338,8 @@
+ 
+ ngx_int_t ngx_ssl_get_protocol(ngx_connection_t *c, ngx_pool_t *pool,
+     ngx_str_t *s);
++ngx_int_t ngx_ssl_get_cfm_tls_rtt(ngx_connection_t *c, ngx_pool_t *pool,
++    ngx_str_t *s);
+ ngx_int_t ngx_ssl_get_cipher_name(ngx_connection_t *c, ngx_pool_t *pool,
+     ngx_str_t *s);
+ ngx_int_t ngx_ssl_get_ciphers(ngx_connection_t *c, ngx_pool_t *pool,
+--- a/src/http/modules/ngx_http_ssl_module.c
++++ b/src/http/modules/ngx_http_ssl_module.c
+@@ -353,6 +353,9 @@
+     { ngx_string("ssl_protocol"), NULL, ngx_http_ssl_static_variable,
+       (uintptr_t) ngx_ssl_get_protocol, NGX_HTTP_VAR_CHANGEABLE, 0 },
+ 
++    { ngx_string("cfm_tls_rtt"), NULL, ngx_http_ssl_variable,
++      (uintptr_t) ngx_ssl_get_cfm_tls_rtt, NGX_HTTP_VAR_CHANGEABLE, 0 },
++
+     { ngx_string("ssl_cipher"), NULL, ngx_http_ssl_static_variable,
+       (uintptr_t) ngx_ssl_get_cipher_name, NGX_HTTP_VAR_CHANGEABLE, 0 },
+ 
