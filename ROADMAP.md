@@ -320,8 +320,9 @@ Done (spec `--without-*`):
     answer on 127.0.0.1:9043 before the USR2 (so the check after it means
     something), no new master within 10 s (one still starting is stopped), a
     new master without workers (stopped; the old one serves), an edge that
-    does not serve after the QUIT (restarted; in place if CFM cannot say
-    where the DNAT is, since it serves nothing anyway).
+    does not serve after the QUIT (restarted after 2 x the usual wait, 60 s,
+    so a busy edge is not restarted on a false alarm; in place if CFM cannot
+    say where the DNAT is, since it serves nothing anyway).
     `/etc/cfm-edge/no-hot-upgrade` turns it off.
   - **Measured:** ngm-debian (Debian 13, systemd 257), 2026-12-13: 4 hot
     upgrades under load (new connections every 50 ms through the DNAT, a

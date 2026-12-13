@@ -161,8 +161,11 @@ settle() {
 # small_read FILE: the start of a regular file, never a symlink, a FIFO or a
 # device (the sandboxed master can write /run/cfm-edge, and these reads run
 # as root outside the sandbox, in yum's transaction or the unit's start).
+# The timeout closes the gap between the check and the open (a FIFO renamed
+# in between).
 small_read() {
-    [ -f "$1" ] && [ ! -L "$1" ] && head -c 128 "$1" 2>/dev/null
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    if command -v timeout >/dev/null 2>&1; then timeout 5 head -c 128 -- "$1" 2>/dev/null; else head -c 128 -- "$1" 2>/dev/null; fi
 }
 
 # unit_digest: what decides the sandbox of a start now: the unit's file and
@@ -175,8 +178,10 @@ unit_digest() {
     r="$(systemctl show "$UNIT" -p NeedDaemonReload --value 2>/dev/null)"
     # The running manager's version, without the distro release: an errata
     # build of the same systemd must not cost every node a restart.
+    # Read 2026-12-13: Debian 13 "257.13-1~deb13u1", EL9 "252-79.el9_9.1.alma.1",
+    # EL8 "239 (239-82.el8_10.21)": the leading number is the version.
     v="$(systemctl show -p Version --value 2>/dev/null)"
-    v="${v%% *}"
+    v="${v%%[!0-9]*}"
     [ -n "$c" ] && [ -n "$r" ] && [ -n "$v" ] || return 1
     printf '%s\n%s\n%s\n' "$v" "$r" "$c" | sha256sum | cut -c1-64
 }
@@ -507,7 +512,8 @@ hot_upgrade() {
     main="$(systemctl show "$UNIT" -p MainPID --value 2>/dev/null)"
     # Twice the usual wait: the edge answered before the USR2, and a busy one
     # can be slow right after the swap; a restart on a false "does not serve"
-    # would cost more than the wait.
+    # would cost more than the wait. The price: a new edge that really serves
+    # nothing stays in the path up to 2 x WAIT (60 s) before its restart.
     if ! wait_healthy && ! wait_healthy; then
         trap - TERM INT HUP
         rm -f "$mark"

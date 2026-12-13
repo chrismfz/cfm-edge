@@ -66,6 +66,7 @@ mkdir -p "$W/bin"
 #   ndr         NeedDaemonReload reads yes after the record
 #   sdupgrade   systemd's version changed after the record
 #   sderrata    only systemd's distro release changed after the record
+#   sdel8       systemd reports its version as EL8 does ("239 (239-82.el8...)")
 #   nohot       the hot-upgrade opt-out file exists
 #   mainother   systemd follows another pid than the pid file's
 #   oldbin      a stale cfm-edge.pid.oldbin is left over (its master 777 is gone)
@@ -94,7 +95,12 @@ case "$1" in
           *"cfm.service -p Markers"*) [ -e "$S/cfmmarker" ] && echo needs-restart ;;
           *"cfm.service -p MainPID"*) if [ -e "$S/cfmage" ]; then echo 4242; else echo 0; fi ;;
           *"cfm-edge.service -p MainPID"*) cat "$S/mainpid" 2>/dev/null || echo 0 ;;
-          "show -p Version --value") if [ -e "$S/sdupgrade_now" ]; then echo "258 (258-1)"; elif [ -e "$S/sderrata_now" ]; then echo "257 (257.9-2)"; else echo "257 (257.9-1)"; fi ;;
+          "show -p Version --value")   # the real formats (Debian; EL8 with sdel8)
+            if [ -e "$S/sdel8" ]; then
+              if [ -e "$S/sderrata_now" ]; then echo "239 (239-83.el8_10.22)"; else echo "239 (239-82.el8_10.21)"; fi
+            elif [ -e "$S/sdupgrade_now" ]; then echo "258.1-1~deb13u1"
+            elif [ -e "$S/sderrata_now" ]; then echo "257.14-1~deb13u2"
+            else echo "257.13-1~deb13u1"; fi ;;
           *"cfm-edge.service -p NeedDaemonReload"*) if [ -e "$S/ndr_now" ]; then echo yes; else echo no; fi ;;
         esac ;;
   cat) printf '[Service]\nProtectSystem=strict\nReadWritePaths=/var/log/cfm-edge /var/cache/nginx\nNoNewPrivileges=yes\nProtectClock=yes\n'
@@ -509,6 +515,9 @@ run "systemd's version changed after the record: a full restart" active ON ON cf
 hasnt "kill -USR2"; says "the unit changed"; has "systemctl restart"
 
 run "an errata build of the same systemd: still a hot upgrade" active ON ON cfm-edge recorded sderrata
+has "kill -USR2 1001"; says "hot upgrade done"
+
+run "an errata build of EL8's systemd: still a hot upgrade" active ON ON cfm-edge recorded sderrata sdel8
 has "kill -USR2 1001"; says "hot upgrade done"
 
 run "the edge does not answer before the upgrade: no hot upgrade" active ON ON cfm-edge recorded noanswer
