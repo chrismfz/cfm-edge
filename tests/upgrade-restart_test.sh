@@ -65,11 +65,13 @@ mkdir -p "$W/bin"
 #   staledigest the record names another master (999)
 #   ndr         NeedDaemonReload reads yes after the record
 #   sdupgrade   systemd's version changed after the record
+#   sderrata    only systemd's distro release changed after the record
 #   nohot       the hot-upgrade opt-out file exists
 #   mainother   systemd follows another pid than the pid file's
 #   oldbin      a stale cfm-edge.pid.oldbin is left over (its master 777 is gone)
 #   oldbinlive  ...and its master 777 is alive (still draining)
 #   usr2dead    USR2 brings no new master up
+#   rootchild   the old master has a root child (2002) from the start
 #   notchild    the pid file names a process that is not the old master's child
 #   usr2late    the new master is up (a root child) but writes no pid file in time
 #   noworkers   the new master starts no workers
@@ -92,9 +94,9 @@ case "$1" in
           *"cfm.service -p Markers"*) [ -e "$S/cfmmarker" ] && echo needs-restart ;;
           *"cfm.service -p MainPID"*) if [ -e "$S/cfmage" ]; then echo 4242; else echo 0; fi ;;
           *"cfm-edge.service -p MainPID"*) cat "$S/mainpid" 2>/dev/null || echo 0 ;;
+          "show -p Version --value") if [ -e "$S/sdupgrade_now" ]; then echo "258 (258-1)"; elif [ -e "$S/sderrata_now" ]; then echo "257 (257.9-2)"; else echo "257 (257.9-1)"; fi ;;
           *"cfm-edge.service -p NeedDaemonReload"*) if [ -e "$S/ndr_now" ]; then echo yes; else echo no; fi ;;
         esac ;;
-  --version) if [ -e "$S/sdupgrade_now" ]; then echo "systemd 258 (258)"; else echo "systemd 257 (257)"; fi ;;
   cat) printf '[Service]\nProtectSystem=strict\nReadWritePaths=/var/log/cfm-edge /var/cache/nginx\nNoNewPrivileges=yes\nProtectClock=yes\n'
        if [ -e "$S/unitchanged_now" ]; then printf 'ProtectHostname=yes\n'; fi ;;
   reload) [ -e "$S/norepoint" ] || cp "$S/rundir/cfm-edge.pid" "$S/mainpid" 2>/dev/null; exit 0 ;;
@@ -270,10 +272,12 @@ run() {
     if [ -e "$S/unitchanged" ]; then : >"$S/unitchanged_now"; fi
     if [ -e "$S/ndr" ]; then : >"$S/ndr_now"; fi
     if [ -e "$S/sdupgrade" ]; then : >"$S/sdupgrade_now"; fi
+    if [ -e "$S/sderrata" ]; then : >"$S/sderrata_now"; fi
     : >"$S/calls"
   fi
   if [ -e "$S/oldbin" ] || [ -e "$S/oldbinlive" ]; then echo 777 >"$S/rundir/cfm-edge.pid.oldbin"; fi
   if [ -e "$S/oldbinlive" ]; then : >"$S/alive.777"; fi
+  if [ -e "$S/rootchild" ]; then : >"$S/alive.2002"; fi
   set +e
   OUT="$(script_env "$cfmbin" "$defermax" $arg 2>&1)"
   RC=$?
@@ -504,6 +508,9 @@ hasnt "kill -USR2"; says "the unit changed"; has "systemctl restart"
 run "systemd's version changed after the record: a full restart" active ON ON cfm-edge recorded sdupgrade
 hasnt "kill -USR2"; says "the unit changed"; has "systemctl restart"
 
+run "an errata build of the same systemd: still a hot upgrade" active ON ON cfm-edge recorded sderrata
+has "kill -USR2 1001"; says "hot upgrade done"
+
 run "the edge does not answer before the upgrade: no hot upgrade" active ON ON cfm-edge recorded noanswer
 hasnt "kill -USR2"; says "does not answer on 127.0.0.1:9043"
 
@@ -531,6 +538,11 @@ has "kill -USR2 1001"; hasnt "kill -QUIT 1001"; says "did not come up"; order "k
 run "a new master still starting at the timeout (no pid file yet) is stopped" active ON ON cfm-edge recorded usr2late
 has "kill -USR2 1001"; has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "did not come up"; order "kill -QUIT 2002" "cfm edge off"
 [ ! -e "$S/alive.2002" ] || fail "$CURRENT: the late new master is still running"; state rundir/cfm-edge.pid 1001
+
+# A root child of the old master with no .oldbin (USR2 did nothing: e.g. a
+# worker just forked, before it drops root) is never taken for a new master.
+run "no .oldbin: a root child of the master is not signalled" active ON ON cfm-edge recorded usr2dead rootchild
+has "kill -USR2 1001"; hasnt "kill -QUIT 2002"; says "did not come up"; has "systemctl restart"
 
 run "a pid file naming a process that is not the master's child: never signalled" active ON ON cfm-edge recorded notchild
 has "kill -USR2 1001"; hasnt "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "did not come up"; has "systemctl restart"
@@ -563,6 +575,18 @@ grep -qE '^1001 [0-9a-f]{64}$' "$S/rundir/unit.digest" || { echo "FAIL: --record
 ln -sf "$S/victim" "$S/rundir/.unit.digest.tmp"; ln -sf "$S/victim" "$S/rundir/unit.digest"; : >"$S/victim"
 script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 || :
 [ ! -s "$S/victim" ] || { echo "FAIL: --record-unit wrote through a symlink"; exit 1; }
+# ...nor moves it into a directory a symlink points at.
+mkdir -p "$S/victimdir"; rm -f "$S/rundir/unit.digest"; ln -s "$S/victimdir" "$S/rundir/unit.digest"
+script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 || :
+[ -z "$(ls -A "$S/victimdir")" ] || { echo "FAIL: --record-unit moved the record into a symlinked directory"; exit 1; }
+[ -f "$S/rundir/unit.digest" ] && [ ! -L "$S/rundir/unit.digest" ] || { echo "FAIL: the record did not replace the symlink"; exit 1; }
+# A FIFO where the script reads a pid never hangs it (yum's transaction).
+n=$((n + 1)); S="$W/s$n"; mkdir -p "$S/rundir" "$S/conf"; : >"$S/calls"; echo active >"$S/unit"; echo OFF >"$S/web"; echo OFF >"$S/panel"; echo cfm-edge >"$S/enginename"; echo "cfm-edge (running)" >"$S/engine"
+echo 1001 >"$S/mainpid"; : >"$S/alive.1001"; mkfifo "$S/rundir/cfm-edge.pid"
+script_env "$W/bin/cfm" 600 >/dev/null 2>&1 &
+rp=$!; sleep 8; if kill -0 "$rp" 2>/dev/null; then kill "$rp"; echo "FAIL: a FIFO as the pid file hung the script"; exit 1; fi
+script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 &
+rp=$!; sleep 3; if kill -0 "$rp" 2>/dev/null; then kill "$rp"; echo "FAIL: a FIFO as the pid file hung --record-unit"; exit 1; fi
 
 # --record-unit: nothing without the pid dir; the digest of an empty answer is never written.
 n=$((n + 1)); S="$W/s$n"; mkdir -p "$S"; : >"$S/calls"; echo active >"$S/unit"

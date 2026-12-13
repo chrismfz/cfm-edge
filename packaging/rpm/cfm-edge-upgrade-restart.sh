@@ -158,6 +158,13 @@ settle() {
     say "WARNING: the cfm daemon did not settle within ${DEFER_MAX}s; going on"
 }
 
+# small_read FILE: the start of a regular file, never a symlink, a FIFO or a
+# device (the sandboxed master can write /run/cfm-edge, and these reads run
+# as root outside the sandbox, in yum's transaction or the unit's start).
+small_read() {
+    [ -f "$1" ] && [ ! -L "$1" ] && head -c 128 "$1" 2>/dev/null
+}
+
 # unit_digest: what decides the sandbox of a start now: the unit's file and
 # every drop-in, whether systemd has loaded them (a file edited without a
 # daemon-reload reads as a change), and systemd's version (one that newly
@@ -166,7 +173,10 @@ settle() {
 unit_digest() {
     c="$(systemctl cat "$UNIT" 2>/dev/null)"
     r="$(systemctl show "$UNIT" -p NeedDaemonReload --value 2>/dev/null)"
-    v="$(systemctl --version 2>/dev/null | head -n 1)"
+    # The running manager's version, without the distro release: an errata
+    # build of the same systemd must not cost every node a restart.
+    v="$(systemctl show -p Version --value 2>/dev/null)"
+    v="${v%% *}"
     [ -n "$c" ] && [ -n "$r" ] && [ -n "$v" ] || return 1
     printf '%s\n%s\n%s\n' "$v" "$r" "$c" | sha256sum | cut -c1-64
 }
@@ -176,7 +186,7 @@ unit_digest() {
 # a path the master could have made a symlink.
 write_record() {
     t="$(mktemp "$RUNDIR/.unit.digest.XXXXXX" 2>/dev/null)" || { rm -f "$DIGEST" 2>/dev/null; return 1; }
-    if printf '%s %s\n' "$1" "$2" >"$t" && mv -f "$t" "$DIGEST"; then return 0; fi
+    if printf '%s %s\n' "$1" "$2" >"$t" && mv -fT "$t" "$DIGEST"; then return 0; fi
     rm -f "$t" "$DIGEST" 2>/dev/null
     return 1
 }
@@ -194,7 +204,7 @@ write_record() {
 if [ "${1:-}" = --record-unit ]; then
     [ -d "$RUNDIR" ] || exit 0
     rm -f "$PIDF.oldbin" 2>/dev/null
-    mp="${MAINPID:-$(cat "$PIDF" 2>/dev/null)}"
+    mp="${MAINPID:-$(small_read "$PIDF")}"
     case "$mp" in "" | *[!0-9]*) rm -f "$DIGEST" 2>/dev/null; exit 0 ;; esac
     if d="$(unit_digest)"; then write_record "$mp" "$d" || :; else rm -f "$DIGEST" 2>/dev/null; fi
     exit 0
@@ -328,7 +338,7 @@ wait_healthy() {
 # file; QUIT then makes the old master close its sockets at once and drain.
 # The DNAT never moves, nothing is refused, and the old workers finish their
 # long requests (an account transfer) in the background, outside any stop
-# timeout. Measured on ngm-debian (systemd 257), 2026-12-13: 3 upgrades under
+# timeout. Measured on ngm-debian (systemd 257), 2026-12-13: 4 upgrades under
 # load, 0 of 7057 requests failed, every 200 MB download went through.
 #
 #   - No WINCH: QUIT right after the new workers run. A HUP that reaches the
@@ -357,26 +367,41 @@ hot_wait_gone() {
 # hot_child PID: the pid in the pid file is a new master (a child of PID)
 # other than PID itself. Never signals anything else.
 hot_child() {
-    p="$(cat "$PIDF" 2>/dev/null)"
+    p="$(small_read "$PIDF")"
     case "$p" in "" | *[!0-9]*) return 1 ;; esac
     [ "$p" != "$1" ] || return 1
     [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$1" ] || return 1
     echo "$p"
 }
 # hot_starting PID: a new master that has not written the pid file yet (it
-# does once its config, init_by_lua included, has loaded): PID's root child.
-# PID's workers and cache processes run as the config's user, never root.
+# does once its config, init_by_lua included, has loaded): PID's root child
+# while .oldbin exists (nginx renames it back when the new binary exits).
+# PID's workers run as the config's user, but a worker just forked is root
+# until it drops privileges: the same root child a second later is the new
+# master.
 hot_starting() {
+    [ -e "$PIDF.oldbin" ] || return 1
     p="$(pgrep -u root -P "$1" 2>/dev/null | head -n 1)"
     case "$p" in "" | *[!0-9]*) return 1 ;; esac
+    sleep 1
+    [ "$(pgrep -u root -P "$1" 2>/dev/null | head -n 1)" = "$p" ] || return 1
     echo "$p"
 }
 # hot_stop_new PID: stop the new master of PID, whether it wrote the pid file
-# or not yet, and wait for it to exit.
+# or not yet, and wait for it to exit. While .oldbin exists a new binary may
+# still be about to fork: look again, at most HOT_WAIT s.
 hot_stop_new() {
-    n="$(hot_child "$1")" || n="$(hot_starting "$1")" || return 0
-    $KILL -QUIT "$n" 2>/dev/null
-    hot_wait_gone "$n"
+    k=0
+    while :; do
+        if n="$(hot_child "$1")" || n="$(hot_starting "$1")"; then
+            $KILL -QUIT "$n" 2>/dev/null
+            hot_wait_gone "$n"
+            return 0
+        fi
+        [ -e "$PIDF.oldbin" ] && [ "$k" -lt "$HOT_WAIT" ] || return 0
+        sleep 1
+        k=$((k + 1))
+    done
 }
 hot_interrupted() {
     trap '' TERM INT HUP
@@ -396,7 +421,7 @@ hot_upgrade() {
         say "$NOHOT exists: no hot upgrade, restarting"
         return 1
     fi
-    old="$(cat "$PIDF" 2>/dev/null)"
+    old="$(small_read "$PIDF")"
     case "$old" in "" | *[!0-9]*) say "no pid in $PIDF: restarting instead of a hot upgrade"; return 1 ;; esac
     main="$(systemctl show "$UNIT" -p MainPID --value 2>/dev/null)"
     if [ "$old" != "$main" ] || ! $KILL -0 "$old" 2>/dev/null; then
@@ -406,7 +431,7 @@ hot_upgrade() {
     # A .oldbin whose master is alive: the last upgrade's old workers still
     # drain, and nginx ignores a USR2 meanwhile. A dead one is stale.
     if [ -e "$PIDF.oldbin" ] || [ -L "$PIDF.oldbin" ]; then
-        ob="$(cat "$PIDF.oldbin" 2>/dev/null)"
+        ob="$(small_read "$PIDF.oldbin")"
         case "$ob" in "" | *[!0-9]*) ob="" ;; esac
         if [ -n "$ob" ] && $KILL -0 "$ob" 2>/dev/null; then
             say "the last upgrade's old master ($ob) still drains: restarting instead of a hot upgrade"
@@ -419,7 +444,7 @@ hot_upgrade() {
         say "no record of the unit the running cfm-edge started with (it started before this package recorded it): restarting instead of a hot upgrade"
         return 1
     fi
-    rec="$(cat "$DIGEST" 2>/dev/null)"
+    rec="$(small_read "$DIGEST")"
     if [ "${rec%% *}" != "$old" ]; then
         say "the unit record is not the running master's (${rec%% *}, not $old): restarting instead of a hot upgrade"
         return 1
@@ -480,7 +505,10 @@ hot_upgrade() {
     $KILL -QUIT "$old" 2>/dev/null
     systemctl reload "$UNIT" >/dev/null 2>&1 || :
     main="$(systemctl show "$UNIT" -p MainPID --value 2>/dev/null)"
-    if ! wait_healthy; then
+    # Twice the usual wait: the edge answered before the USR2, and a busy one
+    # can be slow right after the swap; a restart on a false "does not serve"
+    # would cost more than the wait.
+    if ! wait_healthy && ! wait_healthy; then
         trap - TERM INT HUP
         rm -f "$mark"
         hot_broken=1
