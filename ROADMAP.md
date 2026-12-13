@@ -310,29 +310,37 @@ Done (spec `--without-*`):
     quitting one and the reload is lost: measured).
   - **Only for the unit the edge started with:** the new master is forked
     from the old one and keeps its sandbox, limits and environment. The
-    unit's `ExecStartPost` records its digest at every start
-    (`/run/cfm-edge/unit.digest`); a different unit, no record (an edge
-    started by an older package: the first upgrade to this version) or a
-    record older than the master means the out-of-path restart.
-  - **Every failed step falls back to that restart:** no new master within
-    10 s, a new master without workers (stopped; the old one serves), an edge
-    that does not serve after the QUIT (restarted; in place if CFM cannot say
+    unit's `ExecStartPost` records, at every start, the master's pid and a
+    digest of the unit, its drop-ins and systemd's version
+    (`/run/cfm-edge/unit.digest`, rewritten for the new master after a hot
+    upgrade). A different digest, no record (an edge started by an older
+    package: the first upgrade to this version) or a record of another
+    master means the out-of-path restart.
+  - **Every failed step falls back to that restart:** an edge that does not
+    answer on 127.0.0.1:9043 before the USR2 (so the check after it means
+    something), no new master within 10 s (one still starting is stopped), a
+    new master without workers (stopped; the old one serves), an edge that
+    does not serve after the QUIT (restarted; in place if CFM cannot say
     where the DNAT is, since it serves nothing anyway).
     `/etc/cfm-edge/no-hot-upgrade` turns it off.
   - **Measured:** ngm-debian (Debian 13, systemd 257), 2026-12-13: 4 hot
     upgrades under load (new connections every 50 ms through the DNAT, a
-    200 MB download), no request failed, the download finished; a `kill -9`
-    of the new master was noticed by systemd and restarted in 2.5 s.
+    200 MB download), 0 of 7057 requests failed, every download finished.
   - **Open:**
-    - EL8 (systemd 239) and EL9 (252): a canary each before the fleet;
+    - EL8 (systemd 239) and EL9 (252): a canary each before the fleet. On
+      257 a `kill -9` of the new master during the drain (not systemd's
+      child) was noticed and restarted in 2.5 s; 239 and 252 are unmeasured;
     - about one HTTP/3 handshake per worker swap is lost, the same as on any
       reload (`quic_bpf on` would fix both; it needs CAP_BPF, a hardening
       decision of its own);
     - the shared dicts start empty in the new master, as after a restart,
       and two sets coexist while the old workers drain (memory on the large
       nodes);
-    - an upgrade while the previous one's old workers still drain
-      (`cfm-edge.pid.oldbin` present) takes the restart, which ends them.
+    - an upgrade while the previous one's old workers still drain (their
+      master alive in `cfm-edge.pid.oldbin`) takes the restart, which ends
+      them; a `.oldbin` whose master is gone is removed;
+    - log files the new master creates are 0644 (nginx's umask(0)), as after
+      any HUP; the pid file is set back to 0640.
   - **Not** `worker_shutdown_timeout`: it would also cut long requests (an
     account transfer) on every reload, and CFM reloads the edge often.
 

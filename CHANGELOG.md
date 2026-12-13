@@ -140,7 +140,8 @@ Fixed / Hardened / Security / Removed**.
   CFM's DNAT never moves: no time out of the path, where the restart took 27
   to 129 s with the origin serving without WAF or challenge. Only while the
   unit is the one the edge started with: the unit now records it at every
-  start (`ExecStartPost`, `/run/cfm-edge/unit.digest`), because the new
+  start (`ExecStartPost`, `/run/cfm-edge/unit.digest`: the master's pid
+  and a digest of the unit, its drop-ins and systemd's version), because the new
   master keeps the old one's sandbox. Otherwise, and on any failed step, the
   out-of-path restart as before. The first upgrade to this version still
   restarts (the running edge has no record).

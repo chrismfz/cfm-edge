@@ -158,15 +158,27 @@ settle() {
     say "WARNING: the cfm daemon did not settle within ${DEFER_MAX}s; going on"
 }
 
-# unit_digest: the unit as systemd would start it now (its file and every
-# drop-in, and whether systemd has loaded them: a file edited without a
-# daemon-reload reads as a change). Nothing on any failure, never the digest
-# of an empty answer.
+# unit_digest: what decides the sandbox of a start now: the unit's file and
+# every drop-in, whether systemd has loaded them (a file edited without a
+# daemon-reload reads as a change), and systemd's version (one that newly
+# honours a directive builds another sandbox from the same text). Nothing on
+# any failure, never the digest of an empty answer.
 unit_digest() {
     c="$(systemctl cat "$UNIT" 2>/dev/null)"
     r="$(systemctl show "$UNIT" -p NeedDaemonReload --value 2>/dev/null)"
-    [ -n "$c" ] && [ -n "$r" ] || return 1
-    printf '%s\n%s\n' "$r" "$c" | sha256sum | cut -c1-64
+    v="$(systemctl --version 2>/dev/null | head -n 1)"
+    [ -n "$c" ] && [ -n "$r" ] && [ -n "$v" ] || return 1
+    printf '%s\n%s\n%s\n' "$v" "$r" "$c" | sha256sum | cut -c1-64
+}
+# write_record PID DIGEST: "<master pid> <digest>". /run/cfm-edge is writable
+# by the sandboxed root master, and this runs as root outside the sandbox:
+# a new file (mktemp, O_EXCL) renamed over the record, never a write through
+# a path the master could have made a symlink.
+write_record() {
+    t="$(mktemp "$RUNDIR/.unit.digest.XXXXXX" 2>/dev/null)" || { rm -f "$DIGEST" 2>/dev/null; return 1; }
+    if printf '%s %s\n' "$1" "$2" >"$t" && mv -f "$t" "$DIGEST"; then return 0; fi
+    rm -f "$t" "$DIGEST" 2>/dev/null
+    return 1
 }
 
 # --record-unit: the unit's ExecStartPost (as root, outside the sandbox, its
@@ -175,12 +187,16 @@ unit_digest() {
 # with; the rpm and the .deb reload systemd before this script runs, so
 # NeedDaemonReload alone cannot tell. No record (an edge started by an older
 # package, or the record failed): a full restart.
+# The record names the master it describes ($MAINPID, which systemd sets for
+# ExecStartPost once it has read the pid file), so no clock is compared. A
+# start begins with an empty cgroup: no old master, so a .oldbin left by one
+# that was killed while it drained (a stop during the drain) is stale.
 if [ "${1:-}" = --record-unit ]; then
     [ -d "$RUNDIR" ] || exit 0
-    if d="$(unit_digest)" && printf '%s\n' "$d" >"$DIGEST.tmp" 2>/dev/null && mv -f "$DIGEST.tmp" "$DIGEST" 2>/dev/null; then
-        exit 0
-    fi
-    rm -f "$DIGEST.tmp" "$DIGEST" 2>/dev/null
+    rm -f "$PIDF.oldbin" 2>/dev/null
+    mp="${MAINPID:-$(cat "$PIDF" 2>/dev/null)}"
+    case "$mp" in "" | *[!0-9]*) rm -f "$DIGEST" 2>/dev/null; exit 0 ;; esac
+    if d="$(unit_digest)"; then write_record "$mp" "$d" || :; else rm -f "$DIGEST" 2>/dev/null; fi
     exit 0
 fi
 
@@ -313,7 +329,7 @@ wait_healthy() {
 # The DNAT never moves, nothing is refused, and the old workers finish their
 # long requests (an account transfer) in the background, outside any stop
 # timeout. Measured on ngm-debian (systemd 257), 2026-12-13: 3 upgrades under
-# load, 0 of 5492 requests failed, a 200 MB download went through.
+# load, 0 of 7057 requests failed, every 200 MB download went through.
 #
 #   - No WINCH: QUIT right after the new workers run. A HUP that reaches the
 #     quitting old master is ignored; one that reaches it before QUIT would
@@ -347,18 +363,32 @@ hot_child() {
     [ "$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" = "$1" ] || return 1
     echo "$p"
 }
+# hot_starting PID: a new master that has not written the pid file yet (it
+# does once its config, init_by_lua included, has loaded): PID's root child.
+# PID's workers and cache processes run as the config's user, never root.
+hot_starting() {
+    p="$(pgrep -u root -P "$1" 2>/dev/null | head -n 1)"
+    case "$p" in "" | *[!0-9]*) return 1 ;; esac
+    echo "$p"
+}
+# hot_stop_new PID: stop the new master of PID, whether it wrote the pid file
+# or not yet, and wait for it to exit.
+hot_stop_new() {
+    n="$(hot_child "$1")" || n="$(hot_starting "$1")" || return 0
+    $KILL -QUIT "$n" 2>/dev/null
+    hot_wait_gone "$n"
+}
 hot_interrupted() {
     trap '' TERM INT HUP
     rm -f "$mark"
     if [ -z "$quit_old" ]; then
-        [ -n "$new" ] || new="$(hot_child "$old")" || new=""
-        if [ -n "$new" ]; then
-            say "interrupted during the hot upgrade: stopping the new master $new, the old one ($old) keeps serving"
-            $KILL -QUIT "$new" 2>/dev/null
-            exit 0
-        fi
+        say "interrupted during the hot upgrade: stopping the new master, the old one ($old) keeps serving"
+        hot_stop_new "$old"
+        exit 0
     fi
-    say "interrupted during the hot upgrade"
+    # The old master is quitting: the new one serves. Point systemd at it.
+    say "interrupted during the hot upgrade, after the old master's QUIT: the new master serves"
+    systemctl reload "$UNIT" >/dev/null 2>&1 || :
     exit 0
 }
 hot_upgrade() {
@@ -373,27 +403,35 @@ hot_upgrade() {
         say "the pid file ($old) is not the master systemd follows (${main:-none}): restarting instead of a hot upgrade"
         return 1
     fi
-    if [ -e "$PIDF.oldbin" ]; then
-        say "$PIDF.oldbin exists (a binary upgrade did not finish): restarting instead of a hot upgrade"
-        return 1
+    # A .oldbin whose master is alive: the last upgrade's old workers still
+    # drain, and nginx ignores a USR2 meanwhile. A dead one is stale.
+    if [ -e "$PIDF.oldbin" ] || [ -L "$PIDF.oldbin" ]; then
+        ob="$(cat "$PIDF.oldbin" 2>/dev/null)"
+        case "$ob" in "" | *[!0-9]*) ob="" ;; esac
+        if [ -n "$ob" ] && $KILL -0 "$ob" 2>/dev/null; then
+            say "the last upgrade's old master ($ob) still drains: restarting instead of a hot upgrade"
+            return 1
+        fi
+        rm -f "$PIDF.oldbin"
+        say "removed a stale $PIDF.oldbin (its master is gone)"
     fi
     if [ ! -s "$DIGEST" ]; then
         say "no record of the unit the running cfm-edge started with (it started before this package recorded it): restarting instead of a hot upgrade"
         return 1
     fi
-    # The record must be from this master's start (or the last hot upgrade):
-    # an older one is a start whose record failed.
-    age="$(ps -o etimes= -p "$old" 2>/dev/null | tr -d ' ')"
-    rec="$(stat -c %Y "$DIGEST" 2>/dev/null)"
-    case "$age" in "" | *[!0-9]*) age="" ;; esac
-    case "$rec" in "" | *[!0-9]*) rec="" ;; esac
-    if [ -z "$age" ] || [ -z "$rec" ] || [ "$rec" -lt $(($(date +%s) - age - 1)) ]; then
-        say "the unit record is older than the running cfm-edge: restarting instead of a hot upgrade"
+    rec="$(cat "$DIGEST" 2>/dev/null)"
+    if [ "${rec%% *}" != "$old" ]; then
+        say "the unit record is not the running master's (${rec%% *}, not $old): restarting instead of a hot upgrade"
         return 1
     fi
     cur="$(unit_digest)" || cur=""
-    if [ -z "$cur" ] || [ "$cur" != "$(cat "$DIGEST" 2>/dev/null)" ]; then
+    if [ -z "$cur" ] || [ "$cur" != "${rec#* }" ]; then
         say "the unit changed since cfm-edge started (a new sandbox needs a new process): restarting"
+        return 1
+    fi
+    # The check after the QUIT must mean something: the edge answers it now.
+    if ! healthy; then
+        say "the running cfm-edge does not answer on 127.0.0.1:$port: restarting instead of a hot upgrade"
         return 1
     fi
 
@@ -417,16 +455,17 @@ hot_upgrade() {
         i=$((i + 1))
     done
     if [ -z "$new" ]; then
-        # nginx renames .oldbin back when the new binary exits; a late one is stopped.
-        if late="$(hot_child "$old")"; then $KILL -QUIT "$late" 2>/dev/null; hot_wait_gone "$late"; fi
+        # nginx renames .oldbin back when the new binary exits; one still
+        # starting (with or without its pid file) is stopped.
+        hot_stop_new "$old"
         trap - TERM INT HUP
         rm -f "$mark"
         say "WARNING: the new cfm-edge did not come up within ${HOT_WAIT}s (/var/log/cfm-edge/error.log); the old master still serves. Restarting instead."
         return 1
     fi
-    # Its workers must start and stay up.
+    # Its workers must start and stay up (not the cache manager / loader).
     sleep 2
-    nw="$(pgrep -c -P "$new" 2>/dev/null)"
+    nw="$(pgrep -c -P "$new" -f 'worker process' 2>/dev/null)"
     case "$nw" in "" | *[!0-9]*) nw=0 ;; esac
     if ! $KILL -0 "$new" 2>/dev/null || [ "$nw" -lt 1 ]; then
         $KILL -QUIT "$new" 2>/dev/null
@@ -436,8 +475,9 @@ hot_upgrade() {
         say "WARNING: the new cfm-edge master ($new) did not start its workers; stopped it, the old master still serves. Restarting instead."
         return 1
     fi
-    $KILL -QUIT "$old" 2>/dev/null
+    # Set first: a signal right after the QUIT must not stop the new master too.
     quit_old=1
+    $KILL -QUIT "$old" 2>/dev/null
     systemctl reload "$UNIT" >/dev/null 2>&1 || :
     main="$(systemctl show "$UNIT" -p MainPID --value 2>/dev/null)"
     if ! wait_healthy; then
@@ -448,6 +488,7 @@ hot_upgrade() {
         return 1
     fi
     if [ "$main" = "$new" ]; then
+        # shellcheck disable=SC2086  # CONF_DIRS is a list of directories
         if find $CONF_DIRS -type f -newer "$mark" 2>/dev/null | grep -q .; then
             say "the edge config changed during the upgrade: reloading"
             systemctl reload "$UNIT" >/dev/null 2>&1 || say "WARNING: systemctl reload cfm-edge failed; reload it by hand"
@@ -458,9 +499,10 @@ hot_upgrade() {
     rm -f "$mark"
     # The new master writes its pid file under the old one's umask(0) (nginx
     # clears it when it daemonizes): 0644 where a start leaves 0640 (UMask=).
-    chmod o-rwx "$PIDF" 2>/dev/null || :
-    # The new master runs the sandbox the record describes: it stays valid.
-    touch "$DIGEST" 2>/dev/null || :
+    # Never through a symlink: the sandboxed master can write that dir.
+    if [ -f "$PIDF" ] && [ ! -L "$PIDF" ]; then chmod o-rwx "$PIDF" 2>/dev/null || :; fi
+    # The new master runs the sandbox the record describes: it is now its record.
+    write_record "$new" "$cur" || say "WARNING: could not update $DIGEST: the next upgrade restarts instead"
     trap - TERM INT HUP
     say "hot upgrade done: master $new serves; the old workers drain in the background (master $old)"
     return 0
@@ -543,15 +585,15 @@ fi
 port="${sport:-9043}"
 
 back_in() {
-    rc=0
+    brc=0
     if [ "$web_on" = 1 ]; then
         # shellcheck disable=SC2086  # web_args is numbers and flags only
-        cfm_retry edge on $web_args || { say "WARNING: cfm edge on $web_args failed; run it by hand"; rc=1; }
+        cfm_retry edge on $web_args || { say "WARNING: cfm edge on $web_args failed; run it by hand"; brc=1; }
     fi
     if [ "$panel_on" = 1 ]; then
-        cfm_retry edge panel on || { say "WARNING: cfm edge panel on failed; run it by hand"; rc=1; }
+        cfm_retry edge panel on || { say "WARNING: cfm edge panel on failed; run it by hand"; brc=1; }
     fi
-    return "$rc"
+    return "$brc"
 }
 
 say "cfm-edge is in the path (web DNAT $web_on, panel DNAT $panel_on): taking it out, restarting, putting it back"
