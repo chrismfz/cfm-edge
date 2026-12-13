@@ -180,7 +180,8 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   - TLS + HTTP/2, the QUIC listener, `ssl_certificate_by_lua` cert swap by
     SNI (sslcollector's path), and `balancer_by_lua`.
 - **`tests/cfm-conf.sh CFM_DIR`** is the contract with CFM. It runs
-  `configs/openresty.conf`, changing only its paths, and:
+  `configs/cfm-edge.conf` (the config adopted nodes run; `openresty.conf` on
+  an older cfm checkout), changing only its paths, and:
   - `-t`s it;
   - starts it and sends HTTP and HTTPS/h2 requests through `cfm.lua`;
   - `require`s every `configs/lua` module inside a real nginx.

@@ -13,7 +13,7 @@ step lands; delete a section once the code and README say the same thing.
   lua-nginx-module 0.10.32rc8, lua-resty-core 0.1.35rc3 and LuaJIT2
   2.1-20261117.
 - The rpm built in AlmaLinux 8 passes `tests/smoke.sh` and
-  `tests/cfm-conf.sh` (CFM's real `configs/openresty.conf` and `configs/lua`)
+  `tests/cfm-conf.sh` (CFM's real edge config and `configs/lua`)
   on **EL8, EL9 and EL10**. Native per-EL builds (`make rpms`) also pass all
   three tests.
 - `tools/check-deps.py` is verified on a stale copy (nginx 1.31.8 →
