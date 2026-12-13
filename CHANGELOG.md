@@ -134,6 +134,18 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
+- **An upgrade replaces the binary in place, in the path** (nginx's USR2 /
+  QUIT, `upgrade-restart.sh`). The new binary takes over the listening
+  sockets, the old workers finish their requests in the background, and
+  CFM's DNAT never moves: no time out of the path, where the restart took 27
+  to 129 s with the origin serving without WAF or challenge. Only while the
+  unit is the one the edge started with: the unit now records it at every
+  start (`ExecStartPost`, `/run/cfm-edge/unit.digest`: the master's pid
+  and a digest of the unit, its drop-ins and systemd's version), because the new
+  master keeps the old one's sandbox. Otherwise, and on any failed step, the
+  out-of-path restart as before. The first upgrade to this version still
+  restarts (the running edge has no record).
+  `/etc/cfm-edge/no-hot-upgrade` keeps the restart only.
 - **`tests/cfm-conf.sh` tests CFM's `configs/cfm-edge.conf`**, the config
   adopted nodes run, and falls back to `openresty.conf` only on a cfm checkout
   without it. That config leaves the pid to the package, so the test adds one
