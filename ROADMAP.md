@@ -449,6 +449,10 @@ before and after on the same traffic; nothing ships on reasoning alone.
   - Traffic that bypasses the edge (DNAT off) is compressed too.
   - An origin that does not compress is fixed there, as on qualityweb. The
     check is this read (or the 150-URL script), per node.
+  - **Not tested, open to measurement (2026-12-13):** this was decided on
+    the cache argument above; zstd was never measured (no module, no
+    browser-share or byte read). Reopen with a byte read like the Brotli one
+    below, never on reasoning alone.
 - [decided, 2026-11-24] **No Brotli module.** The origin already sends br and
   the edge passes it through; what was left (gzip → br on titan) is under 1%
   of the bytes. A module is attack surface ("a module goes in when CFM needs
@@ -564,10 +568,15 @@ before and after on the same traffic; nothing ships on reasoning alone.
     `ausearch` does not show these, `grep` the audit log). Removed the same
     day, before it took effect. Reopen only with a concrete exploit class it
     would stop that the capabilities do not.
+  - **Not tested, open to measurement (2026-12-13):** the log-mode run was
+    removed before it collected anything, so no syscall list was ever read.
+    A measurement on an EL9/EL10 canary (ROADMAP §2 recipe) can reopen it.
 - [decided, 2026-11-22] **No `MemoryDenyWriteExecute=`.** It needs LuaJIT's JIT
   (and PCRE's) off, a CPU cost on every request of the WAF/challenge logic,
   to stop W+X memory, while the JIT itself needs exactly that. Reopen only
-  with a measurement that the JIT gains nothing on CFM's Lua.
+  with a measurement that the JIT gains nothing on CFM's Lua. **Not tested,
+  open to measurement (2026-12-13):** the JIT's gain on CFM's Lua was never
+  measured (`perf` on a canary with `jit.off()` would answer it).
 - Hardening is a canary-first change, never a fleet-wide flip: one unit
   directive too many takes every site on a node down at once.
 - [decided, 2026-11-21] No `buffer=`/`flush=` on the access logs.
