@@ -15,7 +15,14 @@ Fixed / Hardened / Security / Removed**.
   pool hides overruns and uses after free from ASan; openresty's no-pool
   patch gives every allocation its own malloc. The suite fails on any ASan
   report. Release `.asan`: `make sync` refuses it, and it never goes on a
-  node. No package that ships changes.
+  node. No package that ships changes. `tests/cfm-conf.sh` (CFM's real
+  config and Lua) runs on it too, with the same report check.
+- **`tests/cfm-conf.sh` sends a traffic mix through CFM's real config** on
+  every build: WAF payloads (SQLi, XSS, traversal), a 6 KB URI and cookie,
+  60 headers, the challenge, verify and cache locations, chunked and
+  multipart uploads, HEAD / OPTIONS / PROPFIND, on HTTP/1.1 and h2, and raw
+  requests (no Host, a bad Host, an upload cut halfway). Every request must
+  get an answer; a worker crash fails it.
 - **Test::Nginx cases for `ngx_cfm`** (`tests/t/cfm_body.t`, in a
   `CFM_EDGE_RUST=1` build only): every way a body arrives (Content-Length,
   chunked, delayed pieces, HTTP/2 DATA frames, unbuffered proxying, an

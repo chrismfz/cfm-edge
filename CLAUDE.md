@@ -74,9 +74,11 @@ a canary**.
   a vendored crate (`patches/ngx-rust/0001`, the `ngx` crate's
   `Pool::resize` without the pool internals no-pool removes); the `.rust`
   build keeps `Cargo.lock`'s crates as they are. `tests/test-nginx.sh`
-  fails on any ASan report. A change to a patch or to `ngx_cfm` runs
-  `make package deb test-nginx CFM_EDGE_ASAN=1` (with `CFM_EDGE_RUST=1`
-  for the module) before it reaches a canary. An nginx bump takes
+  and `tests/cfm-conf.sh` fail on any ASan report (`tests/asan.sh`). A
+  change to a patch or to `ngx_cfm` runs `make package deb test-nginx
+  CFM_EDGE_ASAN=1` and `tools/container-build.sh deb cfm-conf` with the
+  same flags (with `CFM_EDGE_RUST=1` for the module) before it reaches a
+  canary. An nginx bump takes
   openresty's no-pool patch of the new version; a security bump never waits
   for it (the ASan run follows once they publish it).
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
