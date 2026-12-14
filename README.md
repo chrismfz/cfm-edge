@@ -93,6 +93,12 @@ install script does not add it either. cfm_clearance's HMAC runs on
   making its own package require `libmaxminddb-devel`. cfm-edge loads the
   runtime soname `.so.0` first, so the edge does not depend on a -devel
   package.
+- `patches/lua-nginx-module/0001`: `shdict:incr(key, n, init)` on a new key
+  put its node into the dict's tree before copying the key in, so a key
+  whose crc32 equals another's was filed where no lookup finds it: both
+  counters stop counting and the dict fills with orphans. The key is now
+  copied first. CFM's `cfm_shdict.incr` (no init) never took that path and
+  stays, for nodes on an older build.
 - `patches/openssl/0001`: `cfm_SSL_client_hello_get0_extensions_raw`, the
   ClientHello's extensions block as sent, for CFM's JA4 (`cfm_ja4.lua`).
   OpenSSL's own accessors hide the extensions it does not know, which are the

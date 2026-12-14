@@ -31,7 +31,9 @@ a canary**.
   lua-resty-core, lua-resty-lrucache, lua-cjson and lua-resty-string come
   from `openresty/openresty` master's `util/mirror-tarballs`. Never bump one
   of them alone: lua-resty-core refuses a lua-nginx-module it was not
-  released with, and OpenResty CI-tests only their combination.
+  released with, and OpenResty CI-tests only their combination. A bump
+  re-applies `patches/lua-nginx-module/0001` (the shdict incr fix) unless
+  upstream has it; `tests/t/shdict_incr.t` fails if it is lost.
 - **The OpenSSL pin follows chrismfz/php.** Same 3.5 LTS line, so bump both
   together. It is static, so an OpenSSL CVE means a cfm-edge rebuild:
   check-deps reports it. It carries `patches/openssl/0001` (the raw
