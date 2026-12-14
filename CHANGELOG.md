@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`make fuzz-body`: libFuzzer + AddressSanitizer on the `cfm_body`
+  parser** (`modules/cfm_body/fuzz`). It checks that the scanner never panics,
+  gives the same facts however a body is cut into chunks, and writes a
+  well-formed facts line, and it exercises the C ABI the way `ngx_cfm` calls
+  it. Build tooling only: no package contains it.
 - **Experimental `ngx_cfm` module, Rust, canary-only** (`modules/ngx_cfm`,
   built only by `make package CFM_EDGE_RUST=1`; the rpm's Release ends in
   `.rust` and `make sync` refuses it). `cfm_body on;` reads every request
@@ -169,6 +174,10 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **`$cfm_body_facts`: a part's declared Content-Type is one clean field**
+  (`.rust` build only). The sender's value was written as sent, so a `:`
+  split the part's fields and non-ASCII bytes reached the line. It is now
+  cut to token characters and 64 bytes. The fuzzer found it.
 - **A failed `cfm edge` call is logged with its real error.** The log kept
   the first two lines matching "error", and CFM's structured log lines
   (`[firewall] … status=ok error=""`) matched first: on virgo they hid the

@@ -115,6 +115,37 @@ cargo run --example facts -- 'multipart/form-data; boundary=b' body.bin
   `php` fails the test; it never skips. Measured against PHP 8.3.6 on
   2026-12-14: 180,000 mutations over six seeds, zero differences.
 
+## Fuzzing
+
+```sh
+make fuzz-body                   # from the repo root; FUZZ_SECONDS=3600 for a long run
+```
+
+libFuzzer with AddressSanitizer and debug assertions (`fuzz/`,
+`tools/fuzz-body.sh`), built by the pinned Rust toolchain from `SOURCES/`
+(`make sources` verifies it) with `libfuzzer-sys` from `fuzz/Cargo.lock`. It
+needs a C++ compiler. Two targets, each fed a Content-Type (one of a table,
+or any bytes), up to seven cut points and the body:
+
+- **`scan`**: never a panic; every byte counted; the same facts for the
+  whole body, for the cut chunks and, up to 512 bytes, byte by byte; and the
+  summary line is one log field: printable ASCII, the five head keys, and
+  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field.
+- **`ffi`**: the C ABI as `ngx_cfm` calls it: feeds per chunk and a NULL
+  feed, then `cfm_body_finish` into a buffer of any size up to 4 KB (the
+  whole line's length returned, nothing written past `cap`, the bytes equal
+  to a full-size finish), or `cfm_body_free` instead.
+
+`fuzz/seeds/` starts the corpus, which grows under `build/fuzz/corpus` and
+is kept between runs. `fuzz/regressions/` holds every input that once failed;
+each one runs first, and each one has a test in `tests/behaviour.rs`. The
+package build excludes `fuzz/`.
+
+What it found: the part's declared Content-Type went into the summary as
+sent (2026-12-14, in the first minute): a `:` split its field and non-ASCII
+bytes reached the log line. It is now cut to token characters
+(`declared_type_is_one_summary_field`); `Part::ct` keeps the value as sent.
+
 ## The C ABI
 
 `include/cfm_body.h` declares the C ABI (implemented in `src/ffi.rs`):

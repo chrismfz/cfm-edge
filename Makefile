@@ -100,7 +100,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -127,7 +127,7 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	@# it is in this checkout (ngx_cfm + the cfm_body crate it builds on).
 	if [ "$(CFM_EDGE_RUST)" = 1 ]; then \
 	  cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/ && \
-	  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target \
+	  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	      -cf - modules/ngx_cfm modules/cfm_body | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz; \
 	fi
 
@@ -278,6 +278,9 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart and config-file
 	python3 -m py_compile tools/*.py
 	bash tests/upgrade-restart_test.sh
 	bash tests/config-files_test.sh
+
+fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
+	tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist

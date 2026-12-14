@@ -229,7 +229,7 @@ impl Facts {
                     .as_deref()
                     .map(|e| format!(".{e}"))
                     .unwrap_or("-".into()),
-                p.ct.as_deref().unwrap_or("-"),
+                p.ct.as_deref().map(ct_tok).unwrap_or("-".into()),
                 p.class.name(),
                 p.size,
                 if p.open { "+" } else { "" },
@@ -262,6 +262,26 @@ impl Facts {
         }
         s
     }
+}
+
+/// A part's declared Content-Type as one summary field: the sender writes it,
+/// so anything but an RFC 9110 token character or the `/` becomes `_` (a `:`
+/// would split the field, a space the line), cut at 64 bytes. `Part::ct`
+/// keeps the value as sent.
+fn ct_tok(ct: &str) -> String {
+    if ct.is_empty() {
+        return "-".into();
+    }
+    ct.bytes()
+        .take(64)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~/".contains(&c) {
+                c as char
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn tok(b: &[u8]) -> String {

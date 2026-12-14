@@ -1,0 +1,36 @@
+[package]
+name = "cfm-body-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not part of any package build: fetch-sources.sh vendors modules/ngx_cfm's
+# Cargo.lock only, and this crate is its own workspace (below). Run it with
+# `make fuzz-body` (README "Fuzzing").
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+cfm-body = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "scan"
+path = "fuzz_targets/scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ffi"
+path = "fuzz_targets/ffi.rs"
+test = false
+doc = false
+bench = false
