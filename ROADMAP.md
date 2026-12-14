@@ -356,6 +356,15 @@ Done (spec `--without-*`):
   - **Not** `worker_shutdown_timeout`: it would also cut long requests (an
     account transfer) on every reload, and CFM reloads the edge often.
 
+- [x] **`shdict:incr` with init on a crc32 collision** (2026-12-14,
+  `patches/lua-nginx-module/0001`). lua-nginx-module put the new node into
+  the dict's rbtree before copying its key, so a colliding key landed where
+  no lookup finds it: measured on the unpatched build, both keys stop
+  counting (`2: 2 1`, `3: 1 2`) and the dict holds 4 nodes for 2 keys.
+  Upstream master has the same code (no issue or PR names it). CFM's
+  `cfm_shdict.incr` (incr without init, then add) avoided it and stays until
+  every node runs this build. `tests/t/shdict_incr.t`.
+
 ## 6. Tests
 
 - [x] **The smoke test's forced log rotation runs on a copy** (2026-11-21).

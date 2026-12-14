@@ -1,0 +1,38 @@
+From: cfm-edge
+Subject: [PATCH] shdict incr: copy the key before the rbtree insert
+
+ngx_http_lua_ffi_shdict_incr() creating a new entry (an incr with an init
+value on an absent key) inserts the node into the dict's rbtree before it
+copies the key into it (ngx_copy at setvalue). The tree orders nodes by the
+key's crc32, and on equal crc32 its insert_value compares the key bytes: it
+reads the new node's uninitialised key and can put the node on the wrong
+side. Every later lookup of that key misses it, so each incr creates a new
+node and returns init + value: the counter never counts, and the dict fills
+with orphans. set/add/replace/safe_* and lpush copy the key first; only incr
+is wrong. Same code in upstream master (f4183362); no issue or PR there names
+it (searched 2026-12-14).
+
+CFM hit it on per-IP rate counters (cfm_shdict.incr in CFM, which avoids
+the init argument, is its workaround; libraries like lua-resty-limit-traffic
+still call incr with init). tests/t/shdict_incr.t: two keys with the same
+crc32, counted in turns. Measured on the unpatched build (0.10.32rc8,
+2026-12-14): both lose (`2: 2 1`, `3: 1 2`, 4 nodes for 2 keys), and an incr
+WITHOUT init on a key that was set reads "not found" once a colliding key
+was incr'd with init.
+
+Fix: copy the key before the insert. setvalue copies it again (the same
+bytes; that path also serves an expired node reused in place).
+
+--- a/src/ngx_http_lua_shdict.c	2026-12-14 22:56:00.688514118 +0000
++++ b/src/ngx_http_lua_shdict.c	2026-12-14 22:56:00.703864110 +0000
+@@ -1888,6 +1888,10 @@
+ 
+     sd->value_len = (uint32_t) sizeof(double);
+ 
++    /* cfm-edge: the key must be in the node before ngx_rbtree_insert(),
++     * whose insert_value compares it with any node of the same crc32 */
++    ngx_memcpy(sd->data, key, key_len);
++
+     ngx_rbtree_insert(&ctx->sh->rbtree, node);
+ 
+     ngx_queue_insert_head(&ctx->sh->lru_queue, &sd->queue);

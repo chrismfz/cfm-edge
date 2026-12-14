@@ -92,6 +92,7 @@ Patch2:         nginx-0002-http2-fingerprint-variable.patch
 Patch3:         nginx-0003-tls-handshake-rtt-variable.patch
 Patch4:         nginx-0004-tcp-syn-fingerprint-variable.patch
 Patch5:         nginx-0005-no-pool.patch
+Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
@@ -180,6 +181,10 @@ sed -i "s/\"src\/core\/pool.rs\":\"$old\"/\"src\/core\/pool.rs\":\"$new\"/" .car
 grep -q "\"src/core/pool.rs\":\"$new\"" .cargo-checksum.json
 popd
 %endif
+
+pushd lua-nginx-module-%{lua_nginx_module_version}
+%patch -P 50 -p1
+popd
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}
 %patch -P 100 -p1
