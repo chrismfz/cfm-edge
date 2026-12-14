@@ -11,7 +11,12 @@ fn hit_names(p: &cfm_body::Part) -> Vec<&'static str> {
 fn multipart_file_and_field() {
     let body = mp_body(&[
         ("title", None, None, b"hello"),
-        ("upload", Some("C:\\x\\shell.PHP"), Some("image/jpeg"), b"<?php system($_GET[1]); ?>"),
+        (
+            "upload",
+            Some("C:\\x\\shell.PHP"),
+            Some("image/jpeg"),
+            b"<?php system($_GET[1]); ?>",
+        ),
     ]);
     let f = scan(MP, &body);
     assert_eq!(f.enc, Encoding::Multipart);
@@ -33,7 +38,10 @@ fn multipart_file_and_field() {
     assert!(b.scanned && b.clamav);
     assert_eq!(hit_names(b), vec!["php_tag", "system"]);
     assert!(!b.open);
-    assert_eq!(&body[b.raw_start as usize..b.raw_start as usize + 5], b"<?php");
+    assert_eq!(
+        &body[b.raw_start as usize..b.raw_start as usize + 5],
+        b"<?php"
+    );
 }
 
 #[test]
@@ -50,14 +58,23 @@ fn marker_past_the_window() {
 }
 
 #[test]
-fn images_are_not_scanned_but_classified() {
+fn images_are_scanned_too() {
+    // an image magic in front of PHP is a polyglot: scanned, the class reported
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(b"junk<?=junk");
     let body = mp_body(&[("img", Some("a.png"), Some("image/png"), &png)]);
     let f = scan(MP, &body);
     let p = &f.parts[0];
     assert_eq!(p.class, Class::Png);
-    assert!(!p.scanned && p.hits.is_empty() && !p.mismatch);
+    assert!(p.scanned && !p.mismatch);
+    assert_eq!(hit_names(p), vec!["php_echo"]);
+}
+
+#[test]
+fn compressed_archives_are_not_scanned() {
+    let body = mp_body(&[("f", Some("a.zip"), None, b"PK\x03\x04<?php")]);
+    let p = &scan(MP, &body).parts[0];
+    assert!(!p.scanned && p.hits.is_empty() && p.clamav);
 }
 
 #[test]
@@ -90,7 +107,8 @@ fn lf_only_line_ends() {
 fn preamble_and_near_delimiters_are_content() {
     // a preamble line, a "\n--bX" inside content (prefix match ends the part,
     // as PHP), and "\n-" / "\n--" that are not delimiters
-    let body = b"junk\r\n--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n-y\n--\r\nz\r\n--b--";
+    let body =
+        b"junk\r\n--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n-y\n--\r\nz\r\n--b--";
     let f = scan(b"multipart/form-data; boundary=b", body);
     assert_eq!(f.n_parts, 1);
     assert_eq!(f.parts[0].size, b"x\n-y\n--\r\nz".len() as u64);
@@ -137,10 +155,25 @@ fn no_boundary_is_one_raw_part() {
 
 #[test]
 fn boundary_parsing() {
-    assert_eq!(boundary_of(b"multipart/form-data; boundary=abc").unwrap(), b"abc");
-    assert_eq!(boundary_of(b"multipart/form-data; BOUNDARY=\"a;b\"; x=1").unwrap(), b"a;b");
-    assert_eq!(boundary_of(b"multipart/form-data; boundary=abc, x").unwrap(), b"abc");
-    assert!(boundary_of(b"multipart/form-data; boundary=").is_none());
+    assert_eq!(
+        boundary_of(b"multipart/form-data; boundary=abc").unwrap(),
+        b"abc"
+    );
+    assert_eq!(
+        boundary_of(b"multipart/form-data; BOUNDARY=\"a;b\"; x=1").unwrap(),
+        b"a;b"
+    );
+    assert_eq!(
+        boundary_of(b"multipart/form-data; boundary=abc, x").unwrap(),
+        b"abc"
+    );
+    // PHP: the case-sensitive "boundary" first; an empty one is "--"
+    assert_eq!(
+        boundary_of(b"multipart/form-data; BOUNDARY=fake; boundary=real").unwrap(),
+        b"real"
+    );
+    assert_eq!(boundary_of(b"multipart/form-data; boundary=").unwrap(), b"");
+    assert!(boundary_of(b"multipart/form-data; boundary=\"open").is_none());
     assert!(boundary_of(b"multipart/form-data").is_none());
 }
 
@@ -172,7 +205,10 @@ fn raw_json_body() {
 
 #[test]
 fn php_object_markers() {
-    let f = scan(b"text/plain", br#"x O:8:"stdClass" C:12:"ArrayObject" o:x:"no""#);
+    let f = scan(
+        b"text/plain",
+        br#"x O:8:"stdClass" C:12:"ArrayObject" o:x:"no""#,
+    );
     assert_eq!(hit_names(&f.parts[0]), vec!["php_obj", "php_cobj"]);
 }
 
@@ -195,7 +231,10 @@ fn part_cap_counts_the_rest() {
     let f = scan(b"application/x-www-form-urlencoded", &body);
     assert_eq!(f.n_parts, 301);
     assert_eq!(f.parts.len(), 256);
-    assert!(f.totals.iter().any(|&(id, n)| cfm_body::markers::name(id) == "php_tag" && n == 1));
+    assert!(f
+        .totals
+        .iter()
+        .any(|&(id, n)| cfm_body::markers::name(id) == "php_tag" && n == 1));
 }
 
 #[test]
@@ -203,7 +242,10 @@ fn summary_line() {
     let body = mp_body(&[("upload", Some("x.jpg"), Some("image/jpeg"), b"<?php")]);
     let s = scan(MP, &body).summary();
     assert!(s.starts_with("enc=mp "), "{s}");
-    assert!(s.contains("F:upload:.jpg:image/jpeg:php:5~mm~av!php_tag"), "{s}");
+    assert!(
+        s.contains("F:upload:.jpg:image/jpeg:php:5~mm~av!php_tag"),
+        "{s}"
+    );
 }
 
 // ── PHP 8.3 rfc1867 quirks the differential test found ─────────────────────

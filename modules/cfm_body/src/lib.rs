@@ -24,8 +24,10 @@
 //! Not wired into nginx yet (`docs/ROADMAP.md` §9f in CFM: shadow beside the
 //! Lua `kind=parts` / `kind=markers` lines first).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+#[allow(unsafe_code)]
+pub mod ffi;
 pub mod magic;
 pub mod markers;
 
@@ -39,8 +41,9 @@ use std::fmt::Write as _;
 pub struct Limits {
     /// Parts / fields whose facts are kept; past it they are counted only.
     pub max_parts: usize,
-    /// Bytes of a part's header block kept (PHP reads lines of up to 5120 bytes).
-    pub max_header: usize,
+    /// PHP's max_file_uploads (php.ini, default 20): past it PHP uploads no
+    /// file, and reads none.
+    pub php_max_file_uploads: u32,
     /// Bytes of a field name kept.
     pub max_name: usize,
     /// The raw offset the WAF's rules read up to (`waf_body_max_len`): a marker
@@ -50,15 +53,22 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_parts: 256, max_header: 8192, max_name: 256, window: 32768 }
+        Limits {
+            max_parts: 256,
+            php_max_file_uploads: 20,
+            max_name: 256,
+            window: 32768,
+        }
     }
 }
 
 /// What the scanner does with a part of a class: scan it for markers, and / or
 /// mark it for ClamAV. The default is a placeholder until the fleet reading
-/// decides it: text-like parts are scanned, archives / executables / documents
-/// go to ClamAV, images and media are neither (their markers are noise:
-/// `<?=` turns up in binary data).
+/// decides it: every class is scanned but compressed archives (their bytes
+/// hide nothing readable), since an image magic in front of PHP code is a
+/// classic polyglot and the class is the sender's to choose; a hit in an image
+/// is reported with its class, for a rule to weigh. Archives, executables and
+/// documents go to ClamAV.
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub scan: Vec<Class>,
@@ -69,8 +79,14 @@ impl Default for Policy {
     fn default() -> Self {
         use Class::*;
         Policy {
-            scan: vec![Text, Php, Html, Xml, Svg, Bin, Empty, Rtf],
-            clamav: vec![Zip, Gzip, Bzip2, Xz, Rar, SevenZ, Pdf, Ole, Rtf, Elf, Exe, Php, Bin],
+            scan: Class::ALL
+                .iter()
+                .copied()
+                .filter(|c| !matches!(c, Zip | Gzip | Bzip2 | Xz | Rar | SevenZ))
+                .collect(),
+            clamav: vec![
+                Zip, Gzip, Bzip2, Xz, Rar, SevenZ, Pdf, Ole, Rtf, Elf, Exe, Php, Bin,
+            ],
         }
     }
 }
@@ -94,7 +110,9 @@ pub struct Hit {
 }
 
 impl Hit {
-    pub fn name(&self) -> &'static str { markers::name(self.id) }
+    pub fn name(&self) -> &'static str {
+        markers::name(self.id)
+    }
 }
 
 /// One multipart part or urlencoded field (or the whole raw body).
@@ -107,6 +125,9 @@ pub struct Part {
     /// The name PHP registers at the top level (`$_POST` / `$_FILES` key);
     /// None when PHP registers nothing (an empty name).
     pub php_key: Option<Vec<u8>>,
+    /// PHP registers it as an array (`a[]`, `a[x]`): read from the whole
+    /// name, not the cut `name`.
+    pub php_array: bool,
     /// The file name's basename as PHP stores it (`$_FILES[..]['name']`).
     pub filename: Option<Vec<u8>>,
     /// The filename parameter was sent empty: PHP's UPLOAD_ERR_NO_FILE, the
@@ -128,14 +149,31 @@ pub struct Part {
     pub scanned: bool,
     pub clamav: bool,
     pub hits: Vec<Hit>,
+    /// Markers in the part's names: the field name (urlencoded: the decoded
+    /// key), the filename, the declared Content-Type, as PHP stores them.
+    pub name_hits: Vec<Hit>,
 }
 
 impl Part {
     fn new(raw_start: u64) -> Part {
         Part {
-            file: false, name: Vec::new(), php_key: None, filename: None, no_file: false, ext: None, ct: None,
-            class: Class::Empty, size: 0, raw_start, open: false, mismatch: false,
-            scanned: false, clamav: false, hits: Vec::new(),
+            file: false,
+            name: Vec::new(),
+            php_key: None,
+            php_array: false,
+            filename: None,
+            no_file: false,
+            ext: None,
+            ct: None,
+            class: Class::Empty,
+            size: 0,
+            raw_start,
+            open: false,
+            mismatch: false,
+            scanned: false,
+            clamav: false,
+            hits: Vec::new(),
+            name_hits: Vec::new(),
         }
     }
 }
@@ -154,8 +192,6 @@ pub struct Facts {
     pub no_boundary: bool,
     /// The last delimiter-like line seen was a closing one (`--b--`).
     pub closed: bool,
-    /// A header block longer than `max_header` (kept cut).
-    pub long_header: bool,
     /// A part's Content-Disposition had neither name nor filename: PHP calls
     /// the headers garbled and registers nothing from there on; the rest of
     /// the body is one nameless part.
@@ -173,18 +209,56 @@ impl Facts {
     /// One line, the shape of the Lua `kind=parts_req` line, for logs and tests.
     pub fn summary(&self) -> String {
         let mut s = String::new();
-        let enc = match self.enc { Encoding::Multipart => "mp", Encoding::Urlencoded => "ue", Encoding::Raw => "raw" };
-        let _ = write!(s, "enc={} bytes={} n={} closed={} past={}", enc, self.bytes, self.n_parts,
-                       self.closed as u8, self.past as u8);
+        let enc = match self.enc {
+            Encoding::Multipart => "mp",
+            Encoding::Urlencoded => "ue",
+            Encoding::Raw => "raw",
+        };
+        let _ = write!(
+            s,
+            "enc={} bytes={} n={} closed={} past={}",
+            enc, self.bytes, self.n_parts, self.closed as u8, self.past as u8
+        );
         for p in &self.parts {
-            let _ = write!(s, " {}:{}:{}:{}:{}:{}{}{}{}{}", if p.file { 'F' } else { 'f' },
-                           tok(&p.name), p.ext.as_deref().map(|e| format!(".{e}")).unwrap_or("-".into()),
-                           p.ct.as_deref().unwrap_or("-"), p.class.name(), p.size,
-                           if p.open { "+" } else { "" }, if p.mismatch { "~mm" } else { "" },
-                           if p.clamav { "~av" } else { "" },
-                           if p.hits.is_empty() { String::new() } else {
-                               format!("!{}", p.hits.iter().map(|h| h.name()).collect::<Vec<_>>().join("+"))
-                           });
+            let _ = write!(
+                s,
+                " {}:{}:{}:{}:{}:{}{}{}{}{}",
+                if p.file { 'F' } else { 'f' },
+                tok(&p.name),
+                p.ext
+                    .as_deref()
+                    .map(|e| format!(".{e}"))
+                    .unwrap_or("-".into()),
+                p.ct.as_deref().unwrap_or("-"),
+                p.class.name(),
+                p.size,
+                if p.open { "+" } else { "" },
+                if p.mismatch { "~mm" } else { "" },
+                if p.clamav { "~av" } else { "" },
+                if p.hits.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "!{}",
+                        p.hits
+                            .iter()
+                            .map(|h| h.name())
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    )
+                }
+            );
+            if !p.name_hits.is_empty() {
+                let _ = write!(
+                    s,
+                    "!name:{}",
+                    p.name_hits
+                        .iter()
+                        .map(|h| h.name())
+                        .collect::<Vec<_>>()
+                        .join("+")
+                );
+            }
         }
         s
     }
@@ -194,7 +268,16 @@ fn tok(b: &[u8]) -> String {
     if b.is_empty() {
         return "-".into();
     }
-    b.iter().take(40).map(|&c| if c.is_ascii_alphanumeric() || b"._-[]/+".contains(&c) { c as char } else { '_' }).collect()
+    b.iter()
+        .take(40)
+        .map(|&c| {
+            if c.is_ascii_alphanumeric() || b"._-[]/+".contains(&c) {
+                c as char
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 // ── the content sink: class, markers, size of the part being read ──────────
@@ -202,13 +285,20 @@ fn tok(b: &[u8]) -> String {
 struct Sink {
     part: Part,
     head: Vec<u8>,
+    head_raw: Vec<u64>, // the raw offset of each head byte (urlencoded: of its last raw byte)
     decided: bool,
     matcher: Option<Matcher>,
 }
 
 impl Sink {
     fn new(raw_start: u64) -> Sink {
-        Sink { part: Part::new(raw_start), head: Vec::new(), decided: false, matcher: None }
+        Sink {
+            part: Part::new(raw_start),
+            head: Vec::new(),
+            head_raw: Vec::new(),
+            decided: false,
+            matcher: None,
+        }
     }
 }
 
@@ -226,31 +316,49 @@ pub struct Scanner<'a> {
 
 enum State {
     Raw,
-    Mp(Mp),
+    Mp(Box<Mp>),
     Ue(Ue),
 }
 
 impl<'a> Scanner<'a> {
     /// `content_type` is the request's Content-Type header (any case).
-    pub fn new(needles: &'a Needles, content_type: &[u8], limits: Limits, policy: Policy) -> Scanner<'a> {
-        let ct = media_type(content_type);
-        let (enc, st) = if ct == "multipart/form-data" {
+    pub fn new(
+        needles: &'a Needles,
+        content_type: &[u8],
+        limits: Limits,
+        policy: Policy,
+    ) -> Scanner<'a> {
+        let ct = sapi_media_type(content_type);
+        let (enc, st) = if ct == b"multipart/form-data" {
             match boundary_of(content_type) {
-                Some(b) => (Encoding::Multipart, State::Mp(Mp::new(b))),
+                Some(b) => (Encoding::Multipart, State::Mp(Box::new(Mp::new(b)))),
                 None => (Encoding::Multipart, State::Raw),
             }
-        } else if ct == "application/x-www-form-urlencoded" {
+        } else if ct == b"application/x-www-form-urlencoded" {
             (Encoding::Urlencoded, State::Ue(Ue::new()))
         } else {
             (Encoding::Raw, State::Raw)
         };
         let mut sc = Scanner {
-            needles, limits, policy,
+            needles,
+            limits,
+            policy,
             facts: Facts {
-                enc, bytes: 0, n_parts: 0, parts: Vec::new(), no_boundary: false, closed: false,
-                long_header: false, garbled: false, skipped: 0, totals: Vec::new(), past: false,
+                enc,
+                bytes: 0,
+                n_parts: 0,
+                parts: Vec::new(),
+                no_boundary: false,
+                closed: false,
+                garbled: false,
+                skipped: 0,
+                totals: Vec::new(),
+                past: false,
             },
-            raw_pos: 0, sink: None, totals: [0; markers::COUNT], st,
+            raw_pos: 0,
+            sink: None,
+            totals: [0; markers::COUNT],
+            st,
         };
         if matches!(sc.st, State::Raw) {
             if enc == Encoding::Multipart {
@@ -313,7 +421,11 @@ impl<'a> Scanner<'a> {
         }
         let p = &mut s.part;
         p.open = open;
-        let want = p.ext.as_deref().and_then(magic::ext_group).or_else(|| p.ct.as_deref().and_then(magic::ct_group));
+        let want = p
+            .ext
+            .as_deref()
+            .and_then(magic::ext_group)
+            .or_else(|| p.ct.as_deref().and_then(magic::ct_group));
         if let Some(w) = want {
             if p.size > 0 && p.class.group() != Some(w) {
                 p.mismatch = true;
@@ -334,12 +446,18 @@ impl<'a> Scanner<'a> {
         if s.part.scanned {
             s.matcher = Some(Matcher::new(self.needles));
             let head = std::mem::take(&mut s.head);
-            // the head's raw offsets: contiguous from raw_start for multipart /
-            // raw; for urlencoded the head was decoded, offsets are approximate
-            let start = s.part.raw_start;
-            self.match_bytes(s, &head, 0, start);
+            let raw = std::mem::take(&mut s.head_raw);
+            for (j, &b) in head.iter().enumerate() {
+                self.match_bytes(
+                    s,
+                    &[b],
+                    j as u64,
+                    raw.get(j).copied().unwrap_or(s.part.raw_start),
+                );
+            }
         }
         s.head = Vec::new();
+        s.head_raw = Vec::new();
     }
 
     fn match_bytes(&mut self, s: &mut Sink, bytes: &[u8], dec_base: u64, raw_base: u64) {
@@ -360,7 +478,12 @@ impl<'a> Scanner<'a> {
                 }
                 match hits.iter_mut().find(|h| h.id == id) {
                     Some(h) => h.count = h.count.saturating_add(1),
-                    None => hits.push(Hit { id, first_end: end, raw_end, count: 1 }),
+                    None => hits.push(Hit {
+                        id,
+                        first_end: end,
+                        raw_end,
+                        count: 1,
+                    }),
                 }
             });
         }
@@ -372,13 +495,16 @@ impl<'a> Scanner<'a> {
     /// Content bytes of the current part: `raw_base` is the raw offset of
     /// `bytes[0]` (contiguous: multipart and raw bodies).
     fn content(&mut self, bytes: &[u8], raw_base: u64) {
-        let Some(mut s) = self.sink.take() else { return };
+        let Some(mut s) = self.sink.take() else {
+            return;
+        };
         let mut bytes = bytes;
         let mut raw_base = raw_base;
         if !s.decided {
             let need = MAGIC_LEN - s.head.len();
             let take = need.min(bytes.len());
             s.head.extend_from_slice(&bytes[..take]);
+            s.head_raw.extend((0..take as u64).map(|j| raw_base + j));
             s.part.size += take as u64;
             bytes = &bytes[take..];
             raw_base += take as u64;
@@ -395,41 +521,68 @@ impl<'a> Scanner<'a> {
         }
         self.sink = Some(s);
     }
-
-    /// One decoded byte of an urlencoded value at raw offset `raw`.
-    fn content_byte(&mut self, b: u8, raw: u64) {
-        self.content(&[b], raw);
-    }
 }
 
 // ── media type, boundary ───────────────────────────────────────────────────
 
 fn media_type(ct: &[u8]) -> String {
     let s = String::from_utf8_lossy(ct).to_ascii_lowercase();
-    s.trim_start().split(|c: char| c == ';' || c.is_ascii_whitespace()).next().unwrap_or("").to_string()
+    s.trim_start()
+        .split(|c: char| c == ';' || c.is_ascii_whitespace())
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
-/// The boundary parameter of a multipart Content-Type, as PHP reads it
-/// (`boundary=` anywhere in the header, case-insensitive name; a quoted value
-/// without its quotes; a bare one up to `,` / `;`). Case is kept: PHP matches
-/// the boundary byte for byte.
+/// The media type as PHP's SAPI picks the POST handler: the Content-Type cut
+/// at its first ';', ',' or space, lowercased, compared exactly (a tab or a
+/// leading space is part of it).
+fn sapi_media_type(ct: &[u8]) -> Vec<u8> {
+    // an HTTP server hands PHP the value without its leading white space
+    // (nginx, php -S): drop it here too
+    let skip = ct
+        .iter()
+        .position(|&c| c != b' ' && c != b'\t')
+        .unwrap_or(ct.len());
+    let ct = &ct[skip..];
+    let end = ct
+        .iter()
+        .position(|&c| matches!(c, b';' | b',' | b' '))
+        .unwrap_or(ct.len());
+    let t = &ct[..end];
+    let t = match memchr::memchr(0, t) {
+        Some(p) => &t[..p],
+        None => t,
+    };
+    t.to_ascii_lowercase()
+}
+
+/// The boundary of a multipart Content-Type, as rfc1867_post_handler reads it:
+/// the first "boundary" (case-sensitive; only if there is none, any case),
+/// then the first '=' after it; a quoted value up to its closing quote (none:
+/// invalid), else up to ',' or ';'. It may be empty (the delimiter is then
+/// "--"). Case is kept: PHP matches the boundary byte for byte. None also for
+/// a boundary holding an LF, or over 64 KB (no HTTP header carries either).
 pub fn boundary_of(ct: &[u8]) -> Option<Vec<u8>> {
-    let lower = ct.to_ascii_lowercase();
-    let at = memchr::memmem::find(&lower, b"boundary")?;
-    let mut i = at + 8;
-    // PHP: strstr(content_type, "boundary"), then strchr('=')
-    let eq = ct[i..].iter().position(|&c| c == b'=')?;
-    i += eq + 1;
-    let rest = &ct[i..];
+    let ct = match memchr::memchr(0, ct) {
+        Some(p) => &ct[..p],
+        None => ct,
+    };
+    let at = memchr::memmem::find(ct, b"boundary")
+        .or_else(|| memchr::memmem::find(&ct.to_ascii_lowercase(), b"boundary"))?;
+    let eq = memchr::memchr(b'=', &ct[at..])?;
+    let rest = &ct[at + eq + 1..];
     let v: &[u8] = if rest.first() == Some(&b'"') {
         let r = &rest[1..];
-        let end = r.iter().position(|&c| c == b'"')?;
-        &r[..end]
+        &r[..memchr::memchr(b'"', r)?]
     } else {
-        let end = rest.iter().position(|&c| c == b',' || c == b';').unwrap_or(rest.len());
+        let end = rest
+            .iter()
+            .position(|&c| c == b',' || c == b';')
+            .unwrap_or(rest.len());
         &rest[..end]
     };
-    if v.is_empty() || v.len() > 1024 {
+    if v.len() > 65536 || v.contains(&b'\n') {
         return None;
     }
     Some(v.to_vec())
@@ -438,42 +591,62 @@ pub fn boundary_of(ct: &[u8]) -> Option<Vec<u8>> {
 // ── multipart ──────────────────────────────────────────────────────────────
 //
 // PHP 8.3 main/rfc1867.c, as this mirrors it:
-// * lines end at LF; one CR right before it is dropped; a line is a C string
-//   (cut at its first NUL);
+// * lines are read from a buffer of `bufsize` bytes (5120, or the boundary's
+//   length + 6 if more): a line ends at an LF within `bufsize` bytes of its
+//   start (one CR right before the LF dropped), else the first `bufsize` bytes
+//   are a line of their own; a line is a C string (cut at its first NUL);
 // * before each part's headers PHP skips lines until one EQUALS "--boundary"
 //   (find_boundary: strcmp, so "--boundary--" and "--boundaryX" are skipped);
 // * a header line with a ':' (and no white space in front) starts a header;
 //   any other line continues the header before it, or is ignored when there
-//   is none; an empty line ends the block;
-// * the first Content-Disposition header decides: none, the part is skipped;
-//   neither name nor filename, PHP calls the headers garbled and reads no
-//   further; a filename makes it a file (a missing name is an anonymous index;
-//   a name with unbalanced brackets is not uploaded);
+//   is none; an empty line ends the block; PHP keeps every header, whole;
+// * the first Content-Disposition decides: none, the part is skipped; a name
+//   and no filename is a field; else a file: past max_file_uploads, or after
+//   a name whose brackets do not close, no file is uploaded (the flag is
+//   never reset); neither name nor filename, PHP calls the headers garbled
+//   and reads no further; a missing name is an anonymous index; an empty
+//   filename is not read (UPLOAD_ERR_NO_FILE);
 // * the content ends at the first "\n--boundary" (a prefix: "\n--boundaryX"
 //   ends it too), or at the end of the body when its last bytes are the start
 //   of one; the CR before it is not content.
 
 enum MpState {
-    /// A line that may be a delimiter: its first bytes (up to the
-    /// delimiter's length + 2), `over` when it was longer.
-    Seek { over: bool },
+    /// Lines until one equals the delimiter.
+    Seek,
     Headers,
     /// Content; `m` bytes of "\n--boundary" matched, `cr` a held-back CR.
-    Content { m: usize, cr: bool },
+    Content {
+        m: usize,
+        cr: bool,
+    },
     /// After garbled headers: PHP reads no further; the rest is one raw part
     /// PHP never registers (no name), still classified and scanned.
     Tail,
 }
 
+/// Which header the last header line opened (continuation lines go to it).
+#[derive(Clone, Copy, PartialEq)]
+enum Cur {
+    None,
+    Cd,
+    Ct,
+    Other,
+}
+
 struct Mp {
     delim: Vec<u8>,    // "--" + boundary
     nl_delim: Vec<u8>, // "\n--" + boundary
+    bufsize: usize,
     st: MpState,
-    line: Vec<u8>,
-    headers: Vec<(Vec<u8>, Vec<u8>)>,
-    header_bytes: usize,
+    line: Vec<u8>, // the current line, raw, at most `bufsize` bytes
+    cur: Cur,
+    cd_seen: bool,
+    ct_seen: bool,
+    cd: Cd,
+    ct: Vec<u8>,
     anon: u32,
     skip: bool,
+    uploads: u32,
 }
 
 impl Mp {
@@ -483,77 +656,59 @@ impl Mp {
         let mut nl_delim = b"\n".to_vec();
         nl_delim.extend_from_slice(&delim);
         Mp {
-            delim, nl_delim, st: MpState::Seek { over: false }, line: Vec::new(),
-            headers: Vec::new(), header_bytes: 0, anon: 0, skip: false,
+            bufsize: (b.len() + 6).max(5120),
+            delim,
+            nl_delim,
+            st: MpState::Seek,
+            line: Vec::new(),
+            cur: Cur::None,
+            cd_seen: false,
+            ct_seen: false,
+            cd: Cd::default(),
+            ct: Vec::new(),
+            anon: 0,
+            skip: false,
+            uploads: 0,
         }
+    }
+
+    /// Take bytes of the current line from `rest`: Some(lf) when the line is
+    /// complete (`lf`: it ended at an LF, which was consumed), with the bytes
+    /// consumed.
+    fn take_line(&mut self, rest: &[u8]) -> (usize, Option<bool>) {
+        let room = self.bufsize.saturating_sub(self.line.len());
+        let look = &rest[..room.min(rest.len())];
+        if let Some(p) = memchr::memchr(b'\n', look) {
+            self.line.extend_from_slice(&look[..p]);
+            return (p + 1, Some(true));
+        }
+        self.line.extend_from_slice(look);
+        let done = self.line.len() >= self.bufsize;
+        (look.len(), if done { Some(false) } else { None })
     }
 
     fn feed(&mut self, sc: &mut Scanner, chunk: &[u8], base: u64) {
         let mut i = 0;
         while i < chunk.len() {
             match &mut self.st {
-                MpState::Seek { over } => {
-                    let rest = &chunk[i..];
-                    let (take, eol) = match memchr::memchr(b'\n', rest) {
-                        Some(p) => (p, true),
-                        None => (rest.len(), false),
-                    };
-                    let room = (self.delim.len() + 2).saturating_sub(self.line.len());
-                    self.line.extend_from_slice(&rest[..take.min(room)]);
-                    if take > room {
-                        *over = true;
-                    }
-                    i += take;
-                    if eol {
-                        i += 1;
-                        let line = c_line(&self.line, !*over);
-                        if line == &self.delim[..] {
-                            sc.facts.closed = false;
-                            self.headers.clear();
-                            self.header_bytes = 0;
-                            self.st = MpState::Headers;
-                        } else {
-                            if line.len() >= self.delim.len() + 2 && line.starts_with(&self.delim)
-                                && &line[self.delim.len()..self.delim.len() + 2] == b"--" {
-                                sc.facts.closed = true;
-                            }
-                            self.st = MpState::Seek { over: false };
-                        }
+                MpState::Seek => {
+                    let (n, done) = self.take_line(&chunk[i..]);
+                    i += n;
+                    if let Some(lf) = done {
+                        let line = std::mem::take(&mut self.line);
+                        self.seek_line(sc, c_line(&line, lf));
+                        self.line = line;
                         self.line.clear();
                     }
                 }
                 MpState::Headers => {
-                    let rest = &chunk[i..];
-                    let (take, eol) = match memchr::memchr(b'\n', rest) {
-                        Some(p) => (p, true),
-                        None => (rest.len(), false),
-                    };
-                    let room = sc.limits.max_header.saturating_sub(self.header_bytes);
-                    let keep = take.min(room);
-                    self.line.extend_from_slice(&rest[..keep]);
-                    self.header_bytes += keep;
-                    if keep < take {
-                        sc.facts.long_header = true;
-                    }
-                    i += take;
-                    if eol {
-                        i += 1;
+                    let (n, done) = self.take_line(&chunk[i..]);
+                    i += n;
+                    if let Some(lf) = done {
                         let line = std::mem::take(&mut self.line);
-                        let line = c_line(&line, true);
-                        if line.is_empty() {
-                            self.end_headers(sc, base + i as u64);
-                        } else if !is_space(line[0]) && line.contains(&b':') {
-                            if self.headers.len() < 64 {
-                                let c = memchr::memchr(b':', line).unwrap_or(0);
-                                let mut v = &line[c + 1..];
-                                while v.first().is_some_and(|&b| is_space(b)) {
-                                    v = &v[1..];
-                                }
-                                self.headers.push((line[..c].to_vec(), v.to_vec()));
-                            }
-                        } else if let Some(h) = self.headers.last_mut() {
-                            h.1.extend_from_slice(line);
-                        }
+                        self.header_line(sc, c_line(&line, lf), base + i as u64);
+                        self.line = line;
+                        self.line.clear();
                     }
                 }
                 MpState::Tail => {
@@ -587,7 +742,7 @@ impl Mp {
                             sc.end_part();
                             self.line.clear();
                             self.line.extend_from_slice(&self.delim);
-                            self.st = MpState::Seek { over: false };
+                            self.st = MpState::Seek;
                         } else {
                             *m = k + 1;
                         }
@@ -602,6 +757,148 @@ impl Mp {
                     }
                 }
             }
+        }
+    }
+
+    fn seek_line(&mut self, sc: &mut Scanner, line: &[u8]) {
+        if line == &self.delim[..] {
+            sc.facts.closed = false;
+            self.cur = Cur::None;
+            self.cd_seen = false;
+            self.ct_seen = false;
+            self.cd = Cd::default();
+            self.ct.clear();
+            self.st = MpState::Headers;
+        } else if line.len() >= self.delim.len() + 2
+            && line.starts_with(&self.delim)
+            && &line[self.delim.len()..self.delim.len() + 2] == b"--"
+        {
+            sc.facts.closed = true;
+        }
+    }
+
+    // One header line (as PHP sees it); `next` is the raw offset after it.
+    fn header_line(&mut self, sc: &mut Scanner, line: &[u8], next: u64) {
+        if line.is_empty() {
+            self.end_headers(sc, next);
+            return;
+        }
+        let colon = if is_space(line[0]) {
+            None
+        } else {
+            memchr::memchr(b':', line)
+        };
+        match colon {
+            Some(c) => {
+                let key = &line[..c];
+                let mut v = &line[c + 1..];
+                while v.first().is_some_and(|&b| is_space(b)) {
+                    v = &v[1..];
+                }
+                self.end_value(sc);
+                self.cur = if key.eq_ignore_ascii_case(b"content-disposition") && !self.cd_seen {
+                    self.cd_seen = true;
+                    Cur::Cd
+                } else if key.eq_ignore_ascii_case(b"content-type") && !self.ct_seen {
+                    self.ct_seen = true;
+                    self.cd.names.reset(sc.needles);
+                    Cur::Ct
+                } else {
+                    Cur::Other
+                };
+                self.value(sc, v);
+            }
+            None => self.value(sc, line), // a continuation (or nothing, with no header yet)
+        }
+    }
+
+    // Bytes of the current header's value.
+    fn value(&mut self, sc: &mut Scanner, v: &[u8]) {
+        match self.cur {
+            Cur::Cd => self.cd.feed(sc.needles, v),
+            Cur::Ct => {
+                // PHP keeps it whole ($_FILES[..]['type']): its start for the
+                // facts, every byte for the markers
+                let room = 256usize.saturating_sub(self.ct.len());
+                self.ct.extend_from_slice(&v[..room.min(v.len())]);
+                self.cd.names.feed(sc.needles, v);
+            }
+            Cur::None | Cur::Other => {}
+        }
+    }
+
+    // The current header's value is complete.
+    fn end_value(&mut self, sc: &mut Scanner) {
+        if self.cur == Cur::Cd {
+            self.cd.end(sc.needles);
+        }
+        if self.cur == Cur::Ct {
+            self.cd.names.reset(sc.needles);
+        }
+    }
+
+    // The header block ended (content starts at raw offset `raw_start`).
+    fn end_headers(&mut self, sc: &mut Scanner, raw_start: u64) {
+        self.end_value(sc);
+        self.cur = Cur::None;
+        if !self.cd_seen {
+            sc.facts.skipped += 1;
+            self.st = MpState::Seek;
+            return;
+        }
+        let cd = std::mem::take(&mut self.cd);
+        let max_name = sc.limits.max_name;
+        let max_uploads = sc.limits.php_max_file_uploads;
+        let ct = Some(media_type(&self.ct)).filter(|t| !t.is_empty());
+        if cd.filename.is_none() && cd.name.is_some() {
+            let name = cd.name.unwrap_or_default();
+            let p = sc.open_part(raw_start);
+            p.ct = ct;
+            p.php_key = php_key(&name);
+            p.php_array = php_is_array(&name);
+            p.name = name[..name.len().min(max_name)].to_vec();
+            p.name_hits = cd.names.hits;
+            self.st = MpState::Content { m: 0, cr: false };
+            return;
+        }
+        if self.uploads >= max_uploads {
+            self.skip = true;
+        }
+        let Some(f) = cd.filename else {
+            sc.facts.garbled = true;
+            sc.open_part(raw_start).name_hits = cd.names.hits;
+            self.st = MpState::Tail;
+            return;
+        };
+        let (name, brackets_ok) = match cd.name {
+            Some(n) => (n, cd.brackets_ok),
+            None => {
+                let n = self.anon.to_string().into_bytes();
+                self.anon += 1;
+                (n, true)
+            }
+        };
+        if !self.skip && !brackets_ok {
+            self.skip = true;
+        }
+        let p = sc.open_part(raw_start);
+        p.file = true;
+        p.ct = ct;
+        p.php_key = if self.skip { None } else { php_key(&name) };
+        p.php_array = php_is_array(&name);
+        p.name = name[..name.len().min(max_name)].to_vec();
+        p.no_file = f.is_empty();
+        let base = php_basename(&f);
+        p.ext = ext_of(&base);
+        p.filename = Some(base[base.len().saturating_sub(max_name)..].to_vec());
+        p.name_hits = cd.names.hits;
+        // a skipped upload, or one with an empty filename, is not read: PHP
+        // looks for the next delimiter line right away
+        if self.skip || f.is_empty() {
+            self.st = MpState::Seek;
+        } else {
+            self.uploads += 1;
+            self.st = MpState::Content { m: 0, cr: false };
         }
     }
 
@@ -623,64 +920,6 @@ impl Mp {
         *cr = held;
     }
 
-    // The header block ended (content starts at raw offset `raw_start`).
-    fn end_headers(&mut self, sc: &mut Scanner, raw_start: u64) {
-        let cd = self.headers.iter().find(|h| h.0.eq_ignore_ascii_case(b"content-disposition"));
-        let Some(cd) = cd else {
-            sc.facts.skipped += 1;
-            self.st = MpState::Seek { over: false };
-            return;
-        };
-        let (name, filename) = disposition(&cd.1);
-        if name.is_none() && filename.is_none() {
-            sc.facts.garbled = true;
-            sc.open_part(raw_start);
-            self.st = MpState::Tail;
-            return;
-        }
-        let ct = self
-            .headers
-            .iter()
-            .find(|h| h.0.eq_ignore_ascii_case(b"content-type"))
-            .map(|h| media_type(&h.1))
-            .filter(|t| !t.is_empty());
-        let max_name = sc.limits.max_name;
-        let anon = &mut self.anon;
-        let p = sc.open_part(raw_start);
-        p.ct = ct;
-        let mut reads = true;
-        match filename {
-            None => {
-                let name = name.unwrap_or_default();
-                p.php_key = php_key(&name);
-                p.name = name[..name.len().min(max_name)].to_vec();
-            }
-            Some(f) => {
-                p.file = true;
-                let name = name.unwrap_or_else(|| {
-                    let n = anon.to_string().into_bytes();
-                    *anon += 1;
-                    n
-                });
-                // PHP uploads nothing for a name whose brackets do not close,
-                // and (its skip flag is never reset) no file after it either
-                if !self.skip && !brackets_ok(&name) {
-                    self.skip = true;
-                }
-                p.php_key = if self.skip { None } else { php_key(&name) };
-                p.name = name[..name.len().min(max_name)].to_vec();
-                p.no_file = f.is_empty();
-                let base = php_basename(&f);
-                p.ext = ext_of(&base);
-                p.filename = Some(base[..base.len().min(max_name)].to_vec());
-                // a skipped upload, or one with an empty filename, is not read:
-                // PHP looks for the next delimiter line right away
-                reads = !self.skip && !f.is_empty();
-            }
-        }
-        self.st = if reads { MpState::Content { m: 0, cr: false } } else { MpState::Seek { over: false } };
-    }
-
     fn finish(&mut self, sc: &mut Scanner) {
         match &mut self.st {
             // PHP: the trailing start of a delimiter ends the content, and the
@@ -691,24 +930,325 @@ impl Mp {
                 }
             }
             // the complete header lines PHP read still make a part, and an
-            // unfinished last line (no LF) is its content
+            // unfinished last line (no LF) is its content when PHP reads it
             MpState::Headers => {
                 let line = std::mem::take(&mut self.line);
                 let start = sc.raw_pos - line.len() as u64;
                 self.end_headers(sc, start);
-                if !line.is_empty() {
+                if !line.is_empty() && matches!(self.st, MpState::Content { .. } | MpState::Tail) {
                     sc.content(&line, start);
                 }
             }
-            MpState::Seek { over } => {
-                let line = c_line(&self.line, !*over);
-                if line.len() >= self.delim.len() + 2 && line.starts_with(&self.delim)
-                    && &line[self.delim.len()..self.delim.len() + 2] == b"--" {
+            MpState::Seek => {
+                let line = std::mem::take(&mut self.line);
+                let l = c_line(&line, false);
+                if l.len() >= self.delim.len() + 2
+                    && l.starts_with(&self.delim)
+                    && &l[self.delim.len()..self.delim.len() + 2] == b"--"
+                {
                     sc.facts.closed = true;
                 }
             }
             MpState::Tail => {}
         }
+    }
+}
+
+/// The markers in a part's names (name, filename, the Content-Type PHP
+/// stores): one matcher per value, its hits kept.
+#[derive(Default)]
+struct Names {
+    m: Option<Matcher>,
+    hits: Vec<Hit>,
+    pos: u64,
+}
+
+impl Names {
+    fn feed(&mut self, n: &Needles, bytes: &[u8]) {
+        let m = self.m.get_or_insert_with(|| Matcher::new(n));
+        let (hits, pos) = (&mut self.hits, self.pos);
+        m.feed(n, bytes, |id, i| {
+            let end = pos + i as u64 + 1;
+            match hits.iter_mut().find(|h| h.id == id) {
+                Some(h) => h.count = h.count.saturating_add(1),
+                None => hits.push(Hit {
+                    id,
+                    first_end: end,
+                    raw_end: end,
+                    count: 1,
+                }),
+            }
+        });
+        self.pos += bytes.len() as u64;
+    }
+    fn reset(&mut self, n: &Needles) {
+        self.m = Some(Matcher::new(n));
+    }
+}
+
+/// A Content-Disposition value read as it streams in, the way
+/// rfc1867_post_handler reads it: pairs split at ';' outside quotes
+/// (php_ap_getword: '…' or "…", a backslash escaping the quote), white space
+/// skipped after each run of ';'; a pair's key is up to its first '=' outside
+/// quotes (the '='s after it skipped), compared whole and case-insensitive;
+/// its value is php_ap_getword_conf of the rest. The last name and filename win.
+struct Cd {
+    // the pair splitter
+    lead: bool, // skipping white space before a pair
+    quote: Option<u8>,
+    bs: bool,     // a backslash inside quotes, its effect pending
+    key: Vec<u8>, // up to 9 bytes of the key
+    key_long: bool,
+    in_value: bool, // past the key's '='
+    eqs: bool,      // still skipping the '='s after the key
+    which: u8,      // 0 neither, 1 name, 2 filename
+    // getword_conf of the value
+    vstate: u8, // 0 leading white space, 1 quoted, 2 bare, 3 done
+    vquote: u8,
+    vbs: bool,
+    val: Vec<u8>,
+    val_long: bool,
+    // brackets of the name being read (rfc1867's "never repair" check)
+    br_depth: i64,
+    br_bad: bool,
+    br_close: bool,
+    // the results
+    name: Option<Vec<u8>>,
+    brackets_ok: bool,
+    filename: Option<Vec<u8>>,
+    names: Names,
+}
+
+impl Default for Cd {
+    fn default() -> Cd {
+        Cd {
+            lead: true,
+            quote: None,
+            bs: false,
+            key: Vec::new(),
+            key_long: false,
+            in_value: false,
+            eqs: false,
+            which: 0,
+            vstate: 0,
+            vquote: 0,
+            vbs: false,
+            val: Vec::new(),
+            val_long: false,
+            br_depth: 0,
+            br_bad: false,
+            br_close: false,
+            name: None,
+            brackets_ok: true,
+            filename: None,
+            names: Names::default(),
+        }
+    }
+}
+
+const VAL_MAX: usize = 65536;
+
+impl Cd {
+    fn feed(&mut self, n: &Needles, bytes: &[u8]) {
+        for &b in bytes {
+            self.byte(n, b);
+        }
+    }
+
+    fn byte(&mut self, n: &Needles, b: u8) {
+        if self.lead {
+            if is_space(b) {
+                return;
+            }
+            self.lead = false;
+        }
+        // the pair splitter's view of `b` (getword ';')
+        let mut ends_pair = false;
+        let mut quoted = self.quote.is_some();
+        match self.quote {
+            Some(q) => {
+                if self.bs {
+                    self.bs = false;
+                    if b != q && b == b'\\' {
+                        self.bs = true;
+                    }
+                } else if b == b'\\' {
+                    self.bs = true;
+                } else if b == q {
+                    self.quote = None;
+                }
+            }
+            None => {
+                if b == b';' {
+                    ends_pair = true;
+                } else if b == b'"' || b == b'\'' {
+                    self.quote = Some(b);
+                    quoted = true;
+                }
+            }
+        }
+        if ends_pair {
+            self.end_pair(n);
+            self.lead = true;
+            return;
+        }
+        if !self.in_value {
+            if b == b'=' && !quoted {
+                self.in_value = true;
+                self.eqs = true;
+                self.which = if self.key_long {
+                    0
+                } else if self.key.eq_ignore_ascii_case(b"name") {
+                    1
+                } else if self.key.eq_ignore_ascii_case(b"filename") {
+                    2
+                } else {
+                    0
+                };
+                if self.which == 1 {
+                    self.br_depth = 0;
+                    self.br_bad = false;
+                    self.br_close = false;
+                }
+                if self.which != 0 {
+                    self.names.reset(n);
+                }
+                return;
+            }
+            if self.key.len() < 9 {
+                self.key.push(b);
+            } else {
+                self.key_long = true;
+            }
+            return;
+        }
+        if self.eqs {
+            if b == b'=' {
+                return;
+            }
+            self.eqs = false;
+        }
+        if self.which != 0 {
+            self.conf_byte(n, b);
+        }
+    }
+
+    // getword_conf, one byte of the value at a time
+    fn conf_byte(&mut self, n: &Needles, b: u8) {
+        match self.vstate {
+            0 => {
+                if is_space(b) {
+                    return;
+                }
+                if b == b'"' || b == b'\'' {
+                    self.vstate = 1;
+                    self.vquote = b;
+                    return;
+                }
+                self.vstate = 2;
+                self.conf_byte(n, b);
+            }
+            1 => {
+                if self.vbs {
+                    self.vbs = false;
+                    if b == b'\\' || b == self.vquote {
+                        self.out(n, b);
+                        return;
+                    }
+                    self.out(n, b'\\');
+                }
+                if b == self.vquote {
+                    self.vstate = 3;
+                } else if b == b'\\' {
+                    self.vbs = true;
+                } else {
+                    self.out(n, b);
+                }
+            }
+            2 => {
+                if self.vbs {
+                    self.vbs = false;
+                    if b == b'\\' {
+                        self.out(n, b);
+                        return;
+                    }
+                    self.out(n, b'\\');
+                }
+                if is_space(b) {
+                    self.vstate = 3;
+                } else if b == b'\\' {
+                    self.vbs = true;
+                } else {
+                    self.out(n, b);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn out(&mut self, n: &Needles, b: u8) {
+        self.names.feed(n, &[b]);
+        if self.which == 1 {
+            // every ']' closes a '[' and is followed by '[' or the end
+            if self.br_close && b != b'[' {
+                self.br_bad = true;
+            }
+            self.br_close = false;
+            if b == b'[' {
+                self.br_depth += 1;
+            } else if b == b']' {
+                self.br_depth -= 1;
+                self.br_close = true;
+            }
+            if self.br_depth < 0 {
+                self.br_bad = true;
+            }
+        }
+        if self.val.len() < VAL_MAX {
+            self.val.push(b);
+        } else if self.which == 2 {
+            // a filename's end matters (basename, extension): keep the last bytes
+            self.val.drain(..VAL_MAX / 2);
+            self.val.push(b);
+        } else {
+            self.val_long = true;
+        }
+    }
+
+    fn end_pair(&mut self, n: &Needles) {
+        if self.in_value {
+            if self.vbs {
+                // a backslash at the end of the string is itself
+                self.vbs = false;
+                self.out(n, b'\\');
+            }
+            let v = std::mem::take(&mut self.val);
+            match self.which {
+                1 => {
+                    self.brackets_ok = !self.br_bad && self.br_depth == 0;
+                    self.name = Some(v);
+                }
+                2 => self.filename = Some(v),
+                _ => {}
+            }
+        }
+        self.key.clear();
+        self.key_long = false;
+        self.in_value = false;
+        self.eqs = false;
+        self.which = 0;
+        self.vstate = 0;
+        self.vbs = false;
+        self.val.clear();
+        self.val_long = false;
+        self.quote = None;
+        self.bs = false;
+    }
+
+    // The value is complete (the C string ends).
+    fn end(&mut self, n: &Needles) {
+        self.end_pair(n);
+        self.lead = true;
     }
 }
 
@@ -720,11 +1260,14 @@ impl<'a> Scanner<'a> {
     }
 }
 
-// A line as PHP compares it (next_line): a CR right before the LF dropped,
-// then cut at a NUL (a C string). `whole` says `line` is the whole line
-// (else only its start was kept, and its last byte is not the line's).
-fn c_line(line: &[u8], whole: bool) -> &[u8] {
-    let line = if whole { line.strip_suffix(b"\r").unwrap_or(line) } else { line };
+// A line as PHP compares it (next_line): with `lf`, a CR right before the LF
+// dropped; then cut at a NUL (a C string).
+fn c_line(line: &[u8], lf: bool) -> &[u8] {
+    let line = if lf {
+        line.strip_suffix(b"\r").unwrap_or(line)
+    } else {
+        line
+    };
     match memchr::memchr(0, line) {
         Some(p) => &line[..p],
         None => line,
@@ -733,114 +1276,6 @@ fn c_line(line: &[u8], whole: bool) -> &[u8] {
 
 fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
-}
-
-/// php_ap_getword: up to `stop` outside quotes ('…' or "…", a backslash
-/// escaping the quote), the stops after it skipped.
-fn getword<'s>(line: &mut &'s [u8], stop: u8) -> &'s [u8] {
-    let v = *line;
-    let mut pos = 0;
-    while pos < v.len() && v[pos] != stop {
-        let q = v[pos];
-        if q == b'"' || q == b'\'' {
-            pos += 1;
-            while pos < v.len() && v[pos] != q {
-                if v[pos] == b'\\' && v.get(pos + 1) == Some(&q) {
-                    pos += 2;
-                } else {
-                    pos += 1;
-                }
-            }
-            if pos < v.len() {
-                pos += 1;
-            }
-        } else {
-            pos += 1;
-        }
-    }
-    let pos = pos.min(v.len());
-    let res = &v[..pos];
-    let mut rest = pos;
-    while rest < v.len() && v[rest] == stop {
-        rest += 1;
-    }
-    *line = &v[rest..];
-    res
-}
-
-/// php_ap_getword_conf: leading white space skipped; a quoted value up to its
-/// quote (`\\` and `\<quote>` unescaped), else up to white space (`\\`
-/// unescaped).
-fn getword_conf(v: &[u8]) -> Vec<u8> {
-    let mut i = 0;
-    while i < v.len() && is_space(v[i]) {
-        i += 1;
-    }
-    let (s, quote) = match v.get(i) {
-        Some(&q) if q == b'"' || q == b'\'' => (&v[i + 1..], Some(q)),
-        _ => {
-            let e = v[i..].iter().position(|&c| is_space(c)).map(|p| i + p).unwrap_or(v.len());
-            (&v[i..e], None)
-        }
-    };
-    let mut out = Vec::with_capacity(s.len());
-    let mut j = 0;
-    while j < s.len() && Some(s[j]) != quote {
-        if s[j] == b'\\' && (s.get(j + 1) == Some(&b'\\') || (quote.is_some() && s.get(j + 1).copied() == quote)) {
-            j += 1;
-        }
-        out.push(s[j]);
-        j += 1;
-    }
-    out
-}
-
-/// name and filename from a Content-Disposition value, as rfc1867_post_handler
-/// reads them (the last of each wins; a key is compared whole, case-insensitive).
-fn disposition(cd: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    let (mut name, mut filename) = (None, None);
-    let mut cd = cd;
-    while cd.first().is_some_and(|&b| is_space(b)) {
-        cd = &cd[1..];
-    }
-    while !cd.is_empty() {
-        let mut pair = getword(&mut cd, b';');
-        while cd.first().is_some_and(|&b| is_space(b)) {
-            cd = &cd[1..];
-        }
-        if pair.contains(&b'=') {
-            let key = getword(&mut pair, b'=');
-            if key.eq_ignore_ascii_case(b"name") {
-                name = Some(getword_conf(pair));
-            } else if key.eq_ignore_ascii_case(b"filename") {
-                filename = Some(getword_conf(pair));
-            }
-        }
-    }
-    (name, filename)
-}
-
-/// rfc1867's "never repair potential malicious user input": every ']' closes
-/// a '[' and is followed by '[' or the end.
-fn brackets_ok(name: &[u8]) -> bool {
-    let mut c: i64 = 0;
-    for (i, &b) in name.iter().enumerate() {
-        if b == 0 {
-            break;
-        }
-        if b == b'[' {
-            c += 1;
-        } else if b == b']' {
-            c -= 1;
-            if name.get(i + 1).is_some_and(|&n| n != b'[' && n != 0) {
-                return false;
-            }
-        }
-        if c < 0 {
-            return false;
-        }
-    }
-    c == 0
 }
 
 /// The basename PHP keeps: after the last `/` or `\`.
@@ -881,12 +1316,22 @@ pub fn php_key(name: &[u8]) -> Option<Vec<u8>> {
                 break;
             }
             out.push(b'_');
-            out.extend(name[i + 1..].iter().map(|&c| if matches!(c, b' ' | b'.' | b'[') { b'_' } else { c }));
+            out.extend(name[i + 1..].iter().map(|&c| {
+                if matches!(c, b' ' | b'.' | b'[') {
+                    b'_'
+                } else {
+                    c
+                }
+            }));
             break;
         }
         out.push(if c == b' ' || c == b'.' { b'_' } else { c });
     }
-    if out.is_empty() { None } else { Some(out) }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Whether PHP registers the name as an array (its first '[' has a ']' after it).
@@ -909,20 +1354,38 @@ pub fn php_is_array(name: &[u8]) -> bool {
 // stays; an empty name registers nothing.
 
 #[derive(PartialEq)]
-enum UeAt { Name, Value }
+enum UeAt {
+    Name,
+    Value,
+}
 
 struct Ue {
     at: UeAt,
     pct: u8, // 0 none, 1 saw '%', 2 saw '%X'
-    hi: u8, // the first hex digit, as sent
+    hi: u8,  // the first hex digit, as sent
     pct_raw: u64,
     name: Vec<u8>,
+    names: Names,
     started: bool,
+    // decoded value bytes at consecutive raw offsets from run_raw, handed to
+    // the scanner together (one call per byte moved the whole part each time)
+    run: Vec<u8>,
+    run_raw: u64,
 }
 
 impl Ue {
     fn new() -> Ue {
-        Ue { at: UeAt::Name, pct: 0, hi: 0, pct_raw: 0, name: Vec::new(), started: false }
+        Ue {
+            at: UeAt::Name,
+            pct: 0,
+            hi: 0,
+            pct_raw: 0,
+            name: Vec::new(),
+            names: Names::default(),
+            started: false,
+            run: Vec::new(),
+            run_raw: 0,
+        }
     }
 
     fn feed(&mut self, sc: &mut Scanner, chunk: &[u8], base: u64) {
@@ -941,7 +1404,7 @@ impl Ue {
                     }
                     self.pct = 0;
                     let v = hexval(self.hi) << 4 | hexval(b);
-                    self.out(sc, v, self.pct_raw);
+                    self.out(sc, v, raw); // the escape's last raw byte
                     continue;
                 }
                 // not an escape: the '%' (and its one hex digit) stay as sent
@@ -961,9 +1424,12 @@ impl Ue {
                     self.at = UeAt::Value;
                     let max_name = sc.limits.max_name;
                     let name = std::mem::take(&mut self.name);
+                    let hits = std::mem::take(&mut self.names.hits);
                     if let Some(s) = sc.sink.as_mut() {
                         s.part.php_key = php_key(&name);
+                        s.part.php_array = php_is_array(&name);
                         s.part.name = name[..name.len().min(max_name)].to_vec();
+                        s.part.name_hits = hits;
                         s.part.raw_start = raw + 1;
                     }
                 }
@@ -975,24 +1441,47 @@ impl Ue {
                 _ => self.out(sc, b, raw),
             }
         }
+        self.flush(sc);
+    }
+
+    fn flush(&mut self, sc: &mut Scanner) {
+        if !self.run.is_empty() {
+            sc.content(&self.run, self.run_raw);
+            self.run.clear();
+        }
     }
 
     fn begin(&mut self, sc: &mut Scanner, raw: u64) {
         self.at = UeAt::Name;
         self.name.clear();
+        self.names = Names::default();
         sc.open_part(raw);
     }
 
     fn out(&mut self, sc: &mut Scanner, b: u8, raw: u64) {
         match self.at {
             UeAt::Name => {
-                // the whole name is needed for php_key; bounded by the field
-                // itself, cut at 64 KB to bound memory
+                // php_key needs the name: kept up to 64 KB to bound memory;
+                // its markers are found over all of it
+                self.names.feed(sc.needles, &[b]);
                 if self.name.len() < 65536 {
                     self.name.push(b);
                 }
             }
-            UeAt::Value => sc.content_byte(b, raw),
+            UeAt::Value => {
+                // a decoded escape sits at its last raw byte: the run before
+                // it is not contiguous with it
+                if !self.run.is_empty() && raw != self.run_raw + self.run.len() as u64 {
+                    self.flush(sc);
+                }
+                if self.run.is_empty() {
+                    self.run_raw = raw;
+                }
+                self.run.push(b);
+                if self.run.len() >= 4096 {
+                    self.flush(sc);
+                }
+            }
         }
     }
 
@@ -1005,12 +1494,16 @@ impl Ue {
                 self.out(sc, self.hi, self.pct_raw + 1);
             }
         }
+        self.flush(sc);
         if self.at == UeAt::Name {
             let max_name = sc.limits.max_name;
             let name = std::mem::take(&mut self.name);
+            let hits = std::mem::take(&mut self.names.hits);
             if let Some(s) = sc.sink.as_mut() {
                 s.part.php_key = php_key(&name);
+                s.part.php_array = php_is_array(&name);
                 s.part.name = name[..name.len().min(max_name)].to_vec();
+                s.part.name_hits = hits;
             }
         }
     }
@@ -1037,4 +1530,3 @@ pub fn scan(needles: &Needles, content_type: &[u8], body: &[u8]) -> Facts {
     s.feed(body);
     s.finish()
 }
-

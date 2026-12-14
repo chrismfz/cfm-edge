@@ -25,16 +25,31 @@ reports:
   Aho-Corasick pass per part whose state carries across chunk boundaries,
   plus the verified `O:<n>:"` / `C:<n>:"`. Each marker gets its first offset,
   its raw offset and a count, and is flagged "past" when it ends beyond the
-  32 KB window.
+  32 KB window;
+- **names**: a part's field name, filename and Content-Type, and an
+  urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
+  the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.
 
 Which classes are scanned and which go to ClamAV is `Policy`, a table: the
-default is a placeholder until the `kind=parts` reading decides it.
+default is a placeholder until the `kind=parts` reading decides it. It scans
+every class but compressed archives (zip, gzip, bzip2, xz, rar, 7z), whose
+bytes hide nothing readable. Images are scanned: a PNG or GIF with PHP after
+its header is a known webshell shape.
 
 ## What PHP does that this mirrors
 
 A differential test (`tests/php_diff.rs`) found these. Each one is pinned by
 a test in `tests/behaviour.rs`:
 
+- The handler is chosen on the Content-Type cut at its first `;`, `,` or
+  space, lowercased (`multipart/form-data,boundary=b` is multipart). The
+  boundary is the first case-sensitive `boundary`, then any case; then the
+  first `=`. A quoted value needs its closing quote; otherwise it ends at `,`
+  or `;`. It may be empty (the delimiter is then `--`).
+- Lines are read in PHP's buffer: a line ends at an LF within
+  `max(5120, len(boundary) + 6)` bytes of its start. With no LF there, those
+  bytes are a line of their own, so a delimiter can sit right after 5120
+  bytes of preamble or header with no LF before it.
 - A part starts only after a line that **equals** `--boundary`. One CR before
   the LF is dropped, and the line is cut at a NUL. `--boundary--` and
   `--boundaryX` lines are skipped.
@@ -45,7 +60,8 @@ a test in `tests/behaviour.rs`:
   - a line with a `:` and no leading white space starts a header;
   - any other line continues the previous header, or is ignored if there is
     none;
-  - an unfinished last line at the end of the body becomes the content.
+  - an unfinished last line at the end of the body becomes the content;
+  - PHP caps neither their number nor their size, and nor does this.
 - The first Content-Disposition decides:
   - with no Content-Disposition, the part is skipped unread;
   - with neither name nor filename, PHP calls the headers "garbled" and
@@ -57,16 +73,20 @@ a test in `tests/behaviour.rs`:
   - a file with no name gets an anonymous index (`0`, `1`, …);
   - a name whose brackets do not close is not uploaded, and PHP never resets
     that flag, so no file after it is uploaded either;
-  - a file whose filename is empty is not read (`no_file`).
+  - a file whose filename is empty is not read (`no_file`);
+  - after `max_file_uploads` (PHP's default 20, `Limits::php_max_file_uploads`)
+    files, every later file is skipped unread: its content is not a part, and
+    a delimiter inside it starts the next one.
 - Keys (`php_key`, from `php_register_variable_ex`):
   - the name is cut at a NUL and leading spaces are dropped;
   - ` ` and `.` become `_` before the first `[`;
   - a first `[` with no `]` after it becomes `_`, and so do ` `, `.` and `[`
     after it.
 
-Not mirrored: PHP's 5120-byte line buffer (longer header lines are cut at
-`Limits::max_header` here), `max_input_vars` and `max_file_uploads`, and
-`enable_post_data_reading`.
+Not mirrored: `max_input_vars`, a `max_file_uploads` other than the default,
+and `enable_post_data_reading`. PHP 8.3.6 refuses a boundary over 5116 bytes
+("Boundary too large"; older PHP reads it); this reads it, so it scans more,
+never less.
 
 ## Tests
 
@@ -75,6 +95,8 @@ cargo test                       # behaviour, chunk invariance, robustness
 CFM_BODY_PHP=1 cargo test --release --test php_diff
 CFM_BODY_PHP=1 CFM_BODY_PHP_N=60000 CFM_BODY_PHP_SEED=11 cargo test --release --test php_diff
 cargo run --release --example bench
+cargo build --release && gcc -Iinclude tests/c/ffi_smoke.c target/release/libcfm_body.a \
+    -Wl,-E -static-libgcc -lpthread -ldl -lm -o target/ffi_smoke && target/ffi_smoke
 cargo run --example facts -- 'multipart/form-data; boundary=b' body.bin
 ```
 
@@ -85,10 +107,39 @@ cargo run --example facts -- 'multipart/form-data; boundary=b' body.bin
   `%`-escapes everywhere, repeated marker prefixes.
 - **PHP differential**: hand-written cases plus random mutations, sent to
   `php -S` (the same `rfc1867.c` / `php_variables.c` as php-fpm). It compares
-  the keys of `$_POST` / `$_FILES` and the sizes of single values. With
-  `CFM_BODY_PHP=1` set, a missing `php` fails the test; it never skips.
-  Measured against PHP 8.3.6 on 2026-12-14: 180,000 mutations over three
-  seeds, zero differences.
+  the keys of `$_POST` / `$_FILES` and the sizes of single values, and every
+  key whose name, value or uploaded file PHP sees `<?php` in must carry
+  `php_tag` here (more is allowed). The cases include the shapes an adversarial review found:
+  lines around 5120 bytes, 70 headers, 9 KB of headers, 21 files, the
+  Content-Type and boundary variants. With `CFM_BODY_PHP=1` set, a missing
+  `php` fails the test; it never skips. Measured against PHP 8.3.6 on
+  2026-12-14: 180,000 mutations over six seeds, zero differences.
+
+## The C ABI
+
+`include/cfm_body.h` declares the C ABI (implemented in `src/ffi.rs`):
+- `cfm_body_new(ct, len)` starts a scan;
+- `cfm_body_feed(h, data, len)` takes each chunk;
+- `cfm_body_finish(h, out, cap)` writes the summary line and frees the
+  handle;
+- `cfm_body_free(h)` frees a request that ended early.
+
+A NULL handle or buffer is a no-op. `tests/c/ffi_smoke.c` links the
+staticlib the way nginx would (`-Wl,-E`).
+
+**EL8 check (2026-12-14), in `quay.io/almalinuxorg/almalinux:8` with gcc
+8.5 and glibc 2.28:**
+- Toolchain: rust.org's `rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz`,
+  sha256 OK and signed by the Rust release key `108F 6620 5EAE B0AA A8DD
+  5E1C 85AB 96E6 FA1B E5FE`.
+- Build: crates vendored, `--network none`, `cargo test --offline --frozen
+  --release`. All tests pass, and `ffi_smoke` passes.
+- Symbols: the binary needs at most GLIBC_2.28, and the four `cfm_body_*`
+  symbols are in its dynamic table.
+- Size: about 1.5 MB stripped over an empty program.
+- `-static-libgcc` is required: without it the binary also needs
+  `libgcc_s.so.1`, through Rust's unwinder. That library is not on the
+  package's glibc / pcre2 / zlib list.
 
 ## Speed
 
@@ -96,17 +147,20 @@ Release build, one core, 8 KB chunks, per 1 MB body:
 
 | Body | Time |
 | --- | --- |
-| text upload, scanned | ~3.3 ms |
-| JPEG upload, not scanned | ~1.0 ms |
-| urlencoded | ~1.9 ms |
+| text upload, scanned | ~3.1 ms |
+| JPEG upload, scanned | ~3.1 ms |
+| zip upload, not scanned | ~0.9 ms |
+| urlencoded, one value | ~6.7 ms |
+| urlencoded, one 1 MB key (worst case) | ~7.8 ms |
 
-The parser walks content LF by LF, which is the obvious place to make it
+Urlencoded decodes byte by byte; that is the obvious place to make it
 faster. For scale, the Lua WAF averages 14 ms per cut body today. Speed is
 not the reason for this crate; reading the whole body is.
 
 ## Rules it keeps
 
-- `#![forbid(unsafe_code)]`.
+- `#![deny(unsafe_code)]`, allowed only in `src/ffi.rs` (the C ABI), whose
+  functions are `unsafe extern "C"` with their contract written down.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - No allocation per byte, and bounded state per part. The kept part list is

@@ -9,6 +9,10 @@ publish = false
 # Exact pins: an input of the shipped build changes only through a reviewed
 # diff (CLAUDE.md "Pins live only in versions.env" once this is wired into the
 # package build; until then, here).
+[lib]
+# rlib for the tests, staticlib for the nginx module (C ABI: include/cfm_body.h)
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
 memchr = { version = "=2.7.4", default-features = false, features = ["std"] }

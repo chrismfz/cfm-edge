@@ -33,8 +33,12 @@ fn every_split_point_gives_the_same_facts() {
         let whole = scan(ct, &body);
         // every cut on the small bodies; on the big one every 7th byte and every
         // byte around each delimiter and the window
-        let near = |c: usize| body.len() < 4096 || c % 7 == 0
-            || (32760..32780).contains(&c) || body[c.saturating_sub(40)..(c + 40).min(body.len())].contains(&b'\n');
+        let near = |c: usize| {
+            body.len() < 4096
+                || c % 7 == 0
+                || (32760..32780).contains(&c)
+                || body[c.saturating_sub(40)..(c + 40).min(body.len())].contains(&b'\n')
+        };
         for cut in (0..=body.len()).filter(|&c| near(c)) {
             let (a, b) = body.split_at(cut);
             assert_eq!(scan_chunks(ct, &[a, b]), whole, "cut at {cut}");

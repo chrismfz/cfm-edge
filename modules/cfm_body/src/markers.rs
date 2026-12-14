@@ -9,19 +9,42 @@ use aho_corasick::{Anchored, MatchKind};
 
 /// (name, needle): found ASCII case-insensitively.
 pub const NEEDLES: &[(&str, &str)] = &[
-    ("php_tag", "<?php"), ("php_echo", "<?="), ("php_tag_pct", "%3c%3fphp"),
-    ("php_echo_pct", "%3c%3f%3d"), ("php_tag_json", "\\u003c?php"),
-    ("php_tag_json2", "\\u003c\\u003fphp"), ("eval", "eval("), ("assert", "assert("),
-    ("b64_decode", "base64_decode"), ("gzinflate", "gzinflate"), ("str_rot13", "str_rot13"),
-    ("create_func", "create_function"), ("shell_exec", "shell_exec"), ("passthru", "passthru("),
-    ("system", "system("), ("proc_open", "proc_open"), ("fput_contents", "file_put_contents"),
-    ("move_upload", "move_uploaded_file"), ("sess_obj", "_|o:"), ("jndi", "${jndi"),
-    ("jndi_pct", "%24%7bjndi"), ("gopher", "gopher://"), ("phar", "phar://"),
-    ("php_wrapper", "php://"), ("expect", "expect://"), ("union_select", "union select"),
-    ("union_sel_enc", "union+select"), ("union_sel_pct", "union%20select"),
-    ("union_all", "union all select"), ("info_schema", "information_schema"),
-    ("ws_b374k", "b374k"), ("ws_c99", "c99shell"), ("ws_r57", "r57shell"),
-    ("ws_indoxploit", "indoxploit"), ("ws_0byt3m1n1", "0byt3m1n1"), ("ws_weevely", "weevely"),
+    ("php_tag", "<?php"),
+    ("php_echo", "<?="),
+    ("php_tag_pct", "%3c%3fphp"),
+    ("php_echo_pct", "%3c%3f%3d"),
+    ("php_tag_json", "\\u003c?php"),
+    ("php_tag_json2", "\\u003c\\u003fphp"),
+    ("eval", "eval("),
+    ("assert", "assert("),
+    ("b64_decode", "base64_decode"),
+    ("gzinflate", "gzinflate"),
+    ("str_rot13", "str_rot13"),
+    ("create_func", "create_function"),
+    ("shell_exec", "shell_exec"),
+    ("passthru", "passthru("),
+    ("system", "system("),
+    ("proc_open", "proc_open"),
+    ("fput_contents", "file_put_contents"),
+    ("move_upload", "move_uploaded_file"),
+    ("sess_obj", "_|o:"),
+    ("jndi", "${jndi"),
+    ("jndi_pct", "%24%7bjndi"),
+    ("gopher", "gopher://"),
+    ("phar", "phar://"),
+    ("php_wrapper", "php://"),
+    ("expect", "expect://"),
+    ("union_select", "union select"),
+    ("union_sel_enc", "union+select"),
+    ("union_sel_pct", "union%20select"),
+    ("union_all", "union all select"),
+    ("info_schema", "information_schema"),
+    ("ws_b374k", "b374k"),
+    ("ws_c99", "c99shell"),
+    ("ws_r57", "r57shell"),
+    ("ws_indoxploit", "indoxploit"),
+    ("ws_0byt3m1n1", "0byt3m1n1"),
+    ("ws_weevely", "weevely"),
 ];
 
 /// Ids past the needles: the verified markers.
@@ -55,7 +78,9 @@ impl Needles {
 }
 
 impl Default for Needles {
-    fn default() -> Self { Needles::new() }
+    fn default() -> Self {
+        Needles::new()
+    }
 }
 
 /// One stream's matcher state: the automaton's state and the verified
@@ -70,7 +95,11 @@ pub struct Matcher {
 impl Matcher {
     pub fn new(n: &Needles) -> Matcher {
         let sid = n.dfa.start_state(Anchored::No).expect("unanchored start");
-        Matcher { sid, obj: 0, obj_kind: PHP_OBJ }
+        Matcher {
+            sid,
+            obj: 0,
+            obj_kind: PHP_OBJ,
+        }
     }
 
     /// Feed bytes; `hit(id, end_offset_in_this_slice)` for every match ending here.
@@ -86,13 +115,22 @@ impl Matcher {
             }
             let lb = b.to_ascii_lowercase();
             self.obj = match (self.obj, lb) {
-                (4, b'"') => { hit(self.obj_kind, i); 0 }
+                (4, b'"') => {
+                    hit(self.obj_kind, i);
+                    0
+                }
                 (3, b'0'..=b'9') => 3,
                 (3, b':') => 4,
                 (2, b'0'..=b'9') => 3,
                 (1, b':') => 2,
-                (_, b'o') => { self.obj_kind = PHP_OBJ; 1 }
-                (_, b'c') => { self.obj_kind = PHP_COBJ; 1 }
+                (_, b'o') => {
+                    self.obj_kind = PHP_OBJ;
+                    1
+                }
+                (_, b'c') => {
+                    self.obj_kind = PHP_COBJ;
+                    1
+                }
                 _ => 0,
             };
         }
