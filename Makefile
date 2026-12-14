@@ -26,6 +26,7 @@
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make lint         bash -n + shellcheck + py_compile
+#   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #
 #   CFM_EDGE_RUST=1   EXPERIMENTAL: also build the Rust module ngx_cfm
 #                     (modules/ngx_cfm, ROADMAP.md). The rpm's Release ends in
@@ -100,7 +101,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -127,7 +128,7 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	@# it is in this checkout (ngx_cfm + the cfm_body crate it builds on).
 	if [ "$(CFM_EDGE_RUST)" = 1 ]; then \
 	  cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/ && \
-	  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target \
+	  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	      -cf - modules/ngx_cfm modules/cfm_body | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz; \
 	fi
 
@@ -190,6 +191,7 @@ doctor: ## Does this host have what a build needs?
 	  command -v $$t >/dev/null && echo "✓ $$t" || { echo "✗ $$t   (build: make sources / check-deps)"; miss=1; }; done; \
 	for t in ssh rsync; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || echo "• $$t   (only for make sync)"; done; \
+	command -v c++ >/dev/null && echo "✓ c++" || echo "• c++   (only for make fuzz-body; EL: dnf install gcc-c++)"; \
 	for t in rpm2cpio cpio dpkg-deb; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || { echo "✗ $$t   (make deb; EL: dnf install dpkg cpio, EPEL for dpkg)"; miss=1; }; done; \
 	command -v shellcheck >/dev/null && echo "✓ shellcheck" \
@@ -278,6 +280,9 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart and config-file
 	python3 -m py_compile tools/*.py
 	bash tests/upgrade-restart_test.sh
 	bash tests/config-files_test.sh
+
+fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
+	tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist

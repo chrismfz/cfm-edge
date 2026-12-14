@@ -376,6 +376,14 @@ Done (spec `--without-*`):
   not an HTTP/3 request: a full request still needs a curl with HTTP/3.
   HTTP/3 is off by default in CFM's config (an open nginx bug,
   nginx/nginx#1407), on per knob, so the binary must keep it working.
+- [x] **libFuzzer + ASan on the `cfm_body` parser** (2026-12-14, `make
+  fuzz-body`, `modules/cfm_body/README.md` "Fuzzing"). Two targets: the
+  scanner (no panic, chunk-split invariance, a well-formed summary) and the C
+  ABI as `ngx_cfm` calls it. Built by the pinned toolchain, outside every
+  package. It found the part's Content-Type reaching the summary unfiltered
+  (fixed the same day). Run it before a `cfm_body` change reaches the
+  canary. Still open for the module itself: Test::Nginx cases and a
+  no-pool + ASan nginx build (CFM `docs/ROADMAP.md` §9f).
 
 ## 7. Performance (measure first)
 

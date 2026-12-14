@@ -315,3 +315,14 @@ fn anonymous_file_name() {
     let p = &scan(B, body).parts[0];
     assert_eq!(p.php_key.as_deref(), Some(&b"0"[..]));
 }
+
+#[test]
+fn declared_type_is_one_summary_field() {
+    // found by the fuzzer: the sender's Content-Type went into the summary
+    // as sent, so a ':' split its field and a non-ASCII byte broke the line
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.jpg\"\r\nContent-Type: image/jp:e\"g\xc3\xa9\x01\r\n\r\nq\r\n--b--";
+    let f = scan(B, body);
+    assert_eq!(f.parts[0].ct.as_deref(), Some("image/jp:e\"g\u{e9}\u{1}"));
+    let s = f.summary();
+    assert!(s.ends_with(" F:f:.jpg:image/jp_e_g___:text:1~mm"), "{s}");
+}

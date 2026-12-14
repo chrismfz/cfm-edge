@@ -1,0 +1,38 @@
+//! The scanner never panics, reads every byte, gives the same facts however the
+//! body is cut into chunks, and writes a well-formed summary line.
+#![no_main]
+use cfm_body::markers::Needles;
+use cfm_body::{Facts, Limits, Policy, Scanner};
+use libfuzzer_sys::fuzz_target;
+use std::sync::OnceLock;
+
+#[path = "common.rs"]
+mod common;
+
+fn needles() -> &'static Needles {
+    static N: OnceLock<Needles> = OnceLock::new();
+    N.get_or_init(Needles::new)
+}
+
+fn run(ct: &[u8], chunks: &[&[u8]]) -> Facts {
+    let mut s = Scanner::new(needles(), ct, Limits::default(), Policy::default());
+    for c in chunks {
+        s.feed(c);
+    }
+    s.finish()
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((ct, body, cuts, _)) = common::split(data) else { return };
+    let whole = run(&ct, &[body]);
+    assert_eq!(whole.bytes, body.len() as u64);
+    assert!(whole.n_parts >= whole.parts.len() as u64);
+    assert!(whole.parts.len() <= Limits::default().max_parts);
+    let cut = run(&ct, &common::chunks(body, &cuts));
+    assert_eq!(cut, whole, "cuts {cuts:?}");
+    if body.len() <= 512 {
+        let bytewise: Vec<&[u8]> = body.chunks(1).collect();
+        assert_eq!(run(&ct, &bytewise), whole, "byte by byte");
+    }
+    common::check_summary(&whole.summary(), whole.bytes);
+});

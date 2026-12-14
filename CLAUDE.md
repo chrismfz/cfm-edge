@@ -54,7 +54,9 @@ a canary**.
   `%check` fails if `ngx_cfm` is in `-V`, and `smoke.sh` checks the module is
   in exactly the build that asked for it. The toolchain is pinned in
   `versions.env` (sha256 + `keys/rust/`); crates move only through a
-  reviewed `Cargo.lock` diff and are vendored (offline, `--locked`). Link
+  reviewed `Cargo.lock` diff and are vendored (offline, `--locked`). A
+  `cfm_body` change runs `make fuzz-body` before it reaches a canary, and an
+  input the fuzzer ever failed on stays in `fuzz/regressions/`. Link
   `-static-libgcc` (the binary itself needs no `libgcc_s`). A canary
   running it pins the package, or the next normal build replaces it under a
   config that uses `cfm_body`. Anything placed in nginx's pool is at
