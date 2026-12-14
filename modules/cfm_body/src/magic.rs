@@ -1,0 +1,130 @@
+//! The class of a body part from its first bytes. A port of
+//! `cfm_body_facts.magic_class` (CFM's `configs/lua/cfm_body_facts.lua`): the
+//! same table, read on the lowercased head, so the shadow Lua line and this
+//! crate name a part the same way.
+
+/// Bytes of a part looked at for its class.
+pub const MAGIC_LEN: usize = 512;
+
+/// Every class, in the Lua module's summary order (`MAGIC_NAMES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Class {
+    Zip, Gzip, Bzip2, Xz, Rar, SevenZ, Pdf, Ole, Rtf,
+    Jpeg, Png, Gif, Webp, Tiff, Ico, HeifMp4, Riff, Mkv, Mp3, Ogg,
+    Flac, Elf, Exe, Php, Xml, Svg, Html, Text, Bin, Empty,
+}
+
+impl Class {
+    pub const ALL: [Class; 30] = [
+        Class::Zip, Class::Gzip, Class::Bzip2, Class::Xz, Class::Rar, Class::SevenZ, Class::Pdf,
+        Class::Ole, Class::Rtf, Class::Jpeg, Class::Png, Class::Gif, Class::Webp, Class::Tiff,
+        Class::Ico, Class::HeifMp4, Class::Riff, Class::Mkv, Class::Mp3, Class::Ogg, Class::Flac,
+        Class::Elf, Class::Exe, Class::Php, Class::Xml, Class::Svg, Class::Html, Class::Text,
+        Class::Bin, Class::Empty,
+    ];
+
+    /// The name the Lua line uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Zip => "zip", Class::Gzip => "gzip", Class::Bzip2 => "bzip2", Class::Xz => "xz",
+            Class::Rar => "rar", Class::SevenZ => "7z", Class::Pdf => "pdf", Class::Ole => "ole",
+            Class::Rtf => "rtf", Class::Jpeg => "jpeg", Class::Png => "png", Class::Gif => "gif",
+            Class::Webp => "webp", Class::Tiff => "tiff", Class::Ico => "ico",
+            Class::HeifMp4 => "heif_mp4", Class::Riff => "riff", Class::Mkv => "mkv",
+            Class::Mp3 => "mp3", Class::Ogg => "ogg", Class::Flac => "flac", Class::Elf => "elf",
+            Class::Exe => "exe", Class::Php => "php", Class::Xml => "xml", Class::Svg => "svg",
+            Class::Html => "html", Class::Text => "text", Class::Bin => "bin", Class::Empty => "empty",
+        }
+    }
+
+    /// The binary group a declared type or an extension can promise.
+    pub fn group(self) -> Option<Group> {
+        Some(match self {
+            Class::Zip | Class::Gzip | Class::Bzip2 | Class::Xz | Class::Rar | Class::SevenZ => Group::Archive,
+            Class::Pdf => Group::Pdf,
+            Class::Jpeg | Class::Png | Class::Gif | Class::Webp | Class::Tiff | Class::Ico => Group::Image,
+            Class::HeifMp4 | Class::Riff | Class::Mkv | Class::Mp3 | Class::Ogg | Class::Flac => Group::Media,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group { Archive, Pdf, Image, Media }
+
+// (prefix as the lowercased head reads it, class); first match wins.
+const TABLE: &[(&[u8], Class)] = &[
+    (b"pk\x03\x04", Class::Zip), (b"pk\x05\x06", Class::Zip), (b"pk\x07\x08", Class::Zip),
+    (b"\x1f\x8b", Class::Gzip), (b"bzh", Class::Bzip2), (b"\xfd7zxz\x00", Class::Xz),
+    (b"rar!\x1a\x07", Class::Rar), (b"7z\xbc\xaf\x27\x1c", Class::SevenZ),
+    (b"%pdf-", Class::Pdf), (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", Class::Ole), (b"{\\rtf", Class::Rtf),
+    (b"\xff\xd8\xff", Class::Jpeg), (b"\x89png\r\n\x1a\n", Class::Png),
+    (b"gif87a", Class::Gif), (b"gif89a", Class::Gif),
+    (b"ii*\x00", Class::Tiff), (b"mm\x00*", Class::Tiff), (b"\x00\x00\x01\x00", Class::Ico),
+    (b"\x1ae\xdf\xa3", Class::Mkv), (b"id3", Class::Mp3), (b"oggs", Class::Ogg), (b"flac", Class::Flac),
+    (b"\x7felf", Class::Elf),
+    (b"<?php", Class::Php), (b"<?=", Class::Php),
+    (b"<?xml", Class::Xml), (b"<svg", Class::Svg), (b"<!doctype", Class::Html), (b"<html", Class::Html),
+];
+
+fn is_ctrl(b: u8) -> bool {
+    // the Lua class [%z\1-\8\14-\26\28-\31]: NUL, the C0 controls but TAB / LF /
+    // VT / FF / CR and ESC
+    matches!(b, 0..=8 | 14..=26 | 28..=31)
+}
+
+/// The class of a part from its first bytes (any case; at most MAGIC_LEN are read).
+pub fn classify(head: &[u8]) -> Class {
+    if head.is_empty() {
+        return Class::Empty;
+    }
+    let n = head.len().min(MAGIC_LEN);
+    let mut lb = [0u8; MAGIC_LEN];
+    for (d, s) in lb.iter_mut().zip(&head[..n]) {
+        *d = s.to_ascii_lowercase();
+    }
+    let s = &lb[..n];
+    // an ISO-BMFF box (mp4, heic, avif) first: its size field may be 00 00 01 00
+    if s.len() >= 8 && &s[4..8] == b"ftyp" {
+        return Class::HeifMp4;
+    }
+    for (p, c) in TABLE {
+        if s.starts_with(p) {
+            return *c;
+        }
+    }
+    if s.starts_with(b"riff") {
+        return if s.len() >= 12 && &s[8..12] == b"webp" { Class::Webp } else { Class::Riff };
+    }
+    let ctrl = s.iter().any(|&b| is_ctrl(b));
+    if s.starts_with(b"mz") && ctrl {
+        return Class::Exe;
+    }
+    if ctrl { Class::Bin } else { Class::Text }
+}
+
+/// The group an extension promises (lowercase, without the dot).
+pub fn ext_group(ext: &str) -> Option<Group> {
+    Some(match ext {
+        "zip" | "gz" | "tgz" | "bz2" | "xz" | "rar" | "7z" => Group::Archive,
+        "pdf" => Group::Pdf,
+        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "tif" | "tiff" | "ico" => Group::Image,
+        "heic" | "heif" | "avif" | "mp4" | "m4a" | "mov" | "3gp" | "webm" | "mkv" | "mp3" | "ogg"
+        | "wav" | "flac" | "avi" => Group::Media,
+        _ => return None,
+    })
+}
+
+/// The group a declared media type promises (lowercase, no parameters).
+pub fn ct_group(ct: &str) -> Option<Group> {
+    match ct {
+        "image/svg+xml" | "image/bmp" | "image/x-ms-bmp" => None,
+        "image/heic" | "image/heif" | "image/avif" => Some(Group::Media),
+        "application/pdf" => Some(Group::Pdf),
+        "application/zip" | "application/x-zip-compressed" | "application/gzip" | "application/x-gzip"
+        | "application/x-rar-compressed" | "application/x-7z-compressed" => Some(Group::Archive),
+        _ if ct.starts_with("image/") => Some(Group::Image),
+        _ if ct.starts_with("video/") || ct.starts_with("audio/") => Some(Group::Media),
+        _ => None,
+    }
+}

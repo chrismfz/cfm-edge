@@ -1,0 +1,275 @@
+mod common;
+use cfm_body::magic::Class;
+use cfm_body::{boundary_of, php_key, Encoding};
+use common::*;
+
+fn hit_names(p: &cfm_body::Part) -> Vec<&'static str> {
+    p.hits.iter().map(|h| h.name()).collect()
+}
+
+#[test]
+fn multipart_file_and_field() {
+    let body = mp_body(&[
+        ("title", None, None, b"hello"),
+        ("upload", Some("C:\\x\\shell.PHP"), Some("image/jpeg"), b"<?php system($_GET[1]); ?>"),
+    ]);
+    let f = scan(MP, &body);
+    assert_eq!(f.enc, Encoding::Multipart);
+    assert_eq!(f.n_parts, 2);
+    assert!(f.closed);
+    let a = &f.parts[0];
+    assert!(!a.file);
+    assert_eq!(a.name, b"title");
+    assert_eq!(a.size, 5);
+    assert_eq!(a.class, Class::Text);
+    let b = &f.parts[1];
+    assert!(b.file);
+    assert_eq!(b.filename.as_deref(), Some(&b"shell.PHP"[..]));
+    assert_eq!(b.ext.as_deref(), Some("php"));
+    assert_eq!(b.ct.as_deref(), Some("image/jpeg"));
+    assert_eq!(b.class, Class::Php);
+    assert_eq!(b.size, 26, "the CRLF before the delimiter is not content");
+    assert!(b.mismatch, "declared image/jpeg, bytes are php");
+    assert!(b.scanned && b.clamav);
+    assert_eq!(hit_names(b), vec!["php_tag", "system"]);
+    assert!(!b.open);
+    assert_eq!(&body[b.raw_start as usize..b.raw_start as usize + 5], b"<?php");
+}
+
+#[test]
+fn marker_past_the_window() {
+    let mut pad = vec![b'a'; 40000];
+    pad.extend_from_slice(b"eval(base64_decode('x'))");
+    let body = mp_body(&[("f", Some("a.txt"), Some("text/plain"), &pad)]);
+    let f = scan(MP, &body);
+    let p = &f.parts[0];
+    assert!(f.past);
+    assert_eq!(hit_names(p), vec!["eval", "b64_decode"]);
+    assert!(p.hits[0].raw_end > 32768);
+    assert_eq!(p.hits[0].first_end, 40005);
+}
+
+#[test]
+fn images_are_not_scanned_but_classified() {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(b"junk<?=junk");
+    let body = mp_body(&[("img", Some("a.png"), Some("image/png"), &png)]);
+    let f = scan(MP, &body);
+    let p = &f.parts[0];
+    assert_eq!(p.class, Class::Png);
+    assert!(!p.scanned && p.hits.is_empty() && !p.mismatch);
+}
+
+#[test]
+fn zip_named_jpg_is_mismatch_and_clamav() {
+    let body = mp_body(&[("f", Some("a.jpg"), None, b"PK\x03\x04rest")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.class, Class::Zip);
+    assert!(p.mismatch && p.clamav);
+}
+
+#[test]
+fn empty_file_is_not_mismatch() {
+    let body = mp_body(&[("f", Some("a.jpg"), Some("image/jpeg"), b"")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.size, 0);
+    assert!(!p.mismatch);
+}
+
+#[test]
+fn lf_only_line_ends() {
+    let body = b"--b\nContent-Disposition: form-data; name=\"a\"\n\nxy\n--b\nContent-Disposition: form-data; name=\"c\"\n\nz\n--b--\n";
+    let f = scan(b"multipart/form-data; boundary=b", body);
+    assert_eq!(f.n_parts, 2);
+    assert_eq!(f.parts[0].size, 2);
+    assert_eq!(f.parts[1].size, 1);
+    assert!(f.closed);
+}
+
+#[test]
+fn preamble_and_near_delimiters_are_content() {
+    // a preamble line, a "\n--bX" inside content (prefix match ends the part,
+    // as PHP), and "\n-" / "\n--" that are not delimiters
+    let body = b"junk\r\n--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n-y\n--\r\nz\r\n--b--";
+    let f = scan(b"multipart/form-data; boundary=b", body);
+    assert_eq!(f.n_parts, 1);
+    assert_eq!(f.parts[0].size, b"x\n-y\n--\r\nz".len() as u64);
+    assert!(f.closed);
+}
+
+#[test]
+fn missing_closing_delimiter_leaves_the_part_open() {
+    // PHP ends the content at the trailing start of a delimiter ("\r\n--")
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nabc\r\n--";
+    let f = scan(b"multipart/form-data; boundary=b", body);
+    assert!(f.parts[0].open);
+    assert_eq!(f.parts[0].size, 3);
+    assert!(!f.closed);
+}
+
+#[test]
+fn header_continuation_and_params() {
+    let body = b"--b\r\nContent-Disposition: form-data;\r\n name=\"a.b c\"; filename='../../x.phtml'\r\nContent-Type: Application/Octet-Stream; x=y\r\n\r\nq\r\n--b--";
+    let f = scan(b"multipart/form-data; boundary=b", body);
+    let p = &f.parts[0];
+    assert!(p.file);
+    assert_eq!(p.name, b"a.b c");
+    assert_eq!(p.php_key.as_deref(), Some(&b"a_b_c"[..]));
+    assert_eq!(p.filename.as_deref(), Some(&b"x.phtml"[..]));
+    assert_eq!(p.ext.as_deref(), Some("phtml"));
+    assert_eq!(p.ct.as_deref(), Some("application/octet-stream"));
+}
+
+#[test]
+fn star_filename_is_not_a_file() {
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"a\"; filename*=UTF-8''x.php\r\n\r\nq\r\n--b--";
+    let p = &scan(b"multipart/form-data; boundary=b", body).parts[0];
+    assert!(!p.file);
+}
+
+#[test]
+fn no_boundary_is_one_raw_part() {
+    let f = scan(b"multipart/form-data", b"--x\r\n\r\n<?php");
+    assert!(f.no_boundary);
+    assert_eq!(f.n_parts, 1);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_tag"]);
+}
+
+#[test]
+fn boundary_parsing() {
+    assert_eq!(boundary_of(b"multipart/form-data; boundary=abc").unwrap(), b"abc");
+    assert_eq!(boundary_of(b"multipart/form-data; BOUNDARY=\"a;b\"; x=1").unwrap(), b"a;b");
+    assert_eq!(boundary_of(b"multipart/form-data; boundary=abc, x").unwrap(), b"abc");
+    assert!(boundary_of(b"multipart/form-data; boundary=").is_none());
+    assert!(boundary_of(b"multipart/form-data").is_none());
+}
+
+#[test]
+fn urlencoded_decodes_markers_split_by_escapes() {
+    let body = b"a=1&code=%3C%3Fph%70+sys%74em(1)&x&=nameless&p%5B%5D=%zz%4";
+    let f = scan(b"application/x-www-form-urlencoded; charset=UTF-8", body);
+    assert_eq!(f.enc, Encoding::Urlencoded);
+    assert_eq!(f.n_parts, 5);
+    let code = &f.parts[1];
+    assert_eq!(code.name, b"code");
+    assert_eq!(code.size, b"<?php system(1)".len() as u64);
+    assert_eq!(hit_names(code), vec!["php_tag", "system"]);
+    assert_eq!(f.parts[2].name, b"x");
+    assert_eq!(f.parts[2].size, 0);
+    assert_eq!(f.parts[3].php_key, None);
+    let p = &f.parts[4];
+    assert_eq!(p.name, b"p[]");
+    assert_eq!(p.php_key.as_deref(), Some(&b"p"[..]));
+    assert_eq!(p.size, b"%zz%4".len() as u64);
+}
+
+#[test]
+fn raw_json_body() {
+    let f = scan(b"application/json", br#"{"a":"\u003c?php eval($x)"}"#);
+    assert_eq!(f.enc, Encoding::Raw);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_tag_json", "eval"]);
+}
+
+#[test]
+fn php_object_markers() {
+    let f = scan(b"text/plain", br#"x O:8:"stdClass" C:12:"ArrayObject" o:x:"no""#);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_obj", "php_cobj"]);
+}
+
+#[test]
+fn php_key_mangling() {
+    assert_eq!(php_key(b"  a.b c[x]").unwrap(), b"a_b_c");
+    assert_eq!(php_key(b"a[b").unwrap(), b"a_b");
+    assert_eq!(php_key(b"a\0b").unwrap(), b"a");
+    assert_eq!(php_key(b"[x]"), None);
+    assert_eq!(php_key(b"   "), None);
+}
+
+#[test]
+fn part_cap_counts_the_rest() {
+    let mut body = Vec::new();
+    for i in 0..300 {
+        body.extend_from_slice(format!("f{i}=1&").as_bytes());
+    }
+    body.extend_from_slice(b"last=<?php");
+    let f = scan(b"application/x-www-form-urlencoded", &body);
+    assert_eq!(f.n_parts, 301);
+    assert_eq!(f.parts.len(), 256);
+    assert!(f.totals.iter().any(|&(id, n)| cfm_body::markers::name(id) == "php_tag" && n == 1));
+}
+
+#[test]
+fn summary_line() {
+    let body = mp_body(&[("upload", Some("x.jpg"), Some("image/jpeg"), b"<?php")]);
+    let s = scan(MP, &body).summary();
+    assert!(s.starts_with("enc=mp "), "{s}");
+    assert!(s.contains("F:upload:.jpg:image/jpeg:php:5~mm~av!php_tag"), "{s}");
+}
+
+// ── PHP 8.3 rfc1867 quirks the differential test found ─────────────────────
+
+const B: &[u8] = b"multipart/form-data; boundary=b";
+
+#[test]
+fn a_part_starts_only_at_an_exact_delimiter_line() {
+    // "\n--bXYZ" ends x's content (prefix), but "--bXYZ" and "--b--" do not
+    // start a part: PHP skips lines until one equals "--b"
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n1\r\n--bXYZ\r\nContent-Disposition: form-data; name=\"y\"\r\n\r\n2\r\n--b--\r\nContent-Disposition: form-data; name=\"after\"\r\n\r\n3\r\n--b\r\nContent-Disposition: form-data; name=\"z\"\r\n\r\n4\r\n--b--";
+    let f = scan(B, body);
+    let names: Vec<&[u8]> = f.parts.iter().map(|p| &p.name[..]).collect();
+    assert_eq!(names, vec![&b"x"[..], b"z"]);
+    assert!(f.closed);
+}
+
+#[test]
+fn nameless_disposition_is_garbled_and_php_stops() {
+    let body = b"--b\r\nContent-Disposition: form-data; nme=\"a\"\r\n\r\n<?php\r\n--b\r\nContent-Disposition: form-data; name=\"z\"\r\n\r\n1\r\n--b--";
+    let f = scan(B, body);
+    assert!(f.garbled);
+    assert_eq!(f.parts.len(), 1);
+    assert_eq!(f.parts[0].php_key, None);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_tag"]);
+}
+
+#[test]
+fn no_disposition_is_skipped() {
+    let body = b"--b\r\nContent-Type: text/plain\r\n\r\n<?php\r\n--b\r\nContent-Disposition: form-data; name=\"z\"\r\n\r\n1\r\n--b--";
+    let f = scan(B, body);
+    assert_eq!(f.skipped, 1);
+    assert_eq!(f.parts.len(), 1);
+    assert_eq!(f.parts[0].name, b"z");
+}
+
+#[test]
+fn a_bad_bracket_file_skips_every_later_file() {
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"u]\"; filename=\"a.php\"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name=\"ok\"; filename=\"b.txt\"\r\n\r\ny\r\n--b\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nz\r\n--b--";
+    let f = scan(B, body);
+    let keys: Vec<Option<&[u8]>> = f.parts.iter().map(|p| p.php_key.as_deref()).collect();
+    assert_eq!(keys, vec![None, None, Some(&b"field"[..])]);
+}
+
+#[test]
+fn an_empty_filename_is_not_read() {
+    // PHP does not read its content: the delimiter right after the blank
+    // line (no CRLF before it) still starts the next part
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"e\"; filename=\"\"\r\n\r\n--b\r\nContent-Disposition: form-data; name=\"z\"\r\n\r\n1\r\n--b--";
+    let f = scan(B, body);
+    assert!(f.parts[0].no_file);
+    assert_eq!(f.parts[0].size, 0);
+    assert_eq!(f.parts[1].name, b"z");
+}
+
+#[test]
+fn quoted_params_and_escapes() {
+    let body = b"--b\r\nContent-Disposition: form-data; name=\"a\\\"b;c\"; filename='x\\\\y.php'\r\n\r\nq\r\n--b--";
+    let p = &scan(B, body).parts[0];
+    assert_eq!(p.name, b"a\"b;c");
+    assert_eq!(p.filename.as_deref(), Some(&b"y.php"[..]));
+}
+
+#[test]
+fn anonymous_file_name() {
+    let body = b"--b\r\nContent-Disposition: form-data; filename=\"a.txt\"\r\n\r\nq\r\n--b--";
+    let p = &scan(B, body).parts[0];
+    assert_eq!(p.php_key.as_deref(), Some(&b"0"[..]));
+}
