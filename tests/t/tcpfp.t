@@ -5,19 +5,11 @@
 # come from a cosocket in the default server, which is also the control: its
 # own TCP connection to a plain listener must carry a SYN.
 use Test::Nginx::Socket 'no_plan';
+use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 no_shuffle();
 repeat_each(1);
 no_long_string();
-
-# Every case: a worker crash ([alert] ... exited on signal) or a [crit]
-# fails it, not only a warning.
-add_block_preprocessor(sub {
-    my $block = shift;
-    my $nel = $block->no_error_log;
-    my @p = defined $nel ? (ref $nel ? @$nel : split /\n/, $nel) : ();
-    $block->set_value("no_error_log", [(grep { length } @p), "[alert]", "[crit]"]);
-});
 
 our $HttpConfig = <<'_EOC_';
     lua_shared_dict tcpfp 1m;

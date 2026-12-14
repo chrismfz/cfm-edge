@@ -20,6 +20,7 @@ BIN=/usr/sbin/cfm-edge
 [ -x "$BIN" ] || { echo "FAIL  no $BIN: is the package installed?" >&2; exit 1; }
 
 W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
 tar -xzf "$TB" -C "$W"
 TN="$W/test-nginx-${TEST_NGINX_VERSION}"
 
@@ -47,4 +48,8 @@ export TEST_NGINX_SERVROOT="$W/servroot"
 chmod 755 "$W"
 cd "$SRC/tests"
 compgen -G 't/*.t' >/dev/null || { echo "FAIL  no tests in $SRC/tests/t" >&2; exit 1; }
-prove -I"$TN/lib" -r t/
+# Every file loads tests/lib/CfmEdge.pm (a worker crash fails its cases).
+for t in t/*.t; do
+    grep -q '^use CfmEdge;' "$t" || { echo "FAIL  $t does not load CfmEdge (tests/lib)" >&2; exit 1; }
+done
+prove -I"$TN/lib" -Ilib -r t/

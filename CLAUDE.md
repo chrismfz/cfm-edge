@@ -119,8 +119,9 @@ a canary**.
   where curl lacks HTTP/3 (every EL curl today; Debian 13's has it).
   `tests/test-nginx.sh` (Test::Nginx, `tests/t`) fails without its pinned
   framework, without the binary, or in a `CFM_EDGE_RUST=1` build without
-  `ngx_cfm`. A new patch's variable gets its cases there: the inputs curl
-  cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
+  `ngx_cfm`, and refuses a `.t` that does not `use CfmEdge;` (`tests/lib`:
+  a worker crash or a `[crit]` fails every case). A new patch's variable
+  gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
   so a case that needs a new connection per request has to close it.
 
 ## Before you push

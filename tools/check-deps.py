@@ -62,6 +62,10 @@ STANDALONE = {
     "maxminddb":  ("LUA_RESTY_MAXMINDDB", "anjia0532/lua-resty-maxminddb"),
     "test-nginx": ("TEST_NGINX",          "openresty/test-nginx"),
 }
+# A release tag: vX.Y.Z, except test-nginx's vX.Y
+RELEASE_TAG = {
+    "test-nginx": r"v\d+\.\d+",
+}
 
 
 def get(url, timeout=120):
@@ -272,8 +276,8 @@ def check_openresty(env, rep, bump):
 
 def check_standalone(env, rep, bump, which):
     key, repo = STANDALONE[which]
-    # test-nginx tags have two parts (v0.32), the others three
-    tags = [t[1:] for t in git_tags(repo) if re.fullmatch(r"v\d+\.\d+(\.\d+)?", t)]
+    pat = RELEASE_TAG.get(which, r"v\d+\.\d+\.\d+")
+    tags = [t[1:] for t in git_tags(repo) if re.fullmatch(pat, t)]
     latest = max(tags, key=vkey)
     pinned = env[f"{key}_VERSION"]
     if vkey(latest) <= vkey(pinned):
