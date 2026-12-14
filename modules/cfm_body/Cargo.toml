@@ -1,0 +1,24 @@
+[package]
+name = "cfm-body"
+version = "0.1.0"
+edition = "2021"
+description = "Streaming request-body facts for cfm-edge: multipart parts, urlencoded fields, content classes, attack markers"
+license = "MIT"
+publish = false
+
+# Exact pins: an input of the shipped build changes only through a reviewed
+# diff (CLAUDE.md "Pins live only in versions.env" once this is wired into the
+# package build; until then, here).
+[lib]
+# rlib for the tests, staticlib for the nginx module (C ABI: include/cfm_body.h)
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
+memchr = { version = "=2.7.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+serde_json = "=1.0.140"
+
+[profile.release]
+panic = "abort"
