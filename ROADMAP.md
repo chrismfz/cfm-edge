@@ -382,8 +382,8 @@ Done (spec `--without-*`):
   ABI as `ngx_cfm` calls it. Built by the pinned toolchain, outside every
   package. It found the part's Content-Type reaching the summary unfiltered
   (fixed the same day). Run it before a `cfm_body` change reaches the
-  canary. Still open for the module itself: a no-pool + ASan nginx build
-  (CFM `docs/ROADMAP.md` §9f).
+  canary. The module's nginx side runs under ASan too (the no-pool item
+  below).
 - [x] **Test::Nginx for the patches** (2026-12-14, `tests/t`, `make
   test-nginx`, in `test-all` and CI). One case per input that curl cannot
   send: HTTP/2 prefaces written byte by byte for `$cfm_h2fp`, a PROXY
@@ -407,6 +407,20 @@ Done (spec `--without-*`):
     413. They found that `log_by_lua` read a cut body's line empty: lua's
     log handler ran before the module's. `ngx_cfm` is now an
     `HTTP_AUX_FILTER` module, as lua is, so its handler goes in front.
+- [x] **AddressSanitizer on a nginx without its pool** (2026-12-14,
+  `CFM_EDGE_ASAN=1`, CFM `docs/ROADMAP.md` §9f). nginx's pool hides an
+  overrun inside its block and a use after free until the block's reuse;
+  openresty's no-pool patch for our very version (1.31.11, no port needed)
+  gives each allocation its own malloc. The normal spec builds it on EL8
+  with gcc-toolset-13 (EL8's gcc has no static libasan) and
+  `-static-libasan`, so the `.deb` runs in the Debian 13 container; LuaJIT
+  allocates through the system malloc. With `CFM_EDGE_RUST=1` the `ngx`
+  crate gets one patch (`Pool::resize` read the pool's block, which no-pool
+  removes), in this build only. The Test::Nginx suite (162 cases, `ngx_cfm`
+  included) passes with no report; a deliberate heap overflow fails both its
+  case and the run (the report file). Containers only: Release `.asan`,
+  never synced, never on a node, the canary included (the ASan runtime is
+  not hardened). Next: CFM's real config and Lua (`cfm-conf`) under it.
 
 ## 7. Performance (measure first)
 

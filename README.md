@@ -175,7 +175,18 @@ make smoke-el9          # install it in a fresh container, run tests/smoke.sh
 make cfm-conf-el9       # run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 make rpms               # a native build per EL (diagnostics only)
 make rpm                # on an EL host with rpm-build, no container
+make package deb test-nginx CFM_EDGE_ASAN=1   # TEST ONLY: ASan + no pool (below)
 ```
+
+**`CFM_EDGE_ASAN=1`: AddressSanitizer on a nginx without its pool.** nginx's
+pool hands out pieces of large blocks, so an overrun lands in the next piece
+and a use after free waits for the block's reuse: ASan sees neither.
+openresty's no-pool patch (`patches/nginx/0005-no-pool.patch`) makes each
+allocation its own malloc. The build is the normal spec with ASan linked
+statically (gcc-toolset-13 on EL8), LuaJIT on the system malloc, and, with
+`CFM_EDGE_RUST=1`, `ngx_cfm` too (`patches/ngx-rust/0001`). The Test::Nginx
+suite runs on it and fails on any ASan report. Its Release ends in `.asan`,
+`make sync` refuses it, and it never goes on a node.
 
 Containers are `quay.io/almalinuxorg/almalinux:<8|9|10>` (Docker Hub
 rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set

@@ -64,6 +64,21 @@ a canary**.
   killed workers. Making it a default build (a runtime directive, off by
   default, instead of the flag) is a reviewed change after a canary, with
   this rule rewritten in it.
+- **The ASan build is for test containers only** (`CFM_EDGE_ASAN=1`,
+  ROADMAP.md §6). AddressSanitizer, statically linked (gcc-toolset-13: EL8's
+  gcc has no static libasan), on a nginx without its pool allocator
+  (`patches/nginx/0005-no-pool.patch`, openresty's, unchanged). Its Release
+  ends in `.asan`; `make sync` refuses it, with or without `FORCE=1`, and it
+  never goes on a node, the canary included: the ASan runtime is not
+  hardened and kills a worker at its first finding. Only this build patches
+  a vendored crate (`patches/ngx-rust/0001`, the `ngx` crate's
+  `Pool::resize` without the pool internals no-pool removes); the `.rust`
+  build keeps `Cargo.lock`'s crates as they are. `tests/test-nginx.sh`
+  fails on any ASan report. A change to a patch or to `ngx_cfm` runs
+  `make package deb test-nginx CFM_EDGE_ASAN=1` (with `CFM_EDGE_RUST=1`
+  for the module) before it reaches a canary. An nginx bump takes
+  openresty's no-pool patch of the new version; a security bump never waits
+  for it (the ASan run follows once they publish it).
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.
 - **FFI needs exported symbols.** OpenSSL is static, so `resty.sha256`

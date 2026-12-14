@@ -35,6 +35,11 @@
 #                     .rust, it is tested like any build (make release
 #                     CFM_EDGE_RUST=1), and make sync refuses it: it is
 #                     installed by hand on a canary node only.
+#   CFM_EDGE_ASAN=1   TEST ONLY: AddressSanitizer on a nginx without its pool
+#                     (patches/nginx/0005-no-pool.patch), with or without
+#                     CFM_EDGE_RUST=1. Release ends in .asan; make sync
+#                     refuses it; it runs in test containers, never on a node:
+#                     make package deb test-nginx CFM_EDGE_ASAN=1
 include versions.env
 
 SHELL        := /bin/bash
@@ -78,6 +83,13 @@ CFM_EDGE_RUST ?= 0
 export CFM_EDGE_RUST
 ifeq ($(CFM_EDGE_RUST),1)
 RPM_WITH := --define "_with_rust 1"
+endif
+# AddressSanitizer + no pool (off unless CFM_EDGE_ASAN=1): the container build
+# and tests/test-nginx.sh read it from the environment too.
+CFM_EDGE_ASAN ?= 0
+export CFM_EDGE_ASAN
+ifeq ($(CFM_EDGE_ASAN),1)
+RPM_WITH += --define "_with_asan 1"
 endif
 # SOURCE_DATE_EPOCH clamps file mtimes on EL10; use the build time, not a
 # changelog date (the lesson CFM's own spec learnt).
@@ -245,6 +257,8 @@ sync: ## Upload the tested rpm + .deb to repo.nixpal.com (refuses an untested on
 	[ -n "$$RPM_FILE" ] || { echo "❌ No rpm in $(PKG_DIR): run make package test-all"; exit 1; }; \
 	[ -n "$$DEB_FILE" ] || { echo "❌ No .deb in $(DEB_DIR): run make test-all (it repacks the rpm)"; exit 1; }; \
 	NAME="$$(basename "$$RPM_FILE")"; DNAME="$$(basename "$$DEB_FILE")"; \
+	case "$$NAME" in *.asan.x86_64.rpm) \
+	  echo "❌ $$NAME is a CFM_EDGE_ASAN=1 build: test containers only, never on a node; never synced (not even with FORCE=1)"; exit 1;; esac; \
 	case "$$NAME" in *.rust.x86_64.rpm) \
 	  echo "❌ $$NAME is a CFM_EDGE_RUST=1 build: canary only, install it by hand; never synced (not even with FORCE=1)"; exit 1;; esac; \
 	V="$${NAME#cfm-edge-}"; V="$${V%.x86_64.rpm}"; \

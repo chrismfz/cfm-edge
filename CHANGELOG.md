@@ -9,6 +9,13 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
+  allocator**, for the Test::Nginx suite in a container (`make package deb
+  test-nginx CFM_EDGE_ASAN=1`, with or without `CFM_EDGE_RUST=1`). nginx's
+  pool hides overruns and uses after free from ASan; openresty's no-pool
+  patch gives every allocation its own malloc. The suite fails on any ASan
+  report. Release `.asan`: `make sync` refuses it, and it never goes on a
+  node. No package that ships changes.
 - **Test::Nginx cases for `ngx_cfm`** (`tests/t/cfm_body.t`, in a
   `CFM_EDGE_RUST=1` build only): every way a body arrives (Content-Length,
   chunked, delayed pieces, HTTP/2 DATA frames, unbuffered proxying, an
