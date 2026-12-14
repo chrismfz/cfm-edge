@@ -365,6 +365,19 @@ Done (spec `--without-*`):
   not an HTTP/3 request: a full request still needs a curl with HTTP/3.
   HTTP/3 is off by default in CFM's config (an open nginx bug,
   nginx/nginx#1407), on per knob, so the binary must keep it working.
+- [ ] **Test::Nginx for patches and modules** (`openresty/test-nginx`,
+  operator 2026-12-14). The framework OpenResty tests lua-nginx-module with:
+  a config, a request, the expected response / log / variable, per case.
+  `smoke.sh` checks the package; this would check each patch's variable
+  (`$cfm_h2fp`, `$cfm_tls_rtt`, `$cfm_tcpfp`, the raw ClientHello) and, with
+  the first module, the module, case by case. Runs in the same EL
+  containers.
+- [ ] **A `no-pool-nginx` + ASan build for the test run and the canary**
+  (`openresty/no-pool-nginx`, operator 2026-12-14). nginx's pool allocator
+  hides use-after-free and overreads from valgrind / ASan; the no-pool
+  patch makes every allocation visible. A debug build of the same sources
+  with `-fsanitize=address`, run by `test-all` and on the canary before a
+  new patch or module goes to the fleet. Never the shipped package.
 
 ## 7. Performance (measure first)
 
@@ -542,6 +555,14 @@ before and after on the same traffic; nothing ships on reasoning alone.
   - **Reopen** if the static tier is armed on many more vhosts and refreshes
     pass 5-10 GB a day on a node. Then a longer fallback TTL than 1 h is
     probably the better lever than revalidation (not measured).
+- [ ] **Where the Lua spends CPU, measured on a node** (operator
+  2026-12-14). Before any Lua path moves to C or Rust (cfm
+  `docs/ROADMAP.md` §9f), a flame graph of the workers under real traffic:
+  which WAF rule, which `cfm.lua` step, `cfm_ja4.hello`, sslcollector.
+  Candidates: `openresty/stapxx` / `nginx-systemtap-toolkit`
+  (`lj-lua-stacks`, needs systemtap and kernel debuginfo on EL8), or
+  `perf` with LuaJIT's own profiler (`jit.p`) where systemtap is not
+  available. The reading decides what is worth moving, not reasoning.
 
 ## 8. The .deb (last: no node runs CFM's edge on Debian yet)
 
