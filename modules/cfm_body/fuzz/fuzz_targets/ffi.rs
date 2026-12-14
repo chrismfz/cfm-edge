@@ -30,6 +30,7 @@ fuzz_target!(|data: &[u8]| {
             let n = cfm_body_finish(h2, big.as_mut_ptr(), big.len());
             assert!(n <= big.len());
             big.truncate(n);
+            common::check_summary(std::str::from_utf8(&big).unwrap(), body.len() as u64);
             big
         };
         let mut out = vec![0xAAu8; cap + 8];

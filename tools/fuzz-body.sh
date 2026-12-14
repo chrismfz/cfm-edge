@@ -71,7 +71,7 @@ for t in $TARGETS; do
         echo "FAIL  $t: $(ls "$art" | head -3 | tr '\n' ' ')(log: $OUT/$t.log, fuzz-*.log in $art)" >&2
         fail=1
     else
-        echo "ok    $t: $(grep -ho 'stat::number_of_executed_units: [0-9]*' "$art"/fuzz-*.log 2>/dev/null \
+        echo "ok    $t: $(grep -ho '^Done [0-9]* runs' "$art"/fuzz-*.log 2>/dev/null \
             | awk '{s+=$2} END {print s+0}') inputs, corpus $(find "$corpus" -type f | wc -l)"
     fi
 done
