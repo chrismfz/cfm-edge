@@ -47,9 +47,15 @@ stop_all() {
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop >/dev/null 2>&1 || true
     "$BIN" -p "$R/req" -c "$R/req/nginx.conf" -s stop >/dev/null 2>&1 || true
 }
-trap 'stop_all; rm -rf "$R"' EXIT
+# ASan reports live in $R: printed before it goes, on every exit (asan.sh).
+trap 'stop_all; asan_check >/dev/null || true; rm -rf "$R"' EXIT
 mkdir -p "$R"/{conf,logs,lua-legacy,cache,lib/lua,lib/nginx,lib/certs/selfsigned,req/logs}
 chmod 0755 "$R"
+# The ASan build (CFM_EDGE_ASAN=1): any ASan report fails the run (asan.sh);
+# a worker it stops logs "exited on signal", an [alert] the checks below fail.
+# shellcheck source=tests/asan.sh
+. "$(dirname "$0")/asan.sh"
+asan_setup "$BIN" "$R"
 
 cp -p "$CFM"/configs/lua/*.lua "$R/lib/lua/"
 # The Lua names a few daemon-written files by absolute path (the sslcollector
@@ -119,6 +125,61 @@ echo "  http  :9080 -> $code80"
 echo "  https :9043 -> $code443"
 check "HTTP answered through cfm.lua" bash -c "[[ '$code80' =~ ^[1-5][0-9][0-9]$ ]]"
 check "HTTPS/h2 answered through cfm.lua" bash -c "[[ '$code443' =~ ^[1-5][0-9][0-9]\ 2$ ]]"
+# A traffic mix through CFM's whole request path (cfm.lua, the WAF, the
+# challenge and cache locations), on HTTP/1.1 and h2: what a node sees in an
+# hour, in a few dozen requests. Each must get an answer (000 = the worker
+# closed the connection: a crash, which the [alert] check below also fails);
+# the codes themselves are the daemon-less fail paths and are not checked.
+# In the ASan build (CFM_EDGE_ASAN=1) this is what ASan watches.
+mix_fail=""
+mix() {   # mix <label> <curl args...>
+    local label="$1" code; shift
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "$@" || true)"
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] || mix_fail="$mix_fail $label($code)"
+}
+long="$(head -c 6000 /dev/zero | tr '\0' 'a')"
+cookie="c=$(head -c 6000 /dev/zero | tr '\0' 'b')"
+hdrs=(); for i in $(seq 1 60); do hdrs+=(-H "X-Mix-$i: $i"); done
+{ head -c 200000 /dev/zero | tr '\0' 'C'; } >"$R/big.bin"
+printf '<?xml version="1.0"?><methodCall><methodName>system.multicall</methodName></methodCall>' >"$R/x.xml"
+for p in 9080 9043; do
+    if [ $p = 9043 ]; then u="https://example.com:$p"; v=(--http2); else u="http://example.com:$p"; v=(); fi
+    r=(--resolve "example.com:$p:127.0.0.1" "${v[@]}")
+    mix "sqli:$p"      "${r[@]}" "$u/?id=1%27%20OR%201%3D1--%20"
+    mix "xss:$p"       "${r[@]}" "$u/search?q=%3Cscript%3Ealert(1)%3C/script%3E"
+    mix "traverse:$p"  "${r[@]}" --path-as-is "$u/static/../../etc/passwd"
+    mix "login:$p"     "${r[@]}" -d 'log=admin&pwd=x%27--' "$u/wp-login.php"
+    mix "xmlrpc:$p"    "${r[@]}" -H 'Content-Type: text/xml' --data-binary "@$R/x.xml" "$u/xmlrpc.php"
+    mix "longuri:$p"   "${r[@]}" "$u/$long"
+    mix "headers:$p"   "${r[@]}" "${hdrs[@]}" -H "Cookie: $cookie" "$u/"
+    mix "challenge:$p" "${r[@]}" "$u/__cfm_challenge?next=%2F"
+    mix "verify:$p"    "${r[@]}" -d 'junk=1' "$u/__cfm_verify"
+    mix "static:$p"    "${r[@]}" "$u/a/b/style.css?v=1"
+    mix "image:$p"     "${r[@]}" -H 'Range: bytes=0-99' "$u/img/x.jpg"
+    mix "head:$p"      "${r[@]}" -I "$u/"
+    mix "options:$p"   "${r[@]}" -X OPTIONS "$u/"
+    mix "propfind:$p"  "${r[@]}" -X PROPFIND "$u/dav/"
+    mix "chunked:$p"   "${r[@]}" -H 'Transfer-Encoding: chunked' --data-binary "@$R/big.bin" "$u/upload"
+    mix "php-ext:$p"   "${r[@]}" -F "f=@$R/x.xml;filename=a.php.jpg;type=image/jpeg" "$u/wp-admin/admin-ajax.php"
+    mix "admin:$p"     "${r[@]}" -H 'Authorization: Basic YTpi' "$u/wp-admin/"
+done
+# Raw HTTP/1.x: no Host on 1.0, a bad Host, and an upload cut halfway (the
+# client goes away mid-body).
+raw() {   # raw <label> <bytes> [<status regex>]: the answer's first line must match
+    local first=""
+    if exec 3<>/dev/tcp/127.0.0.1/9080; then
+        printf '%b' "$2" >&3 2>/dev/null || true
+        first="$(timeout 2 head -n 1 <&3 2>/dev/null | tr -d '\r' || true)"
+        exec 3>&- 3<&-
+    fi
+    [ -z "${3:-}" ] || [[ "$first" =~ $3 ]] || mix_fail="$mix_fail $1(${first:-none})"
+}
+raw nohost  'GET / HTTP/1.0\r\n\r\n' '^HTTP/1\.[01] [1-5][0-9][0-9] '
+raw badhost 'GET / HTTP/1.1\r\nHost: \xff\xfe..\r\n\r\n' '^HTTP/1\.[01] [1-5][0-9][0-9] '
+# Not /upload: its body would decode to php_tag and count in ngx_cfm's checks.
+raw cut     'POST /cut HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100000\r\nContent-Type: application/x-www-form-urlencoded\r\nConnection: close\r\n\r\na=1&b=%3C%3Fphp'
+check "a traffic mix through CFM's config: every request answered${mix_fail:+ (not:$mix_fail)}" test -z "$mix_fail"
+
 if [ "$NGX_CFM" = 1 ]; then
     # A 64 KB upload with a webshell past the WAF's 32 KB window, through
     # CFM's whole request path (cfm.lua and the WAF read the body too): the
@@ -133,7 +194,7 @@ if [ "$NGX_CFM" = 1 ]; then
             -F "f=@$R/shell.jpg;filename=a.jpg;type=image/jpeg" \
             "$([ $p = 9043 ] && echo https || echo http)://example.com:$p/upload" || true
     done
-    for _ in $(seq 1 50); do [ "$(wc -l <"$R/logs/body_facts.log" 2>/dev/null || echo 0)" -ge 2 ] && break; sleep 0.1; done
+    for _ in $(seq 1 50); do n="$(grep -c ' POST /upload .*php_tag' "$R/logs/body_facts.log" 2>/dev/null || true)"; [ "${n:-0}" -ge 2 ] && break; sleep 0.1; done
     sed 's/^/  facts /' "$R/logs/body_facts.log" 2>/dev/null | cut -c1-220
     check "ngx_cfm: facts on HTTP/1.1 through CFM's config (php_tag past 32 KB)" \
         grep -qE ' POST /upload .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$R/logs/body_facts.log"
@@ -219,4 +280,6 @@ check "no Lua load errors in the edge's error logs" test ! -s "$R/loaderr"
 echo "  (expected without a daemon:) $(cat "$R"/logs/*.log 2>/dev/null | grep -c 'connect() to unix:' || true) unix-socket connect failures"
 
 stop_all
+for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] || [ -s "$R/req/logs/nginx.pid" ] || break; sleep 0.1; done
+asan_check || fail=1; ASAN_DIR=""   # the EXIT trap checks only what was not
 if [ "$fail" = 0 ]; then echo "CFM CONF OK"; else echo "CFM CONF FAILED"; tail -40 "$R"/logs/error.log 2>/dev/null; exit 1; fi

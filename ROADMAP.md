@@ -420,7 +420,13 @@ Done (spec `--without-*`):
   included) passes with no report; a deliberate heap overflow fails both its
   case and the run (the report file). Containers only: Release `.asan`,
   never synced, never on a node, the canary included (the ASan runtime is
-  not hardened). Next: CFM's real config and Lua (`cfm-conf`) under it.
+  not hardened). CFM's real config and Lua run under it too (`cfm-conf`,
+  2026-12-14): `-t`, start, every Lua module, ngx_cfm on both listeners, and
+  a traffic mix that `cfm-conf.sh` now sends on every build (WAF payloads,
+  a 6 KB URI and cookie, 60 headers, the challenge and cache locations,
+  chunked and multipart uploads, odd methods, on HTTP/1.1 and h2, plus no
+  Host, a bad Host and an upload cut halfway): every request answered, no
+  ASan report.
 
 ## 7. Performance (measure first)
 

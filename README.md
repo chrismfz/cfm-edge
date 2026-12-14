@@ -185,7 +185,7 @@ openresty's no-pool patch (`patches/nginx/0005-no-pool.patch`) makes each
 allocation its own malloc. The build is the normal spec with ASan linked
 statically (gcc-toolset-13 on EL8), LuaJIT on the system malloc, and, with
 `CFM_EDGE_RUST=1`, `ngx_cfm` too (`patches/ngx-rust/0001`). The Test::Nginx
-suite runs on it and fails on any ASan report. Its Release ends in `.asan`,
+suite and `cfm-conf` run on it and fail on any ASan report. Its Release ends in `.asan`,
 `make sync` refuses it, and it never goes on a node.
 
 Containers are `quay.io/almalinuxorg/almalinux:<8|9|10>` (Docker Hub
@@ -205,7 +205,10 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   `configs/cfm-edge.conf` (the config adopted nodes run; `openresty.conf` on
   an older cfm checkout), changing only its paths, and:
   - `-t`s it;
-  - starts it and sends HTTP and HTTPS/h2 requests through `cfm.lua`;
+  - starts it and sends HTTP and HTTPS/h2 requests through `cfm.lua`,
+    including a traffic mix (WAF-shaped requests, huge headers, odd methods,
+    a chunked upload, a request without Host, a body cut halfway) that must
+    all be answered;
   - `require`s every `configs/lua` module inside a real nginx.
 
   When CFM adds something the edge lacks, this test fails rather than a node.
