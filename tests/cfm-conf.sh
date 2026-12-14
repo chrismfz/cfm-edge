@@ -15,9 +15,13 @@
 #      edited) and `-t` it;
 #   2. start it and send HTTP (9080) and HTTPS (9043, h2) requests through
 #      cfm.lua; the CFM daemon is absent, so this proves the Lua LOADS and runs
-#      its fail paths, not what it decides;
+#      its fail paths, not what it decides; then a traffic mix (WAF payloads,
+#      huge headers, odd methods, uploads, raw HTTP/1.x) that must all be
+#      answered;
 #   3. `require` every configs/lua module inside real nginx (the same
 #      "LuaJIT require smoke-test of all modules" CFM's release checklist asks).
+#
+# In the ASan build (CFM_EDGE_ASAN=1) any ASan report fails the run (asan.sh).
 #
 # Run as root where 9080/9043/9097 are free. Never touches /etc/cfm-edge or
 # /var/lib/cfm.
@@ -43,9 +47,10 @@ check(){ local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$
 NOBODY_GROUP="$(id -gn nobody 2>/dev/null || echo nobody)"
 
 R="$(mktemp -d /tmp/cfm-edge-cfmconf.XXXXXX)"
-stop_all() {
+stop_all() {   # and wait for both masters to go: their workers' ASan reports are written by then
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop >/dev/null 2>&1 || true
     "$BIN" -p "$R/req" -c "$R/req/nginx.conf" -s stop >/dev/null 2>&1 || true
+    for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] || [ -s "$R/req/logs/nginx.pid" ] || break; sleep 0.1; done
 }
 # ASan reports live in $R: printed before it goes, on every exit (asan.sh).
 trap 'stop_all; asan_check >/dev/null || true; rm -rf "$R"' EXIT
@@ -167,11 +172,10 @@ done
 # client goes away mid-body).
 raw() {   # raw <label> <bytes> [<status regex>]: the answer's first line must match
     local first=""
-    if exec 3<>/dev/tcp/127.0.0.1/9080; then
-        printf '%b' "$2" >&3 2>/dev/null || true
-        first="$(timeout 2 head -n 1 <&3 2>/dev/null | tr -d '\r' || true)"
-        exec 3>&- 3<&-
-    fi
+    if ! exec 3<>/dev/tcp/127.0.0.1/9080; then mix_fail="$mix_fail $1(no-connect)"; return 0; fi
+    printf '%b' "$2" >&3 2>/dev/null || true
+    first="$(timeout 2 head -n 1 <&3 2>/dev/null | tr -d '\r' || true)"
+    exec 3>&- 3<&-
     [ -z "${3:-}" ] || [[ "$first" =~ $3 ]] || mix_fail="$mix_fail $1(${first:-none})"
 }
 raw nohost  'GET / HTTP/1.0\r\n\r\n' '^HTTP/1\.[01] [1-5][0-9][0-9] '
@@ -280,6 +284,5 @@ check "no Lua load errors in the edge's error logs" test ! -s "$R/loaderr"
 echo "  (expected without a daemon:) $(cat "$R"/logs/*.log 2>/dev/null | grep -c 'connect() to unix:' || true) unix-socket connect failures"
 
 stop_all
-for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] || [ -s "$R/req/logs/nginx.pid" ] || break; sleep 0.1; done
 asan_check || fail=1; ASAN_DIR=""   # the EXIT trap checks only what was not
 if [ "$fail" = 0 ]; then echo "CFM CONF OK"; else echo "CFM CONF FAILED"; tail -40 "$R"/logs/error.log 2>/dev/null; exit 1; fi
