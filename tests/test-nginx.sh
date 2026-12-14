@@ -37,6 +37,22 @@ elif [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
     echo "FAIL  CFM_EDGE_RUST=1 but the binary has no ngx_cfm" >&2; exit 1
 fi
 
+# The ASan build (CFM_EDGE_ASAN=1, nginx without its pool): its reports go to
+# files, one per process, and any file fails the run, as a crash fails a case.
+# A worker that ASan stops dies on SIGABRT, which fails its case too
+# (CfmEdge). Leaks are not checked: nginx frees its cycle at exit only in
+# part, on purpose. The workers inherit the options (fork, no exec).
+# Commas: Test::Nginx rewrites log_path per case and splits on them.
+ASAN_DIR=""
+if "$BIN" -V 2>&1 | grep -q '(no pool)'; then
+    [ "${CFM_EDGE_ASAN:-0}" = 1 ] || { echo "FAIL  a no-pool binary without CFM_EDGE_ASAN=1" >&2; exit 1; }
+    ASAN_DIR="$W/asan"
+    mkdir -m 1777 "$ASAN_DIR"
+    export ASAN_OPTIONS="abort_on_error=1,detect_leaks=0,log_path=$ASAN_DIR/asan"
+elif [ "${CFM_EDGE_ASAN:-0}" = 1 ]; then
+    echo "FAIL  CFM_EDGE_ASAN=1 but the binary is not the no-pool ASan build" >&2; exit 1
+fi
+
 # A self-signed certificate for the TLS cases ($TEST_NGINX_CERT_DIR).
 export TEST_NGINX_CERT_DIR="$W/certs"
 mkdir -p "$TEST_NGINX_CERT_DIR"
@@ -52,4 +68,13 @@ compgen -G 't/*.t' >/dev/null || { echo "FAIL  no tests in $SRC/tests/t" >&2; ex
 for t in t/*.t; do
     grep -q '^use CfmEdge;' "$t" || { echo "FAIL  $t does not load CfmEdge (tests/lib)" >&2; exit 1; }
 done
-prove -I"$TN/lib" -Ilib -r t/
+rc=0
+prove -I"$TN/lib" -Ilib -r t/ || rc=$?
+if [ -n "$ASAN_DIR" ]; then
+    if compgen -G "$ASAN_DIR/asan*" >/dev/null; then
+        for f in "$ASAN_DIR"/asan*; do echo "FAIL  ASan report $(basename "$f"):" >&2; cat "$f" >&2; done
+        exit 1
+    fi
+    echo "ok    ASan: no report"
+fi
+exit "$rc"

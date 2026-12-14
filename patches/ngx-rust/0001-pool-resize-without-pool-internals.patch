@@ -1,0 +1,39 @@
+From: cfm-edge
+Subject: [PATCH] ngx (ngx-rust 0.5.1): Pool::resize without the pool's internals (CFM_EDGE_ASAN=1 only)
+
+Applied ONLY in the CFM_EDGE_ASAN=1 build, to the vendored crate in the
+build tree; the spec updates that one file's sha256 in the crate's
+.cargo-checksum.json, so cargo still builds offline and --locked. The .rust
+build a canary runs keeps the crate exactly as Cargo.lock has it.
+
+Pool::resize grows or shrinks the pool's last allocation in place by moving
+the block's d.last, bounded by d.end. nginx's no-pool patch
+(patches/nginx/0005-no-pool.patch) makes d a list of separate mallocs:
+those fields are gone and the crate does not compile against its headers.
+Without the in-place path, resize allocates, copies and deallocates, as it
+already did for any allocation that was not the block's last: correct for
+either pool. ngx_cfm itself never resizes (its Ctx is one ngx_palloc).
+
+A bump of the ngx crate re-applies this; the ASan build fails if it no
+longer does.
+
+--- a/src/core/pool.rs
++++ b/src/core/pool.rs
+@@ -299,14 +299,10 @@
+         old_layout: Layout,
+         new_layout: Layout,
+     ) -> Result<NonNull<[u8]>, AllocError> {
+-        if ptr.byte_add(old_layout.size()).as_ptr() == self.as_ref().d.last
+-            && ptr.byte_add(new_layout.size()).as_ptr() <= self.as_ref().d.end
+-            && ptr.align_offset(new_layout.align()) == 0
++        // cfm-edge, ASan build only: no in-place resize. It reads the pool's
++        // block (d.last, d.end), which nginx's no-pool patch removes; a new
++        // allocation and a copy is correct for either pool.
+         {
+-            let pool = self.0.as_ptr();
+-            unsafe { (*pool).d.last = ptr.byte_add(new_layout.size()).as_ptr() };
+-            Ok(NonNull::slice_from_raw_parts(ptr, new_layout.size()))
+-        } else {
+             let size = core::cmp::min(old_layout.size(), new_layout.size());
+             let new_ptr = <Self as Allocator>::allocate(self, new_layout)?;
+             unsafe {

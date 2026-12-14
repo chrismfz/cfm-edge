@@ -22,6 +22,17 @@
 %{!?rust_version:%{error:rust_version undefined: build through the Makefile (make rpm)}}
 %endif
 
+# TEST ONLY, off by default: AddressSanitizer on a nginx without its pool
+# allocator (patches/nginx/0005-no-pool.patch), for the Test::Nginx suite in a
+# container. The Makefile turns it on with CFM_EDGE_ASAN=1 (--define
+# "_with_asan 1"). Its Release ends in .asan, make sync refuses it, and it is
+# never installed on a node: the ASan runtime is not hardened (it reads its
+# options from the environment and writes reports where they say), costs 2-3x
+# the memory, and kills a worker at the first finding. EL8 only (make
+# package), with gcc-toolset-13: EL8's own gcc has no static libasan, and
+# -static-libasan is what lets the same binary run in the Debian container.
+%bcond_with asan
+
 # No LTO: LuaJIT's VM is hand-written assembly plus C that LTO is known to
 # miscompile (Fedora's own luajit package turns it off), and one switch for
 # the whole build keeps nginx, LuaJIT and cjson compiled the same way.
@@ -45,7 +56,7 @@ Version:        %{nginx_version}
 # Release = build time in UTC (YYYYMMDD.HHMMSS, from the Makefile), as cfm's
 # packages carry: every build sorts newer than the last, so a fixed rebuild is
 # an update dnf sees. No dist tag: one rpm for every EL.
-Release:        %{build_stamp}%{?with_rust:.rust}
+Release:        %{build_stamp}%{?with_rust:.rust}%{?with_asan:.asan}
 Summary:        CFM edge proxy: nginx with the CFM Lua stack
 License:        BSD-2-Clause AND MIT AND Apache-2.0
 URL:            https://github.com/chrismfz/cfm-edge
@@ -80,8 +91,10 @@ Patch1:         nginx-0001-server-name-cfm-edge.patch
 Patch2:         nginx-0002-http2-fingerprint-variable.patch
 Patch3:         nginx-0003-tls-handshake-rtt-variable.patch
 Patch4:         nginx-0004-tcp-syn-fingerprint-variable.patch
+Patch5:         nginx-0005-no-pool.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
+Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
 
 BuildRequires:  gcc
 BuildRequires:  make
@@ -104,6 +117,12 @@ BuildRequires:  xz
 %endif
 %if 0%{?rhel} >= 9 || 0%{?fedora}
 BuildRequires:  systemd-rpm-macros
+%endif
+%if %{with asan}
+BuildRequires:  gcc-toolset-13-gcc
+BuildRequires:  gcc-toolset-13-libasan-devel
+# EL's optflags load the annobin gcc plugin: the toolset's own build of it
+BuildRequires:  gcc-toolset-13-annobin-plugin-gcc
 %endif
 
 # resty.maxminddb reaches libmaxminddb through the LuaJIT FFI (no ELF link,
@@ -143,7 +162,24 @@ pushd nginx-%{nginx_version}
 %patch -P 2 -p1
 %patch -P 3 -p1
 %patch -P 4 -p1
+%if %{with asan}
+%patch -P 5 -p1
+%endif
 popd
+
+%if %{with asan} && %{with rust}
+# The vendored ngx crate without the pool internals no-pool removes; cargo
+# checks every vendored file against .cargo-checksum.json, so the patched
+# file's sum is updated there (the patch header says why).
+pushd vendor/ngx
+old=$(sha256sum src/core/pool.rs | cut -d' ' -f1)
+%patch -P 300 -p1
+new=$(sha256sum src/core/pool.rs | cut -d' ' -f1)
+grep -q "\"src/core/pool.rs\":\"$old\"" .cargo-checksum.json
+sed -i "s/\"src\/core\/pool.rs\":\"$old\"/\"src\/core\/pool.rs\":\"$new\"/" .cargo-checksum.json
+grep -q "\"src/core/pool.rs\":\"$new\"" .cargo-checksum.json
+popd
+%endif
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}
 %patch -P 100 -p1
@@ -172,12 +208,27 @@ EOF
 top="$PWD"
 stage="$top/.luajit-stage"
 
+# --- The ASan build (with asan only). nginx, its patches, lua-nginx-module,
+# ndk and ngx_cfm's C glue are instrumented. LuaJIT is not (its VM reads past
+# allocations on purpose) but allocates through the system malloc, which ASan
+# intercepts, instead of its own allocator; OpenSSL and the Rust code are not
+# instrumented either, and their mallocs are checked the same way.
+luajit_xc=""
+asan_cc=""
+asan_ld=""
+%if %{with asan}
+. /opt/rh/gcc-toolset-13/enable
+luajit_xc="-DLUAJIT_USE_SYSMALLOC"
+asan_cc="-fsanitize=address -fno-omit-frame-pointer"
+asan_ld="-fsanitize=address -static-libasan"
+%endif
+
 # --- LuaJIT2: a private shared library under %%{luajit_prefix}. Built first
 # and installed into a staging root only so nginx can link against it; the
 # real install happens in the install section.
 make -C luajit2-%{luajit_version} %{?_smp_mflags} \
     PREFIX=%{luajit_prefix} Q= E=@: TARGET_STRIP=: CCDEBUG=-g \
-    XCFLAGS='-DLUAJIT_ENABLE_LUA52COMPAT' \
+    XCFLAGS="-DLUAJIT_ENABLE_LUA52COMPAT $luajit_xc" \
     CFLAGS="%{optflags}" LDFLAGS="%{build_ldflags}"
 make -C luajit2-%{luajit_version} install PREFIX=%{luajit_prefix} DESTDIR="$stage" Q= E=@:
 export LUAJIT_LIB="$stage%{luajit_prefix}/lib"
@@ -264,12 +315,16 @@ cd nginx-%{nginx_version}
     --add-module="$top/ngx_devel_kit-%{ndk_version}" \
     --add-module="$top/lua-nginx-module-%{lua_nginx_module_version}" \
     $rust_mod \
-    --with-cc-opt="%{optflags} -DNGX_LUA_ABORT_AT_PANIC" \
-    --with-ld-opt="%{build_ldflags} -Wl,-rpath,%{luajit_prefix}/lib $rust_ld"
+    --with-cc-opt="%{optflags} -DNGX_LUA_ABORT_AT_PANIC $asan_cc" \
+    --with-ld-opt="%{build_ldflags} -Wl,-rpath,%{luajit_prefix}/lib $rust_ld $asan_ld"
 %make_build
 
 %install
 top="$PWD"
+%if %{with asan}
+# make install runs cargo again (below): the same compiler as the build
+. /opt/rh/gcc-toolset-13/enable
+%endif
 
 # LuaJIT (library, the luajit CLI for CFM's Lua selftests, jit.* modules).
 make -C luajit2-%{luajit_version} install PREFIX=%{luajit_prefix} DESTDIR=%{buildroot} Q= E=@:
@@ -323,6 +378,14 @@ nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %else
 if grep -q -- "ngx_cfm" version.txt; then echo "ngx_cfm built without --with rust" >&2; exit 1; fi
+%endif
+%if %{with asan}
+# ASan in, statically (no libasan to install), and nginx without its pool
+grep -q "nginx/%{nginx_version} (no pool)" version.txt
+nm -D "$bin" | grep -q ' __asan_init$'
+if readelf -d "$bin" | grep -q 'libasan'; then echo "libasan linked dynamically" >&2; exit 1; fi
+%else
+if grep -q -- "no pool" version.txt || nm -D "$bin" | grep -q ' __asan_init$'; then echo "ASan or no-pool without --with asan" >&2; exit 1; fi
 %endif
 # Link hardening on every ELF the package ships (non-executable stack, full
 # RELRO, PIE), enforced; plus a report of the static OpenSSL's compile
