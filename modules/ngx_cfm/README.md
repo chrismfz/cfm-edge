@@ -55,7 +55,11 @@ variable is for an access log (shadow) until the facts are trusted.
   and the worker died with SIGSEGV on the first large body (an aligned SSE
   store). `Ctx` carries a compile-time assert; keep it.
 - **Log-phase order.** Handlers run in insertion order, and the access log
-  is already there, so the module moves its handler to the front.
+  is already there, so the module moves its handler to the front. So does
+  lua-nginx-module, and the last postconfiguration wins: the module is an
+  `HTTP_AUX_FILTER` module, added after lua, so its own runs later. As an
+  `HTTP` module it ran first, lua's handler ended in front, and a
+  `log_by_lua` read a cut body's line empty.
 - **Redirects zero `r->ctx`.** `ngx_http_internal_redirect`, a named
   location and `ngx_http_filter_finalize_request` (`filter_finalize`) clear
   every module's context. A context that must outlive them is found again
@@ -77,6 +81,11 @@ stress run of 8000 requests (random bodies, chunked, aborts, redirects, 32
 threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks a
 CFM_EDGE_RUST package for a 4 MB upload with a webshell at its end
 (Content-Length, chunked, and redirected after it was read).
+`tests/t/cfm_body.t` (Test::Nginx, `make test-nginx` in a CFM_EDGE_RUST
+build) sends what curl cannot: the same body as Content-Length, chunked,
+delayed pieces and HTTP/2 DATA frames, unbuffered, after an `error_page`
+redirect and an `ngx.exec`, all with one facts line; cut bodies; `past=1`;
+urlencoded; `log_by_lua` reading the line.
 
 ## Canary
 

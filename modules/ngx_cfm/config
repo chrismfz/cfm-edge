@@ -7,7 +7,13 @@
 ngx_addon_name=ngx_cfm
 
 if [ $HTTP = YES ]; then
-    ngx_module_type=HTTP
+    # HTTP_AUX_FILTER, as lua-nginx-module: those modules come after the HTTP
+    # ones, in --add-module order, and this one is added after lua. Its
+    # postconfiguration then runs last and its log handler ends up in front
+    # of lua's (which lua also moves to the front), so a log_by_lua reading
+    # $cfm_body_facts sees a cut body finished (partial=1). As an HTTP
+    # module, lua's came first and read the line empty.
+    ngx_module_type=HTTP_AUX_FILTER
     ngx_module_incs=
     ngx_module_deps=
     ngx_module_order=

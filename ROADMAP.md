@@ -382,8 +382,8 @@ Done (spec `--without-*`):
   ABI as `ngx_cfm` calls it. Built by the pinned toolchain, outside every
   package. It found the part's Content-Type reaching the summary unfiltered
   (fixed the same day). Run it before a `cfm_body` change reaches the
-  canary. Still open for the module itself: Test::Nginx cases and a
-  no-pool + ASan nginx build (CFM `docs/ROADMAP.md` §9f).
+  canary. Still open for the module itself: a no-pool + ASan nginx build
+  (CFM `docs/ROADMAP.md` §9f).
 - [x] **Test::Nginx for the patches** (2026-12-14, `tests/t`, `make
   test-nginx`, in `test-all` and CI). One case per input that curl cannot
   send: HTTP/2 prefaces written byte by byte for `$cfm_h2fp`, a PROXY
@@ -398,8 +398,15 @@ Done (spec `--without-*`):
     - Since 1.29.7, nginx keeps upstream connections alive by default: a
       test that wants a new handshake per request closes them
       (`keepalive_timeout 0`).
-  - **Next:** `ngx_cfm`'s cases in the same suite, run only in the build
-    that has the module (`TEST_NGINX_CFM`).
+  - **`ngx_cfm`'s cases** (2026-12-14, `tests/t/cfm_body.t`, only in the
+    build that has the module, `TEST_NGINX_CFM`): the same body sent as
+    Content-Length, chunked, in delayed pieces, as HTTP/2 DATA frames,
+    unbuffered, and after an `error_page` redirect and an `ngx.exec` gives
+    the same facts line; a cut body gives `partial=1` (also behind
+    `proxy_pass`); `past=1`, urlencoded, and `-` for off, a GET, a 403 and a
+    413. They found that `log_by_lua` read a cut body's line empty: lua's
+    log handler ran before the module's. `ngx_cfm` is now an
+    `HTTP_AUX_FILTER` module, as lua is, so its handler goes in front.
 
 ## 7. Performance (measure first)
 
