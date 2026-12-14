@@ -6,10 +6,12 @@
 #                                              fresh container, run tests/smoke.sh
 #   tools/container-build.sh <8|9|10> cfm-conf same, then run CFM's real edge
 #                                              config + Lua (tests/cfm-conf.sh; CFM_DIR=)
-#   tools/container-build.sh deb <smoke|cfm-conf>
+#   tools/container-build.sh deb <smoke|cfm-conf|test-nginx>
 #                                              the same two tests on the .deb
 #                                              (dist/deb) in IMAGE, a Debian or
-#                                              Ubuntu image (default Debian 13)
+#                                              Ubuntu image (default Debian 13),
+#                                              or the Test::Nginx suite (tests/t,
+#                                              Debian 13 only: its Perl modules)
 #
 # The repo is mounted read-only and copied inside, so the build never leaves
 # root-owned files in the checkout. Needs docker (or podman: ENGINE=podman).
@@ -28,7 +30,7 @@ if [ "$EL" = deb ]; then
     # mirror of its library images (debian, ubuntu), not rate-limited.
     IMAGE="${IMAGE:-mirror.gcr.io/library/debian:13}"
     OUT="${REPO_DIR}/dist/deb"
-    case "$MODE" in smoke|cfm-conf) ;; *) echo "deb: only smoke and cfm-conf (make deb builds the .deb)" >&2; exit 2 ;; esac
+    case "$MODE" in smoke|cfm-conf|test-nginx) ;; *) echo "deb: only smoke, cfm-conf and test-nginx (make deb builds the .deb)" >&2; exit 2 ;; esac
 else
     IMAGE="${IMAGE:-quay.io/almalinuxorg/almalinux:${EL}}"
     OUT="${REPO_DIR}/dist/el${EL}"
@@ -98,6 +100,17 @@ if [ "$EL" = deb ]; then
         # shellcheck disable=SC2016
         "$ENGINE" "${args[@]}" -v "${OUT}:/debs:ro${Z}" -v "${CFM_DIR}:/cfm:ro${Z}" "$IMAGE" bash -c "$deb_prologue"'
             bash /src/tests/cfm-conf.sh /cfm
+        '
+        ;;
+    test-nginx)
+        # Test::Nginx's Perl dependencies from the image's own signed archive
+        # (EL has no Test::Base without EPEL); the framework is the pinned
+        # tarball in SOURCES/, which tests/test-nginx.sh unpacks.
+        # shellcheck disable=SC2016
+        "$ENGINE" "${args[@]}" -v "${OUT}:/debs:ro${Z}" "$IMAGE" bash -c "$deb_prologue"'
+            apt-get -qq install -y --no-install-recommends perl libtest-base-perl libtest-longstring-perl \
+                libipc-run-perl liblist-moreutils-perl libtext-diff-perl libwww-perl liburi-perl >/dev/null
+            bash /src/tests/test-nginx.sh
         '
         ;;
     esac

@@ -9,6 +9,19 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **Test::Nginx suite for the patches** (`tests/t`, `make test-nginx`, and in
+  `make test-all` and CI on Debian 13). It sends cases curl cannot:
+  - **`$cfm_h2fp`**: hand-written HTTP/2 prefaces (Chrome- and
+    Firefox-shaped, empty, a PRIORITY frame split across reads, the caps, a
+    second request);
+  - **`$cfm_tcpfp`**: empty on a PROXY protocol listener and a UNIX socket,
+    and kept on keepalive;
+  - **`$cfm_tls_rtt`**: nginx's own proxy_ssl as the client, a full
+    handshake and a resumption on TLS 1.3 and 1.2.
+
+  Test::Nginx is pinned in `versions.env` (`openresty/test-nginx` v0.32 by
+  commit) and watched by check-deps. Its Perl modules come from Debian's
+  signed archive. No package contains it.
 - **`make fuzz-body`: libFuzzer + AddressSanitizer on the `cfm_body`
   parser** (`modules/cfm_body/fuzz`). It checks that the scanner never panics,
   gives the same facts however a body is cut into chunks, and writes a
