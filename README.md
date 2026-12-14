@@ -116,6 +116,16 @@ install script does not add it either. cfm_clearance's HMAC runs on
 Installing the rpm never takes the live edge's ports. Switching a node over
 is the job of CFM's `install-edge.sh`.
 
+**Experimental, canary-only: `ngx_cfm`** (`modules/ngx_cfm`), cfm-edge's
+own nginx module in Rust on nginx's official bindings (ngx-rust). Today it
+does one thing: `cfm_body on;` reads every request body, whole, through the
+`modules/cfm_body` scanner as nginx receives it, and logs the facts in
+`$cfm_body_facts` (shadow; it decides nothing). Only `make package
+CFM_EDGE_RUST=1` builds it, into an rpm whose Release ends in `.rust`, which
+`make sync` refuses: it is installed by hand on a canary. The toolchain is
+rust.org's pinned tarball (sha256 + `keys/rust/`), the crates are vendored
+from `Cargo.lock`, and the build is offline. See `modules/ngx_cfm/README.md`.
+
 ## Build
 
 **One rpm for every EL.** It is built on EL8, the oldest glibc we serve

@@ -1,0 +1,22 @@
+[package]
+name = "ngx_cfm"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-2-Clause"
+publish = false
+description = "cfm-edge's nginx module: request-body facts (cfm_body) as $cfm_body_facts"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cfm_body = { path = "../cfm_body", package = "cfm-body" }
+# nginx's own Rust bindings (github.com/nginx/ngx-rust). Pinned exactly; the
+# lock file holds every crate's checksum (CLAUDE.md "Rust crates").
+ngx = { version = "=0.5.1", default-features = false, features = ["std"] }
+
+[profile.release]
+# A panic must never unwind into nginx's C frames: abort the worker (the
+# master starts a new one). cfm_body is written not to panic on any input.
+panic = "abort"
+codegen-units = 1

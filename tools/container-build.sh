@@ -42,6 +42,9 @@ args=(run --rm --network host -v "${REPO_DIR}:/src:ro${Z}")
 # The package Release: the Makefile computes it once on the host; the
 # container's own `make rpm` must use the same value.
 [ -n "${BUILD_STAMP:-}" ] && args+=(-e BUILD_STAMP)
+# The experimental Rust module (Makefile CFM_EDGE_RUST=1): the build turns it
+# on, and the smoke test checks the package has it (or, unset, that it has not).
+args+=(-e "CFM_EDGE_RUST=${CFM_EDGE_RUST:-0}")
 # CFM sets worker_rlimit_nofile 65535. Where the host allows it, give the
 # container that much (EDGE_NOFILE=1048576); a sandbox that caps it lower
 # refuses to even start the container, so it is opt-in.
@@ -109,16 +112,19 @@ build)
     rm -f "$OUT"/cfm-edge*.rpm
     # shellcheck disable=SC2016
     "$ENGINE" "${args[@]}" -v "${OUT}:/out${Z:+:z}" "$IMAGE" bash -c "$prologue"'
-        dnf -q -y install rpm-build make gcc git gnupg2 findutils binutils which >/dev/null
+        dnf -q -y install rpm-build make gcc git gnupg2 findutils binutils which xz >/dev/null
         cp -a /src /work && cd /work && rm -rf build dist
         . ./versions.env
         # BuildRequires straight from the spec, with the same defines make uses.
+        # EL8 rpmspec has no --with: define the bcond macro itself.
+        rust=(); [ "$CFM_EDGE_RUST" = 1 ] && rust=(--define "_with_rust 1")
         reqs=$(rpmspec -q --buildrequires \
             --define "nginx_version $NGINX_VERSION" --define "build_stamp 0" \
             --define "openssl_version x" --define "luajit_version x" --define "ndk_version x" \
             --define "lua_nginx_module_version x" --define "lua_resty_core_version x" \
             --define "lua_resty_lrucache_version x" --define "lua_cjson_version x" \
             --define "lua_resty_string_version x" --define "lua_resty_http_version x" --define "lua_resty_maxminddb_version x" \
+            --define "rust_version x" "${rust[@]}" \
             --define "edge_changelog_date $(LC_ALL=C date -u "+%a %b %d %Y")" packaging/rpm/cfm-edge.spec)
         # shellcheck disable=SC2086
         dnf -q -y install $reqs >/dev/null

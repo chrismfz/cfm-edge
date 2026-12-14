@@ -45,6 +45,18 @@ a canary**.
 - **RPM spec comments:** never write a bare percent-macro in a comment.
   EL's redhat macros expand them inside comments (CFM's spec broke on it), so
   escape them with a double percent.
+- **Rust is experimental and canary-only** (`modules/ngx_cfm`, ngx-rust).
+  Only `CFM_EDGE_RUST=1` builds it; its rpm's Release ends in `.rust`, and
+  `make sync` refuses it, with or without `FORCE=1`. The normal build's
+  `%check` fails if `ngx_cfm` is in `-V`, and `smoke.sh` checks the module is
+  in exactly the build that asked for it. The toolchain is pinned in
+  `versions.env` (sha256 + `keys/rust/`); crates move only through a
+  reviewed `Cargo.lock` diff and are vendored (offline, `--locked`). Link
+  `-static-libgcc` (no `libgcc_s`). Anything placed in nginx's pool is at
+  most 8-aligned: `Pool::allocate` does not check, and a 16-aligned type
+  killed workers. Making it a default build (a runtime directive, off by
+  default, instead of the flag) is a reviewed change after a canary, with
+  this rule rewritten in it.
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.
 - **FFI needs exported symbols.** OpenSSL is static, so `resty.sha256`
