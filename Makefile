@@ -26,6 +26,7 @@
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make lint         bash -n + shellcheck + py_compile
+#   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #
 #   CFM_EDGE_RUST=1   EXPERIMENTAL: also build the Rust module ngx_cfm
 #                     (modules/ngx_cfm, ROADMAP.md). The rpm's Release ends in
@@ -190,6 +191,7 @@ doctor: ## Does this host have what a build needs?
 	  command -v $$t >/dev/null && echo "✓ $$t" || { echo "✗ $$t   (build: make sources / check-deps)"; miss=1; }; done; \
 	for t in ssh rsync; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || echo "• $$t   (only for make sync)"; done; \
+	command -v c++ >/dev/null && echo "✓ c++" || echo "• c++   (only for make fuzz-body; EL: dnf install gcc-c++)"; \
 	for t in rpm2cpio cpio dpkg-deb; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || { echo "✗ $$t   (make deb; EL: dnf install dpkg cpio, EPEL for dpkg)"; miss=1; }; done; \
 	command -v shellcheck >/dev/null && echo "✓ shellcheck" \

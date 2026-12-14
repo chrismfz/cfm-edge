@@ -177,7 +177,8 @@ Fixed / Hardened / Security / Removed**.
 - **`$cfm_body_facts`: a part's declared Content-Type is one clean field**
   (`.rust` build only). The sender's value was written as sent, so a `:`
   split the part's fields and non-ASCII bytes reached the line. It is now
-  cut to token characters and 64 bytes. The fuzzer found it.
+  cleaned and cut (60 bytes) the way the Lua line cleans it, so the two
+  compare field for field. The fuzzer found it.
 - **A failed `cfm edge` call is logged with its real error.** The log kept
   the first two lines matching "error", and CFM's structured log lines
   (`[firewall] … status=ok error=""`) matched first: on virgo they hid the

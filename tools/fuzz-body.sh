@@ -27,6 +27,8 @@ SECONDS_PER="${FUZZ_SECONDS:-300}"
 n="$(nproc)"; [ "$n" -gt 8 ] && n=8
 JOBS="${FUZZ_JOBS:-$n}"
 TARGETS="${FUZZ_TARGETS:-scan ffi}"
+case "$SECONDS_PER$JOBS" in *[!0-9]*) false ;; esac && [ "$SECONDS_PER" -gt 0 ] && [ "$JOBS" -gt 0 ] \
+    || { echo "fuzz-body: FUZZ_SECONDS and FUZZ_JOBS must be positive integers" >&2; exit 2; }
 TRIPLE=x86_64-unknown-linux-gnu
 TB="$REPO_DIR/SOURCES/rust-${RUST_VERSION}-${TRIPLE}.tar.xz"
 

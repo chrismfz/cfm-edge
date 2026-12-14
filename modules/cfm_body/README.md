@@ -143,7 +143,8 @@ package build excludes `fuzz/`.
 
 What it found: the part's declared Content-Type went into the summary as
 sent (2026-12-14, in the first minute): a `:` split its field and non-ASCII
-bytes reached the log line. It is now cut to token characters
+bytes reached the log line. It is now cleaned the way the Lua line cleans it
+(the same characters, 60 bytes), so the two compare field for field
 (`declared_type_is_one_summary_field`); `Part::ct` keeps the value as sent.
 
 ## The C ABI

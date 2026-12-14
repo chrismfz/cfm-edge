@@ -264,32 +264,26 @@ impl Facts {
     }
 }
 
-/// A part's declared Content-Type as one summary field: the sender writes it,
-/// so anything but an RFC 9110 token character or the `/` becomes `_` (a `:`
-/// would split the field, a space the line), cut at 64 bytes. `Part::ct`
-/// keeps the value as sent.
+/// A part's declared Content-Type as one summary field, cleaned as the Lua
+/// line cleans it (`cfm_body_facts.lua`, `tok(p.ct, 60)`) so the two compare
+/// field for field: the sender writes it, so anything but `[A-Za-z0-9._-[]/+]`
+/// becomes `_` (a `:` would split the field, a space the line), cut at 60
+/// bytes. `Part::ct` keeps the value as sent.
 fn ct_tok(ct: &str) -> String {
-    if ct.is_empty() {
-        return "-".into();
-    }
-    ct.bytes()
-        .take(64)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~/".contains(&c) {
-                c as char
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    tok_n(ct.as_bytes(), 60)
 }
 
 fn tok(b: &[u8]) -> String {
+    tok_n(b, 40)
+}
+
+/// One summary token: `[A-Za-z0-9._-[]/+]`, anything else `_`, at most `max` bytes.
+fn tok_n(b: &[u8], max: usize) -> String {
     if b.is_empty() {
         return "-".into();
     }
     b.iter()
-        .take(40)
+        .take(max)
         .map(|&c| {
             if c.is_ascii_alphanumeric() || b"._-[]/+".contains(&c) {
                 c as char
