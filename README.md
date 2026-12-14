@@ -167,7 +167,8 @@ make help               # every target, one line each
 make doctor             # does this host have what a build needs?
 make package            # THE rpm: built in AlmaLinux 8 -> dist/el8/cfm-edge-<nginx>-<YYYYMMDD.HHMMSS>.x86_64.rpm
 make deb                # that rpm repacked as a .deb -> dist/deb/
-make test-all           # smoke + cfm-conf: the rpm on EL8/9/10, its .deb on Debian 12/13, Ubuntu 22.04/24.04
+make test-all           # smoke + cfm-conf: the rpm on EL8/9/10, its .deb on Debian 12/13, Ubuntu 22.04/24.04; + Test::Nginx
+make test-nginx         # the Test::Nginx suite (tests/t) on the .deb, Debian 13
 make sources            # fetch + verify everything into SOURCES/
 make rpm-el9            # build in a clean AlmaLinux 9 container -> dist/el9/
 make smoke-el9          # install it in a fresh container, run tests/smoke.sh
@@ -197,10 +198,16 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   - `require`s every `configs/lua` module inside a real nginx.
 
   When CFM adds something the edge lacks, this test fails rather than a node.
+- **`tests/t/*.t`** (Test::Nginx, `make test-nginx`) checks each patch's
+  variable case by case, with the inputs curl cannot send. Examples: an
+  HTTP/2 preface written byte by byte, a PROXY protocol listener, nginx's own
+  proxy_ssl as the TLS client. It runs on Debian 13, whose archive has the
+  framework's Perl modules; the framework is pinned in `versions.env`.
 
 On every PR, CI runs lint, builds the rpm once on EL8, then runs smoke and
-cfm-conf on that same rpm on EL8, EL9 and EL10. The rpm is kept as an
-artifact.
+cfm-conf on that same rpm on EL8, EL9 and EL10, the same two on its .deb on
+Debian and Ubuntu, and Test::Nginx on Debian 13. The packages are kept as
+artifacts.
 
 ## The watcher
 

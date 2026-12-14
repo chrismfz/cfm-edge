@@ -11,7 +11,8 @@
 #   make package      THE shipped rpm: built in AlmaLinux 8 -> dist/el8/
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
-#                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04
+#                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, then
+#                     the Test::Nginx suite (tests/t) on Debian 13
 #   make sync         upload that rpm to repo.nixpal.com (only if test-all passed)
 #
 #   make check        report which pins are behind upstream (changes nothing)
@@ -25,6 +26,7 @@
 #   make rpms         all three
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
+#   make test-nginx   the Test::Nginx suite (tests/t) on the .deb, Debian 13
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #
@@ -53,6 +55,8 @@ DEB_DIR     := dist/deb
 # library images (Docker Hub rate-limits anonymous pulls).
 DEB_IMAGES  ?= mirror.gcr.io/library/debian:12 mirror.gcr.io/library/debian:13 \
                mirror.gcr.io/library/ubuntu:22.04 mirror.gcr.io/library/ubuntu:24.04
+# Test::Nginx's image: its archive has every Perl module the suite needs
+TEST_NGINX_IMAGE ?= mirror.gcr.io/library/debian:13
 TOPDIR      := $(CURDIR)/build/rpmbuild
 CHANGELOG_DATE := $(shell LC_ALL=C date -u '+%a %b %d %Y')
 # The package Release: build time in UTC, computed ONCE here on the host and
@@ -101,7 +105,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -155,7 +159,7 @@ deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 22.04+) -> dist/
 # The el8-built rpm, installed into each image (IMAGE= overrides the image,
 # not which rpm: tools/container-build.sh 8 reads dist/el8), then its .deb
 # (repacked here first, so it is THIS rpm's) in each of DEB_IMAGES.
-test-all: ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04 (stamps .tested)
+test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04, + Test::Nginx (stamps .tested)
 	rm -f $(PKG_DIR)/.tested $(DEB_DIR)/.tested
 	tools/build-deb.sh
 	for img in 8 9 10; do \
@@ -166,6 +170,8 @@ test-all: ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 1
 	  IMAGE=$$img tools/container-build.sh deb smoke && \
 	  IMAGE=$$img tools/container-build.sh deb cfm-conf || exit 1; \
 	done
+	@# Test::Nginx (tests/t): once, on TEST_NGINX_IMAGE.
+	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb test-nginx
 	@# Stamp exactly the bytes that passed: sync refuses anything else.
 	cd $(PKG_DIR) && sha256sum cfm-edge-[0-9]*.x86_64.rpm > .tested
 	cd $(DEB_DIR) && sha256sum cfm-edge_*_amd64.deb > .tested
@@ -266,6 +272,10 @@ sync: ## Upload the tested rpm + .deb to repo.nixpal.com (refuses an untested on
 	echo "→ Upload: cfm-edge-checksums.txt -> $(REMOTE_DIR)/"; \
 	rsync $(RSYNC_FLAGS) -e "$(SSH_CMD)" $(PKG_DIR)/cfm-edge-checksums.txt "$(REMOTE_USER)@$(REMOTE_HOST):$(REMOTE_DIR)/"; \
 	echo "✅ Uploaded. To publish both: on $(REMOTE_HOST) run (as root) /root/repos-update.sh"
+
+# The suite alone, on the .deb already in dist/deb (make deb, or test-all).
+test-nginx: sources ## The Test::Nginx suite (tests/t) on the .deb in dist/deb, Debian 13
+	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb test-nginx
 
 smoke-el8 smoke-el9 smoke-el10: ## Smoke the rpm built for that EL (dist/elN) in a clean container
 	tools/container-build.sh $(subst smoke-el,,$@) smoke

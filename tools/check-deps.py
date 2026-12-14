@@ -24,9 +24,10 @@ Checked:
                  module. Their util/ver says which nginx they validated it
                  against; a set validated against an OLDER nginx than ours is
                  reported (it is what we run until they catch up).
-    resty-http / maxminddb
-                 newest release tag (no rc) of ledgetech/lua-resty-http and
-                 anjia0532/lua-resty-maxminddb.
+    resty-http / maxminddb / test-nginx
+                 newest release tag (no rc) of ledgetech/lua-resty-http,
+                 anjia0532/lua-resty-maxminddb and openresty/test-nginx (the
+                 test suite's framework, in no package).
 
 Every git pin is recorded as tag + the commit it resolves to.
 
@@ -44,7 +45,7 @@ import argparse, hashlib, os, re, subprocess, sys, tempfile, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSIONS = os.path.join(ROOT, "versions.env")
 UA = {"User-Agent": "cfm-edge-check-deps"}
-CHECKS = ("nginx", "openssl", "openresty", "resty-http", "maxminddb")
+CHECKS = ("nginx", "openssl", "openresty", "resty-http", "maxminddb", "test-nginx")
 
 # versions.env key prefix -> (github repo, tag prefix, mirror-tarballs name)
 OPENRESTY_SET = {
@@ -59,6 +60,11 @@ OPENRESTY_SET = {
 STANDALONE = {
     "resty-http": ("LUA_RESTY_HTTP",      "ledgetech/lua-resty-http"),
     "maxminddb":  ("LUA_RESTY_MAXMINDDB", "anjia0532/lua-resty-maxminddb"),
+    "test-nginx": ("TEST_NGINX",          "openresty/test-nginx"),
+}
+# A release tag: vX.Y.Z, except test-nginx's vX.Y
+RELEASE_TAG = {
+    "test-nginx": r"v\d+\.\d+",
 }
 
 
@@ -270,7 +276,8 @@ def check_openresty(env, rep, bump):
 
 def check_standalone(env, rep, bump, which):
     key, repo = STANDALONE[which]
-    tags = [t[1:] for t in git_tags(repo) if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+    pat = RELEASE_TAG.get(which, r"v\d+\.\d+\.\d+")
+    tags = [t[1:] for t in git_tags(repo) if re.fullmatch(pat, t)]
     latest = max(tags, key=vkey)
     pinned = env[f"{key}_VERSION"]
     if vkey(latest) <= vkey(pinned):

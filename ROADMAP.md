@@ -384,6 +384,22 @@ Done (spec `--without-*`):
   (fixed the same day). Run it before a `cfm_body` change reaches the
   canary. Still open for the module itself: Test::Nginx cases and a
   no-pool + ASan nginx build (CFM `docs/ROADMAP.md` §9f).
+- [x] **Test::Nginx for the patches** (2026-12-14, `tests/t`, `make
+  test-nginx`, in `test-all` and CI). One case per input that curl cannot
+  send: HTTP/2 prefaces written byte by byte for `$cfm_h2fp`, a PROXY
+  protocol listener and a UNIX socket for `$cfm_tcpfp`, nginx's own
+  proxy_ssl (full and resumed, TLS 1.3 and 1.2) for `$cfm_tls_rtt`.
+  smoke.sh keeps the shapes, the Server header and the raw ClientHello.
+  - **It runs on Debian 13 only.** EL has no `perl-Test-Base` without EPEL,
+    and Debian's archive has every module.
+  - **Two lessons:**
+    - nginx refuses a request at its first repeated pseudo-header, so the
+      PSEUDO field's cap of 8 is only a guard.
+    - Since 1.29.7, nginx keeps upstream connections alive by default: a
+      test that wants a new handshake per request closes them
+      (`keepalive_timeout 0`).
+  - **Next:** `ngx_cfm`'s cases in the same suite, run only in the build
+    that has the module (`TEST_NGINX_CFM`).
 
 ## 7. Performance (measure first)
 

@@ -117,6 +117,12 @@ a canary**.
   3.0; EL9, EL10 and Debian 13 run it, so every `test-all` does); an
   unreadable openssl version fails it. It also skips the curl HTTP/3 request
   where curl lacks HTTP/3 (every EL curl today; Debian 13's has it).
+  `tests/test-nginx.sh` (Test::Nginx, `tests/t`) fails without its pinned
+  framework, without the binary, or in a `CFM_EDGE_RUST=1` build without
+  `ngx_cfm`, and refuses a `.t` that does not `use CfmEdge;` (`tests/lib`:
+  a worker crash or a `[crit]` fails every case). A new patch's variable
+  gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
+  so a case that needs a new connection per request has to close it.
 
 ## Before you push
 
@@ -124,7 +130,8 @@ a canary**.
 make release      # = make lint package test-all: build on EL8 (its %check
                   #   enforces the ELF + OpenSSL hardening); smoke + cfm-conf
                   #   of the rpm on EL8/9/10 and of its .deb on Debian 12/13 +
-                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), which stamps both
+                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), then Test::Nginx
+                  #   on Debian 13, which stamps both
 ```
 
 - **Publish only what was tested.** `make sync` uploads the rpm and its .deb
