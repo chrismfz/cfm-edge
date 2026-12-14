@@ -87,6 +87,25 @@ left="$(grep -nE '/usr/local/openresty|/etc/angie|/etc/cfm-edge|/var/log/cfm-edg
 # A live path left in the config would make -t read (or miss) THIS host's file:
 # map every new prefix in the sed above instead.
 if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; fi
+# A CFM_EDGE_RUST build (ngx_cfm, canary-only): run CFM's config with the
+# module ON, through the operator's drop-in exactly as modules/ngx_cfm/README.md
+# ("Canary") writes it, which CFM's config includes as cfm-body.con[f]. A CFM
+# config without that include could never turn the module on: fail.
+NGX_CFM=0
+if "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+    NGX_CFM=1
+    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-body\.con\[f\];" "$R/conf/nginx.conf"; then
+        cat >"$R/conf/cfm-body.conf" <<EOF
+cfm_body on;
+log_format cfm_body '\$time_iso8601 \$remote_addr \$host \$request_method \$request_uri \$cfm_body_facts';
+map \$cfm_body_facts \$cfm_body_log { "" 0; default 1; }
+access_log $R/logs/body_facts.log cfm_body if=\$cfm_body_log;
+EOF
+        ok "ngx_cfm: the README's drop-in is in place (cfm-body.con[f])"
+    else
+        bad "ngx_cfm build, but CFM's config has no include of /etc/cfm-edge/cfm-body.con[f]: the module could never be turned on"
+    fi
+fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
 
@@ -100,6 +119,27 @@ echo "  http  :9080 -> $code80"
 echo "  https :9043 -> $code443"
 check "HTTP answered through cfm.lua" bash -c "[[ '$code80' =~ ^[1-5][0-9][0-9]$ ]]"
 check "HTTPS/h2 answered through cfm.lua" bash -c "[[ '$code443' =~ ^[1-5][0-9][0-9]\ 2$ ]]"
+if [ "$NGX_CFM" = 1 ]; then
+    # A 64 KB upload with a webshell past the WAF's 32 KB window, through
+    # CFM's whole request path (cfm.lua and the WAF read the body too): the
+    # module must log its facts, whatever the request's answer is. To
+    # /upload, CFM's `location /`, which buffers the body: there nginx reads
+    # it all before it proxies. The PHP / admin and media locations stream it
+    # (proxy_request_buffering off), so there the origin reads it, and with
+    # no origin here the module rightly logs `partial=1 bytes=0`.
+    { head -c 65536 /dev/zero | tr '\0' 'A'; printf '<?php system($_GET[c]); ?>'; } >"$R/shell.jpg"
+    for p in 9080 9043; do
+        curl -sk -o /dev/null --resolve example.com:$p:127.0.0.1 \
+            -F "f=@$R/shell.jpg;filename=a.jpg;type=image/jpeg" \
+            "$([ $p = 9043 ] && echo https || echo http)://example.com:$p/upload" || true
+    done
+    for _ in $(seq 1 50); do [ "$(wc -l <"$R/logs/body_facts.log" 2>/dev/null || echo 0)" -ge 2 ] && break; sleep 0.1; done
+    sed 's/^/  facts /' "$R/logs/body_facts.log" 2>/dev/null | cut -c1-220
+    check "ngx_cfm: facts on HTTP/1.1 through CFM's config (php_tag past 32 KB)" \
+        grep -qE ' POST /upload .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$R/logs/body_facts.log"
+    check "ngx_cfm: facts on both listeners" \
+        bash -c "[ \$(grep -c ' POST /upload .*php_tag' '$R/logs/body_facts.log') -ge 2 ]"
+fi
 
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
 # Only ENTRY scripts may fail at require time (they run request logic at load:
