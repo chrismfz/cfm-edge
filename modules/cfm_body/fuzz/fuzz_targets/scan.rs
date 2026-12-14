@@ -23,7 +23,7 @@ fn run(ct: &[u8], chunks: &[&[u8]]) -> Facts {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Some((ct, body, cuts)) = common::split(data) else { return };
+    let Some((ct, body, cuts, _)) = common::split(data) else { return };
     let whole = run(&ct, &[body]);
     assert_eq!(whole.bytes, body.len() as u64);
     assert!(whole.n_parts >= whole.parts.len() as u64);

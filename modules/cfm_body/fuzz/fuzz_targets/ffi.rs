@@ -9,8 +9,8 @@ use libfuzzer_sys::fuzz_target;
 mod common;
 
 fuzz_target!(|data: &[u8]| {
-    let Some((ct, body, cuts)) = common::split(data) else { return };
-    let cap = cuts.first().copied().unwrap_or(4096) % 4097;
+    let Some((ct, body, cuts, raw_cap)) = common::split(data) else { return };
+    let cap = raw_cap % 4097;
     let free_early = cuts.len() == 7;
     unsafe {
         let h = cfm_body_new(ct.as_ptr(), ct.len());

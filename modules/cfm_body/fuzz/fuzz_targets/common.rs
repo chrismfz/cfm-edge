@@ -12,8 +12,10 @@ pub const CTS: &[&[u8]] = &[
 
 /// Input: byte 0 picks a Content-Type (past the table: the bytes up to the
 /// first LF are the Content-Type); byte 1 is the number of cuts (0-7), then
-/// two bytes per cut; the rest is the body. Returns (ct, body, cut offsets).
-pub fn split(data: &[u8]) -> Option<(Vec<u8>, &[u8], Vec<usize>)> {
+/// two bytes per cut; the rest is the body. Returns (ct, body, cut offsets,
+/// the first cut's raw value: the ffi target's buffer size, not bounded by the
+/// body's length).
+pub fn split(data: &[u8]) -> Option<(Vec<u8>, &[u8], Vec<usize>, usize)> {
     let (&sel, mut rest) = data.split_first()?;
     let ct = if (sel as usize) < CTS.len() {
         CTS[sel as usize].to_vec()
@@ -32,9 +34,10 @@ pub fn split(data: &[u8]) -> Option<(Vec<u8>, &[u8], Vec<usize>)> {
         raw.push(u16::from_le_bytes([rest[0], rest[1]]) as usize);
         rest = &rest[2..];
     }
+    let first_raw = raw.first().copied().unwrap_or(4096);
     let mut cuts: Vec<usize> = raw.into_iter().map(|c| c % (rest.len() + 1)).collect();
     cuts.sort_unstable();
-    Some((ct, rest, cuts))
+    Some((ct, rest, cuts, first_raw))
 }
 
 pub fn chunks<'a>(body: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {

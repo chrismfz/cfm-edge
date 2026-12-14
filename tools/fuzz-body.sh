@@ -60,19 +60,29 @@ fail=0
 for t in $TARGETS; do
     corpus="$OUT/corpus/$t" art="$OUT/artifacts/$t"
     mkdir -p "$corpus" "$art"
+    # the corpus is what carries over; an old run's findings and logs do not
+    rm -f "$art"/crash-* "$art"/leak-* "$art"/timeout-* "$art"/oom-* "$art"/slow-unit-* "$art"/fuzz-*.log
     cp -n "$FUZZ_DIR/seeds/"* "$corpus/" 2>/dev/null || true
     echo "==> $t: the regressions"
-    "$OUT/bin/$t" -runs=0 "$FUZZ_DIR/regressions" >/dev/null 2>&1 \
-        || { echo "FAIL  $t: a regression input fails again" >&2; fail=1; continue; }
+    "$OUT/bin/$t" -runs=0 -artifact_prefix="$art/" "$FUZZ_DIR/regressions" >"$OUT/$t.regressions.log" 2>&1 \
+        || { echo "FAIL  $t: a regression input fails again (log: $OUT/$t.regressions.log)" >&2; fail=1; continue; }
     echo "==> $t: ${SECONDS_PER}s x $JOBS workers"
     (cd "$art" && "$OUT/bin/$t" "$corpus" -max_total_time="$SECONDS_PER" -max_len=16384 \
         -jobs="$JOBS" -workers="$JOBS" -artifact_prefix="$art/" >"$OUT/$t.log" 2>&1) || true
-    if ls "$art"/crash-* "$art"/leak-* "$art"/timeout-* "$art"/oom-* >/dev/null 2>&1; then
-        echo "FAIL  $t: $(ls "$art" | head -3 | tr '\n' ' ')(log: $OUT/$t.log, fuzz-*.log in $art)" >&2
+    found="$(find "$art" -maxdepth 1 -type f \( -name 'crash-*' -o -name 'leak-*' \
+        -o -name 'timeout-*' -o -name 'oom-*' \) -printf '%f ' | head -c 300)"
+    # never fails (set -e, pipefail): a worker that crashed has no Done line
+    runs="$(find "$art" -maxdepth 1 -name 'fuzz-*.log' -exec cat {} + \
+        | awk '/^Done [0-9]+ runs/ {s += $2} END {print s + 0}')"
+    if [ -n "$found" ]; then
+        echo "FAIL  $t: $found(log: $OUT/$t.log, fuzz-*.log in $art)" >&2
+        fail=1
+    elif [ "$runs" -eq 0 ]; then
+        # a fuzzer that never ran found nothing: that is not a pass
+        echo "FAIL  $t: no worker ran (log: $OUT/$t.log, fuzz-*.log in $art)" >&2
         fail=1
     else
-        echo "ok    $t: $(grep -ho '^Done [0-9]* runs' "$art"/fuzz-*.log 2>/dev/null \
-            | awk '{s+=$2} END {print s+0}') inputs, corpus $(find "$corpus" -type f | wc -l)"
+        echo "ok    $t: $runs inputs, corpus $(find "$corpus" -type f | wc -l)"
     fi
 done
 exit "$fail"
