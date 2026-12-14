@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **Test::Nginx cases for `ngx_cfm`** (`tests/t/cfm_body.t`, in a
+  `CFM_EDGE_RUST=1` build only): every way a body arrives (Content-Length,
+  chunked, delayed pieces, HTTP/2 DATA frames, unbuffered proxying, an
+  `error_page` redirect, `ngx.exec`) must give the same `$cfm_body_facts`;
+  a cut body `partial=1`; off, a GET, a 403 and a 413 `-`.
 - **Test::Nginx suite for the patches** (`tests/t`, `make test-nginx`, and in
   `make test-all` and CI on Debian 13). It sends cases curl cannot:
   - **`$cfm_h2fp`**: hand-written HTTP/2 prefaces (Chrome- and
@@ -187,6 +192,10 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **`ngx_cfm`: a `log_by_lua` handler reads a cut body's facts finished**
+  (`partial=1 …`), as the access log does. It read them empty: lua's log
+  handler ran before the module's. `ngx_cfm` is now an `HTTP_AUX_FILTER`
+  module, as lua-nginx-module is, so its handler is the first of the phase.
 - **`$cfm_body_facts`: a part's declared Content-Type is one clean field**
   (`.rust` build only). The sender's value was written as sent, so a `:`
   split the part's fields and non-ASCII bytes reached the line. It is now

@@ -11,14 +11,7 @@ no_shuffle();
 repeat_each(1);
 no_long_string();
 
-# --- an HTTP/2 client in a few lines (h2c, prior knowledge) ---
-sub frame { my ($type, $flags, $sid, $payload) = @_;
-    substr(pack("N", length $payload), 1, 3) . pack("CCN", $type, $flags, $sid) . $payload }
-sub settings { my @kv = @_; my $p = "";
-    while (@kv) { $p .= pack("nN", shift @kv, shift @kv) } frame(4, 0, 0, $p) }
-sub window { frame(8, 0, 0, pack("N", $_[0])) }
-sub priority { my ($sid, $excl, $dep, $weight) = @_;
-    frame(2, 0, $sid, pack("NC", ($excl << 31) | $dep, $weight - 1)) }
+# frame, settings, window, priority, preface: CfmEdge (tests/lib)
 # HPACK: :method GET and :scheme http indexed, :path /t a literal (static
 # name 4, not indexed), :authority a literal added to the dynamic table
 my %H = (m => "\x82", s => "\x86", p => "\x04\x02/t", a => "\x41\x09localhost");
@@ -28,7 +21,6 @@ sub headers { my ($sid, $order, @prio) = @_;
     return frame(1, 0x05, $sid, block($order)) unless @prio;
     my ($excl, $dep, $weight) = @prio;
     frame(1, 0x25, $sid, pack("NC", ($excl << 31) | $dep, $weight - 1) . block($order)) }
-sub preface { "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" }
 
 # Logged at the server level: a request nginx refuses before it picks a
 # location (TEST 5's repeated pseudo-headers) is logged there too.

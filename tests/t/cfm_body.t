@@ -1,0 +1,342 @@
+# ngx_cfm (modules/ngx_cfm): $cfm_body_facts, only in the build that has the
+# module (tests/test-nginx.sh sets TEST_NGINX_CFM, and fails a
+# CFM_EDGE_RUST=1 build without it).
+#
+# The scanner's own answers are cfm_body's tests (cargo test, make
+# fuzz-body). These are the module's: every byte of the body reaches the
+# scanner, however nginx receives it. One multipart body, sent with
+# Content-Length, chunked in odd sizes, in pieces with pauses, as HTTP/2
+# DATA frames, unbuffered to an upstream, read and then redirected, must give
+# the SAME facts line (us= aside). Then the edges: a body cut short
+# (partial=1, read by Lua or by the proxy), a marker past the WAF's 32 KB (past=1), urlencoded, off, a
+# GET, and a body nginx refuses before anything reads it.
+use Test::Nginx::Socket $ENV{TEST_NGINX_CFM}
+    ? 'no_plan' : (skip_all => 'not a CFM_EDGE_RUST build: no ngx_cfm');
+use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
+
+no_shuffle();
+repeat_each(1);
+no_long_string();
+
+# The body every delivery sends: a "jpg" that is PHP, and a text field.
+our $B = "XyZ";
+our $BODY = "--$B\r\n"
+  . "Content-Disposition: form-data; name=\"f\"; filename=\"a.jpg\"\r\n"
+  . "Content-Type: image/jpeg\r\n\r\n"
+  . "<?php system(\$_GET[c]); ?>\r\n"
+  . "--$B\r\n"
+  . "Content-Disposition: form-data; name=\"t\"\r\n\r\n"
+  . "hello\r\n"
+  . "--$B--\r\n";
+our $CT = "multipart/form-data; boundary=$B";
+# ... and its facts, the same for every delivery
+our $FACTS = "enc=mp bytes=" . length($BODY)
+  . " n=2 closed=1 past=0 F:f:.jpg:image/jpeg:php:26~mm~av!php_tag+system f:t:-:-:text:5";
+# a line as the access log writes it: the facts, then the scanner's time
+sub line { my ($facts) = @_; qr/facts=\[\Q$facts\E us=\d+\]/ }
+
+sub post { my ($path, $body, %h) = @_;
+    my $ct = $h{ct} // $CT;
+    "POST $path HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $ct\r\n"
+    . ($h{te} ? "Transfer-Encoding: chunked\r\n" : "Content-Length: " . ($h{cl} // length $body) . "\r\n")
+    . "\r\n" . $body }
+sub chunked { my @sizes = @_; my $b = $BODY; my $out = "";
+    while (length $b) { my $n = shift(@sizes) || 7; $n = length $b if $n > length $b;
+        $out .= sprintf("%x\r\n", $n) . substr($b, 0, $n, "") . "\r\n" }
+    "$out" . "0\r\n\r\n" }
+
+# HTTP/2: POST /up with the body in DATA frames of $size bytes
+sub h2_post { my ($size) = @_;
+    my $hp = "\x83\x86\x04\x03/up\x41\x09localhost"
+      . "\x0f\x10" . chr(length $CT) . $CT
+      . "\x0f\x0d" . chr(length length $BODY) . length($BODY);
+    my $out = preface() . settings() . frame(1, 0x04, 1, $hp);
+    my $b = $BODY;
+    while (length $b) { my $d = substr($b, 0, $size, "");
+        $out .= frame(0, length $b ? 0 : 0x01, 1, $d) }
+    $out }
+
+our $HttpConfig = <<'_EOC_';
+    log_format cfm_facts 'facts=[$cfm_body_facts]';
+    # the upstream of the unbuffered case: reads the body, then answers
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        cfm_body off;
+        location / { content_by_lua_block { ngx.req.read_body() ngx.say("sink") } }
+    }
+_EOC_
+
+# Every request logs its facts, us= apart (it is a time).
+our $Config = <<'_EOC_';
+    http2 on;
+    cfm_body on;
+    # as a node logs it: an access log (the module finishes a cut body
+    # before the access log's handler), here into error.log for the checks
+    access_log logs/error.log cfm_facts;
+    location = /up {
+        client_max_body_size 1m;
+        content_by_lua_block { ngx.req.read_body() ngx.say("ok") }
+    }
+    location = /off { cfm_body off; content_by_lua_block { ngx.req.read_body() ngx.say("ok") } }
+    location = /refuse { return 403; }
+    location = /buffered { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
+    location = /unbuffered {
+        proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+    }
+    # read, then redirected: nginx zeroes the module contexts on the way
+    location = /redir { proxy_pass http://127.0.0.1:1; error_page 502 = @after; }
+    location = /exec { content_by_lua_block { ngx.req.read_body() ngx.exec("@after") } }
+    location @after { return 200 "after\n"; }
+    # a log_by_lua reader: it runs after the module's log handler, so it
+    # sees a cut body finished too (modules/ngx_cfm/config)
+    location = /lualog {
+        content_by_lua_block { ngx.req.read_body() ngx.say("ok") }
+        log_by_lua_block { ngx.log(ngx.WARN, "lua saw [", ngx.var.cfm_body_facts, "]") }
+    }
+_EOC_
+
+run_tests();
+
+__DATA__
+
+=== TEST 1: Content-Length: the reference line
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY)
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 2: chunked, in chunks of 1, 2, 3 ... bytes (every boundary split)
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", ::chunked(1 .. 40), te => 1)
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 3: the body in four pieces with pauses: the reads cut part 1's
+headers, then <?php, then system
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $r = ::post("/up", $::BODY);
+# the request headers are 119 bytes: 150 is in part 1's Content-Disposition,
+# 216 in "<?php" (at 214), 222 in "system" (at 220)
+[ substr($r, 0, 150), substr($r, 150, 66), substr($r, 216, 6), substr($r, 222) ]
+--- raw_request_middle_delay: 0.2
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 4: HTTP/2, the body in DATA frames of 13 bytes
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::h2_post(13)
+--- ignore_response
+--- abort
+--- timeout: 1
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 5: proxy_request_buffering off: the body streams to the upstream
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/unbuffered", $::BODY)
+--- response_body
+sink
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 6: read, then error_page to a named location: the facts survive
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/redir", $::BODY)
+--- response_body
+after
+--- error_log eval
+::line($::FACTS)
+
+
+
+=== TEST 7: read, then ngx.exec to a named location: the facts survive
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/exec", $::BODY)
+--- response_body
+after
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: a body cut short (the client goes away): partial=1
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", substr($::BODY, 0, 120), cl => length $::BODY)
+--- ignore_response
+--- abort
+--- timeout: 0.5
+--- wait: 1
+--- error_log eval
+::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system")
+
+
+
+=== TEST 9: cut short, proxied with buffering on (nginx's proxy reads the body)
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/buffered", substr($::BODY, 0, 120), cl => length $::BODY)
+--- ignore_response
+--- abort
+--- timeout: 0.5
+--- wait: 1
+--- error_log eval
+::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system")
+
+
+
+=== TEST 10: a marker past the WAF's 32 KB window: past=1
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $pad = "A" x 40000;
+my $b = "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n$pad<?php\r\n--XyZ--\r\n";
+::post("/up", $b)
+--- response_body
+ok
+--- error_log eval
+::line("enc=mp bytes=40067 n=1 closed=1 past=1 f:t:-:-:text:40005!php_tag")
+--- no_error_log
+[error]
+
+
+
+=== TEST 11: urlencoded, with the escapes PHP decodes
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", "a=1&b=%3C%3Fphp+x&c%5B%5D=y", ct => "application/x-www-form-urlencoded")
+--- response_body
+ok
+--- error_log eval
+qr/facts=\[enc=ue bytes=27 n=3 closed=0 past=0 f:a:-:-:text:1 f:b:-:-:php:7~av!php_tag f:c\[\]:-:-:text:1 us=\d+\]/
+--- no_error_log
+[error]
+
+
+
+=== TEST 12: cfm_body off: nothing
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/off", $::BODY)
+--- response_body
+ok
+--- error_log
+facts=[-]
+--- no_error_log
+[error]
+
+
+
+=== TEST 13: a GET: nothing
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- request
+GET /up
+--- response_body
+ok
+--- error_log
+facts=[-]
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: refused before anything reads the body: nothing
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/refuse", $::BODY)
+--- error_code: 403
+--- ignore_response_body
+--- error_log
+facts=[-]
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: over client_max_body_size (413): nothing
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", "x" x 16, cl => 2000000, ct => "text/plain")
+--- ignore_response
+--- abort
+--- timeout: 1
+--- error_log
+facts=[-]
+
+
+
+=== TEST 16: log_by_lua reads the facts after the module finished them
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/lualog", $::BODY)
+--- response_body
+ok
+--- error_log eval
+qr/lua saw \[\Q$::FACTS\E us=\d+\]/
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: log_by_lua sees a cut body as partial=1
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/lualog", substr($::BODY, 0, 120), cl => length $::BODY)
+--- ignore_response
+--- abort
+--- timeout: 0.5
+--- wait: 1
+--- error_log eval
+qr/lua saw \[partial=1 enc=mp bytes=120 /
