@@ -8,7 +8,11 @@
 # "cfm:29685295" and "cfm:32060020" share crc32 0x023232e2 (zlib.crc32, which
 # ngx_crc32_short is). The second sorts above the first, and a fresh slab
 # node's key bytes are zero, which sorts below it: the wrong side, every
-# time, on an unpatched build.
+# time, on an unpatched build (TEST 1 and 3; in TEST 2's order zero happens
+# to be the right side, so it pins the ttl path only). On a node the slab is
+# reused and the stale bytes are arbitrary: either order can lose there.
+# Each block needs a fresh dict: Test::Nginx's default restart per block,
+# not TEST_NGINX_USE_HUP.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -54,7 +58,7 @@ keys: 2
 
 
 
-=== TEST 2: the other order, and an incr with a ttl
+=== TEST 2: the other order with a ttl (passes unpatched too: a regression case)
 --- http_config eval: $::HttpConfig
 --- config
     location = /t {

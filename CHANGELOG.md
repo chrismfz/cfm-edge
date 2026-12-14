@@ -8,15 +8,6 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
-### Fixed
-- **`shdict:incr` with an init value no longer loses counters on a crc32
-  collision** (`patches/lua-nginx-module/0001`, the same bug in upstream
-  master). A new key was put in the dict's tree before its bytes were
-  copied, so two keys with the same crc32 both stopped counting and the
-  dict filled with orphan nodes. CFM's own counters never call it that way
-  (`cfm_shdict.incr`); this protects any library or later code that does.
-  `tests/t/shdict_incr.t` fails without the patch.
-
 ### Added
 - **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
   allocator**, for the Test::Nginx suite in a container (`make package deb
@@ -215,6 +206,13 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **`shdict:incr` with an init value no longer loses counters on a crc32
+  collision** (`patches/lua-nginx-module/0001`, the same bug in upstream
+  master). A new key was put in the dict's tree before its bytes were
+  copied, so two keys with the same crc32 both stopped counting and the
+  dict filled with orphan nodes. CFM's own counters never call it that way
+  (`cfm_shdict.incr`); this protects any library or later code that does.
+  `tests/t/shdict_incr.t` fails without the patch.
 - **`ngx_cfm`: a `log_by_lua` handler reads a cut body's facts finished**
   (`partial=1 …`), as the access log does. It read them empty: lua's log
   handler ran before the module's. `ngx_cfm` is now an `HTTP_AUX_FILTER`
