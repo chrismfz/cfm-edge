@@ -26,6 +26,12 @@
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make lint         bash -n + shellcheck + py_compile
+#
+#   CFM_EDGE_RUST=1   EXPERIMENTAL: also build the Rust module ngx_cfm
+#                     (modules/ngx_cfm, ROADMAP.md). The rpm's Release ends in
+#                     .rust, it is tested like any build (make release
+#                     CFM_EDGE_RUST=1), and make sync refuses it: it is
+#                     installed by hand on a canary node only.
 include versions.env
 
 SHELL        := /bin/bash
@@ -61,6 +67,13 @@ export BUILD_STAMP
 # (the devbox has only podman). ENGINE= overrides.
 ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
 export ENGINE
+# The experimental Rust module (off unless CFM_EDGE_RUST=1): fetch-sources,
+# the container build and the smoke test all read it from the environment.
+CFM_EDGE_RUST ?= 0
+export CFM_EDGE_RUST
+ifeq ($(CFM_EDGE_RUST),1)
+RPM_WITH := --define "_with_rust 1"
+endif
 # SOURCE_DATE_EPOCH clamps file mtimes on EL10; use the build time, not a
 # changelog date (the lesson CFM's own spec learnt).
 export SOURCE_DATE_EPOCH ?= $(shell date -u +%s)
@@ -79,8 +92,10 @@ RPM_DEFINES := \
   --define "lua_resty_string_version $(LUA_RESTY_STRING_VERSION)" \
   --define "lua_resty_http_version $(LUA_RESTY_HTTP_VERSION)" \
   --define "lua_resty_maxminddb_version $(LUA_RESTY_MAXMINDDB_VERSION)" \
+  --define "rust_version $(RUST_VERSION)" \
   --define "edge_changelog_date $(CHANGELOG_DATE)" \
-  --define "dist %{nil}"
+  --define "dist %{nil}" \
+  $(RPM_WITH)
 
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
@@ -108,6 +123,13 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	cp -p packaging/rpm/cfm-edge.service packaging/rpm/cfm-edge.logrotate packaging/rpm/nginx.conf packaging/rpm/cfm-edge-upgrade-restart.sh packaging/rpm/elf-hardening-check.sh packaging/rpm/cfm-edge.tmpfiles $(TOPDIR)/SOURCES/
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
+	@# The Rust module: the toolchain, the vendored crates, and modules/ as
+	@# it is in this checkout (ngx_cfm + the cfm_body crate it builds on).
+	if [ "$(CFM_EDGE_RUST)" = 1 ]; then \
+	  cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/ && \
+	  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target \
+	      -cf - modules/ngx_cfm modules/cfm_body | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz; \
+	fi
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec
@@ -215,6 +237,8 @@ sync: ## Upload the tested rpm + .deb to repo.nixpal.com (refuses an untested on
 	[ -n "$$RPM_FILE" ] || { echo "❌ No rpm in $(PKG_DIR): run make package test-all"; exit 1; }; \
 	[ -n "$$DEB_FILE" ] || { echo "❌ No .deb in $(DEB_DIR): run make test-all (it repacks the rpm)"; exit 1; }; \
 	NAME="$$(basename "$$RPM_FILE")"; DNAME="$$(basename "$$DEB_FILE")"; \
+	case "$$NAME" in *.rust.x86_64.rpm) \
+	  echo "❌ $$NAME is a CFM_EDGE_RUST=1 build: canary only, install it by hand; never synced (not even with FORCE=1)"; exit 1;; esac; \
 	V="$${NAME#cfm-edge-}"; V="$${V%.x86_64.rpm}"; \
 	[ "$$DNAME" = "cfm-edge_$${V}_amd64.deb" ] \
 	  || { echo "❌ $$DNAME is not the .deb of $$NAME: run make test-all"; exit 1; }; \

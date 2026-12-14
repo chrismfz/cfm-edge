@@ -1,9 +1,10 @@
 #!/bin/bash
 # smoke.sh — prove an INSTALLED cfm-edge can do what CFM's edge asks of it.
 #
-# Run as root on a host (or container) where the rpm or the .deb is installed and nothing
-# listens on 127.0.0.1:9099/9443/9081. It starts its own instance from a
-# scratch prefix (never /etc/cfm-edge), so it is safe next to a live edge.
+# Run as root on a host (or container) where the rpm or the .deb is installed
+# and nothing listens on 127.0.0.1:9099/9443/9081 (and 9098 in a CFM_EDGE_RUST
+# build). It starts its own instance from a scratch prefix (never
+# /etc/cfm-edge), so it is safe next to a live edge.
 #
 # Covers the edge features CFM depends on (checked against cfm's configs/):
 #   - every non-CFM Lua module CFM requires: cjson(.safe), bit, ngx.ssl,
@@ -39,6 +40,15 @@ cat "$P/V"
 check "nginx -V names lua-nginx-module" grep -q 'lua-nginx-module' "$P/V"
 check "built with OpenSSL 3.5" grep -qE 'built with OpenSSL 3\.5\.' "$P/V"
 check "http_v3 compiled in" grep -q -- '--with-http_v3_module' "$P/V"
+# ngx_cfm (modules/ngx_cfm, Rust) is in only the experimental CFM_EDGE_RUST=1
+# build, whose Release ends in .rust. container-build.sh passes the flag: the
+# module must be in exactly the build that asked for it.
+NGX_CFM=0; grep -q 'modules/ngx_cfm' "$P/V" && NGX_CFM=1
+if [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
+    check "CFM_EDGE_RUST=1: ngx_cfm compiled in" test "$NGX_CFM" = 1
+else
+    check "no ngx_cfm (not a CFM_EDGE_RUST build)" test "$NGX_CFM" = 0
+fi
 # -v keeps the stock "nginx/X" (CFM's edgeengine.ParseVersionToken reads it);
 # only what clients see says cfm-edge (patches/nginx/0001).
 check "-v still reports nginx/<version>" grep -qE '^nginx version: nginx/[0-9]' "$P/V"
@@ -193,6 +203,26 @@ mkcert lua.test
 # Workers run as nobody: let them read the scratch prefix (test certs only).
 chmod 0755 "$P" "$P/certs"; chmod 0644 "$P"/certs/*
 
+# ngx_cfm's server: \$cfm_body_facts in an access log, the body proxied on.
+RUSTCONF=""
+if [ "$NGX_CFM" = 1 ]; then
+    RUSTCONF="
+    log_format facts '\$request_uri \$cfm_body_facts';
+    server {
+        listen 127.0.0.1:9098;
+        client_max_body_size 16m;
+        access_log $P/logs/body.log facts;
+        cfm_body on;
+        location /up  { proxy_pass http://127.0.0.1:9098/sink; }
+        location /off { cfm_body off; proxy_pass http://127.0.0.1:9098/sink; }
+        location = /sink { cfm_body off; access_log off; return 200 \"ok\\n\"; }
+        # read, then redirected (a refused upstream, error_page to a named
+        # location): nginx zeroes the module contexts, the facts must survive
+        location /redir { proxy_pass http://127.0.0.1:1; error_page 502 = @after; }
+        location @after { return 200 \"after\\n\"; }
+    }"
+fi
+
 cat >"$P/conf/nginx.conf" <<EOF
 user nobody $NOBODY_GROUP;
 worker_processes 1;
@@ -205,6 +235,7 @@ http {
     client_body_temp_path $P/logs/cb;
     proxy_temp_path       $P/logs/px;
     lua_shared_dict smoke 1m;
+$RUSTCONF
 
     upstream lua_balanced {
         server 0.0.0.1;
@@ -361,6 +392,30 @@ check "default cert without that SNI" bash -c \
 HELLO='\x16\x03\x01\x00\x96\x01\x00\x00\x92\x03\x03\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x22\x00\x00\x02\x13\x01\x01\x00\x00\x67\x0a\x0a\x00\x00\x00\x00\x00\x0f\x00\x0d\x00\x00\x0a\x73\x6d\x6f\x6b\x65\x2e\x74\x65\x73\x74\x00\x2b\x00\x03\x02\x03\x04\x00\x0a\x00\x04\x00\x02\x00\x1d\x00\x0d\x00\x04\x00\x02\x08\x04\x00\x33\x00\x26\x00\x24\x00\x1d\x00\x20\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x00\x1c\x00\x02\x40\x01\x44\xcd\x00\x05\x00\x03\x02\x68\x32'
 check "raw ClientHello extensions: unknown types reach the hook (patches/openssl)" bash -c \
     "exec 3<>/dev/tcp/127.0.0.1/9443 && printf '$HELLO' >&3 && timeout 2 cat <&3 >/dev/null; exec 3>&-; t=\$(curl -fsS http://127.0.0.1:9099/hello_types); [ \"\$t\" = ',2570,0,43,10,13,51,28,17613,' ]"
+if [ "$NGX_CFM" = 1 ]; then
+    # A 4 MB upload with a webshell at its very end: the scan must see the
+    # whole body, Content-Length and chunked, and say nothing where it is off.
+    { head -c 4194304 /dev/zero | tr '\0' 'A'; printf '<?php system($_GET[c]); ?>'; } >"$P/shell.jpg"
+    for u in up up?chunked off redir; do
+        te=(); [ "$u" = "up?chunked" ] && te=(-H 'Transfer-Encoding: chunked')
+        curl -fsS "${te[@]}" -F "f=@$P/shell.jpg;filename=a.jpg;type=image/jpeg" \
+            "http://127.0.0.1:9098/$u" >/dev/null || bad "ngx_cfm: POST /$u"
+    done
+    curl -fsS http://127.0.0.1:9098/up >/dev/null || bad "ngx_cfm: GET /up"
+    # each line is written at the request's log phase, which can come after
+    # curl has its response: wait for all five
+    for _ in $(seq 1 50); do [ "$(wc -l <"$P/logs/body.log")" -ge 5 ] && break; sleep 0.1; done
+    sed 's/^/  body.log: /' "$P/logs/body.log"
+    check "ngx_cfm: Content-Length upload, php_tag at the end of 4 MB" \
+        grep -qE '^/up .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
+    check "ngx_cfm: chunked upload, php_tag at the end of 4 MB" \
+        grep -qE '^/up\?chunked .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
+    check "ngx_cfm: facts survive an internal redirect" \
+        grep -qE '^/redir .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
+    check "ngx_cfm: no partial scan" bash -c "! grep -q 'partial=1' '$P/logs/body.log'"
+    check "ngx_cfm: cfm_body off says nothing" grep -qx '/off -' "$P/logs/body.log"
+    check "ngx_cfm: a GET says nothing" grep -qx '/up -' "$P/logs/body.log"
+fi
 check "UDP 9443 bound for QUIC" bash -c "grep -qi ':24E3 ' /proc/net/udp"
 if curl --version | grep -q HTTP3; then
     check "HTTP/3 request" bash -c "curl -fsSk --http3-only https://127.0.0.1:9443/ | grep -q 'proto=HTTP/3.0'"

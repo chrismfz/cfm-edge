@@ -12,6 +12,16 @@
 %{!?nginx_version:%{error:nginx_version undefined: build through the Makefile (make rpm)}}
 %{!?build_stamp:%{error:build_stamp undefined: build through the Makefile (make rpm)}}
 
+# EXPERIMENTAL, off by default: the Rust module ngx_cfm (modules/ngx_cfm,
+# the cfm_body request-body scanner as $cfm_body_facts). The Makefile turns it
+# on with CFM_EDGE_RUST=1 (--define "_with_rust 1": EL8 rpmspec has no
+# --with). Such a build's Release ends in .rust, and make sync refuses it: it
+# goes to a canary node by hand.
+%bcond_with rust
+%if %{with rust}
+%{!?rust_version:%{error:rust_version undefined: build through the Makefile (make rpm)}}
+%endif
+
 # No LTO: LuaJIT's VM is hand-written assembly plus C that LTO is known to
 # miscompile (Fedora's own luajit package turns it off), and one switch for
 # the whole build keeps nginx, LuaJIT and cjson compiled the same way.
@@ -35,7 +45,7 @@ Version:        %{nginx_version}
 # Release = build time in UTC (YYYYMMDD.HHMMSS, from the Makefile), as cfm's
 # packages carry: every build sorts newer than the last, so a fixed rebuild is
 # an update dnf sees. No dist tag: one rpm for every EL.
-Release:        %{build_stamp}
+Release:        %{build_stamp}%{?with_rust:.rust}
 Summary:        CFM edge proxy: nginx with the CFM Lua stack
 License:        BSD-2-Clause AND MIT AND Apache-2.0
 URL:            https://github.com/chrismfz/cfm-edge
@@ -57,6 +67,13 @@ Source22:       nginx.conf
 Source23:       cfm-edge-upgrade-restart.sh
 Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
+%if %{with rust}
+# rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
+# vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body).
+Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
+Source31:       ngx_cfm-vendor.tar.gz
+Source32:       cfm-edge-modules.tar.gz
+%endif
 
 # Our own patches, one change each (patches/<component>/ in the repo).
 Patch1:         nginx-0001-server-name-cfm-edge.patch
@@ -79,6 +96,12 @@ BuildRequires:  perl(File::Copy)
 BuildRequires:  perl(Time::Piece)
 BuildRequires:  perl(lib)
 BuildRequires:  systemd
+%if %{with rust}
+# bindgen (the ngx-rust bindings are generated from this nginx's own headers)
+# loads libclang at build time.
+BuildRequires:  clang-devel
+BuildRequires:  xz
+%endif
 %if 0%{?rhel} >= 9 || 0%{?fedora}
 BuildRequires:  systemd-rpm-macros
 %endif
@@ -109,6 +132,11 @@ OpenResty or Angie edge, and the CFM install script switches between them.
 
 %prep
 %setup -q -c -n cfm-edge-%{version} -a 1 -a 2 -a 3 -a 4 -a 5 -a 6 -a 7 -a 8 -a 9 -a 10
+
+%if %{with rust}
+tar -xzf %{SOURCE31}
+tar -xzf %{SOURCE32}
+%endif
 
 pushd nginx-%{nginx_version}
 %patch -P 1 -p1
@@ -173,6 +201,29 @@ make -C lua-cjson-%{lua_cjson_version} %{?_smp_mflags} \
 # check section, 2026-11-22). The flags redhat-rpm-config gives the rest of
 # the build; the assembly stays on (it emits CET endbr64 under -fcf-protection).
 ossl_harden="-fstack-protector-strong -fstack-clash-protection -fcf-protection -D_FORTIFY_SOURCE=2"
+
+# --- The Rust module (with rust only). The toolchain goes into the build
+# tree, never the system; cargo reads only the vendored crates (offline,
+# --locked: exactly Cargo.lock). nginx's configure then runs cargo itself
+# (modules/ngx_cfm/config, ngx-rust's auto/rust) and links the staticlib.
+# -static-libgcc: Rust's unwinder would otherwise make the cfm-edge binary
+# itself need libgcc_s.so.1 (only LuaJIT's library and CLI need it today).
+rust_mod=""
+rust_ld=""
+%if %{with rust}
+tar -xJf %{SOURCE30}
+./rust-%{rust_version}-x86_64-unknown-linux-gnu/install.sh --prefix="$top/.rust" \
+    --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig >/dev/null
+export PATH="$top/.rust/bin:$PATH"
+export CARGO_HOME="$top/.cargo-home"
+mkdir -p "$CARGO_HOME"
+printf '%%s\n' '[source.crates-io]' 'replace-with = "vendored"' '' \
+    '[source.vendored]' "directory = \"$top/vendor\"" '' '[net]' 'offline = true' \
+    >"$CARGO_HOME/config.toml"
+export NGX_RUSTC_OPT="--locked"
+rust_mod="--add-module=$top/modules/ngx_cfm"
+rust_ld="-static-libgcc"
+%endif
 #
 # --- nginx. Only the modules CFM's edge uses; every module left out is attack
 # surface nobody audits for us (the list lives in README "What is built").
@@ -212,8 +263,9 @@ cd nginx-%{nginx_version}
     --with-openssl-opt="-fPIC $ossl_harden no-weak-ssl-ciphers no-tests no-docs --openssldir=%{edge_libdir}/ssl" \
     --add-module="$top/ngx_devel_kit-%{ndk_version}" \
     --add-module="$top/lua-nginx-module-%{lua_nginx_module_version}" \
+    $rust_mod \
     --with-cc-opt="%{optflags} -DNGX_LUA_ABORT_AT_PANIC" \
-    --with-ld-opt="%{build_ldflags} -Wl,-rpath,%{luajit_prefix}/lib"
+    --with-ld-opt="%{build_ldflags} -Wl,-rpath,%{luajit_prefix}/lib $rust_ld"
 %make_build
 
 %install
@@ -225,6 +277,13 @@ rm -f %{buildroot}%{luajit_prefix}/lib/libluajit-5.1.a
 rm -rf %{buildroot}%{luajit_prefix}/lib/pkgconfig %{buildroot}%{luajit_prefix}/share/man
 
 # nginx itself; drop the sample configs we do not use.
+%if %{with rust}
+# ngx-rust's Makefile target runs cargo on every make (cargo, not make, knows
+# when the crate changed), install included: give it %%build's toolchain. It
+# finds the staticlib fresh, so nothing is rebuilt or relinked.
+export PATH="$top/.rust/bin:$PATH"
+export CARGO_HOME="$top/.cargo-home"
+%endif
 make -C nginx-%{nginx_version} install DESTDIR=%{buildroot}
 rm -f %{buildroot}%{edge_confdir}/*.default
 rm -f %{buildroot}%{edge_confdir}/{fastcgi,fastcgi.conf,fastcgi_params,scgi_params,uwsgi_params,koi-utf,koi-win,win-utf}
@@ -258,6 +317,13 @@ LD_LIBRARY_PATH=%{buildroot}%{luajit_prefix}/lib "$bin" -V 2>&1 | tee version.tx
 grep -q "nginx/%{nginx_version}" version.txt
 grep -q "OpenSSL %{openssl_version}" version.txt
 grep -q -- "--add-module=.*lua-nginx-module" version.txt
+%if %{with rust}
+grep -q -- "--add-module=.*modules/ngx_cfm" version.txt
+nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
+if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
+%else
+if grep -q -- "ngx_cfm" version.txt; then echo "ngx_cfm built without --with rust" >&2; exit 1; fi
+%endif
 # Link hardening on every ELF the package ships (non-executable stack, full
 # RELRO, PIE), enforced; plus a report of the static OpenSSL's compile
 # hardening (stack protector, FORTIFY) next to nginx's own objects. The

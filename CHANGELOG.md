@@ -9,6 +9,17 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **Experimental `ngx_cfm` module, Rust, canary-only** (`modules/ngx_cfm`,
+  built only by `make package CFM_EDGE_RUST=1`; the rpm's Release ends in
+  `.rust` and `make sync` refuses it). `cfm_body on;` reads every request
+  body, whole and as it arrives (chunked, HTTP/2, HTTP/3 alike), through the
+  `cfm_body` scanner, and puts its facts in `$cfm_body_facts` for an access
+  log: parts, PHP's field keys, file classes, markers and whether a marker
+  lies past the WAF's 32 KB window, `partial=1` for a body cut short. It
+  decides nothing. The normal package is unchanged, and its `%check` fails if
+  the module shows up. The Rust toolchain is pinned in `versions.env`
+  (sha256 + the Rust release key in `keys/rust/`) and the crates are
+  vendored from `Cargo.lock`.
 - **`$cfm_tcpfp`: the client's TCP SYN** (`patches/nginx/0004`), for CFM's
   stack-consistency readings next to JA4 and `$cfm_h2fp`. The format is
   `WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS`: JA4T, plus the TTL as received and

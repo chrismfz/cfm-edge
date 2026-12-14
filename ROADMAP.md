@@ -290,6 +290,17 @@ Done (spec `--without-*`):
   `make test-all` (cfm-conf). CFM's Go, Lua, confs and scripts use none of
   the three either (grep, 2026-11-22).
 
+- [ ] **`ngx_cfm` (Rust, ngx-rust) on a canary** (2026-12-14). Built only
+  with `CFM_EDGE_RUST=1` (`modules/ngx_cfm/README.md`). First job: the whole
+  request body through `cfm_body` into `$cfm_body_facts`, shadow. Before it
+  is built always (a runtime directive, off by default, instead of the build
+  flag), a canary has to show: no worker crash or RSS growth over a week of
+  real traffic, the facts against the Lua shadow scan's (`kind=parts`), and
+  the CPU per MB. Later candidates, each its own decision: the facts feeding
+  the WAF (then the 32 KB cut goes), and the certificates sslcollector hands
+  to Lua today (held once per worker) served from shared memory. CFM side:
+  `docs/ROADMAP.md` §9f.
+
 ## 5. Runtime
 
 - [x] Workers run as `cfm` (`/sbin/nologin`, home `/var/lib/cfm`); the config

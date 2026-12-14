@@ -1,0 +1,22 @@
+# nginx build glue for ngx_http_cfm_module (cfm-edge's Rust module):
+# ./configure --add-module=<this dir>. auto/rust is ngx-rust's helper
+# (README.md says where it comes from).
+# shellcheck source=auto/rust
+. $ngx_addon_dir/auto/rust
+
+ngx_addon_name=ngx_cfm
+
+if [ $HTTP = YES ]; then
+    ngx_module_type=HTTP
+    ngx_module_incs=
+    ngx_module_deps=
+    ngx_module_order=
+
+    ngx_module_name=ngx_http_cfm_module
+    ngx_rust_target_name=ngx_cfm
+    ngx_rust_target_type=LIB
+    ngx_rust_target_features=
+    ngx_module_libs=-lm
+
+    ngx_rust_module
+fi

@@ -1,9 +1,9 @@
 # cfm_body: streaming request-body facts
 
-**Experimental. Not built into the package and not wired into nginx.** It
-lives on its own branch until the operator decides how Rust enters the build
-(CFM `docs/ROADMAP.md` §9f, "Rust in the cfm-edge build"). Nothing in
-`versions.env`, the spec or the Makefile refers to it.
+**Experimental.** Built into nginx only by the `CFM_EDGE_RUST=1` build,
+through the [`ngx_cfm`](../ngx_cfm/README.md) module (`cfm_body on;`,
+`$cfm_body_facts`), whose package is canary-only. The normal package has no
+Rust in it.
 
 ## Why
 
@@ -166,5 +166,5 @@ not the reason for this crate; reading the whole body is.
 - No allocation per byte, and bounded state per part. The kept part list is
   capped (`Limits::max_parts`), but every part is still read and counted.
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
-  for tests only). They move into `versions.env` and a vendored tree only if
-  the operator takes the proposal.
+  for tests only). In the package build they come from `ngx_cfm`'s
+  `Cargo.lock`, vendored by `tools/fetch-sources.sh`.

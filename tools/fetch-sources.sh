@@ -8,7 +8,12 @@
 #            keys/nginx/ (the signers nginx.org publishes);
 #   OpenSSL  release tarball: sha256 pin (taken from OpenSSL's own .sha256);
 #   modules  git clone of the tag, which must resolve to the pinned commit,
-#            then `git archive` into <name>-<version>.tar.gz for rpmbuild.
+#            then `git archive` into <name>-<version>.tar.gz for rpmbuild;
+#   Rust     only with CFM_EDGE_RUST=1: rust.org's toolchain tarball (sha256
+#            pin AND a PGP signature by a key in keys/rust/), and the
+#            ngx_cfm module's crates vendored by that toolchain's cargo from
+#            modules/ngx_cfm/Cargo.lock (cargo checks each crate's sha256
+#            against the lock) into ngx_cfm-vendor.tar.gz.
 # Pinning modules by commit rather than by GitHub's generated tag tarball keeps
 # the pin byte-exact (those tarballs are not guaranteed stable) and works on
 # hosts that reach GitHub only over git.
@@ -70,6 +75,42 @@ fetch_git() {   # name version repo tag commit
     printf '%s\n' "$commit" >"$stamp"
 }
 
+verify_rust_sig() {
+    local tb="$DEST/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
+    curl -fsSL --retry 3 -o "$TMP/rust.asc" "https://static.rust-lang.org/dist/$(basename "$tb").asc" \
+        || die "rust: signature download failed"
+    command -v gpgv >/dev/null || die "gpgv not found (install gnupg2): refusing an unverified Rust"
+    local kr="$TMP/rust-keys.gpg"
+    for k in "$REPO_DIR"/keys/rust/*.key; do gpg --dearmor <"$k"; done >"$kr"
+    gpgv --keyring "$kr" "$TMP/rust.asc" "$tb" >/dev/null 2>&1 \
+        || die "rust: PGP signature does NOT verify against keys/rust/"
+    log "rust-${RUST_VERSION}: PGP signature ok"
+}
+
+# The crates of modules/ngx_cfm, vendored by the verified toolchain's own
+# cargo (no cargo on the host needed). --locked: exactly Cargo.lock, whose
+# checksums cargo verifies on every download. Cached by the lock's sha256.
+vendor_crates() {
+    local lock="$REPO_DIR/modules/ngx_cfm/Cargo.lock"
+    local out="$DEST/ngx_cfm-vendor.tar.gz" stamp="$DEST/ngx_cfm-vendor.pin"
+    local sum; sum="$(sha256sum "$lock" | cut -d' ' -f1)"
+    if [ -f "$out" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sum" ]; then
+        log "ngx_cfm crates: ok (cached, Cargo.lock $sum)"; return
+    fi
+    log "ngx_cfm crates: vendoring Cargo.lock $sum"
+    tar -xJf "$DEST/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" -C "$TMP" \
+        "rust-${RUST_VERSION}-x86_64-unknown-linux-gnu/cargo/bin/cargo" || die "rust: no cargo in the tarball"
+    mkdir -p "$TMP/m"
+    cp -a "$REPO_DIR/modules/ngx_cfm" "$REPO_DIR/modules/cfm_body" "$TMP/m/"
+    rm -rf "$TMP/m/ngx_cfm/target" "$TMP/m/cfm_body/target"
+    CARGO_HOME="$TMP/cargo-home" "$TMP/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu/cargo/bin/cargo" \
+        vendor --locked --quiet --manifest-path "$TMP/m/ngx_cfm/Cargo.toml" "$TMP/vendor" >/dev/null \
+        || die "ngx_cfm crates: cargo vendor --locked failed (Cargo.lock out of date, or a checksum mismatch)"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$TMP" -cf - vendor | gzip -n >"$TMP/vendor.tar.gz"
+    mv -f "$TMP/vendor.tar.gz" "$out"
+    printf '%s\n' "$sum" >"$stamp"
+}
+
 fetch_tarball "nginx-${NGINX_VERSION}.tar.gz" \
     "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" "$NGINX_SHA256"
 verify_nginx_sig
@@ -86,5 +127,12 @@ fetch_git lua-cjson           "$LUA_CJSON_VERSION"           openresty/lua-cjson
 fetch_git lua-resty-string    "$LUA_RESTY_STRING_VERSION"    openresty/lua-resty-string     "v$LUA_RESTY_STRING_VERSION"    "$LUA_RESTY_STRING_COMMIT"
 fetch_git lua-resty-http      "$LUA_RESTY_HTTP_VERSION"      ledgetech/lua-resty-http       "v$LUA_RESTY_HTTP_VERSION"      "$LUA_RESTY_HTTP_COMMIT"
 fetch_git lua-resty-maxminddb "$LUA_RESTY_MAXMINDDB_VERSION" anjia0532/lua-resty-maxminddb  "v$LUA_RESTY_MAXMINDDB_VERSION" "$LUA_RESTY_MAXMINDDB_COMMIT"
+
+if [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
+    fetch_tarball "rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" \
+        "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" "$RUST_SHA256"
+    verify_rust_sig
+    vendor_crates
+fi
 
 log "all sources verified in $DEST"
