@@ -35,7 +35,7 @@ use ngx::ffi::{
     ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
     ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_request_body_filter_pt, ngx_http_request_t,
     ngx_http_top_request_body_filter, ngx_http_variable_value_t, ngx_int_t, ngx_module_t,
-    ngx_str_t, ngx_uint_t,
+    ngx_palloc, ngx_pool_cleanup_add, ngx_str_t, ngx_uint_t,
 };
 use ngx::http::{
     HttpModule, HttpModuleLocationConf, HttpModuleMainConf as _, Merge, MergeConfigError,
@@ -173,10 +173,10 @@ struct Ctx {
     us: u64,
 }
 
-// The request pool aligns to NGX_ALIGNMENT (8 on x86_64) and ngx-rust's
-// Pool::allocate does not check it: a 16-aligned Ctx (a u128 here once) was
-// written with an aligned SSE store and crashed the worker on some
-// addresses. Keep the ctx at 8 or less.
+// The request pool aligns to NGX_ALIGNMENT (8 on x86_64), and neither
+// ngx_palloc nor ngx-rust's Pool::allocate checks a type's alignment: a
+// 16-aligned Ctx (a u128 here once) was written with an aligned SSE store and
+// crashed the worker on some addresses. Keep the ctx at 8 or less.
 const _: () = assert!(core::mem::align_of::<Ctx>() <= 8);
 
 impl Ctx {
@@ -205,12 +205,59 @@ impl Ctx {
     }
 }
 
+/// The pool cleanup that drops a Ctx. Its address also marks the Ctx's
+/// cleanup entry, so ctx_of can find the Ctx again after an internal
+/// redirect.
+unsafe extern "C" fn ctx_drop(data: *mut c_void) {
+    // SAFETY: data is the Ctx new_ctx wrote, dropped once, by the pool
+    unsafe { ptr::drop_in_place(data as *mut Ctx) }
+}
+
+/// Puts `c` in the main request's pool, dropped when the pool is.
+unsafe fn new_ctx(main: *mut ngx_http_request_t, c: Ctx) -> *mut Ctx {
+    // SAFETY: main is a live request; ngx_palloc aligns to NGX_ALIGNMENT,
+    // which the assert on Ctx's alignment covers
+    unsafe {
+        let pool = (*main).pool;
+        let cln = ngx_pool_cleanup_add(pool, 0);
+        let p = ngx_palloc(pool, core::mem::size_of::<Ctx>()) as *mut Ctx;
+        if cln.is_null() || p.is_null() {
+            return ptr::null_mut();
+        }
+        ptr::write(p, c);
+        (*cln).data = p as *mut c_void;
+        (*cln).handler = Some(ctx_drop);
+        *(*main).ctx.add(Module::module().ctx_index) = p as *mut c_void;
+        p
+    }
+}
+
 /// The ctx of the request whose body this is (the main request).
+///
+/// An internal redirect (error_page, a named location, ngx.exec, try_files)
+/// and a filter finalization (an error page after the response started)
+/// zero r->ctx, but the Ctx lives on in the pool until the request ends: such
+/// a request finds it through its cleanup entry, as ngx_http_realip does, so
+/// its facts are neither lost nor restarted mid-body.
 unsafe fn ctx_of(r: *mut ngx_http_request_t) -> *mut Ctx {
-    // SAFETY: r is a live request; ctx is indexed by this module's ctx_index
+    // SAFETY: r is a live request; ctx is indexed by this module's ctx_index,
+    // and the cleanup list is the main request's own pool's
     unsafe {
         let r = (*r).main;
-        *(*r).ctx.add(Module::module().ctx_index) as *mut Ctx
+        let slot = (*r).ctx.add(Module::module().ctx_index);
+        if !(*slot).is_null() || ((*r).internal() == 0 && (*r).filter_finalize() == 0) {
+            return *slot as *mut Ctx;
+        }
+        let mut cln = (*(*r).pool).cleanup;
+        while !cln.is_null() {
+            let ours: unsafe extern "C" fn(*mut c_void) = ctx_drop;
+            if (*cln).handler.is_some_and(|h| ptr::fn_addr_eq(h, ours)) {
+                *slot = (*cln).data;
+                return (*cln).data as *mut Ctx;
+            }
+            cln = (*cln).next;
+        }
+        ptr::null_mut()
     }
 }
 
@@ -236,13 +283,11 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                     line: Vec::new(),
                     us: 0,
                 };
-                let pool = ngx::core::Pool::from_ngx_pool((*main).pool);
-                ctx = pool.allocate(c);
+                ctx = new_ctx(main, c);
                 if ctx.is_null() {
                     return Status::NGX_ERROR.into();
                 }
                 (*ctx).us += t.elapsed().as_micros() as u64;
-                *(*main).ctx.add(Module::module().ctx_index) = ctx as *mut c_void;
             }
             let c = &mut *ctx;
             if c.scan.is_some() {

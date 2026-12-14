@@ -22,6 +22,9 @@ a canary**.
   - OpenSSL: sha256 from OpenSSL's own `.sha256`.
   - Git components: the tag must resolve to the pinned commit, and a moved
     tag fails the fetch.
+  - Rust (`CFM_EDGE_RUST=1` only): rust.org's tarball by sha256 AND a PGP
+    signature by a key in `keys/rust/`; the crates by `Cargo.lock`'s
+    checksums, vendored with `--locked` and built offline.
 
   Don't add an input without one of these.
 - **The OpenResty Lua set moves as one.** LuaJIT2, NDK, lua-nginx-module,
@@ -52,7 +55,9 @@ a canary**.
   in exactly the build that asked for it. The toolchain is pinned in
   `versions.env` (sha256 + `keys/rust/`); crates move only through a
   reviewed `Cargo.lock` diff and are vendored (offline, `--locked`). Link
-  `-static-libgcc` (no `libgcc_s`). Anything placed in nginx's pool is at
+  `-static-libgcc` (the binary itself needs no `libgcc_s`). A canary
+  running it pins the package, or the next normal build replaces it under a
+  config that uses `cfm_body`. Anything placed in nginx's pool is at
   most 8-aligned: `Pool::allocate` does not check, and a 16-aligned type
   killed workers. Making it a default build (a runtime directive, off by
   default, instead of the flag) is a reviewed change after a canary, with

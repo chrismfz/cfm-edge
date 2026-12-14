@@ -206,8 +206,8 @@ ossl_harden="-fstack-protector-strong -fstack-clash-protection -fcf-protection -
 # tree, never the system; cargo reads only the vendored crates (offline,
 # --locked: exactly Cargo.lock). nginx's configure then runs cargo itself
 # (modules/ngx_cfm/config, ngx-rust's auto/rust) and links the staticlib.
-# -static-libgcc: Rust's unwinder would otherwise add libgcc_s.so.1, which
-# is not on the package's glibc / pcre2 / zlib list.
+# -static-libgcc: Rust's unwinder would otherwise make the cfm-edge binary
+# itself need libgcc_s.so.1 (only LuaJIT's library and CLI need it today).
 rust_mod=""
 rust_ld=""
 %if %{with rust}

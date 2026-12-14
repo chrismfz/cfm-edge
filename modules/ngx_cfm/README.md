@@ -17,6 +17,9 @@ variable is for an access log (shadow) until the facts are trusted.
 
 - A body nothing reads (a request refused before its body) is never seen:
   `$cfm_body_facts` is empty, `-` in a log.
+- An internal redirect (error_page, a named location, `ngx.exec`) keeps
+  the facts: nginx zeroes the module contexts, and the module finds its
+  context again through its pool cleanup entry, as `ngx_http_realip` does.
 - A body cut short (the client went away, an unbuffered upstream answered
   early) is finished at the log phase, marked `partial=1`. The module's log
   handler runs before the access log's for that reason.
@@ -38,7 +41,9 @@ variable is for an access log (shadow) until the facts are trusted.
   builds offline with `--locked`. A crate changes only through a reviewed
   `Cargo.lock` diff.
 - The module is static (`--add-module`). The binary links `-static-libgcc`,
-  so it needs nothing beyond glibc; `%check` fails on a `libgcc_s` NEEDED.
+  so `cfm-edge` itself still needs only glibc, pcre2 and zlib; `%check`
+  fails on a `libgcc_s` NEEDED. (The package Requires `libgcc_s` anyway, for
+  LuaJIT's library and CLI, as the normal package does.)
 - Rust's prebuilt std objects are not CET-marked, so the binary is not IBT /
   SHSTK marked either. The hardening check does not measure CET; the other
   flags (PIE, full RELRO, BIND_NOW, non-exec stack) hold.
@@ -51,23 +56,39 @@ variable is for an access log (shadow) until the facts are trusted.
   store). `Ctx` carries a compile-time assert; keep it.
 - **Log-phase order.** Handlers run in insertion order, and the access log
   is already there, so the module moves its handler to the front.
+- **Redirects zero `r->ctx`.** `ngx_http_internal_redirect`, a named
+  location and `ngx_http_filter_finalize_request` (`filter_finalize`) clear
+  every module's context. A context that must outlive them is found again
+  through the pool's cleanup list; check both `internal` and
+  `filter_finalize`, as realip does (an `error_page … = @named` after a 502
+  takes the second).
+- **Make the crate wait for nginx's headers.** auto/rust's target depends on
+  a phony target only; under `make -j` bindgen ran before `--with-openssl`
+  had built OpenSSL's headers. `config.make` adds `$(CORE_DEPS)
+  $(HTTP_DEPS)`.
 
 ## Tested
 
 On a host build (nginx 1.31.11): multipart and urlencoded, Content-Length,
 chunked and HTTP/2 prior knowledge, 5 MB bodies (~2 ms/MB), aborts
 (`partial=1`), unbuffered proxying with a reading and a non-reading backend,
-`cfm_body off`, GETs. A stress run of 8000 requests (random bodies,
-chunked, aborts, 32 threads): no crash, worker RSS flat at ~4.9 MB.
-`tests/smoke.sh` checks a CFM_EDGE_RUST package for a 4 MB upload with a
-webshell at its end, Content-Length and chunked.
+an `error_page` redirect after the body was read, `cfm_body off`, GETs. A
+stress run of 8000 requests (random bodies, chunked, aborts, redirects, 32
+threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks a
+CFM_EDGE_RUST package for a 4 MB upload with a webshell at its end
+(Content-Length, chunked, and redirected after it was read).
 
 ## Canary
 
 1. Build: `make package test-all CFM_EDGE_RUST=1 CFM_DIR=../cfm`. Copy
    `dist/el8/cfm-edge-*.rust.x86_64.rpm` to the canary and install it by
    hand.
-2. Turn it on with a file CFM's config includes when present
+2. **Pin it** (`dnf versionlock add cfm-edge`, or `exclude=cfm-edge` in the
+   repo file; `apt-mark hold cfm-edge` on Debian). A newer normal build in
+   the repo sorts higher than `<stamp>.rust`, so a plain `dnf update` would
+   replace it with a binary that refuses `cfm_body`: the next restart or
+   reboot of the edge fails `-t` while the drop-in below is there.
+3. Turn it on with a file CFM's config includes when present
    (`include /etc/cfm-edge/cfm-body.con[f];` at http level), e.g.:
 
    ```nginx
@@ -77,5 +98,6 @@ webshell at its end, Content-Length and chunked.
    access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
    ```
 
-3. Roll back by **removing that file first**: a binary without the module
-   refuses `cfm_body` and `$cfm_body_facts`, and its `-t` fails.
+4. Roll back by **removing that file first**, then unpin and install the
+   normal package: a binary without the module refuses `cfm_body` and
+   `$cfm_body_facts`, and its `-t` fails.

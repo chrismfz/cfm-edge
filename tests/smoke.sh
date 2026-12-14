@@ -216,6 +216,10 @@ if [ "$NGX_CFM" = 1 ]; then
         location /up  { proxy_pass http://127.0.0.1:9098/sink; }
         location /off { cfm_body off; proxy_pass http://127.0.0.1:9098/sink; }
         location = /sink { cfm_body off; access_log off; return 200 \"ok\\n\"; }
+        # read, then redirected (a refused upstream, error_page to a named
+        # location): nginx zeroes the module contexts, the facts must survive
+        location /redir { proxy_pass http://127.0.0.1:1; error_page 502 = @after; }
+        location @after { return 200 \"after\\n\"; }
     }"
 fi
 
@@ -392,18 +396,22 @@ if [ "$NGX_CFM" = 1 ]; then
     # A 4 MB upload with a webshell at its very end: the scan must see the
     # whole body, Content-Length and chunked, and say nothing where it is off.
     { head -c 4194304 /dev/zero | tr '\0' 'A'; printf '<?php system($_GET[c]); ?>'; } >"$P/shell.jpg"
-    for u in up up?chunked off; do
+    for u in up up?chunked off redir; do
         te=(); [ "$u" = "up?chunked" ] && te=(-H 'Transfer-Encoding: chunked')
         curl -fsS "${te[@]}" -F "f=@$P/shell.jpg;filename=a.jpg;type=image/jpeg" \
             "http://127.0.0.1:9098/$u" >/dev/null || bad "ngx_cfm: POST /$u"
     done
     curl -fsS http://127.0.0.1:9098/up >/dev/null || bad "ngx_cfm: GET /up"
-    sleep 0.2
+    # each line is written at the request's log phase, which can come after
+    # curl has its response: wait for all five
+    for _ in $(seq 1 50); do [ "$(wc -l <"$P/logs/body.log")" -ge 5 ] && break; sleep 0.1; done
     sed 's/^/  body.log: /' "$P/logs/body.log"
     check "ngx_cfm: Content-Length upload, php_tag at the end of 4 MB" \
         grep -qE '^/up .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
     check "ngx_cfm: chunked upload, php_tag at the end of 4 MB" \
         grep -qE '^/up\?chunked .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
+    check "ngx_cfm: facts survive an internal redirect" \
+        grep -qE '^/redir .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$P/logs/body.log"
     check "ngx_cfm: no partial scan" bash -c "! grep -q 'partial=1' '$P/logs/body.log'"
     check "ngx_cfm: cfm_body off says nothing" grep -qx '/off -' "$P/logs/body.log"
     check "ngx_cfm: a GET says nothing" grep -qx '/up -' "$P/logs/body.log"
