@@ -293,11 +293,28 @@ Done (spec `--without-*`):
 - [x] **`ngx_cfm` (Rust, ngx-rust) in every build, off by default**
   (`modules/ngx_cfm/README.md`). First job: the whole request body through
   `cfm_body` into `$cfm_body_facts`, shadow. It was a `CFM_EDGE_RUST=1`
-  canary build first (virgo, EL8, from 2026-12-14; titan, EL9, from
-  2026-12-15, both with `cfm_body on`), built always once that week showed
-  no worker crash or RSS growth on real traffic, the facts against the Lua
-  shadow scan's (`kind=parts`), and the CPU per MB. Off, it installs
-  nothing (no body filter, no log handler).
+  canary build first, both with `cfm_body on`: virgo (EL8) from 2026-12-14
+  16:42 Athens, titan (EL9) from 2026-12-15 02:34. Read on 2026-12-15 15:00
+  (the operator chose that reading over the week first planned):
+  - no worker exit by signal, segfault or `[alert]` of the module in any
+    log since the install; the `[crit]` lines are CFM's daemon sockets
+    during its restarts;
+  - worker RSS at the same age as before (virgo 160–255 MB, titan
+    206–306 MB) and as rigel's, a node without it (152–204 MB). CFM
+    reloads the edge every few hours, so no worker lived long enough to
+    show a slow leak; a longer look follows on the canaries;
+  - the module's scan time (its `us=`): titan 209,275 bodies, 317 MB, 6.4 s
+    in 12.5 h (about 0.014 % of one core); 1.3 ms/MB for bodies of 256 KB
+    and more, ~30 µs for a small one; p50 20 µs, p99 202 µs. The costliest
+    shape is many small parts: a 1001-part probe body on virgo took ~31
+    ms/MB (36 ms for 1.1 MB), linear in the parts;
+  - still open: the module's facts against the Lua shadow scan's
+    (`kind=parts`) request by request; the kind=parts reading of the same
+    day was done on its own.
+
+  Then a normal build with the module, by hand on virgo, titan and a third
+  node without the drop-in (the off path), before `make sync`. Off, it
+  installs nothing (no body filter, no log handler).
 - [ ] **`cfm_body` on across the fleet**, still shadow: CFM writes the
   drop-in behind a key and reports "not reported" on an edge without the
   module (CFM `docs/ROADMAP.md` §9f). Later candidates, each its own

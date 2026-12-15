@@ -2,9 +2,10 @@
 
 In every cfm-edge build, off by default. `%check`, `smoke.sh`,
 `test-nginx.sh` and `cfm-conf.sh` fail a binary without it. It was a
-canary-only build (`CFM_EDGE_RUST=1`, Release `.rust`) until a week on
-virgo (EL8) and titan (EL9) with `cfm_body on`; `make sync` still refuses an
-old `.rust` rpm.
+canary-only build (`CFM_EDGE_RUST=1`, Release `.rust`) until virgo (EL8,
+from 2026-12-14) and titan (EL9, from 2026-12-15) ran it with `cfm_body on`
+(read 2026-12-15, ROADMAP.md §4); `make sync` still refuses an old `.rust`
+rpm.
 
 **Off costs nothing.** When no location of the configuration has `cfm_body
 on`, the module installs neither its request body filter nor its log

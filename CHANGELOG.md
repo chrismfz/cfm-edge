@@ -183,8 +183,11 @@ Fixed / Hardened / Security / Removed**.
 ### Changed
 - **`ngx_cfm` is in every build, off by default.** The Rust module
   (`cfm_body on;` → `$cfm_body_facts`, shadow) was a canary-only build
-  (`CFM_EDGE_RUST=1`, Release `.rust`); after a week on virgo (EL8) and
-  titan (EL9) with it on, every package has it, and `CFM_EDGE_RUST` is gone
+  (`CFM_EDGE_RUST=1`, Release `.rust`). After virgo (EL8, `cfm_body on`
+  from 2026-12-14 16:42 Athens) and titan (EL9, from 2026-12-15 02:34),
+  read on 2026-12-15 15:00 (no worker crash, worker RSS at its baseline,
+  the module's own scan time 6.4 s in 12.5 h on titan: 1.3 ms/MB for large
+  bodies, ~30 µs a small one), every package has it, and `CFM_EDGE_RUST` is gone
   (`=0` is a make error: no package without the module can reach a node
   whose config turns it on). **Nothing changes on a node that does not turn
   it on:** with `cfm_body` off in every location the module installs no body
