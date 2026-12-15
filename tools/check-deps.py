@@ -30,8 +30,11 @@ Checked:
                  test suite's framework, in no package).
     rust         newest stable Rust (rust.org's channel-rust-stable.toml)
                  against RUST_VERSION, the toolchain that builds ngx_cfm.
-                 Reported, never bumped: a new toolchain is a reviewed change
-                 (RUST_VERSION + RUST_SHA256, PGP-verified by fetch-sources).
+                 Reported as "newer (manual)" with a note, never bumped and
+                 never "behind" (exit 3 would put every run on the workflow's
+                 quiet path for a release cycle): a new toolchain is a
+                 reviewed change (RUST_VERSION + RUST_SHA256, PGP-verified by
+                 fetch-sources).
     rust-crates  every crates.io package in modules/ngx_cfm/Cargo.lock (what
                  the module is built from, vendored --locked) against the
                  RustSec advisories, through OSV (api.osv.dev). A
@@ -41,7 +44,10 @@ Checked:
                  notes. Build-time crates (bindgen and its dependencies)
                  count too: the lock does not say which crates ship. Never
                  bumped: a crate moves only through a reviewed Cargo.lock
-                 diff. A failed query is an error, never "none".
+                 diff. modules/ngx_cfm/advisories.ignore holds the reviewed
+                 exceptions, each with a review-by date after which it counts
+                 again. A failed query, a lock line cargo does not write or a
+                 malformed exception is an error, never "none".
 
 Every git pin is recorded as tag + the commit it resolves to.
 
@@ -53,9 +59,8 @@ Every git pin is recorded as tag + the commit it resolves to.
 Exit: 4 a SECURITY finding (an nginx fix on our line or a newer one, or a
 RustSec vulnerability in a crate ngx_cfm is built from), 3 behind,
 2 a check failed and nothing was found, 0 current. A finding outranks errors.
-Stdlib only, plus the git CLI and (for --bump of nginx) gpg/gpgv. The
-rust-crates check needs Python >= 3.11 (tomllib); on an older one it alone
-fails, as an error.
+Stdlib only (any Python 3), plus the git CLI and (for --bump of nginx)
+gpg/gpgv.
 """
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
 
@@ -66,6 +71,8 @@ CHECKS = ("nginx", "openssl", "openresty", "resty-http", "maxminddb", "test-ngin
           "rust", "rust-crates")
 # The lock ngx_cfm is built from: fetch-sources vendors exactly these crates.
 CARGO_LOCK = os.path.join(ROOT, "modules", "ngx_cfm", "Cargo.lock")
+# Reviewed exceptions to the advisory check (read_ignores).
+ADVISORY_IGNORE = os.path.join(ROOT, "modules", "ngx_cfm", "advisories.ignore")
 OSV = "https://api.osv.dev/v1"
 
 # versions.env key prefix -> (github repo, tag prefix, mirror-tarballs name)
@@ -334,7 +341,9 @@ def check_rust(env, rep, bump):
     if vkey(latest) <= vkey(pinned):
         rep.row("rust", pinned, latest, "current")
         return
-    rep.row("rust", pinned, latest, "behind")
+    # not "behind": nothing here is bumped, and a standing "behind" would make
+    # every run exit 3, the workflow's quiet path, for a whole release cycle
+    rep.row("rust", pinned, latest, "newer (manual)")
     rep.notes.append(f"rust {latest}: the toolchain that builds ngx_cfm. Not bumped automatically: set "
                      "RUST_VERSION and RUST_SHA256 (rust.org's .sha256; fetch-sources checks the PGP "
                      "signature against keys/rust/) in a reviewed change, then make package test-all.")
@@ -342,13 +351,47 @@ def check_rust(env, rep, bump):
 
 def lock_crates(path=None):
     """(name, version) of every crates.io package in a Cargo.lock; path crates
-    (cfm-body, ngx_cfm itself) are ours and have no advisories."""
-    import tomllib                    # 3.11+: only this check needs it
+    (cfm-body, ngx_cfm itself) are ours and have no advisories.
+
+    Read by hand, not with tomllib (3.11+): cargo writes the lock in one fixed
+    shape (`[[package]]` blocks of `key = "value"` lines and a `dependencies`
+    array), and the script must run on any host's Python 3. Anything outside
+    that shape is an error, never a skipped crate."""
     path = path or CARGO_LOCK
-    with open(path, "rb") as f:
-        lock = tomllib.load(f)
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    pkgs, cur, in_array = [], None, False
+    for n, line in enumerate(lines, 1):
+        t = line.strip()
+        if in_array:
+            if t == "]":
+                in_array = False
+            continue
+        if not t or t.startswith("#"):
+            continue
+        if t == "[[package]]":
+            cur = {}
+            pkgs.append(cur)
+            continue
+        if t.startswith("["):         # [metadata], [[patch.unused]]: not packages
+            cur = None
+            continue
+        m = re.fullmatch(r'([A-Za-z0-9_-]+) = (?:"([^"\\]*)"|(\d+)|(\[)(.*))', t)
+        if not m:
+            raise RuntimeError(f"{path}:{n}: not a Cargo.lock line cargo writes: {t[:80]!r}")
+        key, sval, ival, arr, rest = m.groups()
+        if arr is not None:
+            if not rest.rstrip().endswith("]"):
+                in_array = True       # a multi-line array (dependencies)
+            continue
+        if cur is not None:
+            if key in cur:
+                raise RuntimeError(f"{path}:{n}: {key} twice in one [[package]]")
+            cur[key] = sval if sval is not None else ival
     out = []
-    for p in lock.get("package", []):
+    for p in pkgs:
+        if not p.get("name") or not p.get("version"):
+            raise RuntimeError(f"{path}: a [[package]] without name or version")
         src = p.get("source", "")
         if src.startswith("registry+https://github.com/rust-lang/crates.io-index"):
             out.append((p["name"], p["version"]))
@@ -359,6 +402,31 @@ def lock_crates(path=None):
     if not out:
         raise RuntimeError(f"{path}: no crates.io packages (wrong file?)")
     return out
+
+
+def read_ignores(path=None):
+    """The reviewed exceptions: advisory id -> (review-by date, reason).
+    One per line, `<id> <YYYY-MM-DD> <reason>`; past its date an entry no
+    longer counts, so an exception is re-decided, never forgotten."""
+    path = path or ADVISORY_IGNORE
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            t = line.split("#", 1)[0].strip()
+            if not t:
+                continue
+            m = re.fullmatch(r"((?:RUSTSEC|GHSA|CVE)-[\w-]+)\s+(\d{4}-\d{2}-\d{2})\s+(\S.*)", t)
+            if not m:
+                raise RuntimeError(f"{path}:{n}: want '<advisory id> <review-by YYYY-MM-DD> <reason>'")
+            out[m.group(1)] = (m.group(2), m.group(3))
+    return out
+
+
+def safe_text(t):
+    """Advisory text goes into a PR body: one line, and no @mention."""
+    return " ".join(str(t).split()).replace("@", "@\u200b")
 
 
 def advisory_kind(vuln, crate):
@@ -374,6 +442,8 @@ def advisory_kind(vuln, crate):
 
 def check_rust_crates(env, rep, bump):
     crates = lock_crates()
+    ignores = read_ignores()
+    today = __import__("datetime").date.today().isoformat()
     res = post_json(f"{OSV}/querybatch", {"queries": [
         {"package": {"ecosystem": "crates.io", "name": n}, "version": v} for n, v in crates]})
     results = res.get("results")
@@ -406,8 +476,15 @@ def check_rust_crates(env, rep, bump):
         kind = advisory_kind(v, name)
         key = next((i for i in sorted(ids) if i.startswith("RUSTSEC-")), v["id"])
         aka = ", ".join(i for i in sorted(ids) if i != key)
-        about = " ".join((v.get("summary") or v.get("details", "")[:160]).split())
+        about = safe_text(v.get("summary") or (v.get("details") or "")[:160])
         text = f"{name} {ver}: {key}" + (f" ({aka})" if aka else "") + f": {about}"
+        ign = next((ignores[i] for i in sorted(ids) if i in ignores), None)
+        if ign and ign[0] >= today:
+            rep.notes.append(f"ignored until {ign[0]} (modules/ngx_cfm/advisories.ignore: {safe_text(ign[1])}): "
+                             f"rust crate advisory ({kind}): " + text)
+            continue
+        if ign:
+            rep.notes.append(f"advisories.ignore: the exception for {key} expired on {ign[0]}: decide again")
         if kind in ("vulnerability", "unsound"):
             vulns.append(text)
             rep.notes.append("rust crate SECURITY" + (" (unsound)" if kind == "unsound" else "")

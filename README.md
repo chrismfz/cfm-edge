@@ -237,12 +237,15 @@ or updates one PR (`deps/auto-update`). An nginx release whose CHANGES has a
 `Security:` entry exits 4 and puts **SECURITY** in the PR title. The Lua set
 moves only as OpenResty's master moves it. nginx is PGP-verified before its
 sha256 is recorded. It also reports a newer stable Rust (the toolchain that
-builds `ngx_cfm`; never bumped by it) and asks OSV about every crates.io
-package in `modules/ngx_cfm/Cargo.lock`: a RustSec vulnerability or an
-`unsound` advisory exits 4 (**SECURITY**, the job red until a reviewed
-`Cargo.lock` update), an `unmaintained` or `notice` one is a note.
-Build-time crates (bindgen) count too. A failed query is an
-error, never "no advisory". `tests/check-deps_test.py` (`make lint`) pins it.
+builds `ngx_cfm`; a note, never bumped by it) and asks OSV about every
+crates.io package in `modules/ngx_cfm/Cargo.lock`: a RustSec vulnerability
+or an `unsound` advisory exits 4 (**SECURITY**), an `unmaintained` or
+`notice` one is a note. Build-time crates (bindgen) count too. The job stays
+red for such a finding, also next to a bump PR (whose title says SECURITY
+only for an nginx fix), until a reviewed `Cargo.lock` update or a dated
+exception in `modules/ngx_cfm/advisories.ignore`. A failed check is red too,
+even when another pin is behind: never "no advisory".
+`tests/check-deps_test.py` (`make lint`, any Python 3) pins it.
 
 ## Release flow
 

@@ -1,0 +1,10 @@
+# Reviewed exceptions to check-deps' RustSec check (tools/check-deps.py,
+# rust-crates). One per line:
+#
+#   <advisory id> <review-by YYYY-MM-DD> <reason>
+#
+# An entry silences one advisory (by its RUSTSEC, GHSA or CVE id) until its
+# date; the advisory is still listed as a note. Past the date it counts again,
+# so an exception is re-decided, never forgotten. Each entry is a reviewed
+# change: say why the advisory does not reach the edge (a build-time crate,
+# a function the module never calls) or why no fix exists yet.

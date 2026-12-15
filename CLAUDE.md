@@ -26,7 +26,9 @@ a canary**.
     signature by a key in `keys/rust/`; the crates by `Cargo.lock`'s
     checksums, vendored with `--locked` and built offline. check-deps
     reports a RustSec vulnerability in a `Cargo.lock` crate as SECURITY
-    (OSV); the fix is a reviewed `Cargo.lock` update, never automatic.
+    (OSV); the fix is a reviewed `Cargo.lock` update, never automatic, or
+    a dated exception in `modules/ngx_cfm/advisories.ignore` saying why it
+    does not reach the edge.
 
   Don't add an input without one of these.
 - **The OpenResty Lua set moves as one.** LuaJIT2, NDK, lua-nginx-module,

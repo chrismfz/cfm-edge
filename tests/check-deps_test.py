@@ -67,17 +67,20 @@ STABLE = b'[pkg.rust]\nversion = "1.101.0 (abcdef012 2026-12-31)"\n'
 fails = 0
 
 
-def run(args, lock=LOCK, answers=None, queries=None, env_rust="1.100.1"):
+def run(args, lock=LOCK, answers=None, queries=None, env_rust="1.100.1", ignore=None):
     """check-deps main() with the network replaced; returns (rc, stdout+notes)."""
     with tempfile.TemporaryDirectory() as d:
         lp = os.path.join(d, "Cargo.lock")
         open(lp, "w").write(lock)
         cd.CARGO_LOCK = lp
+        cd.ADVISORY_IGNORE = os.path.join(d, "advisories.ignore")
+        if ignore is not None:
+            open(cd.ADVISORY_IGNORE, "w").write(ignore)
         cd.read_env = lambda: {"RUST_VERSION": env_rust}
 
         def post_json(url, obj, timeout=120):
             if queries is not None:
-                queries.extend(q["package"]["name"] for q in obj["queries"])
+                queries.extend(obj["queries"])
             if answers is not None:
                 return answers
             return {"results": [{"vulns": [{"id": i} for i in ids]} for ids in
@@ -125,7 +128,31 @@ check("records aliased one way only are still one issue (via the CVE)",
       out.count("CVE-2099-1") == 1 and "RUSTSEC-2099-0003 (CVE-2099-1, GHSA-0000-0000-0001)" in out, out)
 check("an unsound advisory is SECURITY, on one line",
       rc == 4 and "rust crate SECURITY (unsound): aho-corasick 1.1.3: RUSTSEC-2099-0002: unsound in three lines" in out, out)
-check("path crates are not asked about", sorted(asked) == ["aho-corasick", "instant", "time"], asked)
+check("each crate is asked by ecosystem, name AND version (path crates not at all)",
+      sorted(json.dumps(q, sort_keys=True) for q in asked) == sorted(json.dumps(
+          {"package": {"ecosystem": "crates.io", "name": n}, "version": v}, sort_keys=True)
+          for n, v in [("aho-corasick", "1.1.3"), ("time", "0.1.43"), ("instant", "0.1.12")]), asked)
+
+rc, out = run(["--only", "rust-crates"], ignore="RUSTSEC-2020-0071 2999-01-01 the module never calls time::now\n")
+check("a dated exception silences that advisory, still listed as a note",
+      rc == 0 and "ignored until 2999-01-01" in out and "rust crate SECURITY" not in out, out)
+rc, out = run(["--only", "rust-crates"], ignore="CVE-2020-26235 2000-01-01 old reason\n")
+check("an expired exception (by an alias) counts again, and says so",
+      rc == 4 and "expired on 2000-01-01" in out and "rust crate SECURITY" in out, out)
+rc, out = run(["--only", "rust-crates"], ignore="RUSTSEC-2020-0071 tomorrow\n")
+check("a malformed exception is an error (exit 2), not a silenced check", rc == 2 and "review-by" in out, out)
+
+VULNS["RUSTSEC-2099-0004"] = {"id": "RUSTSEC-2099-0004", "summary": None, "details": None,
+                              "affected": [{"package": {"name": "aho-corasick"}}]}
+VULNS["RUSTSEC-2099-0005"] = {"id": "RUSTSEC-2099-0005", "summary": "ping @someone",
+                              "affected": [{"package": {"name": "aho-corasick"}}]}
+rc, out = run(["--only", "rust-crates"],
+              answers={"results": [{"vulns": [{"id": "RUSTSEC-2099-0004"}, {"id": "RUSTSEC-2099-0005"}]}, {}, {}]})
+check("an advisory with null summary and details is still reported", rc == 4 and "RUSTSEC-2099-0004" in out, out)
+check("advisory text cannot @mention anyone", "@someone" not in out and "@\u200bsomeone" in out, out)
+
+rc, out = run(["--only", "rust-crates"], lock=LOCK + "\n[[package]]\nname = 'odd'\n")
+check("a lock line cargo does not write is an error", rc == 2 and "not a Cargo.lock line" in out, out)
 
 clean = LOCK.replace('name = "time"\nversion = "0.1.43"', 'name = "time"\nversion = "0.3.0"')
 rc, out = run(["--only", "rust-crates"], lock=clean,
@@ -143,8 +170,8 @@ rc, out = run(["--only", "rust-crates"], lock=git)
 check("a crate from git is an error", rc == 2 and "not crates.io" in out, out)
 
 rc, out = run(["--only", "rust"])
-check("a newer stable Rust is behind (exit 3), with the manual-bump note",
-      rc == 3 and "1.101.0" in out and "Not bumped automatically" in out, out)
+check("a newer stable Rust is a note, not behind (exit 0: the quiet path never hides errors for weeks)",
+      rc == 0 and "1.101.0" in out and "newer (manual)" in out and "Not bumped automatically" in out, out)
 rc, out = run(["--only", "rust"], env_rust="1.101.0")
 check("the current stable Rust is current (exit 0)", rc == 0 and "current" in out, out)
 

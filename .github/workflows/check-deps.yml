@@ -79,7 +79,10 @@ jobs:
             echo "::notice::behind but nothing to bump automatically (see the summary)"; exit 0
           fi
           title="deps: automated pin update"
-          [ "$RC" = 4 ] && title="SECURITY — $title (see the summary)"
+          # SECURITY in the title only when the bump carries the fix (an nginx
+          # release); a crate advisory is fixed by no versions.env change, and
+          # the last step keeps the job red for it.
+          head -n1 "$RUNNER_TEMP/deps.md" | grep -q 'nginx security' && title="SECURITY: nginx security release — $title"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Never overwrite a fix a human pushed onto the bump branch: if the
@@ -90,7 +93,7 @@ jobs:
               # Red for SECURITY, as above: a skipped security bump must not
               # look like a clean run.
               if [ "$RC" = 4 ]; then
-                echo "::error::SECURITY bump not pushed: $BRANCH carries $others human commit(s). Merge or close that PR, or bump by hand (make update)."
+                echo "::error::SECURITY finding, bump not pushed: $BRANCH carries $others human commit(s). Merge or close that PR, or bump by hand (make update); see the summary."
                 exit 1
               fi
               echo "::warning::$BRANCH carries $others human commit(s); not force-pushing over them. Merge or close that PR first."
@@ -111,3 +114,22 @@ jobs:
           else
             gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/deps.md"
           fi
+
+      # What no bump PR fixes stays red: a RustSec advisory (a reviewed
+      # Cargo.lock update, or a dated entry in modules/ngx_cfm/advisories.ignore),
+      # and a check that failed while another pin was behind (otherwise hidden
+      # behind the quiet "behind" path, CLAUDE.md: a test that cannot run fails).
+      - name: Fail on what the PR does not fix
+        if: steps.check.outputs.rc == '3' || steps.check.outputs.rc == '4'
+        run: |
+          f="$RUNNER_TEMP/deps.md"
+          red=0
+          if head -n1 "$f" | grep -q 'RustSec'; then
+            echo "::error::RustSec advisory in an ngx_cfm crate: update Cargo.lock in a reviewed change, or add a dated exception to modules/ngx_cfm/advisories.ignore (see the summary)"
+            red=1
+          fi
+          if grep -q '^\*\*Check errors:\*\*' "$f"; then
+            echo "::error::a check failed while another pin was behind (see the summary's Check errors)"
+            red=1
+          fi
+          exit "$red"
