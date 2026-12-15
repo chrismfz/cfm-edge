@@ -66,8 +66,8 @@ Fixed / Hardened / Security / Removed**.
   `cfm_body` scanner, and puts its facts in `$cfm_body_facts` for an access
   log: parts, PHP's field keys, file classes, markers and whether a marker
   lies past the WAF's 32 KB window, `partial=1` for a body cut short. It
-  decides nothing. The normal package is unchanged, and its `%check` fails if
-  the module shows up. The Rust toolchain is pinned in `versions.env`
+  decides nothing. Off, it installs no filter and no log handler, and
+  `%check` fails a binary without the module. The Rust toolchain is pinned in `versions.env`
   (sha256 + the Rust release key in `keys/rust/`) and the crates are
   vendored from `Cargo.lock`.
 - **`$cfm_tcpfp`: the client's TCP SYN** (`patches/nginx/0004`), for CFM's
