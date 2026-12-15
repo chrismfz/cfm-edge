@@ -11,7 +11,7 @@
 # GET, and a body nginx refuses before anything reads it. Last, where the
 # directive is: off everywhere installs nothing (the variable stays empty and
 # nothing breaks), and an `on` anywhere, a nested location included, turns
-# the module on. The variable is empty either way, so each worker says at
+# the module on. The variable is empty either way, so each process says at
 # info (unseen at a node's warn) whether the module installed anything, and
 # 18, 20 and 21 check that line.
 use Test::Nginx::Socket 'no_plan';

@@ -130,7 +130,7 @@ module in Rust on nginx's official bindings (ngx-rust), in every build.
 Today it does one thing: `cfm_body on;` reads every request body, whole,
 through the `modules/cfm_body` scanner as nginx receives it, and logs the
 facts in `$cfm_body_facts` (shadow; it decides nothing). With `cfm_body` off
-in every location it installs nothing: a request never enters its code. The
+in every location it installs no body filter and no log handler. The
 toolchain is rust.org's pinned tarball (sha256 + `keys/rust/`), the crates
 are vendored from `Cargo.lock`, and the build is offline. See
 `modules/ngx_cfm/README.md`.

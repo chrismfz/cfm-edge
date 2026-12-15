@@ -411,8 +411,8 @@ Done (spec `--without-*`):
     - Since 1.29.7, nginx keeps upstream connections alive by default: a
       test that wants a new handshake per request closes them
       (`keepalive_timeout 0`).
-  - **`ngx_cfm`'s cases** (2026-12-14, `tests/t/cfm_body.t`, only in the
-    build that has the module, `TEST_NGINX_CFM`): the same body sent as
+  - **`ngx_cfm`'s cases** (2026-12-14, `tests/t/cfm_body.t`, every build
+    since the module is in all of them): the same body sent as
     Content-Length, chunked, in delayed pieces, as HTTP/2 DATA frames,
     unbuffered, and after an `error_page` redirect and an `ngx.exec` gives
     the same facts line; a cut body gives `partial=1` (also behind

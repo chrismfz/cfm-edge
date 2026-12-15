@@ -55,7 +55,7 @@ a canary**.
   §4). There is no build without it: `CFM_EDGE_RUST=0` is a make error, so
   no package can reach a node whose config says `cfm_body on` and refuse it.
   Off must cost nothing: when no location has `cfm_body on`, the module
-  installs no body filter and no log handler; each worker says which at
+  installs no body filter and no log handler; each process says which at
   info (`tests/t/cfm_body.t` 18, 20, 21 check that line), and `cfm-conf.sh`
   runs CFM's config both without and with the drop-in. The directive and
   `$cfm_body_facts` always exist. Going back to a package older than this

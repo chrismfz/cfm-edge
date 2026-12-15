@@ -10,7 +10,9 @@
 //!
 //! The module is in every cfm-edge build, so off must cost nothing: when no
 //! location of the configuration has `cfm_body on`, its body filter and log
-//! handler are not installed at all, and a request never enters its code.
+//! handler are not installed at all: a request never enters them (only a
+//! config that reads `$cfm_body_facts` calls the variable's handler, which
+//! then answers "not found").
 //! `$cfm_body_facts` (and the directive) still exist, so a configuration that
 //! names them works either way; the variable is then always empty.
 //!
@@ -71,8 +73,10 @@ impl Default for LocConf {
 /// module's postconfiguration (ngx_http_block), all in the master.
 static ANY_ON: AtomicBool = AtomicBool::new(false);
 
-/// Whether the last postconfiguration installed the body filter and the log
-/// handler (the master's; a worker inherits it). Said once per worker at
+/// Whether the body filter and the log handler were installed: set only once
+/// both are in place, cleared by every new configuration (preconfiguration,
+/// then postconfiguration again), so it says what was done, never what was
+/// meant (the master's; a worker inherits it). Said once per process at
 /// info, the only way a test can see that off installed nothing: the
 /// variable is empty either way.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -101,6 +105,7 @@ impl HttpModule for Module {
         // a new configuration (start, reload, a binary upgrade, -t): nothing
         // of the last one counts
         ANY_ON.store(false, Ordering::Relaxed);
+        INSTALLED.store(false, Ordering::Relaxed);
         let mut name: ngx_str_t = ngx_string!("cfm_body_facts");
         // SAFETY: cf is nginx's configuration being parsed
         let var =
@@ -116,9 +121,8 @@ impl HttpModule for Module {
     unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
         // cfm_body off everywhere: install nothing, so that no request ever
         // reaches this module's code (the variable stays empty)
-        let on = ANY_ON.load(Ordering::Relaxed);
-        INSTALLED.store(on, Ordering::Relaxed);
-        if !on {
+        INSTALLED.store(false, Ordering::Relaxed);
+        if !ANY_ON.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
         // Compile the marker automaton once, in the master: the workers
@@ -143,6 +147,7 @@ impl HttpModule for Module {
             ptr::copy(hs, hs.add(1), a.nelts - 1);
             *hs = Some(log_phase);
         }
+        INSTALLED.store(true, Ordering::Relaxed);
         Status::NGX_OK.into()
     }
 }
@@ -188,7 +193,8 @@ pub static mut ngx_http_cfm_module: ngx_module_t = ngx_module_t {
     ..ngx_module_t::default()
 };
 
-/// One line per worker at info (a node logs at warn and never sees it;
+/// One line per process (workers, the cache manager and loader, a single
+/// process) at info (a node logs at warn and never sees it;
 /// Test::Nginx logs at debug and checks it).
 unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: nginx calls it in a new worker with its live cycle

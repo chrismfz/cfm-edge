@@ -9,9 +9,10 @@ old `.rust` rpm.
 **Off costs nothing.** When no location of the configuration has `cfm_body
 on`, the module installs neither its request body filter nor its log
 handler (it checks at postconfiguration, after nginx has merged every
-location): a request never enters its code. The directive and
+location): a request never enters them (a config that reads
+`$cfm_body_facts` still calls its handler, which answers "not found"). The directive and
 `$cfm_body_facts` exist either way, so a config that names them still
-passes `-t`; the variable is then always empty. Each worker says at info
+passes `-t`; the variable is then always empty. Each process (workers, cache manager and loader) says at info
 (a node logs at warn) which it is: `ngx_cfm: cfm_body off everywhere:
 nothing installed` or `ngx_cfm: cfm_body on: body filter installed`.
 `tests/t/cfm_body.t` 18–21 check both directions through that line (off
