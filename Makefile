@@ -198,7 +198,7 @@ doctor: ## Does this host have what a build needs?
 	@miss=0; \
 	command -v $(ENGINE) >/dev/null && echo "✓ container engine: $(ENGINE)" \
 	  || { echo "✗ container engine $(ENGINE): install podman or docker (or set ENGINE=)"; miss=1; }; \
-	for t in make git curl gpg gpgv gzip sha256sum python3; do \
+	for t in make git curl gpg gpgv gzip xz sha256sum python3; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || { echo "✗ $$t   (build: make sources / check-deps)"; miss=1; }; done; \
 	for t in ssh rsync; do \
 	  command -v $$t >/dev/null && echo "✓ $$t" || echo "• $$t   (only for make sync)"; done; \

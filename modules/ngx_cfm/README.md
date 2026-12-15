@@ -11,9 +11,13 @@ on`, the module installs neither its request body filter nor its log
 handler (it checks at postconfiguration, after nginx has merged every
 location): a request never enters its code. The directive and
 `$cfm_body_facts` exist either way, so a config that names them still
-passes `-t`; the variable is then always empty. `tests/t/cfm_body.t` 18–21
-pin both directions (off everywhere: empty, nothing breaks; `on` in a
-nested location or at http level only: facts).
+passes `-t`; the variable is then always empty. Each worker says at info
+(a node logs at warn) which it is: `ngx_cfm: cfm_body off everywhere:
+nothing installed` or `ngx_cfm: cfm_body on: body filter installed`.
+`tests/t/cfm_body.t` 18–21 check both directions through that line (off
+everywhere; `on` in a nested location or at http level only), and
+`tests/cfm-conf.sh` runs CFM's real config first without the drop-in
+(uploads answered, no facts), then with it.
 
 ## What it does
 
@@ -75,6 +79,15 @@ variable is for an access log (shadow) until the facts are trusted.
   through the pool's cleanup list; check both `internal` and
   `filter_finalize`, as realip does (an `error_page … = @named` after a 502
   takes the second).
+- **The filter chain is a process global.** `ngx_http_top_request_body_filter`
+  is rebuilt by every configuration that gets as far as postconfiguration.
+  A reload that fails after the `http{}` block (a bind, a log file, a
+  `stream{}` error) keeps the old cycle but the failed configuration's
+  chain. Stock nginx never notices (its chain is the same every time);
+  here a worker respawned after such a reload may have the filter when the
+  running config is off (inert: it reads the running LocConf), or lack it
+  when the running config is on (empty facts until the next good reload).
+  Shadow data only, no safety issue; the worker's info line says which.
 - **Make the crate wait for nginx's headers.** auto/rust's target depends on
   a phony target only; under `make -j` bindgen ran before `--with-openssl`
   had built OpenSSL's headers. `config.make` adds `$(CORE_DEPS)
@@ -107,8 +120,13 @@ map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
 access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
 ```
 
-and a reload. Off again: remove the file and reload. Every cfm-edge has the
-module, so no package update can make that config fail `-t`.
+and a reload. Off again: remove the file and reload. Every cfm-edge from
+this one on has the module, so no package *update* can make that config
+fail `-t`. A **downgrade** can: every older normal package has no module.
+Before `dnf downgrade` / `dnf history undo` to one of those, remove the file
+and reload; otherwise the upgrade script keeps the running edge (its `-t`
+fails), but the binary on disk refuses the config and the next restart or
+reboot leaves the edge down.
 
 The canary nodes of the `.rust` build were pinned (`dnf versionlock add
 cfm-edge`): once a normal build with the module is in the repo, remove the

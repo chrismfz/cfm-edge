@@ -52,11 +52,14 @@ a canary**.
   escape them with a double percent.
 - **`ngx_cfm` (Rust, ngx-rust) is in every build, off by default**
   (`modules/ngx_cfm`; built always since the virgo/titan canary, ROADMAP.md
-  §6). There is no build without it: `CFM_EDGE_RUST=0` is a make error, so
+  §4). There is no build without it: `CFM_EDGE_RUST=0` is a make error, so
   no package can reach a node whose config says `cfm_body on` and refuse it.
   Off must cost nothing: when no location has `cfm_body on`, the module
-  installs no body filter and no log handler (`tests/t/cfm_body.t` 18–21
-  pin both directions); the directive and `$cfm_body_facts` always exist.
+  installs no body filter and no log handler; each worker says which at
+  info (`tests/t/cfm_body.t` 18, 20, 21 check that line), and `cfm-conf.sh`
+  runs CFM's config both without and with the drop-in. The directive and
+  `$cfm_body_facts` always exist. Going back to a package older than this
+  rule (no module) needs the drop-in removed and a reload first.
   Turning it on is a config change (the drop-in CFM's config includes as
   `cfm-body.con[f]`, `modules/ngx_cfm/README.md`), canary first; the facts
   stay shadow until a reviewed change makes anything read them. `%check`,

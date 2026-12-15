@@ -37,9 +37,9 @@ use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_CONF_FLAG, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF,
-    NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_VAR_NOCACHEABLE, ngx_array_push, ngx_chain_t,
-    ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_flag_t, ngx_http_add_variable,
-    ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
+    NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push,
+    ngx_chain_t, ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t,
+    ngx_http_add_variable, ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
     ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_request_body_filter_pt, ngx_http_request_t,
     ngx_http_top_request_body_filter, ngx_http_variable_value_t, ngx_int_t, ngx_module_t,
     ngx_palloc, ngx_pool_cleanup_add, ngx_str_t, ngx_uint_t,
@@ -48,7 +48,7 @@ use ngx::http::{
     HttpModule, HttpModuleLocationConf, HttpModuleMainConf as _, Merge, MergeConfigError,
     NgxHttpCoreModule,
 };
-use ngx::ngx_string;
+use ngx::{ngx_log_error, ngx_string};
 
 /// `NGX_CONF_UNSET` for an `ngx_flag_t`.
 const UNSET: ngx_flag_t = -1;
@@ -70,6 +70,12 @@ impl Default for LocConf {
 /// nginx merges every server's and location's configuration before any
 /// module's postconfiguration (ngx_http_block), all in the master.
 static ANY_ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether the last postconfiguration installed the body filter and the log
+/// handler (the master's; a worker inherits it). Said once per worker at
+/// info, the only way a test can see that off installed nothing: the
+/// variable is empty either way.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 impl Merge for LocConf {
     fn merge(&mut self, prev: &LocConf) -> Result<(), MergeConfigError> {
@@ -110,7 +116,9 @@ impl HttpModule for Module {
     unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
         // cfm_body off everywhere: install nothing, so that no request ever
         // reaches this module's code (the variable stays empty)
-        if !ANY_ON.load(Ordering::Relaxed) {
+        let on = ANY_ON.load(Ordering::Relaxed);
+        INSTALLED.store(on, Ordering::Relaxed);
+        if !on {
             return Status::NGX_OK.into();
         }
         // Compile the marker automaton once, in the master: the workers
@@ -176,8 +184,33 @@ pub static mut ngx_http_cfm_module: ngx_module_t = ngx_module_t {
     // SAFETY: a static nginx reads at configuration time only
     commands: unsafe { &raw mut NGX_HTTP_CFM_COMMANDS[0] },
     type_: NGX_HTTP_MODULE as ngx_uint_t,
+    init_process: Some(init_process),
     ..ngx_module_t::default()
 };
+
+/// One line per worker at info (a node logs at warn and never sees it;
+/// Test::Nginx logs at debug and checks it).
+unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
+    // SAFETY: nginx calls it in a new worker with its live cycle
+    let log = unsafe { (*cycle).log };
+    if log.is_null() {
+        return Status::NGX_OK.into();
+    }
+    if INSTALLED.load(Ordering::Relaxed) {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_body on: body filter installed"
+        );
+    } else {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_body off everywhere: nothing installed"
+        );
+    }
+    Status::NGX_OK.into()
+}
 
 static mut NEXT_BODY_FILTER: ngx_http_request_body_filter_pt = None;
 

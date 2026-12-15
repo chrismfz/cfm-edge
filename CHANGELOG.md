@@ -11,7 +11,7 @@ Fixed / Hardened / Security / Removed**.
 ### Added
 - **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
   allocator**, for the Test::Nginx suite in a container (`make package deb
-  test-nginx CFM_EDGE_ASAN=1`, with or without `CFM_EDGE_RUST=1`). nginx's
+  test-nginx CFM_EDGE_ASAN=1`, `ngx_cfm` included). nginx's
   pool hides overruns and uses after free from ASan; openresty's no-pool
   patch gives every allocation its own malloc. The suite fails on any ASan
   report. Release `.asan`: `make sync` refuses it, and it never goes on a
@@ -23,8 +23,7 @@ Fixed / Hardened / Security / Removed**.
   multipart uploads, HEAD / OPTIONS / PROPFIND, on HTTP/1.1 and h2, and raw
   requests (no Host, a bad Host, an upload cut halfway). Every request must
   get an answer; a worker crash fails it.
-- **Test::Nginx cases for `ngx_cfm`** (`tests/t/cfm_body.t`, in a
-  `CFM_EDGE_RUST=1` build only): every way a body arrives (Content-Length,
+- **Test::Nginx cases for `ngx_cfm`** (`tests/t/cfm_body.t`): every way a body arrives (Content-Length,
   chunked, delayed pieces, HTTP/2 DATA frames, unbuffered proxying, an
   `error_page` redirect, `ngx.exec`) must give the same `$cfm_body_facts`;
   a cut body `partial=1`; off, a GET, a 403 and a 413 `-`.
@@ -46,9 +45,9 @@ Fixed / Hardened / Security / Removed**.
   gives the same facts however a body is cut into chunks, and writes a
   well-formed facts line, and it exercises the C ABI the way `ngx_cfm` calls
   it. Build tooling only: no package contains it.
-- **Experimental `ngx_cfm` module, Rust, canary-only** (`modules/ngx_cfm`,
-  built only by `make package CFM_EDGE_RUST=1`; the rpm's Release ends in
-  `.rust` and `make sync` refuses it). `cfm_body on;` reads every request
+- **`ngx_cfm` module, Rust, off by default** (`modules/ngx_cfm`; first a
+  canary-only `CFM_EDGE_RUST=1` build, in every build since: see Changed).
+  `cfm_body on;` reads every request
   body, whole and as it arrives (chunked, HTTP/2, HTTP/3 alike), through the
   `cfm_body` scanner, and puts its facts in `$cfm_body_facts` for an access
   log: parts, PHP's field keys, file classes, markers and whether a marker

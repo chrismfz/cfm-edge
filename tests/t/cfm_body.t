@@ -11,7 +11,9 @@
 # GET, and a body nginx refuses before anything reads it. Last, where the
 # directive is: off everywhere installs nothing (the variable stays empty and
 # nothing breaks), and an `on` anywhere, a nested location included, turns
-# the module on.
+# the module on. The variable is empty either way, so each worker says at
+# info (unseen at a node's warn) whether the module installed anything, and
+# 18, 20 and 21 check that line.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -360,8 +362,10 @@ ok
 --- error_log
 facts=[-]
 lua saw [nil]
+ngx_cfm: cfm_body off everywhere: nothing installed
 --- no_error_log
 [error]
+body filter installed
 
 
 
@@ -398,9 +402,10 @@ facts=[-]
 --- response_body
 ok
 --- error_log eval
-::line($::FACTS)
+[::line($::FACTS), qr/ngx_cfm: cfm_body on: body filter installed/]
 --- no_error_log
 [error]
+nothing installed
 
 
 
@@ -416,6 +421,7 @@ ok
 --- response_body
 ok
 --- error_log eval
-::line($::FACTS)
+[::line($::FACTS), qr/ngx_cfm: cfm_body on: body filter installed/]
 --- no_error_log
 [error]
+nothing installed
