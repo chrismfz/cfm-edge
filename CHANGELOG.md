@@ -9,6 +9,20 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **check-deps watches the Rust side.** A newer stable Rust than
+  `RUST_VERSION` is reported (never bumped: a toolchain is a reviewed
+  change), and every crates.io package in `modules/ngx_cfm/Cargo.lock` is
+  checked against the RustSec advisories through OSV. A vulnerability or an
+  `unsound` advisory is a SECURITY finding (exit 4): the workflow stays red,
+  even next to a bump PR, until a reviewed `Cargo.lock` update or a dated
+  exception in `modules/ngx_cfm/advisories.ignore`; an unmaintained crate is
+  a note. Build-time crates (bindgen) count too. A failed or partial OSV
+  answer is an error, never "no advisory", and a failed check now turns the
+  job red even while another pin is behind. The bump PR's title says
+  SECURITY only for an nginx fix on our line, and an nginx fix that exists
+  only on a newer line now keeps the job red even when another pin is
+  bumped. Python 3.7+ (the lock is read without tomllib).
+  `tests/check-deps_test.py` runs in `make lint`.
 - **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
   allocator**, for the Test::Nginx suite in a container (`make package deb
   test-nginx CFM_EDGE_ASAN=1`, `ngx_cfm` included). nginx's
