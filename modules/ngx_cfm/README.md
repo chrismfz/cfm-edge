@@ -1,10 +1,19 @@
 # ngx_cfm: cfm-edge's own nginx module, in Rust
 
-**Experimental.** Built only by `make package CFM_EDGE_RUST=1`, whose rpm has
-a Release ending in `.rust`. `make sync` refuses that rpm (even with
-`FORCE=1`): it is installed by hand, on a canary, never published. The
-normal build has no Rust in it, and its `%check` fails if `ngx_cfm` shows up
-in `-V`.
+In every cfm-edge build, off by default. `%check`, `smoke.sh`,
+`test-nginx.sh` and `cfm-conf.sh` fail a binary without it. It was a
+canary-only build (`CFM_EDGE_RUST=1`, Release `.rust`) until a week on
+virgo (EL8) and titan (EL9) with `cfm_body on`; `make sync` still refuses an
+old `.rust` rpm.
+
+**Off costs nothing.** When no location of the configuration has `cfm_body
+on`, the module installs neither its request body filter nor its log
+handler (it checks at postconfiguration, after nginx has merged every
+location): a request never enters its code. The directive and
+`$cfm_body_facts` exist either way, so a config that names them still
+passes `-t`; the variable is then always empty. `tests/t/cfm_body.t` 18–21
+pin both directions (off everywhere: empty, nothing breaks; `on` in a
+nested location or at http level only: facts).
 
 ## What it does
 
@@ -78,35 +87,29 @@ chunked and HTTP/2 prior knowledge, 5 MB bodies (~2 ms/MB), aborts
 (`partial=1`), unbuffered proxying with a reading and a non-reading backend,
 an `error_page` redirect after the body was read, `cfm_body off`, GETs. A
 stress run of 8000 requests (random bodies, chunked, aborts, redirects, 32
-threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks a
-CFM_EDGE_RUST package for a 4 MB upload with a webshell at its end
+threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks
+every package for a 4 MB upload with a webshell at its end
 (Content-Length, chunked, and redirected after it was read).
-`tests/t/cfm_body.t` (Test::Nginx, `make test-nginx` in a CFM_EDGE_RUST
-build) sends what curl cannot: the same body as Content-Length, chunked,
+`tests/t/cfm_body.t` (Test::Nginx, `make test-nginx`) sends what curl cannot: the same body as Content-Length, chunked,
 delayed pieces and HTTP/2 DATA frames, unbuffered, after an `error_page`
 redirect and an `ngx.exec`, all with one facts line; cut bodies; `past=1`;
 urlencoded; `log_by_lua` reading the line.
 
-## Canary
+## Turning it on
 
-1. Build: `make package test-all CFM_EDGE_RUST=1 CFM_DIR=../cfm`. Copy
-   `dist/el8/cfm-edge-*.rust.x86_64.rpm` to the canary and install it by
-   hand.
-2. **Pin it** (`dnf versionlock add cfm-edge`, or `exclude=cfm-edge` in the
-   repo file; `apt-mark hold cfm-edge` on Debian). A newer normal build in
-   the repo sorts higher than `<stamp>.rust`, so a plain `dnf update` would
-   replace it with a binary that refuses `cfm_body`: the next restart or
-   reboot of the edge fails `-t` while the drop-in below is there.
-3. Turn it on with a file CFM's config includes when present
-   (`include /etc/cfm-edge/cfm-body.con[f];` at http level), e.g.:
+A node turns it on with a file CFM's config includes when present
+(`include /etc/cfm-edge/cfm-body.con[f];` at http level), e.g.:
 
-   ```nginx
-   cfm_body on;
-   log_format cfm_body '$time_iso8601 $remote_addr $host $request_method $request_uri $cfm_body_facts';
-   map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
-   access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
-   ```
+```nginx
+cfm_body on;
+log_format cfm_body '$time_iso8601 $remote_addr $host $request_method $request_uri $cfm_body_facts';
+map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
+access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
+```
 
-4. Roll back by **removing that file first**, then unpin and install the
-   normal package: a binary without the module refuses `cfm_body` and
-   `$cfm_body_facts`, and its `-t` fails.
+and a reload. Off again: remove the file and reload. Every cfm-edge has the
+module, so no package update can make that config fail `-t`.
+
+The canary nodes of the `.rust` build were pinned (`dnf versionlock add
+cfm-edge`): once a normal build with the module is in the repo, remove the
+pin (`dnf versionlock delete cfm-edge`) and update; the file stays.

@@ -182,6 +182,18 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
+- **`ngx_cfm` is in every build, off by default.** The Rust module
+  (`cfm_body on;` → `$cfm_body_facts`, shadow) was a canary-only build
+  (`CFM_EDGE_RUST=1`, Release `.rust`); after a week on virgo (EL8) and
+  titan (EL9) with it on, every package has it, and `CFM_EDGE_RUST` is gone
+  (`=0` is a make error: no package without the module can reach a node
+  whose config turns it on). **Nothing changes on a node that does not turn
+  it on:** with `cfm_body` off in every location the module installs no body
+  filter and no log handler, so no request enters its code. The canary
+  nodes drop their `versionlock` once this package is in the repo; their
+  drop-in stays. The build now needs the pinned Rust toolchain and the
+  vendored crates (`make sources`, offline build). The binary still needs
+  only glibc, pcre2 and zlib (`-static-libgcc`).
 - **An upgrade replaces the binary in place, in the path** (nginx's USR2 /
   QUIT, `upgrade-restart.sh`). The new binary takes over the listening
   sockets, the old workers finish their requests in the background, and

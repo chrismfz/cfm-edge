@@ -8,6 +8,12 @@
 //! summary line in `$cfm_body_facts`. It decides nothing: the variable is for
 //! the access log (shadow) until the facts are trusted.
 //!
+//! The module is in every cfm-edge build, so off must cost nothing: when no
+//! location of the configuration has `cfm_body on`, its body filter and log
+//! handler are not installed at all, and a request never enters its code.
+//! `$cfm_body_facts` (and the directive) still exist, so a configuration that
+//! names them works either way; the variable is then always empty.
+//!
 //! - A body nothing reads (a request refused before its body) is never seen:
 //!   `$cfm_body_facts` is then empty ("-" in a log).
 //! - A body cut short (the client went away) is finished at the log phase,
@@ -23,6 +29,7 @@
 use core::ffi::c_void;
 use core::ptr;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use cfm_body::markers::Needles;
@@ -58,10 +65,19 @@ impl Default for LocConf {
     }
 }
 
+/// Whether any location of the configuration being read has `cfm_body on`.
+/// Cleared by preconfiguration, set by a merge, read by postconfiguration:
+/// nginx merges every server's and location's configuration before any
+/// module's postconfiguration (ngx_http_block), all in the master.
+static ANY_ON: AtomicBool = AtomicBool::new(false);
+
 impl Merge for LocConf {
     fn merge(&mut self, prev: &LocConf) -> Result<(), MergeConfigError> {
         if self.body == UNSET {
             self.body = if prev.body == UNSET { 0 } else { prev.body };
+        }
+        if self.body == 1 {
+            ANY_ON.store(true, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -76,6 +92,9 @@ impl HttpModule for Module {
     }
 
     unsafe extern "C" fn preconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
+        // a new configuration (start, reload, a binary upgrade, -t): nothing
+        // of the last one counts
+        ANY_ON.store(false, Ordering::Relaxed);
         let mut name: ngx_str_t = ngx_string!("cfm_body_facts");
         // SAFETY: cf is nginx's configuration being parsed
         let var =
@@ -89,6 +108,11 @@ impl HttpModule for Module {
     }
 
     unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
+        // cfm_body off everywhere: install nothing, so that no request ever
+        // reaches this module's code (the variable stays empty)
+        if !ANY_ON.load(Ordering::Relaxed) {
+            return Status::NGX_OK.into();
+        }
         // Compile the marker automaton once, in the master: the workers
         // inherit it.
         needles();

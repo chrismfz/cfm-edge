@@ -56,11 +56,14 @@ edge, it fails a large upload later.
 | OpenSSL 3.5 LTS (static, QUIC) | GitHub release tarball | sha256 (same pin as `chrismfz/php`) |
 | LuaJIT2, NDK, lua-nginx-module, lua-resty-core, lua-resty-lrucache, lua-cjson, lua-resty-string | the OpenResty set, as `openresty/openresty` master pins it | tag + commit |
 | lua-resty-http, lua-resty-maxminddb | upstream tags | tag + commit |
+| Rust toolchain (builds `ngx_cfm`, never shipped) | rust.org standalone tarball | sha256 + PGP (`keys/rust/`) |
+| `ngx_cfm`'s crates (ngx-rust, `cfm_body`'s dependencies) | crates.io, vendored | `modules/ngx_cfm/Cargo.lock` checksums, offline `--locked` |
 
 All pins live in **`versions.env`**, and nothing else repeats a version.
 
 **nginx modules:** `http_ssl`, `http_v2`, `http_v3`, `realip` and
-`auth_request` are added, plus the defaults (proxy, `limit_req`, geo/map,
+`auth_request` are added, plus lua-nginx-module, NDK and our own `ngx_cfm`
+(off until `cfm_body on`), plus the defaults (proxy, `limit_req`, geo/map,
 gzip, upstream keepalive, cache). Left out, because CFM's edge uses none of
 them: fastcgi, uwsgi, scgi, grpc, memcached, ssi, autoindex, userid, mirror,
 empty_gif, split_clients, auth_basic (also drops the libcrypt dependency),
@@ -122,15 +125,15 @@ install script does not add it either. cfm_clearance's HMAC runs on
 Installing the rpm never takes the live edge's ports. Switching a node over
 is the job of CFM's `install-edge.sh`.
 
-**Experimental, canary-only: `ngx_cfm`** (`modules/ngx_cfm`), cfm-edge's
-own nginx module in Rust on nginx's official bindings (ngx-rust). Today it
-does one thing: `cfm_body on;` reads every request body, whole, through the
-`modules/cfm_body` scanner as nginx receives it, and logs the facts in
-`$cfm_body_facts` (shadow; it decides nothing). Only `make package
-CFM_EDGE_RUST=1` builds it, into an rpm whose Release ends in `.rust`, which
-`make sync` refuses: it is installed by hand on a canary. The toolchain is
-rust.org's pinned tarball (sha256 + `keys/rust/`), the crates are vendored
-from `Cargo.lock`, and the build is offline. See `modules/ngx_cfm/README.md`.
+**`ngx_cfm`, off by default** (`modules/ngx_cfm`), cfm-edge's own nginx
+module in Rust on nginx's official bindings (ngx-rust), in every build.
+Today it does one thing: `cfm_body on;` reads every request body, whole,
+through the `modules/cfm_body` scanner as nginx receives it, and logs the
+facts in `$cfm_body_facts` (shadow; it decides nothing). With `cfm_body` off
+in every location it installs nothing: a request never enters its code. The
+toolchain is rust.org's pinned tarball (sha256 + `keys/rust/`), the crates
+are vendored from `Cargo.lock`, and the build is offline. See
+`modules/ngx_cfm/README.md`.
 
 ## Build
 
@@ -189,8 +192,8 @@ pool hands out pieces of large blocks, so an overrun lands in the next piece
 and a use after free waits for the block's reuse: ASan sees neither.
 openresty's no-pool patch (`patches/nginx/0005-no-pool.patch`) makes each
 allocation its own malloc. The build is the normal spec with ASan linked
-statically (gcc-toolset-13 on EL8), LuaJIT on the system malloc, and, with
-`CFM_EDGE_RUST=1`, `ngx_cfm` too (`patches/ngx-rust/0001`). The Test::Nginx
+statically (gcc-toolset-13 on EL8), LuaJIT on the system malloc, and
+`ngx_cfm` too (`patches/ngx-rust/0001`). The Test::Nginx
 suite and `cfm-conf` run on it and fail on any ASan report. Its Release ends in `.asan`,
 `make sync` refuses it, and it never goes on a node.
 

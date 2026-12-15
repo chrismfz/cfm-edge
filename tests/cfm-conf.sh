@@ -98,12 +98,14 @@ left="$(grep -nE '/usr/local/openresty|/etc/angie|/etc/cfm-edge|/var/log/cfm-edg
 # A live path left in the config would make -t read (or miss) THIS host's file:
 # map every new prefix in the sed above instead.
 if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; fi
-# A CFM_EDGE_RUST build (ngx_cfm, canary-only): run CFM's config with the
-# module ON, through the operator's drop-in exactly as modules/ngx_cfm/README.md
-# ("Canary") writes it, which CFM's config includes as cfm-body.con[f]. A CFM
-# config without that include could never turn the module on: fail.
+# ngx_cfm is in every build: run CFM's config with the module ON, through the
+# operator's drop-in exactly as modules/ngx_cfm/README.md writes it, which
+# CFM's config includes as cfm-body.con[f]. A CFM config without that include
+# could never turn the module on: fail. A binary without the module fails too.
 NGX_CFM=0
-if "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+if ! "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+    bad "the binary has no ngx_cfm (every build has it)"
+else
     NGX_CFM=1
     if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-body\.con\[f\];" "$R/conf/nginx.conf"; then
         cat >"$R/conf/cfm-body.conf" <<EOF

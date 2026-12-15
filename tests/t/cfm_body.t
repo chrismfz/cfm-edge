@@ -1,6 +1,5 @@
-# ngx_cfm (modules/ngx_cfm): $cfm_body_facts, only in the build that has the
-# module (tests/test-nginx.sh sets TEST_NGINX_CFM, and fails a
-# CFM_EDGE_RUST=1 build without it).
+# ngx_cfm (modules/ngx_cfm): $cfm_body_facts. Every build has the module
+# (tests/test-nginx.sh fails a binary without it).
 #
 # The scanner's own answers are cfm_body's tests (cargo test, make
 # fuzz-body). These are the module's: every byte of the body reaches the
@@ -9,9 +8,11 @@
 # DATA frames, unbuffered to an upstream, read and then redirected, must give
 # the SAME facts line (us= aside). Then the edges: a body cut short
 # (partial=1, read by Lua or by the proxy), a marker past the WAF's 32 KB (past=1), urlencoded, off, a
-# GET, and a body nginx refuses before anything reads it.
-use Test::Nginx::Socket $ENV{TEST_NGINX_CFM}
-    ? 'no_plan' : (skip_all => 'not a CFM_EDGE_RUST build: no ngx_cfm');
+# GET, and a body nginx refuses before anything reads it. Last, where the
+# directive is: off everywhere installs nothing (the variable stays empty and
+# nothing breaks), and an `on` anywhere, a nested location included, turns
+# the module on.
+use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 no_shuffle();
@@ -340,3 +341,81 @@ qr/lua saw \[\Q$::FACTS\E us=\d+\]/
 --- wait: 1
 --- error_log eval
 qr/lua saw \[partial=1 enc=mp bytes=120 /
+
+
+
+=== TEST 18: cfm_body off everywhere: the module installs nothing, the variable is empty
+--- http_config
+    log_format cfm_facts 'facts=[$cfm_body_facts]';
+--- config
+    access_log logs/error.log cfm_facts;
+    location = /up {
+        content_by_lua_block { ngx.req.read_body() ngx.say("ok") }
+        log_by_lua_block { ngx.log(ngx.WARN, "lua saw [", ngx.var.cfm_body_facts, "]") }
+    }
+--- raw_request eval
+::post("/up", $::BODY)
+--- response_body
+ok
+--- error_log
+facts=[-]
+lua saw [nil]
+--- no_error_log
+[error]
+
+
+
+=== TEST 19: off everywhere, a body cut short: still nothing, nothing breaks
+--- http_config
+    log_format cfm_facts 'facts=[$cfm_body_facts]';
+--- config
+    access_log logs/error.log cfm_facts;
+    location = /up { content_by_lua_block { ngx.req.read_body() ngx.say("ok") } }
+--- raw_request eval
+::post("/up", substr($::BODY, 0, 120), cl => length $::BODY)
+--- ignore_response
+--- abort
+--- timeout: 0.5
+--- wait: 1
+--- error_log
+facts=[-]
+
+
+
+=== TEST 20: on in a nested location only: the module is installed for it
+--- http_config
+    log_format cfm_facts 'facts=[$cfm_body_facts]';
+--- config
+    access_log logs/error.log cfm_facts;
+    location /a/ {
+        location = /a/up {
+            cfm_body on;
+            content_by_lua_block { ngx.req.read_body() ngx.say("ok") }
+        }
+    }
+--- raw_request eval
+::post("/a/up", $::BODY)
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: on at http level only (the node's drop-in): the module is installed
+--- http_config
+    cfm_body on;
+    log_format cfm_facts 'facts=[$cfm_body_facts]';
+--- config
+    access_log logs/error.log cfm_facts;
+    location = /up { content_by_lua_block { ngx.req.read_body() ngx.say("ok") } }
+--- raw_request eval
+::post("/up", $::BODY)
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]

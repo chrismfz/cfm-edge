@@ -290,16 +290,20 @@ Done (spec `--without-*`):
   `make test-all` (cfm-conf). CFM's Go, Lua, confs and scripts use none of
   the three either (grep, 2026-11-22).
 
-- [ ] **`ngx_cfm` (Rust, ngx-rust) on a canary** (2026-12-14). Built only
-  with `CFM_EDGE_RUST=1` (`modules/ngx_cfm/README.md`). First job: the whole
-  request body through `cfm_body` into `$cfm_body_facts`, shadow. Before it
-  is built always (a runtime directive, off by default, instead of the build
-  flag), a canary has to show: no worker crash or RSS growth over a week of
-  real traffic, the facts against the Lua shadow scan's (`kind=parts`), and
-  the CPU per MB. Later candidates, each its own decision: the facts feeding
-  the WAF (then the 32 KB cut goes), and the certificates sslcollector hands
-  to Lua today (held once per worker) served from shared memory. CFM side:
-  `docs/ROADMAP.md` §9f.
+- [x] **`ngx_cfm` (Rust, ngx-rust) in every build, off by default**
+  (`modules/ngx_cfm/README.md`). First job: the whole request body through
+  `cfm_body` into `$cfm_body_facts`, shadow. It was a `CFM_EDGE_RUST=1`
+  canary build first (virgo, EL8, from 2026-12-14; titan, EL9, from
+  2026-12-15, both with `cfm_body on`), built always once that week showed
+  no worker crash or RSS growth on real traffic, the facts against the Lua
+  shadow scan's (`kind=parts`), and the CPU per MB. Off, it installs
+  nothing (no body filter, no log handler).
+- [ ] **`cfm_body` on across the fleet**, still shadow: CFM writes the
+  drop-in behind a key and reports "not reported" on an edge without the
+  module (CFM `docs/ROADMAP.md` §9f). Later candidates, each its own
+  decision: the facts feeding the WAF (then the 32 KB cut goes), and the
+  certificates sslcollector hands to Lua today (held once per worker) served
+  from shared memory.
 
 ## 5. Runtime
 
@@ -423,7 +427,7 @@ Done (spec `--without-*`):
   gives each allocation its own malloc. The normal spec builds it on EL8
   with gcc-toolset-13 (EL8's gcc has no static libasan) and
   `-static-libasan`, so the `.deb` runs in the Debian 13 container; LuaJIT
-  allocates through the system malloc. With `CFM_EDGE_RUST=1` the `ngx`
+  allocates through the system malloc. The `ngx`
   crate gets one patch (`Pool::resize` read the pool's block, which no-pool
   removes), in this build only. The Test::Nginx suite (162 cases, `ngx_cfm`
   included) passes with no report; a deliberate heap overflow fails both its
