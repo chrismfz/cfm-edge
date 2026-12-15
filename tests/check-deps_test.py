@@ -50,6 +50,15 @@ VULNS = {
     "RUSTSEC-2024-0384": {"id": "RUSTSEC-2024-0384", "summary": "`instant` is unmaintained",
                           "affected": [{"package": {"name": "instant"},
                                         "database_specific": {"informational": "unmaintained"}}]},
+    "RUSTSEC-2099-0002": {"id": "RUSTSEC-2099-0002", "summary": "unsound\n  in\tthree lines",
+                          "affected": [{"package": {"name": "aho-corasick"},
+                                        "database_specific": {"informational": "unsound"}}]},
+    # aliases only one way: the CVE alone, while the RustSec record names it
+    "GHSA-0000-0000-0001": {"id": "GHSA-0000-0000-0001", "aliases": ["CVE-2099-1"],
+                            "summary": "one way", "affected": [{"package": {"name": "aho-corasick"}}]},
+    "RUSTSEC-2099-0003": {"id": "RUSTSEC-2099-0003", "aliases": ["CVE-2099-1"],
+                          "summary": "one way", "affected": [{"package": {"name": "aho-corasick"},
+                                                              "database_specific": {"informational": None}}]},
     "RUSTSEC-2099-0001": {"id": "RUSTSEC-2099-0001", "withdrawn": "2099-01-01T00:00:00Z",
                           "summary": "withdrawn", "affected": [{"package": {"name": "aho-corasick"}}]},
 }
@@ -108,6 +117,14 @@ check("named once, by its RustSec id, with its aliases",
 check("an unmaintained crate is a note, not SECURITY",
       "watch: rust crate advisory (unmaintained): instant 0.1.12: RUSTSEC-2024-0384" in out, out)
 check("a withdrawn advisory is nothing", "RUSTSEC-2099-0001" not in out, out)
+
+oneway = {"results": [{"vulns": [{"id": "GHSA-0000-0000-0001"}, {"id": "RUSTSEC-2099-0003"},
+                                 {"id": "RUSTSEC-2099-0002"}]}, {}, {}]}
+rc, out = run(["--only", "rust-crates"], answers=oneway)
+check("records aliased one way only are still one issue (via the CVE)",
+      out.count("CVE-2099-1") == 1 and "RUSTSEC-2099-0003 (CVE-2099-1, GHSA-0000-0000-0001)" in out, out)
+check("an unsound advisory is SECURITY, on one line",
+      rc == 4 and "rust crate SECURITY (unsound): aho-corasick 1.1.3: RUSTSEC-2099-0002: unsound in three lines" in out, out)
 check("path crates are not asked about", sorted(asked) == ["aho-corasick", "instant", "time"], asked)
 
 clean = LOCK.replace('name = "time"\nversion = "0.1.43"', 'name = "time"\nversion = "0.3.0"')

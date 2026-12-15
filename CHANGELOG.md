@@ -12,9 +12,11 @@ Fixed / Hardened / Security / Removed**.
 - **check-deps watches the Rust side.** A newer stable Rust than
   `RUST_VERSION` is reported (never bumped: a toolchain is a reviewed
   change), and every crates.io package in `modules/ngx_cfm/Cargo.lock` is
-  checked against the RustSec advisories through OSV. A vulnerability is a
-  SECURITY finding (exit 4, the workflow goes red, since the fix is a
-  reviewed `Cargo.lock` update); an unmaintained or unsound crate is a note.
+  checked against the RustSec advisories through OSV. A vulnerability or an
+  `unsound` advisory is a SECURITY finding (exit 4, the workflow goes red,
+  since the fix is a reviewed `Cargo.lock` update); an unmaintained crate is
+  a note. Build-time crates (bindgen) count too. On a Python older than 3.11
+  only this check fails (tomllib), as an error.
   A failed or partial OSV answer is an error, never "no advisory". The
   workflow's SECURITY messages no longer assume nginx.
   `tests/check-deps_test.py` runs in `make lint`.

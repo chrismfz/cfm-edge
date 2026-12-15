@@ -35,10 +35,13 @@ Checked:
     rust-crates  every crates.io package in modules/ngx_cfm/Cargo.lock (what
                  the module is built from, vendored --locked) against the
                  RustSec advisories, through OSV (api.osv.dev). A
-                 vulnerability is a SECURITY finding (exit 4); an
-                 informational advisory (unmaintained, unsound, notice) is a
-                 note. Never bumped: a crate moves only through a reviewed
-                 Cargo.lock diff. A failed query is an error, never "none".
+                 vulnerability, or an "unsound" advisory (undefined behaviour
+                 from safe code, in a crate linked into the edge), is a
+                 SECURITY finding (exit 4); "unmaintained" and "notice" are
+                 notes. Build-time crates (bindgen and its dependencies)
+                 count too: the lock does not say which crates ship. Never
+                 bumped: a crate moves only through a reviewed Cargo.lock
+                 diff. A failed query is an error, never "none".
 
 Every git pin is recorded as tag + the commit it resolves to.
 
@@ -50,10 +53,11 @@ Every git pin is recorded as tag + the commit it resolves to.
 Exit: 4 a SECURITY finding (an nginx fix on our line or a newer one, or a
 RustSec vulnerability in a crate ngx_cfm is built from), 3 behind,
 2 a check failed and nothing was found, 0 current. A finding outranks errors.
-Stdlib only (Python >= 3.11, for tomllib), plus the git CLI and (for --bump
-of nginx) gpg/gpgv.
+Stdlib only, plus the git CLI and (for --bump of nginx) gpg/gpgv. The
+rust-crates check needs Python >= 3.11 (tomllib); on an older one it alone
+fails, as an error.
 """
-import argparse, hashlib, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSIONS = os.path.join(ROOT, "versions.env")
@@ -339,6 +343,7 @@ def check_rust(env, rep, bump):
 def lock_crates(path=None):
     """(name, version) of every crates.io package in a Cargo.lock; path crates
     (cfm-body, ngx_cfm itself) are ours and have no advisories."""
+    import tomllib                    # 3.11+: only this check needs it
     path = path or CARGO_LOCK
     with open(path, "rb") as f:
         lock = tomllib.load(f)
@@ -375,30 +380,38 @@ def check_rust_crates(env, rep, bump):
     if not isinstance(results, list) or len(results) != len(crates):
         raise RuntimeError(f"osv querybatch: {len(crates)} queries, an answer of "
                            f"{len(results) if isinstance(results, list) else 'no'} results")
-    found = {}                        # advisory group -> (crate, version, vuln)
+    found = []                        # (crate, version, ids, record)
     for (name, ver), r in zip(crates, results):
         if r.get("next_page_token"):
             raise RuntimeError(f"osv: {name} {ver} has more advisories than one page; read them by hand")
+        groups = []                   # one issue, several databases: [ids, record]
         for hit in r.get("vulns", []):
             v = json.loads(get(f"{OSV}/vulns/{hit['id']}"))
             if v.get("withdrawn"):
                 continue
-            ids = sorted({v["id"], *v.get("aliases", [])})
-            # one issue, several databases (RUSTSEC, GHSA, CVE): one entry,
-            # keyed on its RustSec id when it has one
-            key = next((i for i in ids if i.startswith("RUSTSEC-")), ids[0])
-            have = found.get((name, ver, key))
-            if have is None or v["id"].startswith("RUSTSEC-"):
-                found[(name, ver, key)] = v
+            ids = {v["id"], *v.get("aliases", [])}
+            # RUSTSEC, GHSA and CVE records of one issue alias each other,
+            # not always both ways: merge every group that shares an id, and
+            # keep the RustSec record (it carries the informational kind)
+            hit_groups = [g for g in groups if g[0] & ids]
+            for g in hit_groups:
+                groups.remove(g)
+                ids |= g[0]
+                if g[1]["id"].startswith("RUSTSEC-") and not v["id"].startswith("RUSTSEC-"):
+                    v = g[1]
+            groups.append([ids, v])
+        found += [(name, ver, ids, v) for ids, v in groups]
     vulns = []
-    for (name, ver, key), v in sorted(found.items()):
+    for name, ver, ids, v in sorted(found, key=lambda f: (f[0], f[1], f[3]["id"])):
         kind = advisory_kind(v, name)
-        aka = ", ".join(i for i in sorted({v["id"], *v.get("aliases", [])}) if i != key)
-        text = (f"{name} {ver}: {key}" + (f" ({aka})" if aka else "")
-                + f": {v.get('summary') or v.get('details', '')[:120]}")
-        if kind == "vulnerability":
+        key = next((i for i in sorted(ids) if i.startswith("RUSTSEC-")), v["id"])
+        aka = ", ".join(i for i in sorted(ids) if i != key)
+        about = " ".join((v.get("summary") or v.get("details", "")[:160]).split())
+        text = f"{name} {ver}: {key}" + (f" ({aka})" if aka else "") + f": {about}"
+        if kind in ("vulnerability", "unsound"):
             vulns.append(text)
-            rep.notes.append("rust crate SECURITY: " + text + ". Fix: a reviewed Cargo.lock bump "
+            rep.notes.append("rust crate SECURITY" + (" (unsound)" if kind == "unsound" else "")
+                             + ": " + text + ". Fix: a reviewed Cargo.lock bump "
                              "(cargo update -p, then make package test-all and the ASan run).")
         else:
             rep.notes.append(f"watch: rust crate advisory ({kind}): " + text)
