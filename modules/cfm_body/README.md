@@ -1,9 +1,7 @@
 # cfm_body: streaming request-body facts
 
-**Experimental.** Built into nginx only by the `CFM_EDGE_RUST=1` build,
-through the [`ngx_cfm`](../ngx_cfm/README.md) module (`cfm_body on;`,
-`$cfm_body_facts`), whose package is canary-only. The normal package has no
-Rust in it.
+Built into every cfm-edge through the [`ngx_cfm`](../ngx_cfm/README.md)
+module (`cfm_body on;`, `$cfm_body_facts`), off until a config turns it on.
 
 ## Why
 

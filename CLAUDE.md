@@ -22,8 +22,8 @@ a canary**.
   - OpenSSL: sha256 from OpenSSL's own `.sha256`.
   - Git components: the tag must resolve to the pinned commit, and a moved
     tag fails the fetch.
-  - Rust (`CFM_EDGE_RUST=1` only): rust.org's tarball by sha256 AND a PGP
-    signature by a key in `keys/rust/`; the crates by `Cargo.lock`'s
+  - Rust (every build, for `ngx_cfm`): rust.org's tarball by sha256 AND a
+    PGP signature by a key in `keys/rust/`; the crates by `Cargo.lock`'s
     checksums, vendored with `--locked` and built offline. check-deps
     reports a RustSec vulnerability in a `Cargo.lock` crate as SECURITY
     (OSV); the fix is a reviewed `Cargo.lock` update, never automatic, or
@@ -54,22 +54,29 @@ a canary**.
 - **RPM spec comments:** never write a bare percent-macro in a comment.
   EL's redhat macros expand them inside comments (CFM's spec broke on it), so
   escape them with a double percent.
-- **Rust is experimental and canary-only** (`modules/ngx_cfm`, ngx-rust).
-  Only `CFM_EDGE_RUST=1` builds it; its rpm's Release ends in `.rust`, and
-  `make sync` refuses it, with or without `FORCE=1`. The normal build's
-  `%check` fails if `ngx_cfm` is in `-V`, and `smoke.sh` checks the module is
-  in exactly the build that asked for it. The toolchain is pinned in
-  `versions.env` (sha256 + `keys/rust/`); crates move only through a
-  reviewed `Cargo.lock` diff and are vendored (offline, `--locked`). A
-  `cfm_body` change runs `make fuzz-body` before it reaches a canary, and an
-  input the fuzzer ever failed on stays in `fuzz/regressions/`. Link
-  `-static-libgcc` (the binary itself needs no `libgcc_s`). A canary
-  running it pins the package, or the next normal build replaces it under a
-  config that uses `cfm_body`. Anything placed in nginx's pool is at
-  most 8-aligned: `Pool::allocate` does not check, and a 16-aligned type
-  killed workers. Making it a default build (a runtime directive, off by
-  default, instead of the flag) is a reviewed change after a canary, with
-  this rule rewritten in it.
+- **`ngx_cfm` (Rust, ngx-rust) is in every build, off by default**
+  (`modules/ngx_cfm`; built always since the virgo/titan canary, ROADMAP.md
+  §4). There is no build without it: `CFM_EDGE_RUST=0` is a make error, so
+  no package can reach a node whose config says `cfm_body on` and refuse it.
+  Off must cost nothing: when no location has `cfm_body on`, the module
+  installs no body filter and no log handler; each process says which at
+  info (`tests/t/cfm_body.t` 18, 20, 21 check that line), and `cfm-conf.sh`
+  runs CFM's config both without and with the drop-in. The directive and
+  `$cfm_body_facts` always exist. Going back to a package older than this
+  rule (no module) needs the drop-in removed and a reload first.
+  Turning it on is a config change (the drop-in CFM's config includes as
+  `cfm-body.con[f]`, `modules/ngx_cfm/README.md`), canary first; the facts
+  stay shadow until a reviewed change makes anything read them. `%check`,
+  `smoke.sh`, `test-nginx.sh` and `cfm-conf.sh` fail a binary without the
+  module. An old `.rust` canary rpm is still refused by `make sync`, with or
+  without `FORCE=1`. The toolchain is pinned in `versions.env` (sha256 +
+  `keys/rust/`); crates move only through a reviewed `Cargo.lock` diff and
+  are vendored (offline, `--locked`). A `cfm_body` change runs `make
+  fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
+  on stays in `fuzz/regressions/`. Link `-static-libgcc` (the binary itself
+  needs no `libgcc_s`). Anything placed in nginx's pool is at most
+  8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
+  workers.
 - **The ASan build is for test containers only** (`CFM_EDGE_ASAN=1`,
   ROADMAP.md §6). AddressSanitizer, statically linked (gcc-toolset-13: EL8's
   gcc has no static libasan), on a nginx without its pool allocator
@@ -78,13 +85,12 @@ a canary**.
   never goes on a node, the canary included: the ASan runtime is not
   hardened and kills a worker at its first finding. Only this build patches
   a vendored crate (`patches/ngx-rust/0001`, the `ngx` crate's
-  `Pool::resize` without the pool internals no-pool removes); the `.rust`
+  `Pool::resize` without the pool internals no-pool removes); the normal
   build keeps `Cargo.lock`'s crates as they are. `tests/test-nginx.sh`
   and `tests/cfm-conf.sh` fail on any ASan report (`tests/asan.sh`). A
   change to a patch or to `ngx_cfm` runs `make package deb test-nginx
   CFM_EDGE_ASAN=1` and `tools/container-build.sh deb cfm-conf` with the
-  same flags (with `CFM_EDGE_RUST=1` for the module) before it reaches a
-  canary. An nginx bump takes
+  same flags before it reaches a canary. An nginx bump takes
   openresty's no-pool patch of the new version; a security bump never waits
   for it (the ASan run follows once they publish it).
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
@@ -141,8 +147,8 @@ a canary**.
   unreadable openssl version fails it. It also skips the curl HTTP/3 request
   where curl lacks HTTP/3 (every EL curl today; Debian 13's has it).
   `tests/test-nginx.sh` (Test::Nginx, `tests/t`) fails without its pinned
-  framework, without the binary, or in a `CFM_EDGE_RUST=1` build without
-  `ngx_cfm`, and refuses a `.t` that does not `use CfmEdge;` (`tests/lib`:
+  framework, without the binary, or with a binary without `ngx_cfm`, and
+  refuses a `.t` that does not `use CfmEdge;` (`tests/lib`:
   a worker crash or a `[crit]` fails every case). A new patch's variable
   gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
   so a case that needs a new connection per request has to close it.

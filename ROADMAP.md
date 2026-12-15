@@ -290,16 +290,37 @@ Done (spec `--without-*`):
   `make test-all` (cfm-conf). CFM's Go, Lua, confs and scripts use none of
   the three either (grep, 2026-11-22).
 
-- [ ] **`ngx_cfm` (Rust, ngx-rust) on a canary** (2026-12-14). Built only
-  with `CFM_EDGE_RUST=1` (`modules/ngx_cfm/README.md`). First job: the whole
-  request body through `cfm_body` into `$cfm_body_facts`, shadow. Before it
-  is built always (a runtime directive, off by default, instead of the build
-  flag), a canary has to show: no worker crash or RSS growth over a week of
-  real traffic, the facts against the Lua shadow scan's (`kind=parts`), and
-  the CPU per MB. Later candidates, each its own decision: the facts feeding
-  the WAF (then the 32 KB cut goes), and the certificates sslcollector hands
-  to Lua today (held once per worker) served from shared memory. CFM side:
-  `docs/ROADMAP.md` §9f.
+- [x] **`ngx_cfm` (Rust, ngx-rust) in every build, off by default**
+  (`modules/ngx_cfm/README.md`). First job: the whole request body through
+  `cfm_body` into `$cfm_body_facts`, shadow. It was a `CFM_EDGE_RUST=1`
+  canary build first, both with `cfm_body on`: virgo (EL8) from 2026-12-14
+  16:42 Athens, titan (EL9) from 2026-12-15 02:34. Read on 2026-12-15 15:00
+  (the operator chose that reading over the week first planned):
+  - no worker exit by signal, segfault or `[alert]` of the module in any
+    log since the install; the `[crit]` lines are CFM's daemon sockets
+    during its restarts;
+  - worker RSS at the same age as before (virgo 160–255 MB, titan
+    206–306 MB) and as rigel's, a node without it (152–204 MB). CFM
+    reloads the edge every few hours, so no worker lived long enough to
+    show a slow leak; a longer look follows on the canaries;
+  - the module's scan time (its `us=`): titan 209,275 bodies, 317 MB, 6.4 s
+    in 12.5 h (about 0.014 % of one core); 1.3 ms/MB for bodies of 256 KB
+    and more, ~30 µs for a small one; p50 20 µs, p99 202 µs. The costliest
+    shape is many small parts: a 1001-part probe body on virgo took ~31
+    ms/MB (36 ms for 1.1 MB), linear in the parts;
+  - still open: the module's facts against the Lua shadow scan's
+    (`kind=parts`) request by request; the kind=parts reading of the same
+    day was done on its own.
+
+  Then a normal build with the module, by hand on virgo, titan and a third
+  node without the drop-in (the off path), before `make sync`. Off, it
+  installs nothing (no body filter, no log handler).
+- [ ] **`cfm_body` on across the fleet**, still shadow: CFM writes the
+  drop-in behind a key and reports "not reported" on an edge without the
+  module (CFM `docs/ROADMAP.md` §9f). Later candidates, each its own
+  decision: the facts feeding the WAF (then the 32 KB cut goes), and the
+  certificates sslcollector hands to Lua today (held once per worker) served
+  from shared memory.
 
 ## 5. Runtime
 
@@ -407,8 +428,8 @@ Done (spec `--without-*`):
     - Since 1.29.7, nginx keeps upstream connections alive by default: a
       test that wants a new handshake per request closes them
       (`keepalive_timeout 0`).
-  - **`ngx_cfm`'s cases** (2026-12-14, `tests/t/cfm_body.t`, only in the
-    build that has the module, `TEST_NGINX_CFM`): the same body sent as
+  - **`ngx_cfm`'s cases** (2026-12-14, `tests/t/cfm_body.t`, every build
+    since the module is in all of them): the same body sent as
     Content-Length, chunked, in delayed pieces, as HTTP/2 DATA frames,
     unbuffered, and after an `error_page` redirect and an `ngx.exec` gives
     the same facts line; a cut body gives `partial=1` (also behind
@@ -423,7 +444,7 @@ Done (spec `--without-*`):
   gives each allocation its own malloc. The normal spec builds it on EL8
   with gcc-toolset-13 (EL8's gcc has no static libasan) and
   `-static-libasan`, so the `.deb` runs in the Debian 13 container; LuaJIT
-  allocates through the system malloc. With `CFM_EDGE_RUST=1` the `ngx`
+  allocates through the system malloc. The `ngx`
   crate gets one patch (`Pool::resize` read the pool's block, which no-pool
   removes), in this build only. The Test::Nginx suite (162 cases, `ngx_cfm`
   included) passes with no report; a deliberate heap overflow fails both its

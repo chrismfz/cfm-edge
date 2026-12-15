@@ -44,9 +44,6 @@ args=(run --rm --network host -v "${REPO_DIR}:/src:ro${Z}")
 # The package Release: the Makefile computes it once on the host; the
 # container's own `make rpm` must use the same value.
 [ -n "${BUILD_STAMP:-}" ] && args+=(-e BUILD_STAMP)
-# The experimental Rust module (Makefile CFM_EDGE_RUST=1): the build turns it
-# on, and the smoke test checks the package has it (or, unset, that it has not).
-args+=(-e "CFM_EDGE_RUST=${CFM_EDGE_RUST:-0}")
 # AddressSanitizer + no pool (Makefile CFM_EDGE_ASAN=1): the build, and
 # tests/test-nginx.sh, which then fails on any ASan report.
 args+=(-e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}")
@@ -133,8 +130,7 @@ build)
         . ./versions.env
         # BuildRequires straight from the spec, with the same defines make uses.
         # EL8 rpmspec has no --with: define the bcond macro itself.
-        bconds=(); [ "$CFM_EDGE_RUST" = 1 ] && bconds=(--define "_with_rust 1")
-        [ "$CFM_EDGE_ASAN" = 1 ] && bconds+=(--define "_with_asan 1")
+        bconds=(); [ "$CFM_EDGE_ASAN" = 1 ] && bconds=(--define "_with_asan 1")
         reqs=$(rpmspec -q --buildrequires \
             --define "nginx_version $NGINX_VERSION" --define "build_stamp 0" \
             --define "openssl_version x" --define "luajit_version x" --define "ndk_version x" \

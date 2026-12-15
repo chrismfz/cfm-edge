@@ -1,10 +1,25 @@
 # ngx_cfm: cfm-edge's own nginx module, in Rust
 
-**Experimental.** Built only by `make package CFM_EDGE_RUST=1`, whose rpm has
-a Release ending in `.rust`. `make sync` refuses that rpm (even with
-`FORCE=1`): it is installed by hand, on a canary, never published. The
-normal build has no Rust in it, and its `%check` fails if `ngx_cfm` shows up
-in `-V`.
+In every cfm-edge build, off by default. `%check`, `smoke.sh`,
+`test-nginx.sh` and `cfm-conf.sh` fail a binary without it. It was a
+canary-only build (`CFM_EDGE_RUST=1`, Release `.rust`) until virgo (EL8,
+from 2026-12-14) and titan (EL9, from 2026-12-15) ran it with `cfm_body on`
+(read 2026-12-15, ROADMAP.md §4); `make sync` still refuses an old `.rust`
+rpm.
+
+**Off costs nothing.** When no location of the configuration has `cfm_body
+on`, the module installs neither its request body filter nor its log
+handler (it checks at postconfiguration, after nginx has merged every
+location): a request never enters them (a config that reads
+`$cfm_body_facts` still calls its handler, which answers "not found"). The directive and
+`$cfm_body_facts` exist either way, so a config that names them still
+passes `-t`; the variable is then always empty. Each process (workers, cache manager and loader) says at info
+(a node logs at warn) which it is: `ngx_cfm: cfm_body off everywhere:
+nothing installed` or `ngx_cfm: cfm_body on: body filter installed`.
+`tests/t/cfm_body.t` 18–21 check both directions through that line (off
+everywhere; `on` in a nested location or at http level only), and
+`tests/cfm-conf.sh` runs CFM's real config first without the drop-in
+(uploads answered, no facts), then with it.
 
 ## What it does
 
@@ -66,6 +81,15 @@ variable is for an access log (shadow) until the facts are trusted.
   through the pool's cleanup list; check both `internal` and
   `filter_finalize`, as realip does (an `error_page … = @named` after a 502
   takes the second).
+- **The filter chain is a process global.** `ngx_http_top_request_body_filter`
+  is rebuilt by every configuration that gets as far as postconfiguration.
+  A reload that fails after the `http{}` block (a bind, a log file, a
+  `stream{}` error) keeps the old cycle but the failed configuration's
+  chain. Stock nginx never notices (its chain is the same every time);
+  here a worker respawned after such a reload may have the filter when the
+  running config is off (inert: it reads the running LocConf), or lack it
+  when the running config is on (empty facts until the next good reload).
+  Shadow data only, no safety issue; the worker's info line says which.
 - **Make the crate wait for nginx's headers.** auto/rust's target depends on
   a phony target only; under `make -j` bindgen ran before `--with-openssl`
   had built OpenSSL's headers. `config.make` adds `$(CORE_DEPS)
@@ -78,35 +102,34 @@ chunked and HTTP/2 prior knowledge, 5 MB bodies (~2 ms/MB), aborts
 (`partial=1`), unbuffered proxying with a reading and a non-reading backend,
 an `error_page` redirect after the body was read, `cfm_body off`, GETs. A
 stress run of 8000 requests (random bodies, chunked, aborts, redirects, 32
-threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks a
-CFM_EDGE_RUST package for a 4 MB upload with a webshell at its end
+threads): no crash, worker RSS flat at ~5 MB. `tests/smoke.sh` checks
+every package for a 4 MB upload with a webshell at its end
 (Content-Length, chunked, and redirected after it was read).
-`tests/t/cfm_body.t` (Test::Nginx, `make test-nginx` in a CFM_EDGE_RUST
-build) sends what curl cannot: the same body as Content-Length, chunked,
+`tests/t/cfm_body.t` (Test::Nginx, `make test-nginx`) sends what curl cannot: the same body as Content-Length, chunked,
 delayed pieces and HTTP/2 DATA frames, unbuffered, after an `error_page`
 redirect and an `ngx.exec`, all with one facts line; cut bodies; `past=1`;
 urlencoded; `log_by_lua` reading the line.
 
-## Canary
+## Turning it on
 
-1. Build: `make package test-all CFM_EDGE_RUST=1 CFM_DIR=../cfm`. Copy
-   `dist/el8/cfm-edge-*.rust.x86_64.rpm` to the canary and install it by
-   hand.
-2. **Pin it** (`dnf versionlock add cfm-edge`, or `exclude=cfm-edge` in the
-   repo file; `apt-mark hold cfm-edge` on Debian). A newer normal build in
-   the repo sorts higher than `<stamp>.rust`, so a plain `dnf update` would
-   replace it with a binary that refuses `cfm_body`: the next restart or
-   reboot of the edge fails `-t` while the drop-in below is there.
-3. Turn it on with a file CFM's config includes when present
-   (`include /etc/cfm-edge/cfm-body.con[f];` at http level), e.g.:
+A node turns it on with a file CFM's config includes when present
+(`include /etc/cfm-edge/cfm-body.con[f];` at http level), e.g.:
 
-   ```nginx
-   cfm_body on;
-   log_format cfm_body '$time_iso8601 $remote_addr $host $request_method $request_uri $cfm_body_facts';
-   map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
-   access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
-   ```
+```nginx
+cfm_body on;
+log_format cfm_body '$time_iso8601 $remote_addr $host $request_method $request_uri $cfm_body_facts';
+map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
+access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
+```
 
-4. Roll back by **removing that file first**, then unpin and install the
-   normal package: a binary without the module refuses `cfm_body` and
-   `$cfm_body_facts`, and its `-t` fails.
+and a reload. Off again: remove the file and reload. Every cfm-edge from
+this one on has the module, so no package *update* can make that config
+fail `-t`. A **downgrade** can: every older normal package has no module.
+Before `dnf downgrade` / `dnf history undo` to one of those, remove the file
+and reload; otherwise the upgrade script keeps the running edge (its `-t`
+fails), but the binary on disk refuses the config and the next restart or
+reboot leaves the edge down.
+
+The canary nodes of the `.rust` build were pinned (`dnf versionlock add
+cfm-edge`): once a normal build with the module is in the repo, remove the
+pin (`dnf versionlock delete cfm-edge`) and update; the file stays.
