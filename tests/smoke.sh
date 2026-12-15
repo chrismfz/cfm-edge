@@ -2,8 +2,7 @@
 # smoke.sh — prove an INSTALLED cfm-edge can do what CFM's edge asks of it.
 #
 # Run as root on a host (or container) where the rpm or the .deb is installed
-# and nothing listens on 127.0.0.1:9099/9443/9081 (and 9098 in a CFM_EDGE_RUST
-# build). It starts its own instance from a scratch prefix (never
+# and nothing listens on 127.0.0.1:9099/9443/9081/9098. It starts its own instance from a scratch prefix (never
 # /etc/cfm-edge), so it is safe next to a live edge.
 #
 # Covers the edge features CFM depends on (checked against cfm's configs/):
@@ -40,15 +39,9 @@ cat "$P/V"
 check "nginx -V names lua-nginx-module" grep -q 'lua-nginx-module' "$P/V"
 check "built with OpenSSL 3.5" grep -qE 'built with OpenSSL 3\.5\.' "$P/V"
 check "http_v3 compiled in" grep -q -- '--with-http_v3_module' "$P/V"
-# ngx_cfm (modules/ngx_cfm, Rust) is in only the experimental CFM_EDGE_RUST=1
-# build, whose Release ends in .rust. container-build.sh passes the flag: the
-# module must be in exactly the build that asked for it.
+# ngx_cfm (modules/ngx_cfm, Rust) is in every build, off until `cfm_body on`.
 NGX_CFM=0; grep -q 'modules/ngx_cfm' "$P/V" && NGX_CFM=1
-if [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
-    check "CFM_EDGE_RUST=1: ngx_cfm compiled in" test "$NGX_CFM" = 1
-else
-    check "no ngx_cfm (not a CFM_EDGE_RUST build)" test "$NGX_CFM" = 0
-fi
+check "ngx_cfm compiled in" test "$NGX_CFM" = 1
 # -v keeps the stock "nginx/X" (CFM's edgeengine.ParseVersionToken reads it);
 # only what clients see says cfm-edge (patches/nginx/0001).
 check "-v still reports nginx/<version>" grep -qE '^nginx version: nginx/[0-9]' "$P/V"

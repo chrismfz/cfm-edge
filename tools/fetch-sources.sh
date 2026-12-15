@@ -9,7 +9,7 @@
 #   OpenSSL  release tarball: sha256 pin (taken from OpenSSL's own .sha256);
 #   modules  git clone of the tag, which must resolve to the pinned commit,
 #            then `git archive` into <name>-<version>.tar.gz for rpmbuild;
-#   Rust     only with CFM_EDGE_RUST=1: rust.org's toolchain tarball (sha256
+#   Rust     rust.org's toolchain tarball (sha256
 #            pin AND a PGP signature by a key in keys/rust/), and the
 #            ngx_cfm module's crates vendored by that toolchain's cargo from
 #            modules/ngx_cfm/Cargo.lock (cargo checks each crate's sha256
@@ -130,11 +130,10 @@ fetch_git lua-resty-maxminddb "$LUA_RESTY_MAXMINDDB_VERSION" anjia0532/lua-resty
 # The test suite's framework (tests/t); never part of a package.
 fetch_git test-nginx          "$TEST_NGINX_VERSION"          openresty/test-nginx           "v$TEST_NGINX_VERSION"          "$TEST_NGINX_COMMIT"
 
-if [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
-    fetch_tarball "rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" \
-        "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" "$RUST_SHA256"
-    verify_rust_sig
-    vendor_crates
-fi
+# The Rust module ngx_cfm, in every build: the toolchain and its crates.
+fetch_tarball "rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" \
+    "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" "$RUST_SHA256"
+verify_rust_sig
+vendor_crates
 
 log "all sources verified in $DEST"

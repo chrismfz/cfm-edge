@@ -3,8 +3,9 @@ Subject: [PATCH] ngx (ngx-rust 0.5.1): Pool::resize without the pool's internals
 
 Applied ONLY in the CFM_EDGE_ASAN=1 build, to the vendored crate in the
 build tree; the spec updates that one file's sha256 in the crate's
-.cargo-checksum.json, so cargo still builds offline and --locked. The .rust
-build a canary runs keeps the crate exactly as Cargo.lock has it.
+.cargo-checksum.json, so cargo still builds offline and --locked. The
+normal build, the one that ships, keeps the crate exactly as Cargo.lock has
+it.
 
 Pool::resize grows or shrinks the pool's last allocation in place by moving
 the block's d.last, bounded by d.end. nginx's no-pool patch

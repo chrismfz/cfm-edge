@@ -1,14 +1,13 @@
 #!/bin/bash
 # test-nginx.sh: the Test::Nginx suite (tests/t/*.t) against the installed
-# cfm-edge, one case at a time: each patch's variable and, in a build with
-# ngx_cfm, the module. Run inside a Debian test container by
+# cfm-edge, one case at a time: each patch's variable and the ngx_cfm module. Run inside a Debian test container by
 #   tools/container-build.sh deb test-nginx
 # with the repo at /src and the .deb installed. Test::Nginx itself is the
 # pinned, verified tarball in SOURCES/ (versions.env, tools/fetch-sources.sh);
 # its Perl dependencies come from the image's own signed apt archive.
 #
 # A test that cannot run fails (CLAUDE.md): a missing framework, a missing
-# binary, or a build that should have ngx_cfm and has not, is a failure.
+# binary, or a binary without ngx_cfm (every build has it), is a failure.
 set -euo pipefail
 
 SRC="${SRC:-/src}"
@@ -29,12 +28,9 @@ mkdir -p "$W/bin"
 ln -s "$BIN" "$W/bin/nginx"
 export PATH="$W/bin:$PATH"
 
-# ngx_cfm: its cases run in exactly the build that has it (smoke.sh checks
-# the same from the other side).
-if "$BIN" -V 2>&1 | grep -q ngx_cfm; then
-    export TEST_NGINX_CFM=1
-elif [ "${CFM_EDGE_RUST:-0}" = 1 ]; then
-    echo "FAIL  CFM_EDGE_RUST=1 but the binary has no ngx_cfm" >&2; exit 1
+# ngx_cfm is in every build: cfm_body.t's cases always run.
+if ! "$BIN" -V 2>&1 | grep -q ngx_cfm; then
+    echo "FAIL  the binary has no ngx_cfm (every build has it)" >&2; exit 1
 fi
 
 # The ASan build (CFM_EDGE_ASAN=1): any ASan report fails the run (asan.sh).

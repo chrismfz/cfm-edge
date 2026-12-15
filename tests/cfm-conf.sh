@@ -98,14 +98,45 @@ left="$(grep -nE '/usr/local/openresty|/etc/angie|/etc/cfm-edge|/var/log/cfm-edg
 # A live path left in the config would make -t read (or miss) THIS host's file:
 # map every new prefix in the sed above instead.
 if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; fi
-# A CFM_EDGE_RUST build (ngx_cfm, canary-only): run CFM's config with the
-# module ON, through the operator's drop-in exactly as modules/ngx_cfm/README.md
-# ("Canary") writes it, which CFM's config includes as cfm-body.con[f]. A CFM
-# config without that include could never turn the module on: fail.
+# ngx_cfm is in every build. First CFM's config as most nodes run it, the
+# module in and cfm_body off everywhere: -t, a start, and requests with
+# bodies, answered. The drop-in is there WITHOUT its `cfm_body on;` (its log
+# lines only), so the empty facts log proves the variable stays empty off. Then with the module ON,
+# through the operator's drop-in exactly as modules/ngx_cfm/README.md writes
+# it, which CFM's config includes as cfm-body.con[f], for everything below. A
+# CFM config without that include could never turn the module on: fail. A
+# binary without the module fails too.
 NGX_CFM=0
-if "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+if ! "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+    bad "the binary has no ngx_cfm (every build has it)"
+else
     NGX_CFM=1
     if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-body\.con\[f\];" "$R/conf/nginx.conf"; then
+        cat >"$R/conf/cfm-body.conf" <<EOF
+log_format cfm_body '\$time_iso8601 \$remote_addr \$host \$request_method \$request_uri \$cfm_body_facts';
+map \$cfm_body_facts \$cfm_body_log { "" 0; default 1; }
+access_log $R/logs/body_facts.log cfm_body if=\$cfm_body_log;
+EOF
+        if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "ngx_cfm off: -t on the real CFM config"; else
+            bad "ngx_cfm off: -t on the real CFM config"; cat "$R/t.out"; exit 1; fi
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+        for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] && break; sleep 0.1; done
+        check "ngx_cfm off: started" test -s "$R/logs/nginx.pid"
+        { head -c 65536 /dev/zero | tr '\0' 'A'; printf '<?php system($_GET[c]); ?>'; } >"$R/off.jpg"
+        off_codes=""
+        for p in 9080 9043; do
+            off_codes="$off_codes $(curl -sk -o /dev/null -w '%{http_code}' --resolve example.com:$p:127.0.0.1 \
+                -F "f=@$R/off.jpg;filename=a.jpg;type=image/jpeg" "$( [ $p = 9043 ] && echo https || echo http )://example.com:$p/upload" || true)"
+            off_codes="$off_codes $(curl -sk -o /dev/null -w '%{http_code}' --resolve example.com:$p:127.0.0.1 \
+                -H 'Transfer-Encoding: chunked' --data-binary "@$R/off.jpg" "$( [ $p = 9043 ] && echo https || echo http )://example.com:$p/upload" || true)"
+        done
+        echo "  ngx_cfm off: uploads answered:$off_codes"
+        check "ngx_cfm off: every upload answered" bash -c "[[ '$off_codes' =~ ^(\ [1-5][0-9][0-9]){4}$ ]]"
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop >/dev/null 2>&1 || true
+        for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] || break; sleep 0.1; done
+        check "ngx_cfm off: stopped" test ! -s "$R/logs/nginx.pid"
+        check "ngx_cfm off: the facts log was opened" test -e "$R/logs/body_facts.log"
+        check "ngx_cfm off: and stayed empty (no facts with cfm_body off)" test ! -s "$R/logs/body_facts.log"
         cat >"$R/conf/cfm-body.conf" <<EOF
 cfm_body on;
 log_format cfm_body '\$time_iso8601 \$remote_addr \$host \$request_method \$request_uri \$cfm_body_facts';
