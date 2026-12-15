@@ -2,7 +2,11 @@
 # behind (nginx on our line, OpenSSL 3.5.x, the OpenResty Lua set, resty-http,
 # maxminddb), it opens or updates ONE PR (branch deps/auto-update) with the
 # rewritten versions.env. An nginx release with a "Security:" entry gets
-# "SECURITY" in the PR title.
+# "SECURITY" in the PR title. It also reports a newer stable Rust (never
+# bumped) and checks modules/ngx_cfm/Cargo.lock against the RustSec
+# advisories (OSV): a vulnerability there is SECURITY too, and since a crate
+# moves only through a reviewed Cargo.lock diff, nothing is bumped and the
+# job goes red until someone does it.
 #
 # Detection is automatic, adoption is not: the PR still needs green CI and a
 # human merge, then the canary (README, "Release flow").
@@ -53,7 +57,7 @@ jobs:
           set -e
           [ -f "$RUNNER_TEMP/deps.md" ] && cat "$RUNNER_TEMP/deps.md" >> "$GITHUB_STEP_SUMMARY"
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
-          # 0 current, 3 behind, 4 nginx security fix, 2 a check broke (nothing found)
+          # 0 current, 3 behind, 4 SECURITY (nginx fix, RustSec advisory), 2 a check broke (nothing found)
           case "$rc" in 0|3|4) ;; *) exit "$rc" ;; esac
 
       - name: Open or update the PR
@@ -69,13 +73,13 @@ jobs:
             # Red only for SECURITY: a job that is red every 2h for a plain new
             # line teaches everyone to ignore it, security runs included.
             if [ "$RC" = 4 ]; then
-              echo "::error::SECURITY fix exists but --bump changed nothing: move the nginx line by hand (see the summary)"
+              echo "::error::SECURITY finding but --bump changed nothing: an nginx line to move or a Cargo.lock crate to update, by hand (see the summary)"
               exit 1
             fi
             echo "::notice::behind but nothing to bump automatically (see the summary)"; exit 0
           fi
           title="deps: automated pin update"
-          [ "$RC" = 4 ] && title="SECURITY: nginx security release — $title"
+          [ "$RC" = 4 ] && title="SECURITY — $title (see the summary)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Never overwrite a fix a human pushed onto the bump branch: if the

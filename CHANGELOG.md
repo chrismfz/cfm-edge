@@ -9,6 +9,15 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **check-deps watches the Rust side.** A newer stable Rust than
+  `RUST_VERSION` is reported (never bumped: a toolchain is a reviewed
+  change), and every crates.io package in `modules/ngx_cfm/Cargo.lock` is
+  checked against the RustSec advisories through OSV. A vulnerability is a
+  SECURITY finding (exit 4, the workflow goes red, since the fix is a
+  reviewed `Cargo.lock` update); an unmaintained or unsound crate is a note.
+  A failed or partial OSV answer is an error, never "no advisory". The
+  workflow's SECURITY messages no longer assume nginx.
+  `tests/check-deps_test.py` runs in `make lint`.
 - **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
   allocator**, for the Test::Nginx suite in a container (`make package deb
   test-nginx CFM_EDGE_ASAN=1`, with or without `CFM_EDGE_RUST=1`). nginx's

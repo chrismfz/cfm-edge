@@ -236,7 +236,12 @@ artifacts.
 or updates one PR (`deps/auto-update`). An nginx release whose CHANGES has a
 `Security:` entry exits 4 and puts **SECURITY** in the PR title. The Lua set
 moves only as OpenResty's master moves it. nginx is PGP-verified before its
-sha256 is recorded.
+sha256 is recorded. It also reports a newer stable Rust (the toolchain that
+builds `ngx_cfm`; never bumped by it) and asks OSV about every crates.io
+package in `modules/ngx_cfm/Cargo.lock`: a RustSec vulnerability exits 4
+(**SECURITY**, the job red until a reviewed `Cargo.lock` update), an
+informational one (unmaintained, unsound) is a note. A failed query is an
+error, never "no advisory". `tests/check-deps_test.py` (`make lint`) pins it.
 
 ## Release flow
 

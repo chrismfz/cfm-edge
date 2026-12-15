@@ -24,7 +24,9 @@ a canary**.
     tag fails the fetch.
   - Rust (`CFM_EDGE_RUST=1` only): rust.org's tarball by sha256 AND a PGP
     signature by a key in `keys/rust/`; the crates by `Cargo.lock`'s
-    checksums, vendored with `--locked` and built offline.
+    checksums, vendored with `--locked` and built offline. check-deps
+    reports a RustSec vulnerability in a `Cargo.lock` crate as SECURITY
+    (OSV); the fix is a reviewed `Cargo.lock` update, never automatic.
 
   Don't add an input without one of these.
 - **The OpenResty Lua set moves as one.** LuaJIT2, NDK, lua-nginx-module,

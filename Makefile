@@ -298,12 +298,13 @@ smoke-el8 smoke-el9 smoke-el10: ## Smoke the rpm built for that EL (dist/elN) in
 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10: ## CFM's real edge config + Lua on that EL's rpm (CFM_DIR=../cfm)
 	tools/container-build.sh $(subst cfm-conf-el,,$@) cfm-conf
 
-lint: ## bash -n + shellcheck + py_compile + the upgrade-restart and config-files tests
+lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files and check-deps tests
 	for f in tools/*.sh tests/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do bash -n "$$f"; done
 	shellcheck -S warning tools/*.sh tests/*.sh packaging/rpm/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
 	python3 -m py_compile tools/*.py
 	bash tests/upgrade-restart_test.sh
 	bash tests/config-files_test.sh
+	python3 tests/check-deps_test.py
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh
