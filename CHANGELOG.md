@@ -19,8 +19,9 @@ Fixed / Hardened / Security / Removed**.
   a note. Build-time crates (bindgen) count too. A failed or partial OSV
   answer is an error, never "no advisory", and a failed check now turns the
   job red even while another pin is behind. The bump PR's title says
-  SECURITY only for an nginx fix. Any Python 3 (the lock is read without
-  tomllib).
+  SECURITY only for an nginx fix on our line, and an nginx fix that exists
+  only on a newer line now keeps the job red even when another pin is
+  bumped. Python 3.7+ (the lock is read without tomllib).
   `tests/check-deps_test.py` runs in `make lint`.
 - **`CFM_EDGE_ASAN=1`: an AddressSanitizer build on a nginx without its pool
   allocator**, for the Test::Nginx suite in a container (`make package deb

@@ -80,9 +80,10 @@ jobs:
           fi
           title="deps: automated pin update"
           # SECURITY in the title only when the bump carries the fix (an nginx
-          # release); a crate advisory is fixed by no versions.env change, and
-          # the last step keeps the job red for it.
-          head -n1 "$RUNNER_TEMP/deps.md" | grep -q 'nginx security' && title="SECURITY: nginx security release — $title"
+          # release on our line); a fix on a newer line or a crate advisory is
+          # carried by no versions.env change, and the last step keeps the job
+          # red for them.
+          grep -q '^| nginx | .* | behind (SECURITY) |$' "$RUNNER_TEMP/deps.md" && title="SECURITY: nginx security release — $title"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Never overwrite a fix a human pushed onto the bump branch: if the
@@ -93,7 +94,7 @@ jobs:
               # Red for SECURITY, as above: a skipped security bump must not
               # look like a clean run.
               if [ "$RC" = 4 ]; then
-                echo "::error::SECURITY finding, bump not pushed: $BRANCH carries $others human commit(s). Merge or close that PR, or bump by hand (make update); see the summary."
+                echo "::error::SECURITY finding (see the summary); the pin bump was not pushed: $BRANCH carries $others human commit(s). Merge or close that PR, or bump by hand (make update)."
                 exit 1
               fi
               echo "::warning::$BRANCH carries $others human commit(s); not force-pushing over them. Merge or close that PR first."
@@ -115,7 +116,8 @@ jobs:
             gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/deps.md"
           fi
 
-      # What no bump PR fixes stays red: a RustSec advisory (a reviewed
+      # What no bump PR fixes stays red: an nginx security fix on a newer line,
+      # a RustSec advisory (a reviewed
       # Cargo.lock update, or a dated entry in modules/ngx_cfm/advisories.ignore),
       # and a check that failed while another pin was behind (otherwise hidden
       # behind the quiet "behind" path, CLAUDE.md: a test that cannot run fails).
@@ -126,6 +128,10 @@ jobs:
           red=0
           if head -n1 "$f" | grep -q 'RustSec'; then
             echo "::error::RustSec advisory in an ngx_cfm crate: update Cargo.lock in a reviewed change, or add a dated exception to modules/ngx_cfm/advisories.ignore (see the summary)"
+            red=1
+          fi
+          if grep -q '^| nginx | .* | behind (SECURITY, newer line) |$' "$f"; then
+            echo "::error::an nginx SECURITY fix exists only on a newer line: no bump carries it; move the line by hand (see the summary)"
             red=1
           fi
           if grep -q '^\*\*Check errors:\*\*' "$f"; then

@@ -34,7 +34,9 @@ Checked:
                  never "behind" (exit 3 would put every run on the workflow's
                  quiet path for a release cycle): a new toolchain is a
                  reviewed change (RUST_VERSION + RUST_SHA256, PGP-verified by
-                 fetch-sources).
+                 fetch-sources). Known limit: a point release that fixes a
+                 std or toolchain CVE is only this note (OSV has no crates.io
+                 entry for std); read its release notes.
     rust-crates  every crates.io package in modules/ngx_cfm/Cargo.lock (what
                  the module is built from, vendored --locked) against the
                  RustSec advisories, through OSV (api.osv.dev). A
@@ -59,7 +61,7 @@ Every git pin is recorded as tag + the commit it resolves to.
 Exit: 4 a SECURITY finding (an nginx fix on our line or a newer one, or a
 RustSec vulnerability in a crate ngx_cfm is built from), 3 behind,
 2 a check failed and nothing was found, 0 current. A finding outranks errors.
-Stdlib only (any Python 3), plus the git CLI and (for --bump of nginx)
+Stdlib only (Python 3.7+), plus the git CLI and (for --bump of nginx)
 gpg/gpgv.
 """
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile, urllib.request
@@ -360,22 +362,28 @@ def lock_crates(path=None):
     path = path or CARGO_LOCK
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
-    pkgs, cur, in_array = [], None, False
+    pkgs, cur, in_array, in_meta = [], None, False, False
     for n, line in enumerate(lines, 1):
         t = line.strip()
         if in_array:
             if t == "]":
                 in_array = False
+            elif not re.fullmatch(r'"[^"\\]*",?', t):
+                raise RuntimeError(f"{path}:{n}: not an array item cargo writes: {t[:80]!r}")
             continue
         if not t or t.startswith("#"):
             continue
         if t == "[[package]]":
-            cur = {}
+            cur, in_meta = {}, False
             pkgs.append(cur)
             continue
-        if t.startswith("["):         # [metadata], [[patch.unused]]: not packages
-            cur = None
+        if t in ("[metadata]", "[[patch.unused]]"):   # cargo's other tables: not packages
+            cur, in_meta = None, t == "[metadata]"
             continue
+        if t.startswith("["):
+            raise RuntimeError(f"{path}:{n}: a table cargo does not write: {t[:80]!r}")
+        if cur is None and in_meta and re.fullmatch(r'"[^"\\]*" = "[^"\\]*"', t):
+            continue                  # [metadata] of an old lock: "checksum <crate> ..." = "<sum>"
         m = re.fullmatch(r'([A-Za-z0-9_-]+) = (?:"([^"\\]*)"|(\d+)|(\[)(.*))', t)
         if not m:
             raise RuntimeError(f"{path}:{n}: not a Cargo.lock line cargo writes: {t[:80]!r}")
@@ -414,13 +422,19 @@ def read_ignores(path=None):
         return out
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
-            t = line.split("#", 1)[0].strip()
-            if not t:
+            t = line.strip()
+            if not t or t.startswith("#"):     # a comment is a whole line: a reason may say "#12"
                 continue
-            m = re.fullmatch(r"((?:RUSTSEC|GHSA|CVE)-[\w-]+)\s+(\d{4}-\d{2}-\d{2})\s+(\S.*)", t)
-            if not m:
+            m = re.fullmatch(r"((?:RUSTSEC|GHSA|CVE)-[\w-]+)\s+(\S+)\s+(\S.*)", t)
+            try:
+                day = __import__("datetime").date.fromisoformat(m.group(2)).isoformat() if m else None
+            except ValueError:
+                day = None
+            if not m or not day:
                 raise RuntimeError(f"{path}:{n}: want '<advisory id> <review-by YYYY-MM-DD> <reason>'")
-            out[m.group(1)] = (m.group(2), m.group(3))
+            if m.group(1) in out:
+                raise RuntimeError(f"{path}:{n}: {m.group(1)} twice: one decision per advisory")
+            out[m.group(1)] = (day, m.group(3))
     return out
 
 
@@ -471,6 +485,9 @@ def check_rust_crates(env, rep, bump):
                     v = g[1]
             groups.append([ids, v])
         found += [(name, ver, ids, v) for ids, v in groups]
+    seen = set().union(*(f[2] for f in found)) if found else set()
+    for i in sorted(set(ignores) - seen):
+        rep.notes.append(f"advisories.ignore: {i} matches no advisory of the current lock: remove it")
     vulns = []
     for name, ver, ids, v in sorted(found, key=lambda f: (f[0], f[1], f[3]["id"])):
         kind = advisory_kind(v, name)

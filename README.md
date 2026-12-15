@@ -245,7 +245,9 @@ red for such a finding, also next to a bump PR (whose title says SECURITY
 only for an nginx fix), until a reviewed `Cargo.lock` update or a dated
 exception in `modules/ngx_cfm/advisories.ignore`. A failed check is red too,
 even when another pin is behind: never "no advisory".
-`tests/check-deps_test.py` (`make lint`, any Python 3) pins it.
+`tests/check-deps_test.py` (`make lint`, Python 3.7+) pins it. Known
+limit: a Rust point release that fixes a std or toolchain CVE is only the
+`newer (manual)` note (OSV has no crates.io entry for std): read its notes.
 
 ## Release flow
 
