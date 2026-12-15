@@ -321,6 +321,28 @@ Done (spec `--without-*`):
   decision: the facts feeding the WAF (then the 32 KB cut goes), and the
   certificates sslcollector hands to Lua today (held once per worker) served
   from shared memory.
+- [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
+  certificates for CFM's Proxied VHosts and a standalone edge (CFM
+  `docs/ROADMAP.md` §9g). Nothing is built; read in its source, v0.4.2
+  (2026-12-15):
+  - Rust on ngx-rust, the same `ngx = 0.5.1` as `ngx_cfm`, so the toolchain,
+    vendoring and RustSec watch already exist. Its lock file has 77 crates
+    against `ngx_cfm`'s 39 (hyper, serde_json, the `openssl` crates); each
+    is a build input under "Verify before trust".
+  - It links OpenSSL through the `openssl` / `openssl-sys` crates, and its
+    README warns that a second copy of the library crashes. Build it static
+    (`--add-module`) against our patched static OpenSSL (`OPENSSL_DIR`,
+    `OPENSSL_STATIC`), and make `smoke.sh` prove one copy (and the raw
+    ClientHello check still passing).
+  - Its HTTP-01 handler is http-wide at `POST_READ` (before Lua) and answers
+    only tokens it issued; anything else is `NGX_DECLINED`, so every other
+    site's AutoSSL / certbot is untouched.
+  - What to issue lives in the config (`acme_certificate` per `server`): CFM
+    renders one block per host on an internal listener, so a new host is a
+    reload. Needs `resolver`, `acme_shared_zone` sized for the hosts (256k ≈
+    50 ECDSA keys), and a `state_path` the workers write: a new
+    `ReadWritePaths=` entry, measured on a canary first (§2).
+  - Off by default like `ngx_cfm`: no `acme_*` directive, no cost.
 
 ## 5. Runtime
 
