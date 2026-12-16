@@ -41,6 +41,17 @@ variable is for an access log (shadow) until the facts are trusted.
 - Every line ends with `us=<n>`, the scanner's own time for that body. A
   summary over 4 KB is cut and marked `cut=1`.
 
+## The certificate store (`cfm_certs_shadow`, shadow)
+
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];` in
+the http block (default `max=96m`, one half of the zone; `interval=10s`;
+`owner=0`: only a root-owned file, as the daemon writes it) loads the cfm
+daemon's sslcollector snapshot into shared memory with the edge Lua's rules
+(`../cfm_certs`) and checks it from every worker. It serves nothing yet:
+the design, the safety terms and the phases are in ROADMAP.md §4. Without
+the directive nothing is set up and each process says so at info
+(`ngx_cfm: cfm_certs_shadow not set: no certificate store`).
+
 ## Build
 
 - nginx's official Rust bindings (crates.io `ngx` / `nginx-sys`, pinned in

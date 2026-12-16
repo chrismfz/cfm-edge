@@ -1,0 +1,238 @@
+//! The name → certificate index, with the edge Lua's semantics exactly
+//! (`configs/lua/sslcollector.lua` in CFM: `normalize_name`, the ingest's
+//! `ingest_one`, `M.set_cert`). The lookup fixture
+//! (`tests/fixtures/lookup.txt`) pins them; the Lua runs the same file.
+
+use std::collections::HashMap;
+
+use crate::json::{Dump, Entry};
+
+/// C-locale `isspace`, which is what Lua's `%s` is under nginx.
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// The Lua's `normalize_name`: ASCII lower case (Lua's `lower` in the C
+/// locale), whitespace trimmed at both ends, then ONE trailing dot removed.
+/// On bytes: an SNI is not promised to be UTF-8.
+pub fn normalize_name(s: &[u8]) -> Vec<u8> {
+    let start = s.iter().position(|&b| !is_c_space(b)).unwrap_or(s.len());
+    let end = s
+        .iter()
+        .rposition(|&b| !is_c_space(b))
+        .map_or(start, |i| i + 1);
+    let mut out: Vec<u8> = s.get(start..end).unwrap_or(&[]).to_ascii_lowercase();
+    if out.last() == Some(&b'.') {
+        out.pop();
+    }
+    out
+}
+
+/// A certificate and its key, PEM, as the daemon sent them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pair {
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+/// The cheap shape check the shadow loader makes on a PEM pair: a
+/// certificate block and a private-key block. It is NOT a parse: the Lua's
+/// `store_pair` parses with OpenSSL and counts a pair it cannot read as a
+/// failure, so a pair that passes here and fails there is a known, logged
+/// difference of the shadow (phase 2 serves through nginx, which parses).
+pub fn pem_shape_ok(p: &Pair) -> bool {
+    p.cert_pem.contains("-----BEGIN CERTIFICATE-----")
+        && p.key_pem.contains("-----BEGIN ")
+        && p.key_pem.contains("PRIVATE KEY-----")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildStats {
+    /// Entries stored (a repeated name counts each time, as the Lua's `okN`).
+    pub ok: usize,
+    /// Entries skipped: an empty name, a missing PEM, or a PEM without the
+    /// expected blocks.
+    pub fail: usize,
+}
+
+/// The index: `exact` and `wild` keyed by the normalised name, the last
+/// entry for a name winning (the Lua writes `next_store[key]` in order).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Index {
+    pub version: String,
+    pub exact: HashMap<Vec<u8>, Pair>,
+    pub wild: HashMap<Vec<u8>, Pair>,
+}
+
+/// The longest SNI a lookup answers. OpenSSL refuses a longer host_name
+/// in a ClientHello (TLSEXT_MAXLEN_host_name), so set_cert never sees one;
+/// the cap also bounds a lookup's work on a name of any length (a stored
+/// name is limited only by the JSON reader's 1 MiB a string).
+pub const SNI_MAX: usize = 255;
+
+impl Index {
+    pub fn build(d: &Dump) -> (Index, BuildStats) {
+        let mut ix = Index {
+            version: d.version.clone(),
+            ..Index::default()
+        };
+        let mut st = BuildStats::default();
+        for e in &d.exact {
+            add(&mut ix.exact, e, &mut st);
+        }
+        for e in &d.wild {
+            add(&mut ix.wild, e, &mut st);
+        }
+        (ix, st)
+    }
+
+    /// As [`Index::build`], taking the dump's strings instead of copying
+    /// them: the loader holds one copy of each PEM, not two.
+    pub fn build_owned(d: Dump) -> (Index, BuildStats) {
+        let mut ix = Index {
+            version: d.version,
+            ..Index::default()
+        };
+        let mut st = BuildStats::default();
+        for e in d.exact {
+            add_owned(&mut ix.exact, e, &mut st);
+        }
+        for e in d.wild {
+            add_owned(&mut ix.wild, e, &mut st);
+        }
+        (ix, st)
+    }
+
+    /// The index a blob holds (for merging an incomplete dump into it).
+    pub fn from_blob(v: &crate::blob::BlobView<'_>) -> Index {
+        let mut ix = Index {
+            version: String::from_utf8_lossy(v.version()).into_owned(),
+            ..Index::default()
+        };
+        for (wild, name, pair) in v.names() {
+            if let Some((c, k)) = v.pair(pair) {
+                let p = Pair {
+                    cert_pem: String::from_utf8_lossy(c).into_owned(),
+                    key_pem: String::from_utf8_lossy(k).into_owned(),
+                };
+                if wild {
+                    ix.wild.insert(name.to_vec(), p);
+                } else {
+                    ix.exact.insert(name.to_vec(), p);
+                }
+            }
+        }
+        ix
+    }
+
+    /// The Lua's `merge_incomplete`: every entry of `newer` over this
+    /// index, nothing of this index removed, the version `newer`'s.
+    pub fn merge(&mut self, newer: Index) {
+        self.version = newer.version;
+        self.exact.extend(newer.exact);
+        self.wild.extend(newer.wild);
+    }
+
+    /// The pair the edge serves for this SNI, or `None` (nginx's default
+    /// certificate). Exact first, then the longest wildcard suffix that still
+    /// holds a dot: `a.b.example.com` tries `b.example.com`, then
+    /// `example.com`, never `com`.
+    pub fn lookup(&self, raw_sni: &[u8]) -> Option<&Pair> {
+        let (exact, wild) = lookup_order(raw_sni)?;
+        if let Some(p) = self.exact.get(&exact) {
+            return Some(p);
+        }
+        wild.into_iter().find_map(|s| self.wild.get(s.as_slice()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.exact.len() + self.wild.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn add_owned(map: &mut HashMap<Vec<u8>, Pair>, e: Entry, st: &mut BuildStats) {
+    let name = normalize_name(e.name.as_deref().unwrap_or("").as_bytes());
+    match (name.is_empty(), e.cert_pem, e.key_pem) {
+        (false, Some(cert_pem), Some(key_pem)) => {
+            let p = Pair { cert_pem, key_pem };
+            if pem_shape_ok(&p) {
+                map.insert(name, p);
+                st.ok += 1;
+            } else {
+                st.fail += 1;
+            }
+        }
+        _ => st.fail += 1,
+    }
+}
+
+fn add(map: &mut HashMap<Vec<u8>, Pair>, e: &Entry, st: &mut BuildStats) {
+    let name = normalize_name(e.name.as_deref().unwrap_or("").as_bytes());
+    match (name.is_empty(), &e.cert_pem, &e.key_pem) {
+        (false, Some(c), Some(k)) => {
+            let p = Pair {
+                cert_pem: c.clone(),
+                key_pem: k.clone(),
+            };
+            if pem_shape_ok(&p) {
+                map.insert(name, p);
+                st.ok += 1;
+            } else {
+                st.fail += 1;
+            }
+        }
+        _ => st.fail += 1,
+    }
+}
+
+/// The names `set_cert` asks for, in order: the normalised SNI (exact), then
+/// each wildcard suffix candidate. `None` for an empty raw SNI (the Lua
+/// returns before it normalises) and for one over [`SNI_MAX`].
+pub fn lookup_order(raw_sni: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    if raw_sni.is_empty() || raw_sni.len() > SNI_MAX {
+        return None;
+    }
+    let sni = normalize_name(raw_sni);
+    let mut wild = Vec::new();
+    let mut tmp: &[u8] = &sni;
+    while let Some(dot) = tmp.iter().position(|&b| b == b'.') {
+        tmp = tmp.get(dot + 1..).unwrap_or(&[]);
+        if tmp.contains(&b'.') {
+            wild.push(tmp.to_vec());
+        }
+    }
+    Some((sni, wild))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize() {
+        assert_eq!(normalize_name(b"  WWW.Example.COM. \t"), b"www.example.com");
+        assert_eq!(normalize_name(b"a.."), b"a.");
+        assert_eq!(normalize_name(b"."), b"");
+        assert_eq!(normalize_name(b"\x0b x \x0c"), b"x");
+        // not C-locale space: kept
+        assert_eq!(normalize_name(b"\xa0x"), b"\xa0x");
+        // ASCII only: UTF-8 upper case is kept as is
+        assert_eq!(normalize_name("ΑΒ.gr".as_bytes()), "ΑΒ.gr".as_bytes());
+    }
+
+    #[test]
+    fn order() {
+        let (e, w) = lookup_order(b"A.b.Example.com.").unwrap();
+        assert_eq!(e, b"a.b.example.com");
+        assert_eq!(w, vec![b"b.example.com".to_vec(), b"example.com".to_vec()]);
+        let (_, w) = lookup_order(b"a..b.c").unwrap();
+        assert_eq!(w, vec![b".b.c".to_vec(), b"b.c".to_vec()]);
+        assert!(lookup_order(b"").is_none());
+        let (e, w) = lookup_order(b" ").unwrap();
+        assert!(e.is_empty() && w.is_empty());
+    }
+}
