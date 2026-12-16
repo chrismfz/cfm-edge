@@ -405,11 +405,14 @@ Fixed / Hardened / Security / Removed**.
   `listen 9043 quic reuseport`) no longer sets it. nginx's own sockets share
   the port through `SO_REUSEPORT`, which the kernel allows only for the same
   uid (root). Each master also clears the option on the UDP sockets it
-  inherits, so the hot upgrade from an older build closes the hole without a
-  restart. A tenant socket bound before the upgrade stays bound until the
-  edge restarts. TCP listeners and UDP listeners without `reuseport` are
-  unchanged. `tests/t/udp_reuseaddr.t` covers a fresh bind and the inherited
-  socket.
+  inherits, so the hot upgrade from an older build refuses new co-binds
+  without a restart. **A tenant socket that was already co-bound is not
+  evicted, and it now stops the edge from starting** (and from a reload into
+  more workers): the old build bound next to it. Before restarting such a
+  node, find the owner (`/proc/net/udp` / `udp6`, local port `2353`, a uid
+  other than 0) and stop it. TCP listeners and UDP listeners without
+  `reuseport` are unchanged. `tests/t/udp_reuseaddr.t` covers a fresh bind
+  and the inherited socket.
 
 ### Removed
 - **`--with-threads`, `--with-file-aio` and `stub_status`.** CFM's config,

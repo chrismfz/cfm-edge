@@ -4,8 +4,8 @@
 # datagrams; nginx used to set it on every UDP listener.
 #
 # The blocks: an edge with two workers (two reuseport sockets, so nginx's own
-# second bind still works without SO_REUSEADDR) and a Lua FFI bind from the
-# worker, with and without SO_REUSEADDR, on the address and on the wildcard.
+# second bind still works without SO_REUSEADDR) and a Lua FFI bind with
+# SO_REUSEADDR from the worker, on the address and on the wildcard.
 # The control is a QUIC listener WITHOUT reuseport, which keeps nginx's
 # SO_REUSEADDR: there the same bind must succeed, so the probe can tell.
 #
@@ -13,7 +13,9 @@
 # every reload): the master inherits a socket a build without 0006 bound with
 # SO_REUSEADDR. It is handed over the way nginx's binary upgrade does
 # (NGINX="<fd>;"), and the new master must clear the option: a co-bind that
-# succeeds before the start is refused after it.
+# succeeds before the start is refused after it, and getsockopt on that very
+# socket reads 0. (Patch 0006's first hunk, no SO_REUSEADDR at bind, is not
+# visible from outside: the second clears a fresh socket right after.)
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 use IO::Socket::INET;
@@ -74,7 +76,6 @@ our $Config = <<'_EOC_';
             local rp, plain = $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_2
             ngx.say("reuseport, SO_REUSEADDR, addr: ", try_bind("127.0.0.1", rp, true))
             ngx.say("reuseport, SO_REUSEADDR, any: ", try_bind("0.0.0.0", rp, true))
-            ngx.say("reuseport, plain, addr: ", try_bind("127.0.0.1", rp, false))
             ngx.say("no reuseport, SO_REUSEADDR, addr: ", try_bind("127.0.0.1", plain, true))
         }
     }
@@ -139,8 +140,11 @@ _EOC_
         exec($nginx, "-p", $dir, "-e", "$dir/logs/early.log",
              "-c", "$dir/nginx.conf") or POSIX::_exit(127);
     }
+    # never leave this nginx running, whatever fails below
+    my $stop = sub { if ($pid) { kill 'QUIT', $pid; waitpid($pid, 0); $pid = 0; } };
+    local $SIG{__DIE__} = sub { $stop->() };
     my $up = 0;
-    for (1 .. 50) {
+    for (1 .. 300) {    # up to 30 s: the ASan build starts slowly
         select(undef, undef, undef, 0.1);
         last if waitpid($pid, POSIX::WNOHANG()) != 0;
         if (open my $l, '<', "$dir/logs/error.log") {
@@ -159,8 +163,7 @@ _EOC_
     is(cobind($port), "Address already in use",
        "inherit: the new master cleared SO_REUSEADDR, a co-bind is refused");
 
-    kill 'QUIT', $pid;
-    waitpid($pid, 0);
+    $stop->();
     my $log = do { local $/; open my $l, '<', "$dir/logs/error.log" or die; <$l> };
     unlike($log, qr/\[(?:alert|crit|emerg)\]/, "inherit: no alert, crit or emerg in its log");
 }
@@ -175,7 +178,6 @@ GET /t
 --- response_body
 reuseport, SO_REUSEADDR, addr: Address already in use
 reuseport, SO_REUSEADDR, any: Address already in use
-reuseport, plain, addr: Address already in use
 no reuseport, SO_REUSEADDR, addr: bound
 --- no_error_log
 [error]

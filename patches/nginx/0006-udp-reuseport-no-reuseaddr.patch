@@ -21,15 +21,27 @@ sockets of the same uid (root, the master), so a tenant is refused both
 ways. And because a reload keeps the old sockets and a binary upgrade
 (cfm-edge-upgrade-restart.sh's USR2) inherits them from a build that set
 the option, ngx_configure_listening_sockets clears it on every such socket
-at each cycle: an upgrade closes the hole without a restart. A tenant
-socket already co-bound before that stays bound until a restart (the
-kernel cannot evict it).
+at each cycle: an upgrade refuses new co-binds without a restart.
 
-Unchanged: TCP listeners, and UDP listeners without reuseport (the stream
-module's), which still set SO_REUSEADDR as before.
+A tenant socket that was ALREADY co-bound (it still has SO_REUSEADDR) is
+not evicted: it keeps receiving datagrams, and it now refuses nginx's own
+new binds of that address, so while it exists the edge cannot start
+(a restart fails, TCP listeners included) nor reload into more workers.
+The old build would have bound next to it. Find its owner first
+(/proc/net/udp and udp6, local port 2353, a uid other than 0), stop it,
+then restart. (A tenant could already stop a cold start by binding the
+port plainly while the edge was down; this adds no new way.)
 
-Tests: tests/t/udp_reuseaddr.t (a tenant-style bind with SO_REUSEADDR,
-and a plain one, are refused on the QUIC port with two workers).
+Unchanged: TCP listeners, and UDP listeners without reuseport, which still
+set SO_REUSEADDR as before. A stream `listen ... udp reuseport` gets the
+same change.
+
+Tests: tests/t/udp_reuseaddr.t. A tenant-style bind with SO_REUSEADDR is
+refused on the QUIC port (two workers), and a listener without reuseport
+still accepts it (the control); a socket handed over as a binary upgrade
+does (NGINX="fd;") has SO_REUSEADDR cleared on it. The first hunk alone
+is not visible from outside (the second clears a fresh socket right after
+its bind); it closes the window between the two.
 
 --- a/src/core/ngx_connection.c
 +++ b/src/core/ngx_connection.c
