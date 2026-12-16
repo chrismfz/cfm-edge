@@ -111,9 +111,12 @@ impl Class {
         }
     }
 
-    /// The binary group a declared type or an extension can promise.
+    /// The group a declared type or an extension can promise: a binary one,
+    /// or Script, the text a script extension's bytes are (PHP source opens
+    /// with `<?php` or with HTML, a CGI script with text).
     pub fn group(self) -> Option<Group> {
         Some(match self {
+            Class::Php | Class::Text | Class::Html | Class::Xml | Class::Svg => Group::Script,
             Class::Zip | Class::Gzip | Class::Bzip2 | Class::Xz | Class::Rar | Class::SevenZ => {
                 Group::Archive
             }
@@ -135,6 +138,18 @@ pub enum Group {
     Pdf,
     Image,
     Media,
+    /// A server-side script: the extension or declared type a web server
+    /// may run (PHP, CGI, ASP/JSP, `.htaccess`).
+    Script,
+}
+
+impl Group {
+    /// A binary format whose compressed or encoded bytes make a short
+    /// marker such as `<?=` a chance match (the 2026-12-15 fleet reading:
+    /// every `php_echo` hit in an image, a PDF or a zip was one).
+    pub fn binary(self) -> bool {
+        !matches!(self, Group::Script)
+    }
 }
 
 // (prefix as the lowercased head reads it, class); first match wins.
@@ -203,6 +218,21 @@ pub fn classify(head: &[u8]) -> Class {
             Class::Riff
         };
     }
+    // an MPEG audio frame with no ID3 tag in front (raw mp3 / mp2): the
+    // 11-bit sync, a version that is not the reserved one, Layer III or II
+    // (Layer I, `FF FE` / `FF FF`, is what a UTF-16LE byte-order mark looks
+    // like, and no upload is Layer I), a bitrate and a sample rate that are
+    // not the reserved values
+    if s.len() >= 3
+        && s[0] == 0xff
+        && s[1] & 0xe0 == 0xe0
+        && (s[1] >> 3) & 3 != 1
+        && matches!((s[1] >> 1) & 3, 1 | 2)
+        && s[2] >> 4 != 0xf
+        && (s[2] >> 2) & 3 != 3
+    {
+        return Class::Mp3;
+    }
     let ctrl = s.iter().any(|&b| is_ctrl(b));
     if s.starts_with(b"mz") && ctrl {
         return Class::Exe;
@@ -222,8 +252,47 @@ pub fn ext_group(ext: &str) -> Option<Group> {
         "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "tif" | "tiff" | "ico" => Group::Image,
         "heic" | "heif" | "avif" | "mp4" | "m4a" | "mov" | "3gp" | "webm" | "mkv" | "mp3"
         | "ogg" | "wav" | "flac" | "avi" => Group::Media,
+        // a server-side script: what a web server runs, whatever the bytes
+        "php" | "php2" | "php3" | "php4" | "php5" | "php6" | "php7" | "php8" | "phtml" | "pht"
+        | "phps" | "phar" | "inc" | "shtml" | "cgi" | "pl" | "asp" | "aspx" | "jsp" | "jspx"
+        | "htaccess" => Group::Script,
         _ => return None,
     })
+}
+
+/// A file name a web server runs whatever its last extension says: a
+/// script extension before it (`shell.php.jpg`, which Apache runs as PHP
+/// under an `AddHandler` mapping), or PHP's per-directory ini (`.user.ini`,
+/// `php.ini`: `auto_prepend_file` makes any upload run as PHP). Any case.
+pub fn script_name(basename: &[u8]) -> bool {
+    let n = basename.to_ascii_lowercase();
+    if n == b".user.ini" || n == b"php.ini" {
+        return true;
+    }
+    // inside the name: PHP's own extensions, and the other handlers an
+    // AddHandler mapping runs (pl, cgi, shtml, inc). `logo.pl.png` (a
+    // language code) is caught too; 0 such names in the uploads of titan,
+    // virgo and earth (2026-12-16), and the cost is a scan, not a block
+    let comps: Vec<&[u8]> = n.split(|&c| c == b'.').collect();
+    comps.len() > 2
+        && comps[1..comps.len() - 1].iter().any(|c| {
+            matches!(
+                *c,
+                b"php"
+                    | b"php3"
+                    | b"php4"
+                    | b"php5"
+                    | b"php7"
+                    | b"php8"
+                    | b"phtml"
+                    | b"pht"
+                    | b"phar"
+                    | b"pl"
+                    | b"cgi"
+                    | b"shtml"
+                    | b"inc"
+            )
+        })
 }
 
 /// The group a declared media type promises (lowercase, no parameters).
@@ -232,6 +301,11 @@ pub fn ct_group(ct: &str) -> Option<Group> {
         "image/svg+xml" | "image/bmp" | "image/x-ms-bmp" => None,
         "image/heic" | "image/heif" | "image/avif" => Some(Group::Media),
         "application/pdf" => Some(Group::Pdf),
+        "application/x-php"
+        | "application/x-httpd-php"
+        | "application/php"
+        | "text/x-php"
+        | "text/php" => Some(Group::Script),
         "application/zip"
         | "application/x-zip-compressed"
         | "application/gzip"

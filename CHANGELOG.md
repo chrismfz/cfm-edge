@@ -195,6 +195,17 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
+- **`cfm_body`: three rules from the fleet's `kind=parts` reading.** A
+  script's name or declared type (`.php`, `.phtml`, `.htaccess`,
+  `shell.php.jpg`, `x.cgi.png`, `.user.ini`, `application/x-php`, ...) is always scanned
+  and sent to ClamAV whatever its magic, and an image under a `.php` name, or
+  a `.php` sent as an image, is `~mm` (a PHP-in-JPEG upload raised nothing
+  before). In a known binary format `php_echo` (`<?=`) counts only when PHP
+  follows it (`$`, a backtick, `(`, a name then `(`; `@` and `\` may precede them): every bare hit there on
+  2026-12-15 was chance bytes, and a PNG-prefixed `<?=`$_GET[c]`?>` is still
+  caught. A raw MPEG audio frame (an mp3 with no ID3; not Layer I, which is
+  a UTF-16 byte-order mark) is `mp3`, not `bin` (the one false `~mm`).
+  Shadow only: nothing reads the facts yet.
 - **`ngx_cfm` is in every build, off by default.** The Rust module
   (`cfm_body on;` → `$cfm_body_facts`, shadow) was a canary-only build
   (`CFM_EDGE_RUST=1`, Release `.rust`). After virgo (EL8, `cfm_body on`

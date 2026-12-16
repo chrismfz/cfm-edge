@@ -61,13 +61,218 @@ fn marker_past_the_window() {
 fn images_are_scanned_too() {
     // an image magic in front of PHP is a polyglot: scanned, the class reported
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    png.extend_from_slice(b"junk<?=junk");
+    png.extend_from_slice(b"junk<?php system($_GET[1]);");
     let body = mp_body(&[("img", Some("a.png"), Some("image/png"), &png)]);
     let f = scan(MP, &body);
     let p = &f.parts[0];
     assert_eq!(p.class, Class::Png);
     assert!(p.scanned && !p.mismatch);
+    assert_eq!(hit_names(p), vec!["php_tag", "system"]);
+}
+
+#[test]
+fn weak_marker_is_not_counted_in_a_binary_format() {
+    // `<?=` is three bytes: in compressed data it occurs by chance (every
+    // php_echo hit in an image, a PDF or a zip on 2026-12-15 was one)
+    for (name, ct, head) in [
+        ("a.png", "image/png", &b"\x89PNG\r\n\x1a\n"[..]),
+        ("a.jpg", "image/jpeg", &b"\xff\xd8\xff\xe0"[..]),
+        ("a.pdf", "application/pdf", &b"%PDF-1.7\n"[..]),
+        ("a.mp3", "audio/mpeg", &b"ID3\x04\x00"[..]),
+    ] {
+        let mut b = head.to_vec();
+        b.extend_from_slice(b"\x9c<?=\x01\x02");
+        let body = mp_body(&[("f", Some(name), Some(ct), &b)]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(p.scanned, "{name}: still scanned");
+        assert!(
+            p.hits.is_empty(),
+            "{name}: php_echo not counted, got {:?}",
+            hit_names(p)
+        );
+    }
+    // ... but in text it is
+    let body = mp_body(&[("f", Some("a.txt"), Some("text/plain"), b"x <?= $a ?>")]);
+    assert_eq!(hit_names(&scan(MP, &body).parts[0]), vec!["php_echo"]);
+    // ... and in an unknown binary (no magic) too
+    let body = mp_body(&[("f", Some("a.dat"), None, b"\x00\x01<?= $a ?>")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.class, Class::Bin);
     assert_eq!(hit_names(p), vec!["php_echo"]);
+}
+
+#[test]
+fn php_echo_in_a_binary_format_counts_when_php_follows() {
+    // the magic-prefixed polyglot: PNG header, then a short tag running a
+    // backtick command (no strong marker at all)
+    let png = b"\x89PNG\r\n\x1a\n";
+    for (tail, want) in [
+        (&b"<?=`$_GET[0]`?>"[..], true),
+        (b"<?= $x ?>", true),
+        (b"<?=\t\r\n$x", true),
+        (b"<?=phpinfo()?>", true),
+        (b"<?= passthru ($c)", true),
+        (b"<?=@`id`?>", true),
+        (b"<?=(`id`)?>", true),
+        (b"<?= @ $x", true),
+        (b"<?=\\system('id')", true),
+        (b"<?=\\A\\b('id')", true),
+        (b"<?=@\x9c", false),
+        (b"<?=\x9c\x01", false),
+        (b"<?=abc;", false),
+        (b"<?=1+1", false),
+    ] {
+        let mut b = png.to_vec();
+        b.extend_from_slice(tail);
+        let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+        let p = &scan(MP, &body).parts[0];
+        let names = hit_names(p);
+        assert_eq!(names.contains(&"php_echo"), want, "{tail:?}: {names:?}");
+        assert!(
+            names.iter().filter(|n| **n == "php_echo").count() <= 1,
+            "{tail:?} counted once: {names:?}"
+        );
+    }
+    // forty bytes of spaces after `<?=` end the wait
+    let mut b = png.to_vec();
+    b.extend_from_slice(b"<?=");
+    b.extend_from_slice(&[b' '; 41]);
+    b.extend_from_slice(b"$x");
+    let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+    assert!(scan(MP, &body).parts[0].hits.is_empty());
+    // verified across chunk boundaries, byte by byte
+    let mut b = png.to_vec();
+    b.extend_from_slice(b"<?= `id`");
+    let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+    let chunks: Vec<&[u8]> = body.chunks(1).collect();
+    let f = scan_chunks(MP, &chunks);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_echo"]);
+    // in text, one php_echo per `<?=`, verified or not
+    let body = mp_body(&[("f", Some("a.txt"), None, b"<?= $a ?> <?=1?>")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(hit_names(p), vec!["php_echo"]);
+    assert_eq!(p.hits[0].count, 2);
+    assert_eq!(
+        cfm_body::markers::name(cfm_body::markers::PHP_ECHO),
+        "php_echo"
+    );
+}
+
+#[test]
+fn script_names_inside_the_name_and_php_ini() {
+    let mut jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF".to_vec();
+    jpg.extend_from_slice(b"\x00<?=\x9c");
+    // shell.php.jpg: Apache runs it as PHP under an AddHandler mapping
+    for name in [
+        "shell.php.jpg",
+        "SHELL.PHTML.png",
+        "x.php5.gif",
+        "logo.pl.png",
+        "x.CGI.jpg",
+        "a.shtml.gif",
+        "backup.inc.jpg",
+    ] {
+        let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(p.scanned && p.clamav, "{name}");
+        assert_eq!(hit_names(p), vec!["php_echo"], "{name}: bare <?= counts");
+    }
+    // ordinary dotted names are not
+    for name in ["my.photo.jpg", "a..jpg", "x.plx.jpg", "p.include.jpg"] {
+        let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(!p.clamav && p.hits.is_empty(), "{name}");
+    }
+    // PHP's per-directory ini
+    for name in [".user.ini", "PHP.INI"] {
+        let body = mp_body(&[("f", Some(name), None, b"auto_prepend_file=x.jpg")]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(p.scanned && p.clamav, "{name}");
+    }
+    let body = mp_body(&[("f", Some("settings.ini"), None, b"a=1")]);
+    assert!(!scan(MP, &body).parts[0].clamav);
+}
+
+#[test]
+fn script_name_outranks_the_magic() {
+    // a JPEG under a .php name (the 2026-12-15 restore-plugin upload on
+    // mars): mismatch, scanned, ClamAV, and the weak marker counts again
+    let mut jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF".to_vec();
+    jpg.extend_from_slice(b"\x00<?=`$_GET[0]`;");
+    for (name, ct) in [
+        ("shell.php", "application/octet-stream"),
+        ("shell.phtml", "image/jpeg"),
+        ("shell.PHP5", "image/jpeg"),
+        ("a.jpg", "application/x-php"),
+    ] {
+        let body = mp_body(&[("upload_file", Some(name), Some(ct), &jpg)]);
+        let p = &scan(MP, &body).parts[0];
+        assert_eq!(p.class, Class::Jpeg, "{name}");
+        assert!(p.scanned && p.clamav, "{name}: scanned and sent to ClamAV");
+        assert_eq!(hit_names(p), vec!["php_echo"], "{name}");
+    }
+    // the name decides the mismatch first: .php promises a script, the bytes are an image
+    let body = mp_body(&[("f", Some("shell.php"), Some("image/jpeg"), &jpg)]);
+    assert!(scan(MP, &body).parts[0].mismatch);
+    // PHP source under a .php name is no mismatch, still ClamAV
+    let body = mp_body(&[("f", Some("plugin.php"), None, b"<?php echo 1;")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.class, Class::Php);
+    assert!(!p.mismatch && p.clamav);
+    for ct in [
+        "application/octet-stream",
+        "application/x-php",
+        "text/plain",
+    ] {
+        let body = mp_body(&[("f", Some("plugin.php"), Some(ct), b"<?php echo 1;")]);
+        assert!(!scan(MP, &body).parts[0].mismatch, "{ct}");
+    }
+    // ... but sent as an image, the declared type is the disguise: mismatch
+    let body = mp_body(&[("f", Some("plugin.php"), Some("image/png"), b"<?php echo 1;")]);
+    assert!(scan(MP, &body).parts[0].mismatch);
+    // and a .htaccess, text, likewise
+    let body = mp_body(&[(
+        "f",
+        Some(".htaccess"),
+        None,
+        b"AddType application/x-httpd-php .jpg",
+    )]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.ext.as_deref(), Some("htaccess"));
+    assert!(!p.mismatch && p.clamav && p.scanned);
+    // a binary blob named .php is a mismatch
+    let body = mp_body(&[("f", Some("x.php"), None, b"\x00\x01\x02\x03")]);
+    assert!(scan(MP, &body).parts[0].mismatch);
+}
+
+#[test]
+fn raw_mpeg_audio_without_id3_is_mp3() {
+    // MPEG-1 Layer III, 128 kbit/s, 44.1 kHz: FF FB 90 64 (the orion upload
+    // that read as bin and raised a false ~mm on 2026-12-15)
+    let body = mp_body(&[(
+        "t",
+        Some("a.mp3"),
+        Some("audio/mpeg"),
+        b"\xff\xfb\x90\x64\x00\x00rest",
+    )]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(p.class, Class::Mp3);
+    assert!(!p.mismatch);
+    // the reserved values are not a frame: version 01, layer 00, bitrate 1111, rate 11
+    for h in [
+        &b"\xff\xeb\x90\x64"[..],
+        b"\xff\xf9\x90\x64",
+        b"\xff\xfb\xf0\x64",
+        b"\xff\xfb\x9c\x64",
+        // Layer I is what a UTF-16LE byte-order mark looks like: text, not mp3
+        b"\xff\xfe\x61\x62",
+        b"\xff\xff\x61\x62",
+    ] {
+        let mut b = h.to_vec();
+        b.extend_from_slice(b"\x00\x01");
+        let body = mp_body(&[("t", Some("a.bin"), None, &b)]);
+        assert_eq!(scan(MP, &body).parts[0].class, Class::Bin, "{h:02x?}");
+    }
 }
 
 #[test]
@@ -325,4 +530,18 @@ fn declared_type_is_one_summary_field() {
     assert_eq!(f.parts[0].ct.as_deref(), Some("image/jp:e\"g\u{e9}\u{1}"));
     let s = f.summary();
     assert!(s.ends_with(" F:f:.jpg:image/jp_e_g___:text:1~mm"), "{s}");
+}
+
+#[test]
+fn php_echo_in_a_name_counts_once() {
+    let body = mp_body(&[("f<?=$a", Some("x<?=$b.txt"), None, b"hello")]);
+    let f = scan(MP, &body);
+    let names: Vec<_> = f.parts[0].name_hits.iter().map(|h| h.name()).collect();
+    assert_eq!(names, vec!["php_echo"]);
+    let f = scan(
+        b"application/x-www-form-urlencoded",
+        b"a%3C%3F%3D%24x=1&b=2",
+    );
+    let names: Vec<_> = f.parts[0].name_hits.iter().map(|h| h.name()).collect();
+    assert_eq!(names, vec!["php_echo"]);
 }
