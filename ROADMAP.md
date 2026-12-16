@@ -402,13 +402,23 @@ Done (spec `--without-*`):
   - **Measured:** ngm-debian (Debian 13, systemd 257), 2026-12-13: 4 hot
     upgrades under load (new connections every 50 ms through the DNAT, a
     200 MB download), 0 of 7057 requests failed, every download finished.
+  - **On the fleet (EL8 and EL9):** canaries virgo (CloudLinux 8, systemd
+    239) and titan (CloudLinux 9, 252) took hot upgrades from 2026-12-14
+    with the DNAT untouched. On 2026-12-16 all 8 edge nodes took two in a
+    row: cfm-edge 20261216.114927 (14:10–14:30 Athens), then
+    20261216.154625 (18:16–18:31, patch 0006). Each new master logged
+    `using inherited sockets`, and there were no crashes. External HTTP/3
+    worked on all 8 afterwards.
   - **Open:**
-    - EL8 (systemd 239) and EL9 (252): a canary each before the fleet. On
-      257 a `kill -9` of the new master during the drain (not systemd's
-      child) was noticed and restarted in 2.5 s; 239 and 252 are unmeasured;
+    - a `kill -9` of the new master during the drain (not systemd's child):
+      on 257 it was noticed and restarted in 2.5 s; on 239 and 252 it is
+      still unmeasured (the fleet's upgrades never hit it);
     - about one HTTP/3 handshake per worker swap is lost, the same as on any
-      reload (`quic_bpf on` would fix both; it needs CAP_BPF, a hardening
-      decision of its own);
+      reload. `quic_bpf on` would fix both; it needs CAP_BPF, a hardening
+      decision of its own. Before anyone turns it on, its per-worker sockets
+      (`ngx_quic_bpf_add_worker_socket`) need the same treatment as patch
+      0006: they still set `SO_REUSEADDR`, which would let a tenant co-bind
+      udp 9043 again (CFM `docs/ROADMAP.md` §9c);
     - the shared dicts start empty in the new master, as after a restart,
       and two sets coexist while the old workers drain (memory on the large
       nodes);
