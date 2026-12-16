@@ -238,27 +238,27 @@ loaded ver=
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/fifo.json interval=1s;
 --- config
-    location = /t { return 200 "ok\n"; }
     location = /mk {
         content_by_lua_block {
             local ffi = require "ffi"
             ffi.cdef "int mkfifo(const char *path, unsigned int mode);"
             assert(ffi.C.mkfifo(ngx.config.prefix() .. "html/fifo.json", 420) == 0)
-            ngx.say("made")
+            -- both workers' timers run meanwhile (1 s, 1.125 s, then each
+            -- second): a blocking open would hang the worker serving this
+            ngx.sleep(2.5)
+            ngx.say("still serving")
         }
     }
-    location = /later {
-        content_by_lua_block { ngx.sleep(2.5) ngx.say("still serving") }
-    }
---- pipelined_requests eval
-["GET /mk", "GET /later", "GET /t"]
---- response_body eval
-["made\n", "still serving\n", "ok\n"]
---- timeout: 6
+--- request
+GET /mk
+--- response_body
+still serving
+--- timeout: 5
 --- wait: 1
---- error_log
-refused
-not a regular file
+--- grep_error_log eval
+qr/cfm_certs_shadow: refused \S+: not a regular file/
+--- grep_error_log_out eval
+qr/\A(?:cfm_certs_shadow: refused \S+: not a regular file\n){1}\z/
 --- no_error_log
 loaded ver=
 
