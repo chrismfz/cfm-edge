@@ -9,6 +9,16 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_body`: two new kinds of marker in the body facts.**
+  - The request superglobals (`sg_get`, `sg_post`, `sg_request`,
+    `sg_cookie`, `sg_server`, `sg_files`, `sg_globals`).
+  - The short open tag when PHP follows it (`php_short`: `<?`, white space,
+    then `$`, a call or a statement such as `echo` / `eval`; never `<?php`,
+    `<?=` or `<?xml`).
+
+  A shell with no function name (`$f = $_GET[1]; $f($_POST[2]);`) or one
+  opened with `<?` past 32 KB left no marker before. Facts only: CFM's rule
+  418 is narrowed on them in a later change.
 - **check-deps watches the Rust side.** A newer stable Rust than
   `RUST_VERSION` is reported (never bumped: a toolchain is a reviewed
   change), and every crates.io package in `modules/ngx_cfm/Cargo.lock` is
