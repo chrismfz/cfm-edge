@@ -95,7 +95,7 @@ watching
 --- no_error_log
 [error]
 no certificate store
-took over the lock
+has held the lock
 
 
 
@@ -438,7 +438,7 @@ checked gen=2 ver=v3 exact=3 wild=1 pairs=3 bad=0
 
 
 
-=== TEST 18: a root file others can write is refused too
+=== TEST 18: a root file others can write is refused, and loaded once the operator fixes its mode (ctime)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -450,13 +450,16 @@ checked gen=2 ver=v3 exact=3 wild=1 pairs=3 bad=0
             f:write([=[' . $::DUMP . ']=])
             f:close()
             assert(fs.chmod(path, 438) == 0)
+            -- refused at the first ticks; a chmod changes only the ctime
+            ngx.sleep(2.5)
+            assert(fs.chmod(path, 420) == 0)
             ngx.say("ok")
         }
     }'
 --- response_body
 ok
+--- timeout: 5
 --- wait: 3
 --- error_log eval
-qr/refused \S+: owned by uid 0 mode 666, not uid 0 and writable by its owner only/
---- no_error_log
-loaded ver=
+[qr/refused \S+: owned by uid 0 mode 666, not uid 0 and writable by its owner only/,
+ qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1/]

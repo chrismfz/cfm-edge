@@ -117,7 +117,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5432; // "CFMCERT2": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5433; // "CFMCERT3": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -137,13 +137,37 @@ struct Header {
     /// and new lengths, so a write that dies half way is zeroed by the next
     len: [AtomicU64; 2],
     sum: [AtomicU64; 2],
-    /// dev, ino, size, mtime s, mtime ns of the last file a load was tried
-    /// on (taken or refused for what it is): not read again until it changes
-    tried_id: [AtomicU64; 5],
+    /// dev, ino, size, mtime, ctime (s, ns) of the last file a load was
+    /// tried on (taken or refused for what it is): not read again until it
+    /// changes. ctime too: a chmod or chown (the operator fixing a refused
+    /// file) changes nothing else.
+    tried_id: [AtomicU64; ID_LEN],
     /// length and FNV-1a of the last file loaded: the same content renamed
     /// in again (a touch) is not parsed again
     input_len: AtomicU64,
     input_sum: AtomicU64,
+    /// the same of the last content a parse was started on: content that
+    /// was refused, or killed the worker parsing it, is not parsed again
+    /// when the daemon only re-stamps its time
+    tried_len: AtomicU64,
+    tried_sum: AtomicU64,
+    /// 1: the next load replaces, even an incomplete dump (after a reload,
+    /// as the Lua's workers seed from the file; after a failed check, whose
+    /// blob must not be merged)
+    reseed: AtomicU32,
+}
+
+const ID_LEN: usize = 7;
+
+/// Forgets the file and its content and asks the next load to replace: the
+/// next tick reads the file again whatever it was.
+fn forget(h: &Header) {
+    write_id(&h.tried_id, [0; ID_LEN]);
+    h.input_len.store(0, Ordering::Release);
+    h.input_sum.store(0, Ordering::Release);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    h.reseed.store(1, Ordering::Release);
 }
 
 const _: () = assert!(core::mem::align_of::<Header>() <= 8);
@@ -296,10 +320,9 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 return Status::NGX_ERROR.into();
             }
             // a reload may change path= or owner=: the file is judged again
-            // under the new settings (the blob stays until it is)
-            write_id(&h.tried_id, [0; 5]);
-            h.input_len.store(0, Ordering::Release);
-            h.input_sum.store(0, Ordering::Release);
+            // under the new settings (the blob stays until it is), and the
+            // next load replaces, as the Lua's new workers seed from the file
+            forget(h);
             (*zone).data = data;
             return Status::NGX_OK.into();
         }
@@ -323,6 +346,9 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 tried_id: Default::default(),
                 input_len: AtomicU64::new(0),
                 input_sum: AtomicU64::new(0),
+                tried_len: AtomicU64::new(0),
+                tried_sum: AtomicU64::new(0),
+                reseed: AtomicU32::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -446,21 +472,23 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
     }
 }
 
-fn file_id(m: &std::fs::Metadata) -> [u64; 5] {
+fn file_id(m: &std::fs::Metadata) -> [u64; ID_LEN] {
     [
         m.dev(),
         m.ino(),
         m.size(),
         m.mtime() as u64,
         m.mtime_nsec() as u64,
+        m.ctime() as u64,
+        m.ctime_nsec() as u64,
     ]
 }
 
-fn read_id(a: &[AtomicU64; 5]) -> [u64; 5] {
+fn read_id(a: &[AtomicU64; ID_LEN]) -> [u64; ID_LEN] {
     core::array::from_fn(|i| a[i].load(Ordering::Acquire))
 }
 
-fn write_id(a: &[AtomicU64; 5], v: [u64; 5]) {
+fn write_id(a: &[AtomicU64; ID_LEN], v: [u64; ID_LEN]) {
     for (x, y) in a.iter().zip(v) {
         x.store(y, Ordering::Release);
     }
@@ -554,7 +582,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
 /// tried again next tick. `Moved`: the file was replaced between the stat
 /// and the open: read next tick, nothing said.
 enum ReadErr {
-    Refused([u64; 5], String),
+    Refused([u64; ID_LEN], String),
     Io(String),
     Moved,
 }
@@ -562,7 +590,7 @@ enum ReadErr {
 /// Opens the file without following a symlink or blocking on a FIFO, and
 /// reads it if it is the file stat saw, a regular file of `owner=` that
 /// only its owner can write, of at most INPUT_MAX bytes.
-fn read_file(w: &Worker, seen: [u64; 5]) -> Result<Vec<u8>, ReadErr> {
+fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
@@ -613,7 +641,7 @@ fn read_file(w: &Worker, seen: [u64; 5]) -> Result<Vec<u8>, ReadErr> {
 
 /// Reads, checks and publishes one file. Under the lock. `seen` is the file
 /// as stat saw it.
-fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
+fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let t = Instant::now();
     let bytes = match read_file(w, seen) {
         Ok(b) => {
@@ -655,24 +683,36 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
     // again until it changes
     write_id(&h.tried_id, seen);
     let active = h.active.load(Ordering::Acquire);
-    // the same content renamed in again: no parse (the hash only when the
-    // length already matches)
     let input_len = bytes.len() as u64;
-    let input_sum = if active != NONE && input_len == h.input_len.load(Ordering::Acquire) {
-        let s = fnv64(&bytes);
-        if s == h.input_sum.load(Ordering::Acquire) {
-            ngx_log_error!(
-                NGX_LOG_INFO,
-                log,
-                "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
-                w.shown
-            );
-            return;
-        }
-        Some(s)
-    } else {
-        None
-    };
+    let input_sum = fnv64(&bytes);
+    // the same content renamed in again (or only re-stamped): no parse
+    if active != NONE
+        && input_len == h.input_len.load(Ordering::Acquire)
+        && input_sum == h.input_sum.load(Ordering::Acquire)
+    {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
+            w.shown
+        );
+        return;
+    }
+    // content a parse was already started on and did not publish (refused,
+    // or the worker died in it): not again until the content changes
+    if input_len == h.tried_len.load(Ordering::Acquire)
+        && input_sum == h.tried_sum.load(Ordering::Acquire)
+    {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: {} holds content already tried: skipped",
+            w.shown
+        );
+        return;
+    }
+    h.tried_len.store(input_len, Ordering::Release);
+    h.tried_sum.store(input_sum, Ordering::Release);
     let dump = match cfm_certs::parse_dump(&bytes, cfm_certs::Limits::default()) {
         Ok(d) => d,
         Err(e) => {
@@ -686,7 +726,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
             return;
         }
     };
-    let input_sum = input_sum.unwrap_or_else(|| fnv64(&bytes));
     drop(bytes);
     let complete = dump.complete;
     let ver = safe(dump.version.as_bytes());
@@ -703,40 +742,32 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
         return;
     }
     // an incomplete dump is merged into what is loaded, as the Lua's
-    // merge_incomplete does: a name it lacks keeps its pair
-    let (ix, mode) = if !complete && active <= 1 {
+    // merge_incomplete does: a name it lacks keeps its pair. Not after a
+    // reload or a failed check (`reseed`), and only from a half that is
+    // what the loader wrote: a damaged one would be carried into a blob
+    // with a fresh checksum. Otherwise the dump replaces.
+    let reseed = h.reseed.load(Ordering::Acquire) != 0;
+    let (ix, mode) = if !complete && active <= 1 && !reseed {
         let a = active as usize;
         let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
         // SAFETY: the current half of this process's own mapping; nobody
         // writes it while this process holds the lock
         let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-        // merged only from a half that is what the loader wrote: a damaged
-        // one would be carried into a blob with a fresh checksum
-        if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
-            write_id(&h.tried_id, [0; 5]);
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} complete=0 not merged: the current blob fails its checksum (a complete dump rebuilds it)",
-                ver
-            );
-            return;
-        }
+        let trusted = fnv64(cur) == h.sum[a].load(Ordering::Acquire);
         match BlobView::open(cur) {
-            Ok(v) => {
+            Ok(v) if trusted => {
                 let mut ix = Index::from_blob(&v);
                 ix.merge(new);
                 (ix, "merge")
             }
-            Err(e) => {
+            _ => {
                 ngx_log_error!(
                     NGX_LOG_ERR,
                     log,
-                    "ngx_cfm: cfm_certs_shadow: ver={} complete=0 not merged: the current blob does not open ({:?})",
-                    ver,
-                    e
+                    "ngx_cfm: cfm_certs_shadow: ver={} complete=0: the current blob fails its check, replaced instead of merged",
+                    ver
                 );
-                return;
+                (new, "replace")
             }
         }
     } else {
@@ -821,6 +852,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
     }
     h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    h.reseed.store(0, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
         NGX_LOG_WARN,
@@ -920,9 +954,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         );
     } else {
         // the next tick reads the file again and replaces the bad half
-        write_id(&h.tried_id, [0; 5]);
-        h.input_len.store(0, Ordering::Release);
-        h.input_sum.store(0, Ordering::Release);
+        forget(h);
         ngx_log_error!(
             NGX_LOG_ERR,
             log,

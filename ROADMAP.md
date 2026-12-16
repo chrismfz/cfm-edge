@@ -417,11 +417,20 @@ Done (spec `--without-*`):
     tick, said hourly. The same content renamed in again is not parsed
     again (length, then FNV-1a). A dump with no usable entry keeps what is
     loaded (the Lua's `mode=none`); an incomplete one is merged into what
-    is loaded (`mode=merge`, the Lua's `merge_incomplete`). An SNI over 255
+    is loaded (`mode=merge`, the Lua's `merge_incomplete`), except after a
+    reload or a failed check, and never from a half that fails its
+    checksum: then it replaces, as the Lua's new workers seed from the
+    file. Content a parse started on and did not publish (refused, or the
+    worker died in it) is not parsed again when the daemon only re-stamps
+    the file's time. The file's identity includes its ctime, so a chmod or
+    chown that fixes a refused file is seen. An SNI over 255
     bytes answers nothing (OpenSSL refuses a longer host_name), which also
     bounds the work on a name of any length (a 200 KB dotted SAN cost
     gigabytes before). Both halves are kept out of core dumps
-    (`MADV_DONTDUMP`). A reload with the same zone keeps the blob; a binary
+    (`MADV_DONTDUMP`), and the half that stops being current is zeroed (a
+    site the new blob dropped leaves no key behind). A reload with the same
+    zone keeps the blob and judges the file again under the new settings
+    (`path=`, `owner=`); a binary
     upgrade starts a new zone and loads again (both zones exist until the
     old master quits). Workers only: with `master_process off` nothing
     starts (a reload would leave the timer on the old cycle).
@@ -483,7 +492,10 @@ Done (spec `--without-*`):
     blob with one copy of a pair per name (shared pairs would bound it by
     the blob; not needed at the fleet's name counts). The lookup parity runner
     (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
-    pins set_cert's lookup, not the ingest (or-chains, fail counts).
+    pins set_cert's lookup, not the ingest (or-chains, fail counts). No
+    test yet covers a HUP reload (the kept blob, the reseed) or a worker
+    killed mid-load (the master's unlock); both are for the canary's
+    reading too.
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
     `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals: bad
