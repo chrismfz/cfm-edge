@@ -219,13 +219,15 @@ pub fn classify(head: &[u8]) -> Class {
         };
     }
     // an MPEG audio frame with no ID3 tag in front (raw mp3 / mp2): the
-    // 11-bit sync, then a version, a layer, a bitrate and a sample rate that
-    // are not the reserved values
+    // 11-bit sync, a version that is not the reserved one, Layer III or II
+    // (Layer I, `FF FE` / `FF FF`, is what a UTF-16LE byte-order mark looks
+    // like, and no upload is Layer I), a bitrate and a sample rate that are
+    // not the reserved values
     if s.len() >= 3
         && s[0] == 0xff
         && s[1] & 0xe0 == 0xe0
         && (s[1] >> 3) & 3 != 1
-        && (s[1] >> 1) & 3 != 0
+        && matches!((s[1] >> 1) & 3, 1 | 2)
         && s[2] >> 4 != 0xf
         && (s[2] >> 2) & 3 != 3
     {
@@ -256,6 +258,35 @@ pub fn ext_group(ext: &str) -> Option<Group> {
         | "htaccess" => Group::Script,
         _ => return None,
     })
+}
+
+/// A file name a web server runs whatever its last extension says: a
+/// script extension before it (`shell.php.jpg`, which Apache runs as PHP
+/// under an `AddHandler` mapping), or PHP's per-directory ini (`.user.ini`,
+/// `php.ini`: `auto_prepend_file` makes any upload run as PHP). Any case.
+pub fn script_name(basename: &[u8]) -> bool {
+    let n = basename.to_ascii_lowercase();
+    if n == b".user.ini" || n == b"php.ini" {
+        return true;
+    }
+    // inside the name only PHP's own extensions: `logo.pl.png` (a language
+    // code) or `backup.inc.zip` are ordinary names
+    let comps: Vec<&[u8]> = n.split(|&c| c == b'.').collect();
+    comps.len() > 2
+        && comps[1..comps.len() - 1].iter().any(|c| {
+            matches!(
+                *c,
+                b"php"
+                    | b"php3"
+                    | b"php4"
+                    | b"php5"
+                    | b"php7"
+                    | b"php8"
+                    | b"phtml"
+                    | b"pht"
+                    | b"phar"
+            )
+        })
 }
 
 /// The group a declared media type promises (lowercase, no parameters).

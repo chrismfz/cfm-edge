@@ -69,9 +69,10 @@ impl Default for Limits {
 /// image is reported with its class, for a rule to weigh. Archives,
 /// executables and documents go to ClamAV. Two rules from the fleet's
 /// `kind=parts` reading (2026-12-15) sit on top, in `decide`: a script's name
-/// or declared type (`.php`, `application/x-php`, ...) is always scanned and
-/// sent to ClamAV, whatever the magic; and in a known binary format the weak
-/// `php_echo` (`<?=`, a chance match in compressed bytes) is not counted.
+/// or declared type (`.php`, `application/x-php`, ..., `shell.php.jpg`,
+/// `.user.ini`) is always scanned and sent to ClamAV, whatever the magic; and
+/// in a known binary format `php_echo` (`<?=`, a chance match in compressed
+/// bytes) counts only when PHP follows it (`markers::PHP_ECHO_V`).
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub scan: Vec<Class>,
@@ -307,7 +308,7 @@ struct Sink {
     head_raw: Vec<u64>, // the raw offset of each head byte (urlencoded: of its last raw byte)
     decided: bool,
     matcher: Option<Matcher>,
-    /// A binary part with no script name: weak markers are chance bytes here.
+    /// A binary part with no script name: a bare `<?=` is chance bytes here.
     weak_off: bool,
 }
 
@@ -476,14 +477,16 @@ impl<'a> Scanner<'a> {
         // outranks any magic: an image's bytes under a `.php` name (a PHP
         // payload in a JPEG) are scanned and go to ClamAV like PHP.
         let script = s.part.ext.as_deref().and_then(magic::ext_group) == Some(magic::Group::Script)
-            || s.part.ct.as_deref().and_then(magic::ct_group) == Some(magic::Group::Script);
+            || s.part.ct.as_deref().and_then(magic::ct_group) == Some(magic::Group::Script)
+            || s.part.filename.as_deref().is_some_and(magic::script_name);
         if script {
             s.part.scanned = true;
             s.part.clamav = true;
         }
-        // In a known binary format a short marker (`<?=`) is a chance match;
-        // the strong ones (`<?php`, `system(`, ...) still count, an image
-        // magic in front of PHP being a classic polyglot.
+        // In a known binary format a bare `<?=` is a chance match: there it
+        // counts only verified (PHP follows it); the strong markers
+        // (`<?php`, `system(`, ...) still count as they are, an image magic
+        // in front of PHP being a classic polyglot.
         s.weak_off = !script
             && (s.part.class.group().is_some_and(magic::Group::binary)
                 || matches!(s.part.class, Class::Ole | Class::Elf | Class::Exe));
@@ -513,7 +516,14 @@ impl<'a> Scanner<'a> {
         if let Some(m) = s.matcher.as_mut() {
             let hits = &mut s.part.hits;
             m.feed(needles, bytes, |id, i| {
-                if weak_off && markers::weak(id) {
+                // one of the two forms of `<?=` counts: in a known binary
+                // format only the verified one, elsewhere only the bare one
+                let skip = if weak_off {
+                    id == markers::PHP_ECHO
+                } else {
+                    id == markers::PHP_ECHO_V
+                };
+                if skip {
                     return;
                 }
                 let end = dec_base + i as u64 + 1;

@@ -1,9 +1,9 @@
 //! Attack markers, found by one Aho-Corasick pass whose state survives chunk
 //! boundaries. The needle list is the Lua shadow scan's (`cfm_body_facts.lua`
 //! MARKERS), same names, so the two can be compared hit for hit (but for
-//! `php_echo` in a binary format, which this scanner no longer counts:
-//! `weak`); the two
-//! verified ones (`O:<n>:"`, `C:<n>:"`) run as a small state machine beside it.
+//! `php_echo` in a binary format: see `PHP_ECHO_V`); the verified ones
+//! (`O:<n>:"`, `C:<n>:"`, and `<?=` followed by PHP) run as a small state
+//! machine beside it.
 
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::dfa::DFA;
@@ -52,19 +52,22 @@ pub const NEEDLES: &[(&str, &str)] = &[
 /// Ids past the needles: the verified markers.
 pub const PHP_OBJ: u16 = NEEDLES.len() as u16;
 pub const PHP_COBJ: u16 = NEEDLES.len() as u16 + 1;
-pub const COUNT: usize = NEEDLES.len() + 2;
-
-/// Markers short enough to occur by chance in compressed bytes (`<?=` is
-/// three): not counted in a part of a known binary format unless its name or
-/// declared type is a script's (lib.rs `decide`).
-pub fn weak(id: u16) -> bool {
-    NEEDLES.get(id as usize).is_some_and(|n| n.0 == "php_echo")
-}
+/// `<?=` followed by PHP-shaped bytes: `$`, a backtick, or a name then `(`
+/// (spaces allowed between). Reported as `php_echo`. In a known binary
+/// format the bare needle is a chance match (`<?=` is three bytes: every
+/// such hit in an image, a PDF or a zip on 2026-12-15 was one), so there
+/// only this verified form counts; elsewhere only the bare one does.
+pub const PHP_ECHO_V: u16 = NEEDLES.len() as u16 + 2;
+pub const COUNT: usize = NEEDLES.len() + 3;
+/// The bare `<?=` needle's id.
+pub const PHP_ECHO: u16 = 1;
+const _: () = assert!(NEEDLES.len() > 1);
 
 pub fn name(id: u16) -> &'static str {
     match id {
         PHP_OBJ => "php_obj",
         PHP_COBJ => "php_cobj",
+        PHP_ECHO_V => "php_echo",
         _ => NEEDLES.get(id as usize).map(|n| n.0).unwrap_or("?"),
     }
 }
@@ -99,6 +102,8 @@ pub struct Matcher {
     sid: StateID,
     obj: u8,       // 0 idle, 1 saw o/c, 2 saw ':', 3 in digits, 4 saw ':' after digits
     obj_kind: u16, // PHP_OBJ or PHP_COBJ
+    echo: u8,      // after `<?=`: 0 idle, 1 spaces, 2 in a name, 3 spaces after it
+    echo_n: u8,    // bytes spent in states 1..3 (bounded)
 }
 
 impl Matcher {
@@ -108,6 +113,8 @@ impl Matcher {
             sid,
             obj: 0,
             obj_kind: PHP_OBJ,
+            echo: 0,
+            echo_n: 0,
         }
     }
 
@@ -116,13 +123,36 @@ impl Matcher {
     pub fn feed(&mut self, n: &Needles, bytes: &[u8], mut hit: impl FnMut(u16, usize)) {
         let dfa = &n.dfa;
         for (i, &b) in bytes.iter().enumerate() {
+            let lb = b.to_ascii_lowercase();
+            // `<?=` then PHP: this byte continues what the last `<?=` began
+            if self.echo != 0 {
+                self.echo_n = self.echo_n.saturating_add(1);
+                let ws = matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+                let name = lb.is_ascii_lowercase() || b == b'_';
+                self.echo = match (self.echo, b) {
+                    _ if self.echo_n > 40 => 0,
+                    (1 | 3, _) if ws => self.echo,
+                    (1, b'$' | b'`') | (2 | 3, b'(') => {
+                        hit(PHP_ECHO_V, i);
+                        0
+                    }
+                    (1, _) if name => 2,
+                    (2, _) if name || b.is_ascii_digit() => 2,
+                    (2, _) if ws => 3,
+                    _ => 0,
+                };
+            }
             self.sid = dfa.next_state(Anchored::No, self.sid, b);
             if dfa.is_match(self.sid) {
                 for k in 0..dfa.match_len(self.sid) {
-                    hit(dfa.match_pattern(self.sid, k).as_u32() as u16, i);
+                    let id = dfa.match_pattern(self.sid, k).as_u32() as u16;
+                    if id == PHP_ECHO {
+                        self.echo = 1;
+                        self.echo_n = 0;
+                    }
+                    hit(id, i);
                 }
             }
-            let lb = b.to_ascii_lowercase();
             self.obj = match (self.obj, lb) {
                 (4, b'"') => {
                     hit(self.obj_kind, i);

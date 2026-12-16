@@ -37,21 +37,27 @@ Three rules from the fleet's `kind=parts` reading (2026-12-15, 8 nodes) sit
 on top:
 
 - **A script's name outranks the magic.** A `.php` (`.phtml`, `.php5`,
-  `.phar`, `.inc`, `.shtml`, `.cgi`, `.pl`, `.asp`, `.jsp`, `.htaccess`, ...)
-  or a declared `application/x-php` is always scanned and sent to ClamAV,
-  whatever its bytes are, and bytes of another group are `~mm`. A
-  restore plugin's upload of a JPEG named `.php` (a PHP payload in an image)
-  raised no flag before. A script name over script bytes is `~mm` too when
-  its declared type promises a binary (`shell.php` sent as `image/jpeg`).
-- **The weak `php_echo` (`<?=`, three bytes) is not counted in a known
-  binary format** (image, audio/video, PDF, archive, Office, ELF, EXE) unless
-  the name is a script's. All 27 of the reading's `php_echo` hits in such
-  files were chance bytes in compressed data. The strong markers (`<?php`,
-  `system(`, ...) still count: PHP in a JPEG comment is a real technique.
-  This is the one place where this scanner and the Lua shadow scan differ on
-  purpose.
-- **A raw MPEG audio frame** (an mp3 with no ID3 tag) is `mp3`, not `bin`:
-  the reading's one false `~mm`.
+  `.phar`, `.inc`, `.shtml`, `.cgi`, `.pl`, `.asp`, `.jsp`, `.htaccess`, ...),
+  a PHP extension inside the name (`shell.php.jpg`, which Apache runs as PHP
+  under an `AddHandler` mapping), PHP's per-directory ini (`.user.ini`,
+  `php.ini`: `auto_prepend_file`) or a declared `application/x-php` is
+  always scanned and sent to ClamAV, whatever its bytes are, and bytes of
+  another group under a script extension are `~mm`. A restore plugin's
+  upload of a JPEG named `.php` (a PHP payload in an image) raised no flag
+  before. A script name over script bytes is `~mm` too when its declared
+  type promises a binary (`shell.php` sent as `image/jpeg`).
+- **In a known binary format** (image, audio/video, PDF, archive, Office,
+  ELF, EXE) with no script name, **`php_echo` (`<?=`, three bytes) counts
+  only when PHP follows it**: `$`, a backtick, or a name then `(`, spaces
+  allowed (`markers::PHP_ECHO_V`, still reported as `php_echo`). All 27 of
+  the reading's `php_echo` hits in such files were chance bytes in
+  compressed data, while `<?=`$_GET[c]`?>` behind a PNG header has no other
+  marker at all. The strong markers (`<?php`, `system(`, ...) count as they
+  are. This is the one place where this scanner and the Lua shadow scan
+  differ on purpose.
+- **A raw MPEG audio frame** (an mp3 with no ID3 tag, Layer III or II) is
+  `mp3`, not `bin`: the reading's one false `~mm`. Layer I is left out, as
+  `FF FE` is also a UTF-16LE byte-order mark.
 
 Field names are kept as sent: PHP does not percent-decode a multipart name,
 so `requests[1][body][%72equests]` stays what PHP sees.

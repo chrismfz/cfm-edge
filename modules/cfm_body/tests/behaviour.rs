@@ -102,6 +102,84 @@ fn weak_marker_is_not_counted_in_a_binary_format() {
 }
 
 #[test]
+fn php_echo_in_a_binary_format_counts_when_php_follows() {
+    // the magic-prefixed polyglot: PNG header, then a short tag running a
+    // backtick command (no strong marker at all)
+    let png = b"\x89PNG\r\n\x1a\n";
+    for (tail, want) in [
+        (&b"<?=`$_GET[0]`?>"[..], true),
+        (b"<?= $x ?>", true),
+        (b"<?=\t\r\n$x", true),
+        (b"<?=phpinfo()?>", true),
+        (b"<?= passthru ($c)", true),
+        (b"<?=\x9c\x01", false),
+        (b"<?=abc;", false),
+        (b"<?=1+1", false),
+    ] {
+        let mut b = png.to_vec();
+        b.extend_from_slice(tail);
+        let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+        let p = &scan(MP, &body).parts[0];
+        let names = hit_names(p);
+        assert_eq!(names.contains(&"php_echo"), want, "{tail:?}: {names:?}");
+        assert!(
+            names.iter().filter(|n| **n == "php_echo").count() <= 1,
+            "{tail:?} counted once: {names:?}"
+        );
+    }
+    // forty bytes of spaces after `<?=` end the wait
+    let mut b = png.to_vec();
+    b.extend_from_slice(b"<?=");
+    b.extend_from_slice(&[b' '; 41]);
+    b.extend_from_slice(b"$x");
+    let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+    assert!(scan(MP, &body).parts[0].hits.is_empty());
+    // verified across chunk boundaries, byte by byte
+    let mut b = png.to_vec();
+    b.extend_from_slice(b"<?= `id`");
+    let body = mp_body(&[("f", Some("a.png"), Some("image/png"), &b)]);
+    let chunks: Vec<&[u8]> = body.chunks(1).collect();
+    let f = scan_chunks(MP, &chunks);
+    assert_eq!(hit_names(&f.parts[0]), vec!["php_echo"]);
+    // in text, one php_echo per `<?=`, verified or not
+    let body = mp_body(&[("f", Some("a.txt"), None, b"<?= $a ?> <?=1?>")]);
+    let p = &scan(MP, &body).parts[0];
+    assert_eq!(hit_names(p), vec!["php_echo"]);
+    assert_eq!(p.hits[0].count, 2);
+    assert_eq!(
+        cfm_body::markers::name(cfm_body::markers::PHP_ECHO),
+        "php_echo"
+    );
+}
+
+#[test]
+fn script_names_inside_the_name_and_php_ini() {
+    let mut jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF".to_vec();
+    jpg.extend_from_slice(b"\x00<?=\x9c");
+    // shell.php.jpg: Apache runs it as PHP under an AddHandler mapping
+    for name in ["shell.php.jpg", "SHELL.PHTML.png", "x.php5.gif"] {
+        let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(p.scanned && p.clamav, "{name}");
+        assert_eq!(hit_names(p), vec!["php_echo"], "{name}: bare <?= counts");
+    }
+    // ordinary dotted names are not
+    for name in ["logo.pl.png", "backup.inc.jpg", "my.photo.jpg", "a..jpg"] {
+        let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(!p.clamav && p.hits.is_empty(), "{name}");
+    }
+    // PHP's per-directory ini
+    for name in [".user.ini", "PHP.INI"] {
+        let body = mp_body(&[("f", Some(name), None, b"auto_prepend_file=x.jpg")]);
+        let p = &scan(MP, &body).parts[0];
+        assert!(p.scanned && p.clamav, "{name}");
+    }
+    let body = mp_body(&[("f", Some("settings.ini"), None, b"a=1")]);
+    assert!(!scan(MP, &body).parts[0].clamav);
+}
+
+#[test]
 fn script_name_outranks_the_magic() {
     // a JPEG under a .php name (the 2026-12-15 restore-plugin upload on
     // mars): mismatch, scanned, ClamAV, and the weak marker counts again
@@ -172,6 +250,9 @@ fn raw_mpeg_audio_without_id3_is_mp3() {
         b"\xff\xf9\x90\x64",
         b"\xff\xfb\xf0\x64",
         b"\xff\xfb\x9c\x64",
+        // Layer I is what a UTF-16LE byte-order mark looks like: text, not mp3
+        b"\xff\xfe\x61\x62",
+        b"\xff\xff\x61\x62",
     ] {
         let mut b = h.to_vec();
         b.extend_from_slice(b"\x00\x01");
