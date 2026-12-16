@@ -197,7 +197,7 @@ Fixed / Hardened / Security / Removed**.
 ### Changed
 - **`cfm_body`: three rules from the fleet's `kind=parts` reading.** A
   script's name or declared type (`.php`, `.phtml`, `.htaccess`,
-  `shell.php.jpg`, `.user.ini`, `application/x-php`, ...) is always scanned
+  `shell.php.jpg`, `x.cgi.png`, `.user.ini`, `application/x-php`, ...) is always scanned
   and sent to ClamAV whatever its magic, and an image under a `.php` name, or
   a `.php` sent as an image, is `~mm` (a PHP-in-JPEG upload raised nothing
   before). In a known binary format `php_echo` (`<?=`) counts only when PHP

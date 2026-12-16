@@ -269,8 +269,10 @@ pub fn script_name(basename: &[u8]) -> bool {
     if n == b".user.ini" || n == b"php.ini" {
         return true;
     }
-    // inside the name only PHP's own extensions: `logo.pl.png` (a language
-    // code) or `backup.inc.zip` are ordinary names
+    // inside the name: PHP's own extensions, and the other handlers an
+    // AddHandler mapping runs (pl, cgi, shtml, inc). `logo.pl.png` (a
+    // language code) is caught too; 0 such names in the uploads of titan,
+    // virgo and earth (2026-12-16), and the cost is a scan, not a block
     let comps: Vec<&[u8]> = n.split(|&c| c == b'.').collect();
     comps.len() > 2
         && comps[1..comps.len() - 1].iter().any(|c| {
@@ -285,6 +287,10 @@ pub fn script_name(basename: &[u8]) -> bool {
                     | b"phtml"
                     | b"pht"
                     | b"phar"
+                    | b"pl"
+                    | b"cgi"
+                    | b"shtml"
+                    | b"inc"
             )
         })
 }

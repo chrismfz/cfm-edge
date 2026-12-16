@@ -157,14 +157,22 @@ fn script_names_inside_the_name_and_php_ini() {
     let mut jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF".to_vec();
     jpg.extend_from_slice(b"\x00<?=\x9c");
     // shell.php.jpg: Apache runs it as PHP under an AddHandler mapping
-    for name in ["shell.php.jpg", "SHELL.PHTML.png", "x.php5.gif"] {
+    for name in [
+        "shell.php.jpg",
+        "SHELL.PHTML.png",
+        "x.php5.gif",
+        "logo.pl.png",
+        "x.CGI.jpg",
+        "a.shtml.gif",
+        "backup.inc.jpg",
+    ] {
         let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
         let p = &scan(MP, &body).parts[0];
         assert!(p.scanned && p.clamav, "{name}");
         assert_eq!(hit_names(p), vec!["php_echo"], "{name}: bare <?= counts");
     }
     // ordinary dotted names are not
-    for name in ["logo.pl.png", "backup.inc.jpg", "my.photo.jpg", "a..jpg"] {
+    for name in ["my.photo.jpg", "a..jpg", "x.plx.jpg", "p.include.jpg"] {
         let body = mp_body(&[("f", Some(name), Some("image/jpeg"), &jpg)]);
         let p = &scan(MP, &body).parts[0];
         assert!(!p.clamav && p.hits.is_empty(), "{name}");

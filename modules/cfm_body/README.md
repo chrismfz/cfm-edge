@@ -38,8 +38,9 @@ on top:
 
 - **A script's name outranks the magic.** A `.php` (`.phtml`, `.php5`,
   `.phar`, `.inc`, `.shtml`, `.cgi`, `.pl`, `.asp`, `.jsp`, `.htaccess`, ...),
-  a PHP extension inside the name (`shell.php.jpg`, which Apache runs as PHP
-  under an `AddHandler` mapping), PHP's per-directory ini (`.user.ini`,
+  a script extension inside the name (`shell.php.jpg`, `x.cgi.png`: Apache
+  runs either through an `AddHandler` mapping, so `logo.pl.png` counts too;
+  the uploads of three nodes held no such name), PHP's per-directory ini (`.user.ini`,
   `php.ini`: `auto_prepend_file`) or a declared `application/x-php` is
   always scanned and sent to ClamAV, whatever its bytes are, and bytes of
   another group under a script extension are `~mm`. A restore plugin's
