@@ -34,7 +34,7 @@ our $BODY = "--$B\r\n"
 our $CT = "multipart/form-data; boundary=$B";
 # ... and its facts, the same for every delivery
 our $FACTS = "enc=mp bytes=" . length($BODY)
-  . " n=2 closed=1 past=0 F:f:.jpg:image/jpeg:php:26~mm~av!php_tag+system f:t:-:-:text:5";
+  . " n=2 closed=1 past=0 F:f:.jpg:image/jpeg:php:26~mm~av!php_tag+system+sg_get f:t:-:-:text:5";
 # a line as the access log writes it: the facts, then the scanner's time
 sub line { my ($facts) = @_; qr/facts=\[\Q$facts\E us=\d+\]/ }
 
@@ -215,7 +215,7 @@ after
 --- timeout: 0.5
 --- wait: 1
 --- error_log eval
-::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system")
+::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system+sg_get")
 
 
 
@@ -229,7 +229,7 @@ after
 --- timeout: 0.5
 --- wait: 1
 --- error_log eval
-::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system")
+::line("partial=1 enc=mp bytes=120 n=1 closed=0 past=0 F:f:.jpg:image/jpeg:php:25+~mm~av!php_tag+system+sg_get")
 
 
 

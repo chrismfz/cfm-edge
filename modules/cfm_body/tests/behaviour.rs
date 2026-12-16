@@ -36,7 +36,7 @@ fn multipart_file_and_field() {
     assert_eq!(b.size, 26, "the CRLF before the delimiter is not content");
     assert!(b.mismatch, "declared image/jpeg, bytes are php");
     assert!(b.scanned && b.clamav);
-    assert_eq!(hit_names(b), vec!["php_tag", "system"]);
+    assert_eq!(hit_names(b), vec!["php_tag", "system", "sg_get"]);
     assert!(!b.open);
     assert_eq!(
         &body[b.raw_start as usize..b.raw_start as usize + 5],
@@ -67,7 +67,7 @@ fn images_are_scanned_too() {
     let p = &f.parts[0];
     assert_eq!(p.class, Class::Png);
     assert!(p.scanned && !p.mismatch);
-    assert_eq!(hit_names(p), vec!["php_tag", "system"]);
+    assert_eq!(hit_names(p), vec!["php_tag", "system", "sg_get"]);
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn script_name_outranks_the_magic() {
         let p = &scan(MP, &body).parts[0];
         assert_eq!(p.class, Class::Jpeg, "{name}");
         assert!(p.scanned && p.clamav, "{name}: scanned and sent to ClamAV");
-        assert_eq!(hit_names(p), vec!["php_echo"], "{name}");
+        assert_eq!(hit_names(p), vec!["php_echo", "sg_get"], "{name}");
     }
     // the name decides the mismatch first: .php promises a script, the bytes are an image
     let body = mp_body(&[("f", Some("shell.php"), Some("image/jpeg"), &jpg)]);
@@ -544,4 +544,80 @@ fn php_echo_in_a_name_counts_once() {
     );
     let names: Vec<_> = f.parts[0].name_hits.iter().map(|h| h.name()).collect();
     assert_eq!(names, vec!["php_echo"]);
+}
+
+#[test]
+fn short_open_tag_followed_by_php() {
+    // `<?` then white space then PHP-shaped bytes, in a text field
+    let cases: &[(&[u8], bool)] = &[
+        (b"<? system($_GET[c]); ?>", true),
+        (b"<?\n\t$f = $_GET[1]; $f($_POST[2]);", true),
+        (b"<? @eval($x);", true),
+        (b"<? `id`;", true),
+        (b"<? \\System\\run('x');", true),
+        (b"<? echo 1; ?>", true),
+        (b"<? include_once 'x.php';", true),
+        (b"<? (function(){})();", true),
+        (b"<?php echo 1;", false),
+        (b"<?xml version=\"1.0\"?><a/>", false),
+        (b"<?= $x ?>", false),
+        (b"<?x(1)", false),
+        (b"a <? b c d", false),
+        (b"<? echo", false),
+        (b"<?\techo1;", false),
+        (b"<?  averyveryverylongname_with_more x(", false),
+    ];
+    for (v, want) in cases {
+        let body = mp_body(&[("t", None, None, v)]);
+        let names = hit_names(&scan(MP, &body).parts[0]);
+        assert_eq!(
+            names.contains(&"php_short"),
+            *want,
+            "{:?}: {names:?}",
+            String::from_utf8_lossy(v)
+        );
+    }
+    // a name longer than the buffer, then `(`: a call, and no out-of-bounds read
+    let long = b"<? aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(1)";
+    let body = mp_body(&[("t", None, None, &long[..])]);
+    assert!(hit_names(&scan(MP, &body).parts[0]).contains(&"php_short"));
+    // forty bytes of spaces after `<? ` end the wait
+    let mut v = b"<?".to_vec();
+    v.extend_from_slice(&[b' '; 41]);
+    v.extend_from_slice(b"$x");
+    let body = mp_body(&[("t", None, None, &v)]);
+    assert!(!hit_names(&scan(MP, &body).parts[0]).contains(&"php_short"));
+}
+
+#[test]
+fn short_open_tag_across_chunks() {
+    let body = b"a=1&b=%3C? system(1)";
+    for cut in 1..body.len() {
+        let f = scan_chunks(
+            b"application/x-www-form-urlencoded",
+            &[&body[..cut], &body[cut..]],
+        );
+        assert!(
+            hit_names(&f.parts[1]).contains(&"php_short"),
+            "cut at {cut}"
+        );
+    }
+}
+
+#[test]
+fn superglobals_are_markers() {
+    for (v, m) in [
+        (&b"$f=$_GET[1];"[..], "sg_get"),
+        (b"$_post['x']", "sg_post"),
+        (b"$_REQUEST", "sg_request"),
+        (b"$_COOKIE", "sg_cookie"),
+        (b"$_SERVER['HTTP_X']", "sg_server"),
+        (b"$_FILES", "sg_files"),
+        (b"$GLOBALS['a']", "sg_globals"),
+    ] {
+        let body = mp_body(&[("t", None, None, v)]);
+        assert_eq!(hit_names(&scan(MP, &body).parts[0]), vec![m], "{m}");
+    }
+    let body = mp_body(&[("t", None, None, b"price $ 5 _GET")]);
+    assert!(hit_names(&scan(MP, &body).parts[0]).is_empty());
 }

@@ -1,9 +1,10 @@
 //! Attack markers, found by one Aho-Corasick pass whose state survives chunk
 //! boundaries. The needle list is the Lua shadow scan's (`cfm_body_facts.lua`
 //! MARKERS), same names, so the two can be compared hit for hit (but for
-//! `php_echo` in a binary format: see `PHP_ECHO_V`); the verified ones
-//! (`O:<n>:"`, `C:<n>:"`, and `<?=` followed by PHP) run as a small state
-//! machine beside it.
+//! `php_echo` in a binary format: see `PHP_ECHO_V`), and for the superglobal
+//! needles (`sg_*`, 2026-12-16), which the Lua list does not have; the
+//! verified ones (`O:<n>:"`, `C:<n>:"`, `<?=` followed by PHP, and the short
+//! open tag `<?` followed by PHP) run as a small state machine beside it.
 
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::dfa::DFA;
@@ -47,6 +48,16 @@ pub const NEEDLES: &[(&str, &str)] = &[
     ("ws_indoxploit", "indoxploit"),
     ("ws_0byt3m1n1", "0byt3m1n1"),
     ("ws_weevely", "weevely"),
+    // PHP's request superglobals (2026-12-16): a shell that names no
+    // function (`$f = $_GET[1]; $f($_POST[2]);`) still reads one. Facts, not a
+    // verdict: every PHP file an editor saves has them too.
+    ("sg_get", "$_get"),
+    ("sg_post", "$_post"),
+    ("sg_request", "$_request"),
+    ("sg_cookie", "$_cookie"),
+    ("sg_server", "$_server"),
+    ("sg_files", "$_files"),
+    ("sg_globals", "$globals"),
 ];
 
 /// Ids past the needles: the verified markers.
@@ -58,7 +69,15 @@ pub const PHP_COBJ: u16 = NEEDLES.len() as u16 + 1;
 /// such hit in an image, a PDF or a zip on 2026-12-15 was one), so there
 /// only this verified form counts; elsewhere only the bare one does.
 pub const PHP_ECHO_V: u16 = NEEDLES.len() as u16 + 2;
-pub const COUNT: usize = NEEDLES.len() + 3;
+/// The short open tag `<?` followed by PHP (2026-12-16): `<?` then white
+/// space (so never `<?php`, `<?=` or `<?xml`), then within 40 bytes `$`, a
+/// backtick, `(`, a name (`\` allowed in it) then `(`, or one of the
+/// statements a short-tag shell opens with (`echo`, `print`, `eval`,
+/// `include`, `require`, `return`, …) then white space; `@` and `\` may
+/// stand in front. Reported as `php_short`. With `short_open_tag` on, PHP
+/// runs `<? system($_GET[c]); ?>` as it runs `<?php`: no needle saw it.
+pub const PHP_SHORT_V: u16 = NEEDLES.len() as u16 + 3;
+pub const COUNT: usize = NEEDLES.len() + 4;
 /// The bare `<?=` needle's id.
 pub const PHP_ECHO: u16 = 1;
 const _: () = assert!(NEEDLES.len() > 1);
@@ -68,6 +87,7 @@ pub fn name(id: u16) -> &'static str {
         PHP_OBJ => "php_obj",
         PHP_COBJ => "php_cobj",
         PHP_ECHO_V => "php_echo",
+        PHP_SHORT_V => "php_short",
         _ => NEEDLES.get(id as usize).map(|n| n.0).unwrap_or("?"),
     }
 }
@@ -100,11 +120,28 @@ impl Default for Needles {
 #[derive(Clone)]
 pub struct Matcher {
     sid: StateID,
-    obj: u8,       // 0 idle, 1 saw o/c, 2 saw ':', 3 in digits, 4 saw ':' after digits
-    obj_kind: u16, // PHP_OBJ or PHP_COBJ
-    echo: u8,      // after `<?=`: 0 idle, 1 spaces, 2 in a name, 3 spaces after it
-    echo_n: u8,    // bytes spent in states 1..3 (bounded)
+    obj: u8,         // 0 idle, 1 saw o/c, 2 saw ':', 3 in digits, 4 saw ':' after digits
+    obj_kind: u16,   // PHP_OBJ or PHP_COBJ
+    echo: u8,        // after `<?=`: 0 idle, 1 spaces, 2 in a name, 3 spaces after it
+    echo_n: u8,      // bytes spent in states 1..3 (bounded)
+    lt: bool,        // the last byte was `<`
+    short: u8, // after `<?`: 0 idle, 1 wants white space, 2 spaces, 3 in a name, 4 spaces after it
+    short_n: u8, // bytes spent in states 1..4 (bounded)
+    sname: [u8; 12], // the name being read in state 3 (lowercase, first 12 bytes)
+    sname_len: u8,
 }
+
+/// The statements a short-tag shell opens with, after `<? `.
+const SHORT_STMTS: &[&[u8]] = &[
+    b"echo",
+    b"print",
+    b"eval",
+    b"include",
+    b"include_once",
+    b"require",
+    b"require_once",
+    b"return",
+];
 
 impl Matcher {
     pub fn new(n: &Needles) -> Matcher {
@@ -115,6 +152,11 @@ impl Matcher {
             obj_kind: PHP_OBJ,
             echo: 0,
             echo_n: 0,
+            lt: false,
+            short: 0,
+            short_n: 0,
+            sname: [0; 12],
+            sname_len: 0,
         }
     }
 
@@ -145,6 +187,57 @@ impl Matcher {
                     _ => 0,
                 };
             }
+            // `<?` then white space then PHP: this byte continues what the
+            // last `<?` began, or starts a new one
+            if self.short != 0 {
+                self.short_n = self.short_n.saturating_add(1);
+                let ws = matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+                let name = lb.is_ascii_lowercase() || b == b'_';
+                // a name longer than the buffer (sname_len past it) is no
+                // statement; never slice past the buffer
+                let stmt = |m: &Matcher| {
+                    let l = m.sname_len as usize;
+                    l <= m.sname.len() && SHORT_STMTS.contains(&&m.sname[..l])
+                };
+                self.short = match (self.short, b) {
+                    _ if self.short_n > 40 => 0,
+                    (1, _) if ws => 2,
+                    (1, _) => 0,
+                    (2 | 4, _) if ws => self.short,
+                    (2, b'@' | b'\\') => 2,
+                    (2, b'$' | b'`' | b'(') | (3 | 4, b'(') => {
+                        hit(PHP_SHORT_V, i);
+                        0
+                    }
+                    (3, _) if ws && stmt(self) => {
+                        hit(PHP_SHORT_V, i);
+                        0
+                    }
+                    (2, _) if name => {
+                        self.sname[0] = lb;
+                        self.sname_len = 1;
+                        3
+                    }
+                    (3, _) if name || b.is_ascii_digit() || b == b'\\' => {
+                        if (self.sname_len as usize) < self.sname.len() {
+                            self.sname[self.sname_len as usize] = lb;
+                            self.sname_len += 1;
+                        } else {
+                            // longer than any statement: a plain name
+                            self.sname_len = self.sname.len() as u8 + 1;
+                        }
+                        3
+                    }
+                    (3, _) if ws => 4,
+                    _ => 0,
+                };
+            }
+            if self.lt && b == b'?' {
+                self.short = 1;
+                self.short_n = 0;
+                self.sname_len = 0;
+            }
+            self.lt = b == b'<';
             self.sid = dfa.next_state(Anchored::No, self.sid, b);
             if dfa.is_match(self.sid) {
                 for k in 0..dfa.match_len(self.sid) {

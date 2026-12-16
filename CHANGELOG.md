@@ -9,6 +9,16 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_body`: two new kinds of marker in the body facts.**
+  - The request superglobals (`sg_get`, `sg_post`, `sg_request`,
+    `sg_cookie`, `sg_server`, `sg_files`, `sg_globals`).
+  - The short open tag when PHP follows it (`php_short`: `<?`, white space,
+    then `$`, a call or a statement such as `echo` / `eval`; never `<?php`,
+    `<?=` or `<?xml`).
+
+  A shell with no function name (`$f = $_GET[1]; $f($_POST[2]);`) or one
+  opened with `<?` past 32 KB left no marker before. Facts only: CFM's rule
+  418 is narrowed on them in a later change.
 - **`cfm_certs_shadow`: the native certificate store, phase 1 (shadow).**
   A new directive of `ngx_cfm` (http block, off unless set; without it no
   zone and no timer). With `cfm_certs_shadow /var/lib/cfm/sslcollector/dump.json;`

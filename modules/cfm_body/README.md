@@ -21,7 +21,14 @@ reports:
 - **any other body**: one raw part;
 - **markers**: the same needles as the Lua shadow scan, found by one
   Aho-Corasick pass per part whose state carries across chunk boundaries,
-  plus the verified `O:<n>:"` / `C:<n>:"`. Each marker gets its first offset,
+  plus the verified `O:<n>:"` / `C:<n>:"`, and (2026-12-16) the request
+  superglobals (`sg_get` … `sg_globals`: `$_GET`, `$_POST`, `$_REQUEST`,
+  `$_COOKIE`, `$_SERVER`, `$_FILES`, `$GLOBALS`), which the Lua list does not
+  have, and the short open tag followed by PHP, `php_short` (`<?`, then white
+  space, then within 40 bytes `$`, a backtick, `(`, a name then `(`, or a
+  statement such as `echo` / `eval` / `include`; never `<?php`, `<?=` or
+  `<?xml`). A shell with no function name (`$f = $_GET[1]; $f($_POST[2]);`)
+  or opened with `<?` was otherwise unseen. Each marker gets its first offset,
   its raw offset and a count, and is flagged "past" when it ends beyond the
   32 KB window;
 - **names**: a part's field name, filename and Content-Type, and an
