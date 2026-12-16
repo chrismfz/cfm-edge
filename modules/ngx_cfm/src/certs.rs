@@ -3,12 +3,13 @@
 //! What it does, and only this: with `cfm_certs_shadow <path>;` in the http
 //! block, each worker looks at the cfm daemon's sslcollector snapshot
 //! (`/var/lib/cfm/sslcollector/dump.json`, the file the edge Lua seeds its
-//! own store from) every `interval`. When the file changed, ONE worker (a
-//! try-lock in shared memory) reads it with `cfm_certs` (the Lua's
-//! semantics), checks the result against its own index, and writes it as a
-//! flat blob into the idle half of a shared-memory zone, then makes that half
-//! the current one. Every worker then checks the current blob (its checksum,
-//! and every name against the blob's own tables) and says so in the log.
+//! own store from) every `interval`. When the file changed, ONE worker (the
+//! zone's own mutex, tried, never waited on) reads it with `cfm_certs` (the
+//! Lua's semantics), checks the result against its own index, and writes it
+//! as a flat blob into the idle half of a shared-memory zone, then makes that
+//! half the current one. Every worker then checks the current blob (its
+//! checksum, and every name against the blob's own tables) and says so in
+//! the log.
 //!
 //! It serves nothing: no handshake, request or variable reads the store.
 //! The Lua still decides every certificate. The point of phase 1 is to prove,
@@ -22,11 +23,16 @@
 //! the old cycle's zone and log, so a single process sets nothing up.
 //! cfm-edge ROADMAP.md §4 holds the design and the phases.
 //!
-//! Never blocks a worker on another: every lock is a try-lock, held only by
-//! the timer, and a holder that died (or held it 5 minutes) is taken over.
-//! A busy lock means "next tick". Nothing here runs outside the timer.
-//! Without the directive nothing is set up (no zone, no timer), and each
-//! process says so at info.
+//! Never blocks a worker on another: the lock is tried, never waited on (a
+//! busy lock means "next tick"), and it is the zone's slab mutex, which the
+//! master frees when a worker dies holding it (ngx_unlock_mutexes). Nothing
+//! here runs outside the timer. Without the directive nothing is set up (no
+//! zone, no timer), and each process says so at info.
+//!
+//! The file is trusted only as the daemon writes it: a regular file owned by
+//! `owner=` (root by default) and not group- or world-writable. Its directory
+//! is group-writable by the edge's own user, so any other file there is
+//! refused, never followed (a symlink) and never waited on (a FIFO).
 
 use core::ffi::{c_char, c_void};
 use core::ptr;
@@ -39,12 +45,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use cfm_certs::{BlobView, Index};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_command_t, ngx_conf_t,
+    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
     ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
-    ngx_parse_size, ngx_parse_time, ngx_pid, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
-    ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate, ngx_worker,
+    ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
+    ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
+    ngx_worker,
 };
 use ngx::ngx_log_error;
 
@@ -55,31 +63,31 @@ const MAX_MAX: usize = 1 << 30;
 /// Default and bounds of `interval=`, in ms.
 const INTERVAL_DEFAULT: ngx_msec_t = 10_000;
 const INTERVAL_MIN: ngx_msec_t = 1_000;
-/// A lock a LIVE process holds this long is reported (never taken over: a
-/// holder that wakes up would write the zone with another; a holder that is
-/// gone is taken over at once).
+/// A lock one live process has held this long is reported (it is never
+/// taken from a live process; the master frees it if the holder dies).
 const LOCK_STALE_SECS: u64 = 300;
 /// A worker re-checks the current blob this often even when it did not
 /// change, so a corruption of the zone is seen.
 const RECHECK_SECS: u64 = 600;
 /// A missing or unreadable file is logged again at most this often.
 const STAT_LOG_SECS: u64 = 3600;
-/// The largest file the reader takes: the parse refuses more anyway. Also
-/// at most INPUT_PER_MAX times `max=` (a JSON is ~8 times its blob on the
-/// fleet: earth, 60 MB for 7.9 MB of PEM), so a file that cannot fit is
-/// refused before it is read.
-const INPUT_MAX: u64 = 512 << 20;
-const INPUT_PER_MAX: u64 = 8;
+/// The largest file the reader takes (~4 times earth's 60 MB on
+/// 2026-12-16; a load holds about 2 copies of it at its peak).
+const INPUT_MAX: u64 = 256 << 20;
 
-// open(2) flags std has no name for. A FIFO or a symlink in the snapshot's
-// directory (group-writable by the edge's own user) must neither block the
-// worker nor be followed: the daemon opens it the same way (cfm
-// internal/sslcollector snapshot.go, openSnapshotFile).
+// open(2) flags and errnos std has no name for (the same on x86_64 and
+// aarch64 but O_NOFOLLOW; another architecture does not build). A FIFO or a
+// symlink in the snapshot's directory must neither block the worker nor be
+// followed: the daemon opens it the same way (cfm internal/sslcollector
+// snapshot.go, openSnapshotFile).
 #[cfg(target_arch = "x86_64")]
 const O_NOFOLLOW: i32 = 0o400000;
 #[cfg(target_arch = "aarch64")]
 const O_NOFOLLOW: i32 = 0o100000;
 const O_NONBLOCK: i32 = 0o4000;
+const ELOOP: i32 = 40;
+const ENXIO: i32 = 6;
+const MADV_DONTDUMP: i32 = 16;
 
 /// `cfm_certs_shadow`'s configuration, in the http block's main conf.
 #[repr(C)]
@@ -87,6 +95,7 @@ pub struct MainConf {
     pub path: ngx_str_t,
     pub max: usize,
     pub interval: ngx_msec_t,
+    pub owner: u32,
     pub zone: *mut ngx_shm_zone_t,
 }
 
@@ -99,6 +108,7 @@ impl Default for MainConf {
             },
             max: 0,
             interval: 0,
+            owner: 0,
             zone: ptr::null_mut(),
         }
     }
@@ -107,49 +117,47 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5431; // "CFMCERT1"
+const MAGIC: u64 = 0x4346_4d43_4552_5432; // "CFMCERT2": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
 /// the blob in it). `buf` and `max` are written there and never change; a
 /// worker does not follow them: it takes the halves from its own mapping
-/// (`Worker::buf`) and checks they agree. Everything else is an atomic.
+/// (`Worker::buf`) and checks they agree. Everything else is an atomic,
+/// changed only by the holder of the zone's mutex.
 #[repr(C)]
 struct Header {
     magic: u64,
     max: usize,
     buf: [usize; 2],
-    /// the holder: its pid in the high 32 bits, the system's monotonic
-    /// seconds when it took the lock in the low 32; 0 free. One word, so a
-    /// taker never pairs a holder with another holder's time.
-    lock: AtomicU64,
     /// the half that is current, or NONE
     active: AtomicU32,
     generation: AtomicU64,
+    /// each half's length; while a half is written, the larger of its old
+    /// and new lengths, so a write that dies half way is zeroed by the next
     len: [AtomicU64; 2],
     sum: [AtomicU64; 2],
-    /// dev, ino, size, mtime s, mtime ns of the file the current blob came from
-    loaded_id: [AtomicU64; 5],
-    /// the same of the last file a load was tried on (taken or not): a file
-    /// refused once is not read again until it changes
+    /// dev, ino, size, mtime s, mtime ns of the last file a load was tried
+    /// on (taken or refused for what it is): not read again until it changes
     tried_id: [AtomicU64; 5],
-    /// FNV-1a of the last file loaded: the same content under a new name or
-    /// mtime (a touch) is not parsed again
+    /// length and FNV-1a of the last file loaded: the same content renamed
+    /// in again (a touch) is not parsed again
+    input_len: AtomicU64,
     input_sum: AtomicU64,
 }
 
 const _: () = assert!(core::mem::align_of::<Header>() <= 8);
 
-/// The system's monotonic clock in seconds (nginx's cached
-/// CLOCK_MONOTONIC: the same in every process, never stepped).
+/// The system's monotonic clock in seconds (nginx's cached CLOCK_MONOTONIC).
 fn mono_secs() -> u64 {
     // SAFETY: nginx's cached time, updated by this process's event loop
     (unsafe { ngx_current_msec } as u64) / 1000
 }
 
 /// FNV-1a, 64 bit: a cheap check that the blob a worker reads is the one the
-/// loader wrote, and that a file's content did not change (not a security
-/// boundary: only cfm-edge's own processes can write the zone).
+/// loader wrote, and that a file's content did not change. Not a security
+/// boundary: only cfm-edge's own processes write the zone, and only a file
+/// of `owner=` is read.
 fn fnv64(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &x in b {
@@ -178,7 +186,16 @@ fn safe(b: &[u8]) -> String {
     s
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>];`
+/// Keeps both halves (every site's private key) out of this process's core
+/// dumps. Best effort: a failure changes nothing else.
+unsafe fn no_dump(buf: [usize; 2], max: usize) {
+    for b in buf {
+        // SAFETY: a page-aligned range of the zone (slab pages)
+        unsafe { madvise(b as *mut c_void, max, MADV_DONTDUMP) };
+    }
+}
+
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -200,6 +217,7 @@ pub unsafe extern "C" fn directive(
         }
         let mut max = MAX_DEFAULT;
         let mut interval = INTERVAL_DEFAULT;
+        let mut owner: u32 = 0;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -223,6 +241,16 @@ pub unsafe extern "C" fn directive(
                     return c"has an invalid interval= (1s or more)".as_ptr() as *mut c_char;
                 }
                 interval = ms as ngx_msec_t;
+            } else if let Some(rest) = s.strip_prefix(b"owner=") {
+                match core::str::from_utf8(rest)
+                    .ok()
+                    .and_then(|x| x.parse::<u32>().ok())
+                {
+                    Some(u) => owner = u,
+                    None => {
+                        return c"has an invalid owner= (a numeric uid)".as_ptr() as *mut c_char;
+                    }
+                }
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -250,6 +278,7 @@ pub unsafe extern "C" fn directive(
         mcf.path = path;
         mcf.max = max;
         mcf.interval = interval;
+        mcf.owner = owner;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -282,16 +311,16 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 magic: MAGIC,
                 max: mcf.max,
                 buf: [b0, b1],
-                lock: AtomicU64::new(0),
                 active: AtomicU32::new(NONE),
                 generation: AtomicU64::new(0),
                 len: [AtomicU64::new(0), AtomicU64::new(0)],
                 sum: [AtomicU64::new(0), AtomicU64::new(0)],
-                loaded_id: Default::default(),
                 tried_id: Default::default(),
+                input_len: AtomicU64::new(0),
                 input_sum: AtomicU64::new(0),
             },
         );
+        no_dump([b0, b1], mcf.max);
         (*zone).data = h as *mut c_void;
         Status::NGX_OK.into()
     }
@@ -304,7 +333,10 @@ struct Worker {
     /// the path for log lines
     shown: String,
     interval: ngx_msec_t,
+    owner: u32,
     header: *const Header,
+    /// the zone's slab pool: its mutex is the lock
+    sp: *mut ngx_slab_pool_t,
     /// the two halves and their size, from this process's own mapping
     buf: [usize; 2],
     max: usize,
@@ -313,8 +345,8 @@ struct Worker {
     stat_err: Option<(String, u64)>,
     /// the last read error (an I/O error is retried every tick, said hourly)
     read_err: Option<(String, u64)>,
-    /// a live holder already reported as holding the lock too long
-    told_stale: u64,
+    /// the holder seen on a busy lock and since when; whether it was said
+    busy: Option<(u64, u64, bool)>,
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -330,12 +362,26 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         }
         let zone = &*mcf.zone;
         let h = &*(zone.data as *const Header);
-        // the halves must lie inside this mapping and be the size the
-        // configuration says: a header that disagrees is never followed
+        // the halves must lie inside this mapping, apart from each other and
+        // from the header, and be the size the configuration says: a header
+        // that disagrees is never followed
         let lo = zone.shm.addr as usize;
         let hi = lo + zone.shm.size;
-        let inside = |b: usize| b >= lo && b.checked_add(mcf.max).is_some_and(|e| e <= hi);
-        if h.magic != MAGIC || h.max != mcf.max || !inside(h.buf[0]) || !inside(h.buf[1]) {
+        let max = mcf.max;
+        let inside = |b: usize| b >= lo && b.checked_add(max).is_some_and(|e| e <= hi);
+        let apart =
+            |a: usize, a_len: usize, b: usize, b_len: usize| a + a_len <= b || b + b_len <= a;
+        let hp = h as *const Header as usize;
+        let hl = core::mem::size_of::<Header>();
+        let [b0, b1] = h.buf;
+        if h.magic != MAGIC
+            || h.max != max
+            || !inside(b0)
+            || !inside(b1)
+            || !apart(b0, max, b1, max)
+            || !apart(b0, max, hp, hl)
+            || !apart(b1, max, hp, hl)
+        {
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
@@ -343,20 +389,23 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             );
             return;
         }
+        no_dump([b0, b1], max);
         let raw = str_of(&mcf.path);
         let w = Box::new(Worker {
             ev: core::mem::zeroed(),
             path: PathBuf::from(OsStr::from_bytes(raw)),
             shown: safe(raw),
             interval: mcf.interval,
+            owner: mcf.owner,
             header: h,
-            buf: h.buf,
-            max: mcf.max,
+            sp: zone.shm.addr as *mut ngx_slab_pool_t,
+            buf: [b0, b1],
+            max,
             checked_gen: 0,
             checked_at: 0,
             stat_err: None,
             read_err: None,
-            told_stale: 0,
+            busy: None,
         });
         let w = Box::into_raw(w);
         WORKER = w;
@@ -412,66 +461,43 @@ fn write_id(a: &[AtomicU64; 5], v: [u64; 5]) {
     }
 }
 
-/// The try-lock: Some(the word this process holds it with), or None. Never
-/// waits. A holder that is gone is taken over; a live one never is (it
-/// would wake up and write the zone next to the new holder), only reported
-/// once it held it LOCK_STALE_SECS.
-fn try_lock(w: &mut Worker, h: &Header, log: *mut ngx_log_t) -> Option<u64> {
-    // SAFETY: nginx's pid of this process
-    let me = u64::from(unsafe { ngx_pid } as u32);
-    let now = mono_secs();
-    let mine = (me << 32) | (now & 0xffff_ffff);
-    let take = |from: u64| {
-        h.lock
-            .compare_exchange(from, mine, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    };
-    if take(0) {
-        return Some(mine);
-    }
-    let held = h.lock.load(Ordering::Acquire);
-    let holder = held >> 32;
-    if held == 0 || holder == me {
-        // free again, or ours from a tick that ended without releasing it
-        // (it cannot: every path releases)
-        return take(held).then_some(mine);
-    }
-    if !std::path::Path::new(&format!("/proc/{holder}")).exists() {
-        if take(held) {
-            ngx_log_error!(
-                NGX_LOG_WARN,
-                log,
-                "ngx_cfm: cfm_certs_shadow: took over the lock from pid {} (gone)",
-                holder
-            );
-            return Some(mine);
+/// The lock: the zone's slab mutex, tried once, never waited on. Nothing
+/// else allocates from this zone after its init, so only this module takes
+/// it; the master frees it when a worker dies holding it. A holder that
+/// keeps it LOCK_STALE_SECS (a worker stuck in a load) is reported once.
+fn try_lock(w: &mut Worker, log: *mut ngx_log_t) -> bool {
+    // SAFETY: the zone's slab pool, mapped for this worker's whole life
+    unsafe {
+        let mtx = ptr::addr_of_mut!((*w.sp).mutex);
+        if ngx_shmtx_trylock(mtx) != 0 {
+            w.busy = None;
+            return true;
         }
-        return None;
+        let lockp = (*mtx).lock;
+        let holder = if lockp.is_null() { 0 } else { *lockp };
+        let now = mono_secs();
+        match &mut w.busy {
+            Some((who, since, said)) if *who == holder => {
+                if !*said && now.saturating_sub(*since) > LOCK_STALE_SECS {
+                    *said = true;
+                    ngx_log_error!(
+                        NGX_LOG_WARN,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: pid {} has held the lock over {}s: nothing loads until it lets go",
+                        holder,
+                        LOCK_STALE_SECS
+                    );
+                }
+            }
+            _ => w.busy = Some((holder, now, false)),
+        }
+        false
     }
-    let age = (now & 0xffff_ffff).wrapping_sub(held & 0xffff_ffff) & 0xffff_ffff;
-    if age > LOCK_STALE_SECS && w.told_stale != held {
-        w.told_stale = held;
-        ngx_log_error!(
-            NGX_LOG_WARN,
-            log,
-            "ngx_cfm: cfm_certs_shadow: pid {} has held the lock {}s: nothing loads until it lets go",
-            holder,
-            age
-        );
-    }
-    None
 }
 
-/// Whether this process still holds the lock with `mine`: checked before
-/// every write to the zone, so a holder that was taken over writes nothing.
-fn still_mine(h: &Header, mine: u64) -> bool {
-    h.lock.load(Ordering::Acquire) == mine
-}
-
-fn unlock(h: &Header, mine: u64) {
-    let _ = h
-        .lock
-        .compare_exchange(mine, 0, Ordering::AcqRel, Ordering::Acquire);
+fn unlock(w: &Worker) {
+    // SAFETY: the zone's slab mutex, held by this process
+    unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.sp).mutex)) };
 }
 
 fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
@@ -498,90 +524,100 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         Ok(m) => {
             w.stat_err = None;
             let id = file_id(&m);
-            if id != read_id(&h.tried_id)
-                && let Some(mine) = try_lock(w, h, log)
-            {
+            if id != read_id(&h.tried_id) && try_lock(w, log) {
                 // another worker may have just loaded it
                 if id != read_id(&h.tried_id) {
-                    load(w, h, log, mine, id);
+                    load(w, h, log, id);
                 }
-                unlock(h, mine);
+                unlock(w);
             }
         }
     }
     let generation = h.generation.load(Ordering::Acquire);
     if generation != 0
         && (generation != w.checked_gen || now.saturating_sub(w.checked_at) >= RECHECK_SECS)
-        && let Some(mine) = try_lock(w, h, log)
+        && try_lock(w, log)
     {
         verify(w, h, log);
-        unlock(h, mine);
+        unlock(w);
     }
 }
 
-/// Opens the file without following a symlink or blocking on a FIFO, and
-/// reads it if it is a regular file of at most `limit` bytes. Its identity
-/// comes from the open file, so it is the file that was read.
-/// Why a file was not read: `Refused` is about the file itself (marked
-/// tried, not read again until it changes); `Io` may pass (a permission
-/// fixed, a descriptor free again) and is tried again next tick.
+/// Why a file was not read. `Refused`: the file itself (marked tried with
+/// the id given, not read again until it changes). `Io`: may pass (a
+/// permission fixed, a descriptor free again, a symlink that goes away):
+/// tried again next tick. `Moved`: the file was replaced between the stat
+/// and the open: read next tick, nothing said.
 enum ReadErr {
-    Refused(String),
+    Refused([u64; 5], String),
     Io(String),
+    Moved,
 }
 
-fn read_file(w: &Worker, limit: u64) -> Result<([u64; 5], Vec<u8>), ReadErr> {
-    // ELOOP: the path is a symlink (O_NOFOLLOW)
-    const ELOOP: i32 = 40;
+/// Opens the file without following a symlink or blocking on a FIFO, and
+/// reads it if it is the file stat saw, a regular file of `owner=` that
+/// only its owner can write, of at most INPUT_MAX bytes.
+fn read_file(w: &Worker, seen: [u64; 5]) -> Result<Vec<u8>, ReadErr> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(&w.path)
-        .map_err(|e| {
-            if e.raw_os_error() == Some(ELOOP) {
-                ReadErr::Refused("a symlink".into())
-            } else {
-                ReadErr::Io(e.to_string())
-            }
+        .map_err(|e| match e.raw_os_error() {
+            Some(ELOOP) => ReadErr::Io("a symlink, not followed".into()),
+            Some(ENXIO) => ReadErr::Refused(seen, "a socket".into()),
+            _ => ReadErr::Io(e.to_string()),
         })?;
     let m = f.metadata().map_err(|e| ReadErr::Io(e.to_string()))?;
-    if !m.is_file() {
-        return Err(ReadErr::Refused("not a regular file".into()));
+    let id = file_id(&m);
+    if id != seen {
+        return Err(ReadErr::Moved);
     }
-    if m.len() > limit {
-        return Err(ReadErr::Refused(format!(
-            "{} bytes, over {}",
-            m.len(),
-            limit
-        )));
+    if !m.is_file() {
+        return Err(ReadErr::Refused(id, "not a regular file".into()));
+    }
+    if m.uid() != w.owner || m.mode() & 0o022 != 0 {
+        return Err(ReadErr::Refused(
+            id,
+            format!(
+                "owned by uid {} mode {:o}, not uid {} and writable by its owner only",
+                m.uid(),
+                m.mode() & 0o7777,
+                w.owner
+            ),
+        ));
+    }
+    if m.len() > INPUT_MAX {
+        return Err(ReadErr::Refused(
+            id,
+            format!("{} bytes, over {}", m.len(), INPUT_MAX),
+        ));
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);
     (&mut f)
-        .take(limit + 1)
+        .take(INPUT_MAX + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| ReadErr::Io(e.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(ReadErr::Refused(format!(
-            "grew past {} bytes while read",
-            limit
-        )));
+    if bytes.len() as u64 > INPUT_MAX {
+        return Err(ReadErr::Refused(
+            id,
+            format!("grew past {} bytes while read", INPUT_MAX),
+        ));
     }
-    Ok((file_id(&m), bytes))
+    Ok(bytes)
 }
 
-/// Reads, checks and publishes one file. Under the lock (`mine`). `seen`
-/// is the file as stat saw it: marked tried once the file itself decided
-/// (taken or refused), never on an I/O error.
-fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, mine: u64, seen: [u64; 5]) {
+/// Reads, checks and publishes one file. Under the lock. `seen` is the file
+/// as stat saw it.
+fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
     let t = Instant::now();
-    let limit = INPUT_MAX.min(INPUT_PER_MAX * w.max as u64);
-    let (id, bytes) = match read_file(w, limit) {
-        Ok(x) => {
+    let bytes = match read_file(w, seen) {
+        Ok(b) => {
             w.read_err = None;
-            x
+            b
         }
-        Err(ReadErr::Refused(e)) => {
-            write_id(&h.tried_id, seen);
+        Err(ReadErr::Moved) => return,
+        Err(ReadErr::Refused(id, e)) => {
+            write_id(&h.tried_id, id);
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
@@ -613,20 +649,27 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, mine: u64, seen: [u64; 
     // from here on the file decides: whatever happens, it is not read
     // again until it changes
     write_id(&h.tried_id, seen);
-    let input_sum = fnv64(&bytes);
-    if h.active.load(Ordering::Acquire) != NONE && input_sum == h.input_sum.load(Ordering::Acquire)
-    {
-        write_id(&h.loaded_id, id);
-        ngx_log_error!(
-            NGX_LOG_INFO,
-            log,
-            "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
-            w.shown
-        );
-        return;
-    }
-    let (dump, ix, st, blob) = match cfm_certs::load(&bytes, cfm_certs::Limits::default()) {
-        Ok(x) => x,
+    let active = h.active.load(Ordering::Acquire);
+    // the same content renamed in again: no parse (the hash only when the
+    // length already matches)
+    let input_len = bytes.len() as u64;
+    let input_sum = if active != NONE && input_len == h.input_len.load(Ordering::Acquire) {
+        let s = fnv64(&bytes);
+        if s == h.input_sum.load(Ordering::Acquire) {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
+                w.shown
+            );
+            return;
+        }
+        Some(s)
+    } else {
+        None
+    };
+    let dump = match cfm_certs::parse_dump(&bytes, cfm_certs::Limits::default()) {
+        Ok(d) => d,
         Err(e) => {
             ngx_log_error!(
                 NGX_LOG_ERR,
@@ -638,9 +681,11 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, mine: u64, seen: [u64; 
             return;
         }
     };
+    let input_sum = input_sum.unwrap_or_else(|| fnv64(&bytes));
     drop(bytes);
-    let active = h.active.load(Ordering::Acquire);
+    let complete = dump.complete;
     let ver = safe(dump.version.as_bytes());
+    let (new, st) = Index::build_owned(dump);
     if st.ok == 0 && active != NONE {
         // the Lua changes nothing when no entry is stored (mode=none)
         ngx_log_error!(
@@ -652,28 +697,69 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, mine: u64, seen: [u64; 
         );
         return;
     }
-    if !dump.complete && active != NONE {
-        ngx_log_error!(
-            NGX_LOG_WARN,
-            log,
-            "ngx_cfm: cfm_certs_shadow: ver={} complete=0: kept what is loaded",
-            ver
-        );
-        return;
-    }
-    let bad = match cfm_certs::self_check(&ix, &blob) {
-        Ok(n) => n,
-        Err(_) => usize::MAX,
+    // an incomplete dump is merged into what is loaded, as the Lua's
+    // merge_incomplete does: a name it lacks keeps its pair
+    let (ix, mode) = if !complete && active <= 1 {
+        let a = active as usize;
+        let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+        // SAFETY: the current half of this process's own mapping; nobody
+        // writes it while this process holds the lock
+        let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+        match BlobView::open(cur) {
+            Ok(v) => {
+                let mut ix = Index::from_blob(&v);
+                ix.merge(new);
+                (ix, "merge")
+            }
+            Err(e) => {
+                ngx_log_error!(
+                    NGX_LOG_ERR,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: ver={} complete=0 not merged: the current blob does not open ({:?})",
+                    ver,
+                    e
+                );
+                return;
+            }
+        }
+    } else {
+        (new, "replace")
     };
-    if bad != 0 {
-        ngx_log_error!(
-            NGX_LOG_ERR,
-            log,
-            "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not answer as the index ({} mismatches)",
-            ver,
-            bad
-        );
-        return;
+    let blob = match cfm_certs::encode(&ix) {
+        Ok(b) => b,
+        Err(e) => {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} refused: {:?}",
+                ver,
+                e
+            );
+            return;
+        }
+    };
+    match cfm_certs::self_check(&ix, &blob) {
+        Ok(0) => {}
+        Ok(bad) => {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not answer as the index ({} mismatches)",
+                ver,
+                bad
+            );
+            return;
+        }
+        Err(e) => {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not open ({:?})",
+                ver,
+                e
+            );
+            return;
+        }
     }
     if blob.len() > w.max {
         ngx_log_error!(
@@ -687,61 +773,49 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, mine: u64, seen: [u64; 
         return;
     }
     let target: usize = if active == 0 { 1 } else { 0 };
-    if !still_mine(h, mine) {
-        ngx_log_error!(
-            NGX_LOG_WARN,
-            log,
-            "ngx_cfm: cfm_certs_shadow: ver={} not written: the lock was taken over",
-            ver
-        );
-        return;
-    }
+    let prev = (h.len[target].load(Ordering::Acquire) as usize).min(w.max);
+    // while the half is written its length is the larger of the two: if
+    // this process dies half way, the next write zeroes all of it
+    h.len[target].store(prev.max(blob.len()) as u64, Ordering::Release);
     // SAFETY: the idle half, w.max bytes of this process's mapping of the
     // zone; no process reads it (readers hold the lock, which this process
-    // holds). The rest of the half, up to what the last blob there used, is
-    // zeroed: no old key stays behind it.
+    // holds). The rest of the half, up to what was there, is zeroed: no old
+    // key stays behind the new blob.
     unsafe {
         let dst = w.buf[target] as *mut u8;
         ptr::copy_nonoverlapping(blob.as_ptr(), dst, blob.len());
-        let prev = (h.len[target].load(Ordering::Acquire) as usize).min(w.max);
         if prev > blob.len() {
             ptr::write_bytes(dst.add(blob.len()), 0, prev - blob.len());
         }
     }
     h.len[target].store(blob.len() as u64, Ordering::Release);
     h.sum[target].store(fnv64(&blob), Ordering::Release);
-    if !still_mine(h, mine) {
-        ngx_log_error!(
-            NGX_LOG_WARN,
-            log,
-            "ngx_cfm: cfm_certs_shadow: ver={} not published: the lock was taken over",
-            ver
-        );
-        return;
-    }
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
-    write_id(&h.loaded_id, id);
+    h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
         NGX_LOG_WARN,
         log,
-        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={}",
+        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={}",
         ver,
-        u8::from(dump.complete),
+        u8::from(complete),
+        mode,
         ix.exact.len(),
         ix.wild.len(),
         st.ok,
         st.fail,
-        cfm_certs::BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
+        BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
         blob.len(),
         generation,
         t.elapsed().as_millis()
     );
 }
 
-/// Checks the current blob as this worker sees it. Under the lock.
+/// Checks the current blob as this worker sees it. Under the lock. A failed
+/// check forgets the file and its content, so the next tick builds the
+/// blob again from the file.
 fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     let t = Instant::now();
     let generation = h.generation.load(Ordering::Acquire);
@@ -753,56 +827,56 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     }
     let a = active as usize;
     let len = h.len[a].load(Ordering::Acquire) as usize;
-    if len > w.max {
-        ngx_log_error!(
-            NGX_LOG_ERR,
-            log,
-            "ngx_cfm: cfm_certs_shadow: gen={} bad length {}",
-            generation,
-            len
-        );
-        return;
-    }
-    // SAFETY: the current half of this process's own mapping, written before
-    // `active` named it; nobody writes it while this process holds the lock
-    let b = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-    let sum_ok = fnv64(b) == h.sum[a].load(Ordering::Acquire);
-    let (ok, detail) = match cfm_certs::BlobView::open(b) {
-        Err(e) => (false, format!("open: {e:?}")),
-        Ok(v) => {
-            let mut bad = 0usize;
-            let mut probe = Vec::new();
-            for (wild, name, pair) in v.names() {
-                // each name asked as set_cert would ask for it: an exact
-                // name as itself, a wildcard through a host under it. A name
-                // set_cert can never reach (a wildcard of one label, a name
-                // normalisation changes) is not asked.
-                probe.clear();
-                if wild {
-                    probe.extend_from_slice(b"cfm-certs-probe.");
+    let (ok, sum_ok, detail) = if len > w.max {
+        (false, false, format!("bad length {len}"))
+    } else {
+        // SAFETY: the current half of this process's own mapping, written
+        // before `active` named it; nobody writes it while this process
+        // holds the lock
+        let b = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+        let sum_ok = fnv64(b) == h.sum[a].load(Ordering::Acquire);
+        match BlobView::open(b) {
+            Err(e) => (false, sum_ok, format!("open: {e:?}")),
+            Ok(v) => {
+                let mut bad = 0usize;
+                let mut probe = Vec::new();
+                for (wild, name, pair) in v.names() {
+                    // each name asked as set_cert would ask for it: an exact
+                    // name as itself, a wildcard through a host under it. A
+                    // name set_cert can never reach (a wildcard of one
+                    // label, a name normalisation changes, over SNI_MAX) is
+                    // not asked.
+                    probe.clear();
+                    if wild {
+                        probe.extend_from_slice(b"cfm-certs-probe.");
+                    }
+                    probe.extend_from_slice(name);
+                    if probe.len() > cfm_certs::SNI_MAX
+                        || cfm_certs::normalize_name(&probe) != probe
+                        || (wild && !name.contains(&b'.'))
+                    {
+                        continue;
+                    }
+                    let got = v.lookup_id(&probe);
+                    // a wildcard probe may meet an exact entry of that very
+                    // name; only a miss is wrong there
+                    if (!wild && got != Some(pair)) || (wild && got.is_none()) {
+                        bad += 1;
+                    }
                 }
-                probe.extend_from_slice(name);
-                if cfm_certs::normalize_name(&probe) != probe || (wild && !name.contains(&b'.')) {
-                    continue;
-                }
-                let got = v.lookup_id(&probe);
-                // a wildcard probe may meet an exact entry of that very name;
-                // only a miss is wrong there
-                if (!wild && got != Some(pair)) || (wild && got.is_none()) {
-                    bad += 1;
-                }
+                (
+                    bad == 0,
+                    sum_ok,
+                    format!(
+                        "ver={} exact={} wild={} pairs={} bad={}",
+                        safe(v.version()),
+                        v.n_exact(),
+                        v.n_wild(),
+                        v.n_pairs(),
+                        bad
+                    ),
+                )
             }
-            (
-                bad == 0,
-                format!(
-                    "ver={} exact={} wild={} pairs={} bad={}",
-                    safe(v.version()),
-                    v.n_exact(),
-                    v.n_wild(),
-                    v.n_pairs(),
-                    bad
-                ),
-            )
         }
     };
     if ok && sum_ok {
@@ -818,10 +892,14 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
             t.elapsed().as_micros()
         );
     } else {
+        // the next tick reads the file again and replaces the bad half
+        write_id(&h.tried_id, [0; 5]);
+        h.input_len.store(0, Ordering::Release);
+        h.input_sum.store(0, Ordering::Release);
         ngx_log_error!(
             NGX_LOG_ERR,
             log,
-            "ngx_cfm: cfm_certs_shadow: worker {} check FAILED gen={} sum={} {}",
+            "ngx_cfm: cfm_certs_shadow: worker {} check FAILED gen={} sum={} {}: reloading from the file",
             // SAFETY: nginx's worker number
             unsafe { ngx_worker },
             generation,

@@ -115,3 +115,48 @@ fn unsorted_table_is_refused() {
         BlobError::Unsorted("exact")
     );
 }
+
+#[test]
+fn long_names_cost_nothing_and_answer_nothing() {
+    // a 200 KB dotted name: lookup_order would copy every suffix (quadratic)
+    let long = "a.".repeat(100_000) + "example";
+    let d = Dump {
+        version: "v".into(),
+        complete: true,
+        exact: vec![entry(&long, "L"), entry("ok.example", "O")],
+        wild: vec![entry(&long, "W")],
+        ..Dump::default()
+    };
+    let t = std::time::Instant::now();
+    let (ix, st) = Index::build(&d);
+    assert_eq!(st.ok, 3);
+    let b = encode(&ix).unwrap();
+    assert_eq!(cfm_certs::self_check(&ix, &b).unwrap(), 0);
+    let v = BlobView::open(&b).unwrap();
+    assert!(v.lookup(long.as_bytes()).is_none());
+    assert!(v.lookup(b"ok.example").is_some());
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn from_blob_and_merge() {
+    let (ix, b) = sample();
+    let v = BlobView::open(&b).unwrap();
+    let mut back = Index::from_blob(&v);
+    assert_eq!(back, ix);
+    let newer = Index::build(&Dump {
+        version: "v2".into(),
+        exact: vec![entry("c.gr", "C"), entry("a.gr", "A2")],
+        ..Dump::default()
+    })
+    .0;
+    back.merge(newer);
+    assert_eq!(back.version, "v2");
+    assert_eq!(back.exact.len(), 4);
+    assert!(back.exact[&b"a.gr".to_vec()].cert_pem.contains("A2"));
+    assert!(back.exact.contains_key(b"b.gr".as_slice()));
+}

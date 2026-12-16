@@ -64,6 +64,12 @@ pub struct Index {
     pub wild: HashMap<Vec<u8>, Pair>,
 }
 
+/// The longest SNI a lookup answers. OpenSSL refuses a longer host_name
+/// in a ClientHello (TLSEXT_MAXLEN_host_name), so set_cert never sees one;
+/// the cap also bounds a lookup's work on a name of any length (a stored
+/// name is limited only by the JSON reader's 1 MiB a string).
+pub const SNI_MAX: usize = 255;
+
 impl Index {
     pub fn build(d: &Dump) -> (Index, BuildStats) {
         let mut ix = Index {
@@ -78,6 +84,53 @@ impl Index {
             add(&mut ix.wild, e, &mut st);
         }
         (ix, st)
+    }
+
+    /// As [`Index::build`], taking the dump's strings instead of copying
+    /// them: the loader holds one copy of each PEM, not two.
+    pub fn build_owned(d: Dump) -> (Index, BuildStats) {
+        let mut ix = Index {
+            version: d.version,
+            ..Index::default()
+        };
+        let mut st = BuildStats::default();
+        for e in d.exact {
+            add_owned(&mut ix.exact, e, &mut st);
+        }
+        for e in d.wild {
+            add_owned(&mut ix.wild, e, &mut st);
+        }
+        (ix, st)
+    }
+
+    /// The index a blob holds (for merging an incomplete dump into it).
+    pub fn from_blob(v: &crate::blob::BlobView<'_>) -> Index {
+        let mut ix = Index {
+            version: String::from_utf8_lossy(v.version()).into_owned(),
+            ..Index::default()
+        };
+        for (wild, name, pair) in v.names() {
+            if let Some((c, k)) = v.pair(pair) {
+                let p = Pair {
+                    cert_pem: String::from_utf8_lossy(c).into_owned(),
+                    key_pem: String::from_utf8_lossy(k).into_owned(),
+                };
+                if wild {
+                    ix.wild.insert(name.to_vec(), p);
+                } else {
+                    ix.exact.insert(name.to_vec(), p);
+                }
+            }
+        }
+        ix
+    }
+
+    /// The Lua's `merge_incomplete`: every entry of `newer` over this
+    /// index, nothing of this index removed, the version `newer`'s.
+    pub fn merge(&mut self, newer: Index) {
+        self.version = newer.version;
+        self.exact.extend(newer.exact);
+        self.wild.extend(newer.wild);
     }
 
     /// The pair the edge serves for this SNI, or `None` (nginx's default
@@ -98,6 +151,22 @@ impl Index {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+fn add_owned(map: &mut HashMap<Vec<u8>, Pair>, e: Entry, st: &mut BuildStats) {
+    let name = normalize_name(e.name.as_deref().unwrap_or("").as_bytes());
+    match (name.is_empty(), e.cert_pem, e.key_pem) {
+        (false, Some(cert_pem), Some(key_pem)) => {
+            let p = Pair { cert_pem, key_pem };
+            if pem_shape_ok(&p) {
+                map.insert(name, p);
+                st.ok += 1;
+            } else {
+                st.fail += 1;
+            }
+        }
+        _ => st.fail += 1,
     }
 }
 
@@ -122,9 +191,9 @@ fn add(map: &mut HashMap<Vec<u8>, Pair>, e: &Entry, st: &mut BuildStats) {
 
 /// The names `set_cert` asks for, in order: the normalised SNI (exact), then
 /// each wildcard suffix candidate. `None` for an empty raw SNI (the Lua
-/// returns before it normalises).
+/// returns before it normalises) and for one over [`SNI_MAX`].
 pub fn lookup_order(raw_sni: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    if raw_sni.is_empty() {
+    if raw_sni.is_empty() || raw_sni.len() > SNI_MAX {
         return None;
     }
     let sni = normalize_name(raw_sni);

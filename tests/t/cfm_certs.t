@@ -4,13 +4,15 @@
 #   - not set: no zone, no timer, one info line per process;
 #   - a dump is loaded by ONE worker and checked by EVERY worker;
 #   - a refused file (bad JSON, too big for max=, unreadable) keeps what is
-#     loaded, an incomplete one is loaded only into an empty store;
+#     loaded;
 #   - a new file (renamed in, as the daemon writes it) is loaded again, the
 #     same content renamed in again is not, and a dump with no usable
 #     entry keeps what is loaded (the Lua's mode=none);
-#   - a symlink or a FIFO in the file's place is refused, never followed,
-#     never blocking a worker;
+#   - a symlink in the file's place is never followed, a FIFO never blocks
+#     a worker;
 #   - a wildcard set_cert never reaches (one label) is no check failure;
+#   - only a file of owner= (root by default) is read, and an incomplete
+#     dump is merged into what is loaded, as the Lua does;
 #   - the directive refuses what it cannot use.
 # The index's own answers are cfm_certs' tests (cargo test, the lookup
 # fixture the edge Lua also runs).
@@ -23,6 +25,9 @@ no_shuffle();
 repeat_each(1);
 no_long_string();
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
+# the workers' user (Test::Nginx runs them as nobody when run as root): a
+# file a Lua handler writes is theirs, and owner= must say so
+$ENV{TEST_NGINX_NOBODY_UID} ||= (getpwnam('nobody'))[2];
 
 sub pem { my ($t) = @_;
     ("-----BEGIN CERTIFICATE-----\\n$t\\n-----END CERTIFICATE-----\\n",
@@ -69,7 +74,7 @@ qr/cfm_certs_shadow: (?:worker \d checked gen=\d+|loaded ver=\S+)/
 --- grep_error_log_out eval
 qr/\A(?:cfm_certs_shadow: (?:loaded ver=v1|worker [01] checked gen=1)\n){3}\z/
 --- error_log
-loaded ver=v1 complete=1 exact=2 wild=1 ok=3 fail=0 pairs=2
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1 ok=3 fail=0 pairs=2
 worker 0 checked gen=1 ver=v1 exact=2 wild=1 pairs=2 bad=0
 worker 1 checked gen=1 ver=v1 exact=2 wild=1 pairs=2 bad=0
 watching
@@ -90,7 +95,7 @@ took over the lock
 ok
 --- wait: 2.5
 --- error_log
-loaded ver=v1 complete=0 exact=2 wild=1
+loaded ver=v1 complete=0 mode=replace exact=2 wild=1
 --- no_error_log
 [error]
 
@@ -148,23 +153,24 @@ loaded ver=
 
 === TEST 7: a new file, renamed in as the daemon writes it, is loaded again
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
 --- config eval
-'location = /t { return 200 "ok\n"; }
-    location = /swap {
+'location = /swap {
         content_by_lua_block {
-            -- after the first tick has loaded v1 (1 s; worker 1 at 1.125 s)
-            ngx.sleep(2.5)
             local dir = ngx.config.prefix() .. "html/"
-            local f = assert(io.open(dir .. "dump.json.tmp", "w"))
-            f:write([=[' . $::DUMP2 . ']=])
-            f:close()
-            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            -- the first ticks (1 s, 1.125 s) load v1
+            ngx.sleep(2.5)
+            put([=[' . $::DUMP2 . ']=])
             ngx.say("swapped")
         }
     }'
---- user_files eval
-">>> dump.json\n$::DUMP"
 --- request
 GET /swap
 --- response_body
@@ -172,8 +178,8 @@ swapped
 --- timeout: 5
 --- wait: 3
 --- error_log
-loaded ver=v1 complete=1 exact=2 wild=1
-loaded ver=v2 complete=1 exact=3 wild=1 ok=4 fail=0 pairs=3
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
+loaded ver=v2 complete=1 mode=replace exact=3 wild=1 ok=4 fail=0 pairs=3
 checked gen=2 ver=v2 exact=3 wild=1 pairs=3 bad=0
 --- no_error_log
 [error]
@@ -207,7 +213,7 @@ checked gen=2 ver=v2 exact=3 wild=1 pairs=3 bad=0
 
 
 
-=== TEST 11: a symlink in the file's place is refused, once, never followed
+=== TEST 11: a symlink in the file's place is never followed
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/link.json interval=1s;
 --- config
@@ -225,10 +231,8 @@ checked gen=2 ver=v2 exact=3 wild=1 pairs=3 bad=0
 --- response_body
 ok
 --- wait: 3
---- grep_error_log eval
-qr/cfm_certs_shadow: refused \S+: a symlink/
---- grep_error_log_out eval
-qr/\A(?:cfm_certs_shadow: refused \S+: a symlink\n){1}\z/
+--- error_log
+a symlink, not followed
 --- no_error_log
 loaded ver=
 
@@ -266,21 +270,23 @@ loaded ver=
 
 === TEST 13: a complete dump with no usable entry keeps what is loaded (the Lua's mode=none)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
---- config
-    location = /swap {
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+--- config eval
+'location = /swap {
         content_by_lua_block {
-            ngx.sleep(2.5)
             local dir = ngx.config.prefix() .. "html/"
-            local f = assert(io.open(dir .. "dump.json.tmp", "w"))
-            f:write('{"version":"v0","complete":true,"exact":[],"wild":[]}')
-            f:close()
-            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            put([=[{"version":"v0","complete":true,"exact":[],"wild":[]}]=])
             ngx.say("swapped")
         }
-    }
---- user_files eval
-">>> dump.json\n$::DUMP"
+    }'
 --- request
 GET /swap
 --- response_body
@@ -288,7 +294,7 @@ swapped
 --- timeout: 5
 --- wait: 3
 --- error_log
-loaded ver=v1 complete=1 exact=2 wild=1
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
 ver=v0 holds no usable entry (fail=0): kept what is loaded
 --- no_error_log
 loaded ver=v0
@@ -298,24 +304,23 @@ loaded ver=v0
 
 === TEST 14: the same content renamed in again is not parsed again
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
---- config
-    location = /swap {
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+--- config eval
+'location = /swap {
         content_by_lua_block {
-            ngx.sleep(2.5)
             local dir = ngx.config.prefix() .. "html/"
-            local f = assert(io.open(dir .. "dump.json", "rb"))
-            local same = f:read("*a")
-            f:close()
-            f = assert(io.open(dir .. "dump.json.tmp", "wb"))
-            f:write(same)
-            f:close()
-            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            put([=[' . $::DUMP . ']=])
             ngx.say("swapped")
         }
-    }
---- user_files eval
-">>> dump.json\n$::DUMP"
+    }'
 --- request
 GET /swap
 --- response_body
@@ -340,8 +345,65 @@ qr/\Acfm_certs_shadow: loaded ver=v1\ncfm_certs_shadow: \S+ changed name or time
 ok
 --- wait: 3
 --- error_log
-loaded ver=v1 complete=1 exact=2 wild=1
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
 checked gen=1 ver=v1 exact=2 wild=1 pairs=2 bad=0
 --- no_error_log
 check FAILED
+[error]
+
+
+
+=== TEST 16: a file not owned by owner= (root by default) is refused: only the daemon's file is trusted
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local dir = ngx.config.prefix() .. "html/"
+            local f = assert(io.open(dir .. "dump.json", "w"))
+            f:write([=[' . $::DUMP . ']=])
+            f:close()
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- wait: 3
+--- error_log eval
+qr/refused \S+: owned by uid \d+ mode 644, not uid 0 and writable by its owner only/
+--- no_error_log
+loaded ver=
+
+
+
+=== TEST 17: an incomplete dump is merged into what is loaded (the Lua's merge_incomplete)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+--- config eval
+'location = /swap {
+        content_by_lua_block {
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            put([=[{"version":"v3","complete":false,"exact":[' . ::entry("host", "c.example", "C") . '],"wild":[]}]=])
+            ngx.say("swapped")
+        }
+    }'
+--- request
+GET /swap
+--- response_body
+swapped
+--- timeout: 5
+--- wait: 3
+--- error_log
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
+loaded ver=v3 complete=0 mode=merge exact=3 wild=1 ok=1 fail=0 pairs=3
+checked gen=2 ver=v3 exact=3 wild=1 pairs=3 bad=0
+--- no_error_log
 [error]

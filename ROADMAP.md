@@ -393,31 +393,39 @@ Done (spec `--without-*`):
     pairs deduplicated). `BlobView::open` checks every range and the sort
     before a lookup, and every read is bounds-checked, so a corrupt blob
     gives a wrong answer or none, never a crash (a test flips every byte).
-  - `cfm_certs_shadow <path> [max=96m] [interval=10s];` (http block) adds a
-    zone of two halves of `max=`. Each worker's timer lstats the file; on a
-    change one worker takes the zone's try-lock and reads it. The lock is
-    one word (pid + the system's monotonic seconds), never waited on,
-    taken over only from a holder that is gone; a live holder is reported
-    after 5 min, never taken over, and a holder re-checks it is still the
-    holder before each write. The file is opened without following a
-    symlink or blocking on a FIFO, must be a regular file, and is read up
-    to `min(512 MiB, 8 x max=)`. The loader checks the blob answers every
-    name as the index does, writes the idle half (zeroing what the last
-    blob there left behind it) and makes it current. Every worker then
-    checks the current half (its checksum and every name set_cert can
-    reach) at each change and every 10 min, through the halves of its own
-    mapping, never an address the zone's header holds. A file refused for
-    what it is (syntax, a symlink, not a regular file, over the limits) is
-    said once and not read again until it changes; an I/O error (EACCES,
-    EMFILE) is tried again each tick, said hourly. The same content renamed
-    in again is not parsed again. A dump with no usable entry keeps what is
-    loaded (the Lua's `mode=none`); an incomplete one is taken only into an
-    empty store (the Lua merges it into its own). A reload with the same
-    zone keeps the blob; a binary upgrade starts a new zone and loads again
-    (both zones exist until the old master quits). Workers only: with
-    `master_process off` nothing starts (a reload would leave the timer on
-    the old cycle).
-    Lines: `loaded ver= complete= exact= wild= ok= fail= pairs= bytes=
+  - `cfm_certs_shadow <path> [max=96m] [interval=10s] [owner=0];` (http
+    block) adds a zone of two halves of `max=`. Each worker's timer lstats
+    the file; on a change one worker takes the zone's lock and reads it.
+    The lock is the zone's own slab mutex, tried, never waited on; the
+    master frees it when a worker dies holding it (`ngx_unlock_mutexes`),
+    so no process ever guesses whether a holder is alive. A holder that
+    keeps it 5 min is reported. The file is opened without following a
+    symlink or blocking on a FIFO, must be the file stat saw, a regular
+    file owned by `owner=` (root, as the daemon writes it) and writable by
+    its owner only, of at most 256 MiB. The loader checks the blob answers
+    every name as the index does, writes the idle half (its length held at
+    the larger of old and new while written, then the rest zeroed: no old
+    key stays behind, even after a write that died half way) and makes it
+    current. Every worker then checks the current half (its checksum and
+    every name set_cert can reach) at each change and every 10 min, through
+    the halves of its own mapping (checked apart from each other and from
+    the header), never an address the zone's header holds; a failed check
+    forgets the file, so the next tick rebuilds the half from it. A file
+    refused for what it is (syntax, not a regular file, the wrong owner,
+    over the limits) is said once and not read again until it changes; an
+    I/O error (EACCES, EMFILE, a symlink in the way) is tried again each
+    tick, said hourly. The same content renamed in again is not parsed
+    again (length, then FNV-1a). A dump with no usable entry keeps what is
+    loaded (the Lua's `mode=none`); an incomplete one is merged into what
+    is loaded (`mode=merge`, the Lua's `merge_incomplete`). An SNI over 255
+    bytes answers nothing (OpenSSL refuses a longer host_name), which also
+    bounds the work on a name of any length (a 200 KB dotted SAN cost
+    gigabytes before). Both halves are kept out of core dumps
+    (`MADV_DONTDUMP`). A reload with the same zone keeps the blob; a binary
+    upgrade starts a new zone and loads again (both zones exist until the
+    old master quits). Workers only: with `master_process off` nothing
+    starts (a reload would leave the timer on the old cycle).
+    Lines: `loaded ver= complete= mode= exact= wild= ok= fail= pairs= bytes=
     gen= ms=` at warn (the Lua's `ingest` line is warn too: the canary
     compares the two), `worker N checked gen= ... bad=` at info, `check
     FAILED` at error.
@@ -456,21 +464,25 @@ Done (spec `--without-*`):
     number with `tostring` (the daemon writes neither).
   - **Trust boundary (security review, 2026-12-16).** The snapshot's
     directory is `rwxrwx--- root:cfm` (earth, read 2026-12-16): the edge's
-    own user can rename any file in, so `dump.json` is not root-only input.
-    Phase 1 is safe against it (no symlink followed, no FIFO, bounded
-    reads, the file never reaches a handshake), but in phase 3 whoever can
-    write there chooses the certificate and key served for any name. The
-    Lua has the same exposure today. Before phase 3: the directory
-    root-owned and not group-writable (the daemon writes, the workers only
-    read), or the snapshot signed by the daemon.
-  - Also open for later: a load holds the file, the parsed dump, the index
-    and the blob at once (3 to 4 x the JSON at peak, in one worker); a
-    worker's core file holds the zone (`MADV_DONTDUMP` on the halves would
-    keep the keys out of cores).
+    own user can rename any file in. Phase 1 reads only a regular file of
+    `owner=` (root) that only its owner can write, so a file the edge's
+    user made is refused; what that user can still do is rename an OLDER
+    root-owned dump back in (a replay). In phase 3 that would serve a
+    stale pair; the Lua has the same exposure today. Before phase 3: the
+    directory root-owned and not group-writable (the daemon writes, the
+    workers only read), or the snapshot signed by the daemon.
+  - Also open for later: a load holds the parsed index and the blob at
+    once (about 2 x the JSON at its peak, in one worker; the input is
+    dropped after the parse and the index takes the dump's strings); freed
+    heap holding PEM is not zeroed. The lookup parity runner
+    (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
+    pins set_cert's lookup, not the ingest (or-chains, fail counts).
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
-    `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals; a
-    file renamed in; directive errors).
+    `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals: bad
+    JSON, over `max=`, missing, a symlink, a FIFO, the wrong owner; a file
+    renamed in; the same content again; an empty dump; an incomplete one
+    merged; a one-label wildcard; directive errors).
 
   **Phase 2 (canary, shadow):** the drop-in on one node, then a few. Read:
   the `loaded` version and counts against the Lua's `ingest` lines on
