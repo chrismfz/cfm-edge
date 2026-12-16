@@ -394,15 +394,29 @@ Done (spec `--without-*`):
     before a lookup, and every read is bounds-checked, so a corrupt blob
     gives a wrong answer or none, never a crash (a test flips every byte).
   - `cfm_certs_shadow <path> [max=96m] [interval=10s];` (http block) adds a
-    zone of two halves of `max=`. Each worker's timer stats the file; on a
-    change one worker (a try-lock in the zone, never waited on; a holder
-    that died or held it 5 min is taken over) reads it, checks the blob
-    answers every name as the index does, writes the idle half and makes it
-    current. Every worker then checks the current half (its checksum and
-    every name) at each change and every 10 min. A refused file (syntax,
-    over `max=`, unreadable) is said once and not read again until it
-    changes; an incomplete one is taken only into an empty store (the Lua
-    merges it into its own). A reload with the same zone keeps the blob.
+    zone of two halves of `max=`. Each worker's timer lstats the file; on a
+    change one worker takes the zone's try-lock and reads it. The lock is
+    one word (pid + the system's monotonic seconds), never waited on,
+    taken over only from a holder that is gone; a live holder is reported
+    after 5 min, never taken over, and a holder re-checks it is still the
+    holder before each write. The file is opened without following a
+    symlink or blocking on a FIFO, must be a regular file, and is read up
+    to `min(512 MiB, 8 x max=)`. The loader checks the blob answers every
+    name as the index does, writes the idle half (zeroing what the last
+    blob there left behind it) and makes it current. Every worker then
+    checks the current half (its checksum and every name set_cert can
+    reach) at each change and every 10 min, through the halves of its own
+    mapping, never an address the zone's header holds. A file refused for
+    what it is (syntax, a symlink, not a regular file, over the limits) is
+    said once and not read again until it changes; an I/O error (EACCES,
+    EMFILE) is tried again each tick, said hourly. The same content renamed
+    in again is not parsed again. A dump with no usable entry keeps what is
+    loaded (the Lua's `mode=none`); an incomplete one is taken only into an
+    empty store (the Lua merges it into its own). A reload with the same
+    zone keeps the blob; a binary upgrade starts a new zone and loads again
+    (both zones exist until the old master quits). Workers only: with
+    `master_process off` nothing starts (a reload would leave the timer on
+    the old cycle).
     Lines: `loaded ver= complete= exact= wild= ok= fail= pairs= bytes=
     gen= ms=` at warn (the Lua's `ingest` line is warn too: the canary
     compares the two), `worker N checked gen= ... bad=` at info, `check
@@ -435,7 +449,24 @@ Done (spec `--without-*`):
     parse (the Lua parses with OpenSSL; phase 2 serves through nginx, which
     parses), and it replaces on each complete file where the Lua keeps a
     pair whose new copy fails to parse (`keep_old`) and holds back a shrink
-    (`merge_shrink`).
+    (`merge_shrink`). Both are phase-3 blockers, not just differences: the
+    native store must keep a pair and hold a shrink as the Lua does before
+    it serves. A JSON `null` or a number where the Lua reads a string is
+    absent here; lua-cjson makes `null` a truthy value and the Lua takes a
+    number with `tostring` (the daemon writes neither).
+  - **Trust boundary (security review, 2026-12-16).** The snapshot's
+    directory is `rwxrwx--- root:cfm` (earth, read 2026-12-16): the edge's
+    own user can rename any file in, so `dump.json` is not root-only input.
+    Phase 1 is safe against it (no symlink followed, no FIFO, bounded
+    reads, the file never reaches a handshake), but in phase 3 whoever can
+    write there chooses the certificate and key served for any name. The
+    Lua has the same exposure today. Before phase 3: the directory
+    root-owned and not group-writable (the daemon writes, the workers only
+    read), or the snapshot signed by the daemon.
+  - Also open for later: a load holds the file, the parsed dump, the index
+    and the blob at once (3 to 4 x the JSON at peak, in one worker); a
+    worker's core file holds the zone (`MADV_DONTDUMP` on the halves would
+    keep the keys out of cores).
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
     `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals; a

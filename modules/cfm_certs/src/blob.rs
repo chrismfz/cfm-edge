@@ -55,8 +55,12 @@ fn sorted_names<'a>(
     ids: &mut HashMap<&'a Pair, u32>,
     pairs: &mut Vec<&'a Pair>,
 ) -> Result<Vec<(Vec<u8>, u32)>, BlobError> {
+    // names sorted first, then pair ids in that order (exact before wild):
+    // the same index always writes the same bytes, whatever the map's order
+    let mut names: Vec<(&'a Vec<u8>, &'a Pair)> = m.iter().collect();
+    names.sort_by(|a, b| a.0.cmp(b.0));
     let mut v: Vec<(Vec<u8>, u32)> = Vec::with_capacity(m.len());
-    for (k, p) in m {
+    for (k, p) in names {
         let id = match ids.get(p) {
             Some(id) => *id,
             None => {
@@ -68,7 +72,6 @@ fn sorted_names<'a>(
         };
         v.push((k.clone(), id));
     }
-    v.sort();
     Ok(v)
 }
 

@@ -237,15 +237,20 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: the cycle's http main conf, if there is an http block
     let mcf = unsafe { Module::main_conf(&*cycle) };
     // SAFETY: nginx's process type, set before init_process
-    let worker = unsafe {
-        ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_WORKER as ngx_uint_t
-            || ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_SINGLE as ngx_uint_t
-    };
+    // (not a single process: certs.rs says why)
+    let worker = unsafe { ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_WORKER as ngx_uint_t };
     match mcf {
         Some(m) if certs::configured(Some(m)) => {
             if worker {
                 // SAFETY: a worker with its live cycle and its zone
                 unsafe { certs::init_worker(cycle, m) };
+            } else if unsafe { ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_SINGLE as ngx_uint_t }
+            {
+                ngx_log_error!(
+                    ngx::ffi::NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: not started with master_process off"
+                );
             }
         }
         _ => {

@@ -41,8 +41,22 @@ fn round_trip_and_dedupe() {
     assert!(v.lookup(b"c.gr").is_none());
     assert_eq!(cfm_certs::self_check(&ix, &b).unwrap(), 0);
     assert_eq!(v.names().count(), 4);
-    // deterministic: the same index writes the same bytes
+    // deterministic: the same index writes the same bytes, also an index
+    // built anew (another map, another iteration order)
     assert_eq!(encode(&ix).unwrap(), b);
+    for _ in 0..8 {
+        let mut again = Index {
+            version: ix.version.clone(),
+            ..Index::default()
+        };
+        for (k, p) in &ix.exact {
+            again.exact.insert(k.clone(), p.clone());
+        }
+        for (k, p) in &ix.wild {
+            again.wild.insert(k.clone(), p.clone());
+        }
+        assert_eq!(encode(&again).unwrap(), b);
+    }
 }
 
 #[test]

@@ -5,7 +5,12 @@
 #   - a dump is loaded by ONE worker and checked by EVERY worker;
 #   - a refused file (bad JSON, too big for max=, unreadable) keeps what is
 #     loaded, an incomplete one is loaded only into an empty store;
-#   - a new file (renamed in, as the daemon writes it) is loaded again;
+#   - a new file (renamed in, as the daemon writes it) is loaded again, the
+#     same content renamed in again is not, and a dump with no usable
+#     entry keeps what is loaded (the Lua's mode=none);
+#   - a symlink or a FIFO in the file's place is refused, never followed,
+#     never blocking a worker;
+#   - a wildcard set_cert never reaches (one label) is no check failure;
 #   - the directive refuses what it cannot use.
 # The index's own answers are cfm_certs' tests (cargo test, the lookup
 # fixture the edge Lua also runs).
@@ -31,7 +36,7 @@ our $DUMP2 = $DUMP =~ s/"v1"/"v2"/r =~ s/\],"wild"/,@{[entry("host", "c.example"
 
 add_block_preprocessor(sub {
     my $b = shift;
-    $b->set_value("request", "GET /t") unless defined $b->request || defined $b->raw_request;
+    $b->set_value("request", "GET /t") unless defined $b->request || defined $b->raw_request || defined $b->pipelined_requests;
     $b->set_value("config", 'location = /t { return 200 "ok\n"; }') unless defined $b->config;
 });
 
@@ -199,3 +204,144 @@ checked gen=2 ver=v2 exact=3 wild=1 pairs=3 bad=0
 --- must_die
 --- error_log
 "cfm_certs_shadow" directive is not allowed here
+
+
+
+=== TEST 11: a symlink in the file's place is refused, once, never followed
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/link.json interval=1s;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            ffi.cdef "int symlink(const char *target, const char *linkpath);"
+            local dir = ngx.config.prefix() .. "html/"
+            assert(ffi.C.symlink(dir .. "dump.json", dir .. "link.json") == 0)
+            ngx.say("ok")
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- response_body
+ok
+--- wait: 3
+--- grep_error_log eval
+qr/cfm_certs_shadow: refused \S+: a symlink/
+--- grep_error_log_out eval
+qr/\A(?:cfm_certs_shadow: refused \S+: a symlink\n){1}\z/
+--- no_error_log
+loaded ver=
+
+
+
+=== TEST 12: a FIFO in the file's place neither blocks a worker nor loads
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/fifo.json interval=1s;
+--- config
+    location = /t { return 200 "ok\n"; }
+    location = /mk {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            ffi.cdef "int mkfifo(const char *path, unsigned int mode);"
+            assert(ffi.C.mkfifo(ngx.config.prefix() .. "html/fifo.json", 420) == 0)
+            ngx.say("made")
+        }
+    }
+    location = /later {
+        content_by_lua_block { ngx.sleep(2.5) ngx.say("still serving") }
+    }
+--- pipelined_requests eval
+["GET /mk", "GET /later", "GET /t"]
+--- response_body eval
+["made\n", "still serving\n", "ok\n"]
+--- timeout: 6
+--- wait: 1
+--- error_log
+refused
+not a regular file
+--- no_error_log
+loaded ver=
+
+
+
+=== TEST 13: a complete dump with no usable entry keeps what is loaded (the Lua's mode=none)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config
+    location = /swap {
+        content_by_lua_block {
+            ngx.sleep(2.5)
+            local dir = ngx.config.prefix() .. "html/"
+            local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+            f:write('{"version":"v0","complete":true,"exact":[],"wild":[]}')
+            f:close()
+            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            ngx.say("swapped")
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- request
+GET /swap
+--- response_body
+swapped
+--- timeout: 5
+--- wait: 3
+--- error_log
+loaded ver=v1 complete=1 exact=2 wild=1
+ver=v0 holds no usable entry (fail=0): kept what is loaded
+--- no_error_log
+loaded ver=v0
+[error]
+
+
+
+=== TEST 14: the same content renamed in again is not parsed again
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config
+    location = /swap {
+        content_by_lua_block {
+            ngx.sleep(2.5)
+            local dir = ngx.config.prefix() .. "html/"
+            local f = assert(io.open(dir .. "dump.json", "rb"))
+            local same = f:read("*a")
+            f:close()
+            f = assert(io.open(dir .. "dump.json.tmp", "wb"))
+            f:write(same)
+            f:close()
+            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            ngx.say("swapped")
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- request
+GET /swap
+--- response_body
+swapped
+--- timeout: 5
+--- wait: 3
+--- grep_error_log eval
+qr/cfm_certs_shadow: (?:loaded ver=v1|\S+ changed name or time, not content: kept)/
+--- grep_error_log_out eval
+qr/\Acfm_certs_shadow: loaded ver=v1\ncfm_certs_shadow: \S+ changed name or time, not content: kept\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: a wildcard of one label (set_cert never reaches it) is no check failure
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+">>> dump.json\n" . ($::DUMP =~ s/"suffix":"b.example"/"suffix":"localhost"/r)
+--- response_body
+ok
+--- wait: 3
+--- error_log
+loaded ver=v1 complete=1 exact=2 wild=1
+checked gen=1 ver=v1 exact=2 wild=1 pairs=2 bad=0
+--- no_error_log
+check FAILED
+[error]
