@@ -1,0 +1,94 @@
+From: cfm-edge
+Subject: [PATCH] no SO_REUSEADDR on a UDP listener with reuseport (QUIC)
+
+Why: on UDP, SO_REUSEADDR is not a TIME_WAIT matter as on TCP. The kernel
+lets a second socket bind the same address and port when BOTH set it,
+whatever their owners, and hands the newest one the datagrams. nginx sets
+it on every UDP listener, so on a CFM node any tenant (uid != root) could
+bind udp 9043 with SO_REUSEADDR and receive the edge's QUIC traffic: an
+HTTP/3 denial of service and a view of visitors' QUIC Initial packets,
+IPv4 and IPv6 alike (cfm docs/ROADMAP.md §9c; reproduced with a nobody
+socket against a root reuseport group: 10 datagrams of 10 to the nobody
+socket; refused once the group has no SO_REUSEADDR). Measured on a 6.18
+kernel; both rules (SO_REUSEADDR needs it on BOTH sockets, SO_REUSEPORT
+needs the same uid) are Linux's since SO_REUSEPORT came (3.9), so they
+hold on the fleet's 4.18 and 5.14 too.
+
+What: a UDP listener with `reuseport` (CFM's `listen 9043 quic reuseport`)
+no longer sets SO_REUSEADDR. nginx's own sockets on that port (one per
+worker) share it through SO_REUSEPORT, which the kernel allows only for
+sockets of the same uid (root, the master), so a tenant is refused both
+ways. And because a reload keeps the old sockets and a binary upgrade
+(cfm-edge-upgrade-restart.sh's USR2) inherits them from a build that set
+the option, ngx_configure_listening_sockets clears it on every such socket
+at each cycle: an upgrade refuses new co-binds without a restart.
+
+A tenant socket that was ALREADY co-bound (it still has SO_REUSEADDR) is
+not evicted: it keeps receiving datagrams, and it now refuses nginx's own
+new binds of that address, so while it exists the edge cannot start
+(a restart fails, TCP listeners included) nor reload into more workers.
+The old build would have bound next to it. Find its owner first
+(/proc/net/udp and udp6, local port 2353, a uid other than 0), stop it,
+then restart. (A tenant could already stop a cold start by binding the
+port plainly while the edge was down; this adds no new way.)
+
+Unchanged: TCP listeners, and UDP listeners without reuseport, which still
+set SO_REUSEADDR as before. A stream `listen ... udp reuseport` gets the
+same change.
+
+Tests: tests/t/udp_reuseaddr.t. A tenant-style bind with SO_REUSEADDR is
+refused on the QUIC port (two workers), and a listener without reuseport
+still accepts it (the control); a socket handed over as a binary upgrade
+does (NGINX="fd;") has SO_REUSEADDR cleared on it. The first hunk alone
+is not visible from outside (the second clears a fresh socket right after
+its bind); it closes the window between the two.
+
+--- a/src/core/ngx_connection.c
++++ b/src/core/ngx_connection.c
+@@ -519,7 +519,18 @@
+                 return NGX_ERROR;
+             }
+ 
+-            if (ls[i].type != SOCK_DGRAM || !ngx_test_config) {
++            /*
++             * cfm-edge: no SO_REUSEADDR on a UDP socket that has reuseport.
++             * On UDP, SO_REUSEADDR lets ANY user bind the same port if it
++             * sets the option too, and the kernel then hands it the
++             * datagrams: a tenant could take the edge's QUIC traffic.
++             * nginx's own sockets on the port share it through
++             * SO_REUSEPORT, which the kernel allows only for the same uid.
++             */
++
++            if (ls[i].type != SOCK_DGRAM
++                || (!ngx_test_config && !ls[i].reuseport))
++            {
+ 
+                 if (setsockopt(s, SOL_SOCKET, SO_REUSEADDR,
+                                (const void *) &reuseaddr, sizeof(int))
+@@ -754,6 +765,26 @@
+ 
+         ls[i].log = *ls[i].logp;
+ 
++        /*
++         * cfm-edge: the same for a UDP socket this master did not bind
++         * itself (kept across a reload, or inherited by a binary upgrade
++         * from a build that set SO_REUSEADDR): clearing the option now
++         * refuses any later co-bind, without rebinding the port.
++         */
++
++        if (ls[i].type == SOCK_DGRAM && ls[i].reuseport) {
++            value = 0;
++
++            if (setsockopt(ls[i].fd, SOL_SOCKET, SO_REUSEADDR,
++                           (const void *) &value, sizeof(int))
++                == -1)
++            {
++                ngx_log_error(NGX_LOG_ALERT, cycle->log, ngx_socket_errno,
++                              "setsockopt(SO_REUSEADDR, 0) %V failed, ignored",
++                              &ls[i].addr_text);
++            }
++        }
++
+         if (ls[i].rcvbuf != -1) {
+             if (setsockopt(ls[i].fd, SOL_SOCKET, SO_RCVBUF,
+                            (const void *) &ls[i].rcvbuf, sizeof(int))
