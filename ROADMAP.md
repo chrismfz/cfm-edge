@@ -336,9 +336,19 @@ Done (spec `--without-*`):
   2. `cfm_body` on across the fleet, still shadow: CFM writes the drop-in
      behind a key and reports "not reported" on an edge without the module
      (CFM `docs/ROADMAP.md` §9f), a node or two first;
-  3. the facts feeding the WAF, logonly first (a marker past the 32 KB the
-     Lua rules read, `past=1`), then the promotion ladder; then the 32 KB
-     cut goes.
+  3. the facts feeding the WAF (CFM `docs/ROADMAP.md` §9f item 4), in two
+     steps:
+     - CFM's Lua reads `$cfm_body_facts` (logonly rules 418 / 419 and a
+       pre-filter measurement, 2026-12-16): nothing changes here;
+     - plan: the body rules become data. CFM writes
+       `/etc/cfm-edge/cfm-body.rules` (id, needles or a regex, where: field,
+       file name, byte class, extension), `ngx_cfm` loads it at each reload
+       and sets a short variable with the ids that matched; Lua keeps the
+       decision (modes, excludes, the push). Here that needs a rules parser
+       that never lets an unreadable rule decide nor take a worker down, the
+       `regex` crate if regexes are needed (new crate: RustSec, vendored,
+       fuzzed), and `make fuzz-body` plus the ASan runs. The 32 KB cut goes
+       rule by rule, each kept in Lua as shadow until nothing is lost.
 
   Later, its own decision: the certificates sslcollector hands to Lua today
   (held once per worker) served from shared memory.
