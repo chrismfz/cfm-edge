@@ -496,6 +496,22 @@ Done (spec `--without-*`):
     test yet covers a HUP reload (the kept blob, the reseed) or a worker
     killed mid-load (the master's unlock); both are for the canary's
     reading too.
+  - **Open from the fourth review (2026-12-16), none blocking phase 1:**
+    - before phase 2: the `loaded` line says why it loaded (`reason=file`,
+      `reload` or `check`): after every reload one worker parses the whole
+      file again (a reseed), which reads on the canary like a new dump;
+    - a reload while an OLD worker is mid-load: its publish clears the
+      reseed the master just set, so that one load can stay a merge the
+      Lua's new workers would not do (an epoch counter in the header, bumped
+      by `forget`, checked at publish, fixes it);
+    - content is marked tried before the parse, so a failure that depends
+      on the store (a merged blob over `max=`) skips that content until it
+      changes or a reload: retry such a merge once as a replace;
+    - a refusal never evicts what is loaded, also after a reload with a
+      stricter `owner=`: phase 3 must decide whether it should;
+    - the old half is zeroed right after the flip, which is safe only while
+      every reader holds the lock: phase 3's lock-free reader needs a
+      grace period there.
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
     `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals: bad
