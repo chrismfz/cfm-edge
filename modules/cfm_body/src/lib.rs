@@ -63,12 +63,15 @@ impl Default for Limits {
 }
 
 /// What the scanner does with a part of a class: scan it for markers, and / or
-/// mark it for ClamAV. The default is a placeholder until the fleet reading
-/// decides it: every class is scanned but compressed archives (their bytes
-/// hide nothing readable), since an image magic in front of PHP code is a
-/// classic polyglot and the class is the sender's to choose; a hit in an image
-/// is reported with its class, for a rule to weigh. Archives, executables and
-/// documents go to ClamAV.
+/// mark it for ClamAV. Every class is scanned but compressed archives (their
+/// bytes hide nothing readable), since an image magic in front of PHP code is
+/// a classic polyglot and the class is the sender's to choose; a hit in an
+/// image is reported with its class, for a rule to weigh. Archives,
+/// executables and documents go to ClamAV. Two rules from the fleet's
+/// `kind=parts` reading (2026-12-15) sit on top, in `decide`: a script's name
+/// or declared type (`.php`, `application/x-php`, ...) is always scanned and
+/// sent to ClamAV, whatever the magic; and in a known binary format the weak
+/// `php_echo` (`<?=`, a chance match in compressed bytes) is not counted.
 #[derive(Clone, Debug)]
 pub struct Policy {
     pub scan: Vec<Class>,
@@ -144,7 +147,9 @@ pub struct Part {
     pub raw_start: u64,
     /// The scan ended inside it (no closing delimiter).
     pub open: bool,
-    /// The extension (first) or declared type promises a binary group its bytes are not.
+    /// The extension (first) or declared type promises a group its bytes are
+    /// not: a binary one (a `.jpg` that is a zip), or a script's (a `.php`
+    /// that is a JPEG).
     pub mismatch: bool,
     pub scanned: bool,
     pub clamav: bool,
@@ -302,6 +307,8 @@ struct Sink {
     head_raw: Vec<u64>, // the raw offset of each head byte (urlencoded: of its last raw byte)
     decided: bool,
     matcher: Option<Matcher>,
+    /// A binary part with no script name: weak markers are chance bytes here.
+    weak_off: bool,
 }
 
 impl Sink {
@@ -312,6 +319,7 @@ impl Sink {
             head_raw: Vec::new(),
             decided: false,
             matcher: None,
+            weak_off: false,
         }
     }
 }
@@ -435,15 +443,22 @@ impl<'a> Scanner<'a> {
         }
         let p = &mut s.part;
         p.open = open;
-        let want = p
-            .ext
-            .as_deref()
-            .and_then(magic::ext_group)
-            .or_else(|| p.ct.as_deref().and_then(magic::ct_group));
-        if let Some(w) = want {
+        let by_ext = p.ext.as_deref().and_then(magic::ext_group);
+        let by_ct = p.ct.as_deref().and_then(magic::ct_group);
+        if let Some(w) = by_ext.or(by_ct) {
             if p.size > 0 && p.class.group() != Some(w) {
                 p.mismatch = true;
             }
+        }
+        // A script name over script bytes agrees with itself, but a binary
+        // type declared for it is the classic disguise (`shell.php` sent as
+        // `image/jpeg` to pass a type check): that promise is broken too.
+        if p.size > 0
+            && by_ext == Some(magic::Group::Script)
+            && p.class.group() == Some(magic::Group::Script)
+            && by_ct.is_some_and(magic::Group::binary)
+        {
+            p.mismatch = true;
         }
         if self.facts.parts.len() < self.limits.max_parts {
             self.facts.parts.push(s.part);
@@ -457,6 +472,21 @@ impl<'a> Scanner<'a> {
         s.part.class = magic::classify(&s.head);
         s.part.scanned = self.policy.scan.contains(&s.part.class);
         s.part.clamav = self.policy.clamav.contains(&s.part.class);
+        // A script's name or declared type is what a web server runs, so it
+        // outranks any magic: an image's bytes under a `.php` name (a PHP
+        // payload in a JPEG) are scanned and go to ClamAV like PHP.
+        let script = s.part.ext.as_deref().and_then(magic::ext_group) == Some(magic::Group::Script)
+            || s.part.ct.as_deref().and_then(magic::ct_group) == Some(magic::Group::Script);
+        if script {
+            s.part.scanned = true;
+            s.part.clamav = true;
+        }
+        // In a known binary format a short marker (`<?=`) is a chance match;
+        // the strong ones (`<?php`, `system(`, ...) still count, an image
+        // magic in front of PHP being a classic polyglot.
+        s.weak_off = !script
+            && (s.part.class.group().is_some_and(magic::Group::binary)
+                || matches!(s.part.class, Class::Ole | Class::Elf | Class::Exe));
         if s.part.scanned {
             s.matcher = Some(Matcher::new(self.needles));
             let head = std::mem::take(&mut s.head);
@@ -479,9 +509,13 @@ impl<'a> Scanner<'a> {
         let needles = self.needles;
         let totals = &mut self.totals;
         let mut past = false;
+        let weak_off = s.weak_off;
         if let Some(m) = s.matcher.as_mut() {
             let hits = &mut s.part.hits;
             m.feed(needles, bytes, |id, i| {
+                if weak_off && markers::weak(id) {
+                    return;
+                }
                 let end = dec_base + i as u64 + 1;
                 let raw_end = raw_base + i as u64 + 1;
                 if raw_end > window {

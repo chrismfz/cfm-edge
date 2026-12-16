@@ -1,6 +1,8 @@
 //! Attack markers, found by one Aho-Corasick pass whose state survives chunk
 //! boundaries. The needle list is the Lua shadow scan's (`cfm_body_facts.lua`
-//! MARKERS), same names, so the two can be compared hit for hit; the two
+//! MARKERS), same names, so the two can be compared hit for hit (but for
+//! `php_echo` in a binary format, which this scanner no longer counts:
+//! `weak`); the two
 //! verified ones (`O:<n>:"`, `C:<n>:"`) run as a small state machine beside it.
 
 use aho_corasick::automaton::{Automaton, StateID};
@@ -51,6 +53,13 @@ pub const NEEDLES: &[(&str, &str)] = &[
 pub const PHP_OBJ: u16 = NEEDLES.len() as u16;
 pub const PHP_COBJ: u16 = NEEDLES.len() as u16 + 1;
 pub const COUNT: usize = NEEDLES.len() + 2;
+
+/// Markers short enough to occur by chance in compressed bytes (`<?=` is
+/// three): not counted in a part of a known binary format unless its name or
+/// declared type is a script's (lib.rs `decide`).
+pub fn weak(id: u16) -> bool {
+    NEEDLES.get(id as usize).is_some_and(|n| n.0 == "php_echo")
+}
 
 pub fn name(id: u16) -> &'static str {
     match id {
