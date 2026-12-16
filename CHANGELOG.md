@@ -394,6 +394,23 @@ Fixed / Hardened / Security / Removed**.
     added to the unit's `ReadWritePaths=`, or requests that need it fail with
     "Read-only file system" while the edge looks healthy.
 
+### Security
+- **A tenant can no longer take the edge's QUIC port** (`patches/nginx/0006`).
+  nginx set `SO_REUSEADDR` on every UDP listener, and on UDP that lets any
+  user bind the same port if it sets the option too. The kernel then hands
+  the newest socket the datagrams. So a process of any account on the node
+  could bind udp 9043 and receive the edge's HTTP/3 traffic: a denial of
+  service, and a view of visitors' QUIC Initial packets (IPv4 and IPv6,
+  CFM `docs/ROADMAP.md` §9c). A UDP listener with `reuseport` (CFM's
+  `listen 9043 quic reuseport`) no longer sets it. nginx's own sockets share
+  the port through `SO_REUSEPORT`, which the kernel allows only for the same
+  uid (root). Each master also clears the option on the UDP sockets it
+  inherits, so the hot upgrade from an older build closes the hole without a
+  restart. A tenant socket bound before the upgrade stays bound until the
+  edge restarts. TCP listeners and UDP listeners without `reuseport` are
+  unchanged. `tests/t/udp_reuseaddr.t` covers a fresh bind and the inherited
+  socket.
+
 ### Removed
 - **`--with-threads`, `--with-file-aio` and `stub_status`.** CFM's config,
   Go, Lua and scripts use none of them (no `aio`, `thread_pool` or
