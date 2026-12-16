@@ -75,7 +75,8 @@ Source23:       cfm-edge-upgrade-restart.sh
 Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
-# vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body).
+# vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
+# cfm_certs).
 Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
 Source31:       ngx_cfm-vendor.tar.gz
 Source32:       cfm-edge-modules.tar.gz
