@@ -17,6 +17,7 @@ workers(2);
 no_shuffle();
 repeat_each(1);
 no_long_string();
+$ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 
 sub pem { my ($t) = @_;
     ("-----BEGIN CERTIFICATE-----\\n$t\\n-----END CERTIFICATE-----\\n",
@@ -147,6 +148,8 @@ loaded ver=
 'location = /t { return 200 "ok\n"; }
     location = /swap {
         content_by_lua_block {
+            -- after the first tick has loaded v1 (1 s; worker 1 at 1.125 s)
+            ngx.sleep(2.5)
             local dir = ngx.config.prefix() .. "html/"
             local f = assert(io.open(dir .. "dump.json.tmp", "w"))
             f:write([=[' . $::DUMP2 . ']=])
@@ -157,10 +160,11 @@ loaded ver=
     }'
 --- user_files eval
 ">>> dump.json\n$::DUMP"
---- pipelined_requests eval
-["GET /t", "GET /swap"]
---- response_body eval
-["ok\n", "swapped\n"]
+--- request
+GET /swap
+--- response_body
+swapped
+--- timeout: 5
 --- wait: 3
 --- error_log
 loaded ver=v1 complete=1 exact=2 wild=1
