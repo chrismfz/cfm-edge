@@ -1,0 +1,18 @@
+[package]
+name = "cfm-certs"
+version = "0.1.0"
+edition = "2021"
+description = "cfm-edge's certificate store: the cfm daemon's sslcollector dump, read strictly, indexed for SNI lookup, laid out for shared memory"
+license = "MIT"
+publish = false
+
+# No dependencies on purpose: this crate parses a file the daemon writes and
+# answers SNI lookups that serve every site's certificate, so it is plain,
+# bounded, panic-free Rust with nothing else to audit (CLAUDE.md "A module
+# goes in when CFM needs it"; cfm docs/ROADMAP.md 9f, sslcollector in shared
+# memory). Run its tests with `cargo test` here.
+[lib]
+crate-type = ["rlib"]
+
+[profile.release]
+panic = "abort"

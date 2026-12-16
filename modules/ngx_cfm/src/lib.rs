@@ -23,12 +23,17 @@
 //! - Each line ends with `us=<n>`: the scanner's own time for that body, in
 //!   microseconds. A summary over 4 KB is cut and marked `cut=1`.
 //!
+//! `cfm_certs_shadow <path>;` (http block) is the native certificate store's
+//! phase 1: a loader and a check in a timer, serving nothing (`certs.rs`).
+//!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input; the
 //! release profile aborts on a panic, so a bug kills one worker (the master
 //! starts another) and never unwinds through nginx.
 
 use core::ffi::c_void;
+
+mod certs;
 use core::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,16 +43,17 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_FLAG, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_HTTP_MAIN_CONF,
-    NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push,
-    ngx_chain_t, ngx_command_t, ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t,
-    ngx_http_add_variable, ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
+    NGX_CONF_FLAG, NGX_CONF_TAKE123, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
+    NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
+    ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
+    ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
     ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_request_body_filter_pt, ngx_http_request_t,
     ngx_http_top_request_body_filter, ngx_http_variable_value_t, ngx_int_t, ngx_module_t,
     ngx_palloc, ngx_pool_cleanup_add, ngx_str_t, ngx_uint_t,
 };
 use ngx::http::{
-    HttpModule, HttpModuleLocationConf, HttpModuleMainConf as _, Merge, MergeConfigError,
+    HttpModule, HttpModuleLocationConf, HttpModuleMainConf, Merge, MergeConfigError,
     NgxHttpCoreModule,
 };
 use ngx::{ngx_log_error, ngx_string};
@@ -157,10 +163,15 @@ unsafe impl HttpModuleLocationConf for Module {
     type LocationConf = LocConf;
 }
 
+// SAFETY: certs::MainConf is the type create_main_conf allocates for it
+unsafe impl HttpModuleMainConf for Module {
+    type MainConf = certs::MainConf;
+}
+
 static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     preconfiguration: Some(Module::preconfiguration),
     postconfiguration: Some(Module::postconfiguration),
-    create_main_conf: None,
+    create_main_conf: Some(Module::create_main_conf),
     init_main_conf: None,
     create_srv_conf: None,
     merge_srv_conf: None,
@@ -168,7 +179,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 2] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 3] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -176,6 +187,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 2] = [
         set: Some(ngx_conf_set_flag_slot),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
         offset: core::mem::offset_of!(LocConf, body),
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_certs_shadow"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE123) as ngx_uint_t,
+        set: Some(certs::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
         post: ptr::null_mut(),
     },
     ngx_command_t::empty(),
@@ -214,6 +233,28 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
             log,
             "ngx_cfm: cfm_body off everywhere: nothing installed"
         );
+    }
+    // SAFETY: the cycle's http main conf, if there is an http block
+    let mcf = unsafe { Module::main_conf(&*cycle) };
+    // SAFETY: nginx's process type, set before init_process
+    let worker = unsafe {
+        ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_WORKER as ngx_uint_t
+            || ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_SINGLE as ngx_uint_t
+    };
+    match mcf {
+        Some(m) if certs::configured(Some(m)) => {
+            if worker {
+                // SAFETY: a worker with its live cycle and its zone
+                unsafe { certs::init_worker(cycle, m) };
+            }
+        }
+        _ => {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_certs_shadow not set: no certificate store"
+            );
+        }
     }
     Status::NGX_OK.into()
 }

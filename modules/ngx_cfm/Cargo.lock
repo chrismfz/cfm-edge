@@ -77,6 +77,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfm-certs"
+version = "0.1.0"
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -203,6 +207,7 @@ name = "ngx_cfm"
 version = "0.1.0"
 dependencies = [
  "cfm-body",
+ "cfm-certs",
  "ngx",
 ]
 

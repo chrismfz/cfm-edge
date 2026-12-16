@@ -350,8 +350,90 @@ Done (spec `--without-*`):
        fuzzed), and `make fuzz-body` plus the ASan runs. The 32 KB cut goes
        rule by rule, each kept in Lua as shadow until nothing is lost.
 
-  Later, its own decision: the certificates sslcollector hands to Lua today
-  (held once per worker) served from shared memory.
+- [ ] **The certificate store in shared memory (`cfm_certs`), phase 1
+  built, nothing on a node.** Today every worker of every node fetches the
+  daemon's whole certificate list (`/dumpall`), decodes it with cjson and
+  holds its own parsed copy (titan, 2026-12-16: a 20 MB dump of 3420 exact
+  and 83 wildcard names; 35 full ingests per worker in 6 h, 25 of them
+  age-forced before CFM's same-version skip; worker PSS 134–233 MB). The
+  aim: the file read once per node, one copy shared by every worker,
+  answered by native code. The risk is the reverse of a WAF's: a wrong or
+  missing certificate breaks every site of the node at once, so it moves
+  only on these terms (agreed 2026-12-16):
+  - three layers stay until the last phase: native, then the Lua store,
+    then nginx's static default certificate;
+  - shadow first, outside the request path: the loader and every check run
+    in a worker timer; nothing at handshake time reads the native store
+    until phase 3;
+  - its own switch (`cfm_certs_shadow`), separate from `cfm_body`, in its
+    own drop-in;
+  - node by node, canary first, with an `edge_health` check of the served
+    certificate's serial against the daemon's index before anything relies
+    on it (CFM side);
+  - no panic reaches nginx (`panic = "abort"` kills one worker, the master
+    starts another), every input fuzzed (`make fuzz-certs`), ASan runs as
+    for any `ngx_cfm` change, no new crate (`cfm_certs` has no
+    dependency).
+
+  **Phase 1 (shadow loader), in `modules/cfm_certs` + `ngx_cfm/src/certs.rs`:**
+  - `cfm_certs` (pure Rust, `#![forbid(unsafe_code)]`) reads the daemon's
+    snapshot (`/var/lib/cfm/sslcollector/dump.json`, written by rename,
+    0640 root:cfm: the file the Lua seeds from) with the Lua's semantics:
+    the `or` chains of field names (`host`/`Host`, `cert_pem`/`cert`/
+    `CertPEM`, ...), last entry wins, `complete` only when `true`, the
+    name normalised as `normalize_name` (C-locale trim, ASCII lower, one
+    trailing dot), the lookup as `set_cert` (exact, then the longest
+    wildcard suffix that still holds a dot). The JSON reader is strict and
+    bounded (512 MiB, 1M entries, 1 MiB a string, depth 32): anything odd
+    refuses the whole file, which keeps what is loaded. A shared fixture
+    (`tests/fixtures/lookup.txt`) runs in `cargo test` and through the real
+    `sslcollector.lua` `set_cert` (`tools/lookup_parity.lua`): 22 cases,
+    same answers.
+  - The index becomes one flat blob (offsets, no pointers; names sorted,
+    pairs deduplicated). `BlobView::open` checks every range and the sort
+    before a lookup, and every read is bounds-checked, so a corrupt blob
+    gives a wrong answer or none, never a crash (a test flips every byte).
+  - `cfm_certs_shadow <path> [max=64m] [interval=10s];` (http block) adds a
+    zone of two halves of `max=`. Each worker's timer stats the file; on a
+    change one worker (a try-lock in the zone, never waited on; a holder
+    that died or held it 5 min is taken over) reads it, checks the blob
+    answers every name as the index does, writes the idle half and makes it
+    current. Every worker then checks the current half (its checksum and
+    every name) at each change and every 10 min. A refused file (syntax,
+    over `max=`, unreadable) is said once and not read again until it
+    changes; an incomplete one is taken only into an empty store (the Lua
+    merges it into its own). A reload with the same zone keeps the blob.
+    Lines: `loaded ver= complete= exact= wild= ok= fail= pairs= bytes=
+    gen= ms=` at warn (the Lua's `ingest` line is warn too: the canary
+    compares the two), `worker N checked gen= ... bad=` at info, `check
+    FAILED` at error.
+  - Cost measured on a generated dump of titan's shape, twice its size
+    (41 MB): load 165 ms and self-check 7 ms, in ONE worker, once per
+    version (the Lua decodes in each worker). The timer blocks that worker
+    for that time; a thread pool is the fix if a node's dump makes it
+    matter.
+  - Known differences, by design: the shadow checks a PEM's shape, not its
+    parse (the Lua parses with OpenSSL; phase 2 serves through nginx, which
+    parses), and it replaces on each complete file where the Lua keeps a
+    pair whose new copy fails to parse (`keep_old`) and holds back a shrink
+    (`merge_shrink`).
+  - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
+    fuzz-certs` (the loader path on any bytes; a corrupt blob),
+    `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals; a
+    file renamed in; directive errors).
+
+  **Phase 2 (canary, shadow):** the drop-in on one node, then a few. Read:
+  the `loaded` version and counts against the Lua's `ingest` lines on
+  every version change; no `check FAILED`, no `[alert]`; worker RSS and the
+  zone's size. CFM side: `edge_health` compares the served serial with
+  the daemon's index (worth having on its own).
+  **Phase 3 (native serves, Lua the fallback):** a variable answered from
+  the zone (`ssl_certificate $cfm_cert` with nginx's `data:` value and
+  `ssl_certificate_cache`, nginx 1.31.11 has both), read-locked at
+  handshake time, the Lua's `ssl_certificate_by_lua` the fallback on a
+  miss, the static default certificate last. Its own decision, after phase
+  2 has run a while. **Phase 4:** the Lua store goes once every node runs a
+  cfm-edge that carries it (CFM `edge-native/`, CLAUDE.md).
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
   `docs/ROADMAP.md` §9g). Nothing is built; read in its source, v0.4.2

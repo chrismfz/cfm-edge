@@ -73,7 +73,12 @@ a canary**.
   `keys/rust/`); crates move only through a reviewed `Cargo.lock` diff and
   are vendored (offline, `--locked`). A `cfm_body` change runs `make
   fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
-  on stays in `fuzz/regressions/`. Link `-static-libgcc` (the binary itself
+  on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
+  fuzz-certs` the same way. `cfm_certs_shadow` (the certificate store,
+  ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
+  until its own reviewed phase: a wrong certificate breaks every site of a
+  node at once, so the Lua store and nginx's default certificate stay
+  behind it. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
   workers.

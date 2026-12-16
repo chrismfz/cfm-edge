@@ -9,6 +9,16 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow`: the native certificate store, phase 1 (shadow).**
+  A new directive of `ngx_cfm` (http block, off unless set; without it no
+  zone and no timer). With `cfm_certs_shadow /var/lib/cfm/sslcollector/dump.json;`
+  one worker reads the cfm daemon's certificate snapshot when it changes,
+  with the edge Lua's own rules (the new `modules/cfm_certs` crate, no
+  dependency), into a shared-memory zone, and every worker checks what it
+  reads there. It serves nothing: the Lua still chooses every certificate.
+  The log lines (`ngx_cfm: cfm_certs_shadow: loaded ver= ...` at warn) are
+  for comparing against the Lua's `[sslcollector] ingest` lines on a
+  canary (ROADMAP.md §4). `make fuzz-certs` fuzzes its reader.
 - **check-deps watches the Rust side.** A newer stable Rust than
   `RUST_VERSION` is reported (never bumped: a toolchain is a reviewed
   change), and every crates.io package in `modules/ngx_cfm/Cargo.lock` is

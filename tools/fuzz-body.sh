@@ -9,6 +9,8 @@
 #   FUZZ_SECONDS  per target (default 300)
 #   FUZZ_JOBS     parallel workers per target (default: nproc, at most 8)
 #   FUZZ_TARGETS  default "scan ffi"
+#   FUZZ_DIR      another crate's fuzz/ (make fuzz-certs: modules/cfm_certs/fuzz,
+#                 FUZZ_TARGETS="dump blob"); the same toolchain and flags
 #
 # The corpus grows under build/fuzz/corpus (kept between runs, seeded from
 # fuzz/seeds); every input in fuzz/regressions runs first. A crash leaves its
@@ -21,7 +23,7 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=/dev/null
 . "$REPO_DIR/versions.env"
-FUZZ_DIR="$REPO_DIR/modules/cfm_body/fuzz"
+FUZZ_DIR="${FUZZ_DIR:-$REPO_DIR/modules/cfm_body/fuzz}"
 OUT="$REPO_DIR/build/fuzz"
 SECONDS_PER="${FUZZ_SECONDS:-300}"
 n="$(nproc)"; [ "$n" -gt 8 ] && n=8

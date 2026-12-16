@@ -1,0 +1,103 @@
+use cfm_certs::{encode, BlobError, BlobView, Dump, Entry, Index};
+
+fn entry(n: &str, tag: &str) -> Entry {
+    Entry {
+        name: Some(n.into()),
+        cert_pem: Some(format!(
+            "-----BEGIN CERTIFICATE-----\n{tag}\n-----END CERTIFICATE-----\n"
+        )),
+        key_pem: Some(format!(
+            "-----BEGIN EC PRIVATE KEY-----\n{tag}\n-----END EC PRIVATE KEY-----\n"
+        )),
+    }
+}
+
+fn sample() -> (Index, Vec<u8>) {
+    let d = Dump {
+        version: "v1".into(),
+        complete: true,
+        exact: vec![
+            entry("a.gr", "A"),
+            entry("www.a.gr", "A"),
+            entry("b.gr", "B"),
+        ],
+        wild: vec![entry("a.gr", "W")],
+        ..Dump::default()
+    };
+    let (ix, st) = Index::build(&d);
+    assert_eq!((st.ok, st.fail), (4, 0));
+    let b = encode(&ix).unwrap();
+    (ix, b)
+}
+
+#[test]
+fn round_trip_and_dedupe() {
+    let (ix, b) = sample();
+    let v = BlobView::open(&b).unwrap();
+    assert_eq!(v.version(), b"v1");
+    assert_eq!((v.n_exact(), v.n_wild(), v.n_pairs()), (3, 1, 3));
+    assert_eq!(v.lookup_id(b"a.gr"), v.lookup_id(b"WWW.A.GR."));
+    assert_ne!(v.lookup_id(b"a.gr"), v.lookup_id(b"x.a.gr"));
+    assert!(v.lookup(b"c.gr").is_none());
+    assert_eq!(cfm_certs::self_check(&ix, &b).unwrap(), 0);
+    assert_eq!(v.names().count(), 4);
+    // deterministic: the same index writes the same bytes
+    assert_eq!(encode(&ix).unwrap(), b);
+}
+
+#[test]
+fn empty_index() {
+    let b = encode(&Index::default()).unwrap();
+    let v = BlobView::open(&b).unwrap();
+    assert!(v.lookup(b"a.gr").is_none());
+}
+
+#[test]
+fn pem_shape() {
+    let mut d = Dump::default();
+    let mut e = entry("a.gr", "A");
+    e.key_pem = Some("not a key".into());
+    d.exact.push(e);
+    let mut e = entry("b.gr", "B");
+    e.cert_pem = None;
+    d.exact.push(e);
+    let (ix, st) = Index::build(&d);
+    assert!(ix.is_empty());
+    assert_eq!(st.fail, 2);
+}
+
+#[test]
+fn every_truncation_and_byte_flip_is_safe() {
+    let (_, b) = sample();
+    for n in 0..b.len() {
+        assert!(BlobView::open(&b[..n]).is_err(), "truncated at {n}");
+    }
+    // a flipped byte may give a valid blob (in the data) or an error, never a panic
+    for i in 0..b.len() {
+        for x in [0x01u8, 0x80, 0xff] {
+            let mut c = b.clone();
+            c[i] ^= x;
+            if let Ok(v) = BlobView::open(&c) {
+                let _ = v.lookup(b"a.gr");
+                let _ = v.lookup(b"x.a.gr");
+                let _ = v.names().count();
+            }
+        }
+    }
+    let mut c = b.clone();
+    c[0] = b'X';
+    assert_eq!(BlobView::open(&c).unwrap_err(), BlobError::BadMagic);
+}
+
+#[test]
+fn unsorted_table_is_refused() {
+    let (_, mut b) = sample();
+    // swap the first two exact records (12 bytes each, table at 44)
+    let (r0, r1): (Vec<u8>, Vec<u8>) = (b[44..56].to_vec(), b[56..68].to_vec());
+    b[44..56].copy_from_slice(&r1);
+    b[56..68].copy_from_slice(&r0);
+    assert_eq!(
+        BlobView::open(&b).unwrap_err(),
+        BlobError::Unsorted("exact")
+    );
+}
