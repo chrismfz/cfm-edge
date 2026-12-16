@@ -52,8 +52,8 @@ pub const NEEDLES: &[(&str, &str)] = &[
 /// Ids past the needles: the verified markers.
 pub const PHP_OBJ: u16 = NEEDLES.len() as u16;
 pub const PHP_COBJ: u16 = NEEDLES.len() as u16 + 1;
-/// `<?=` followed by PHP-shaped bytes: `$`, a backtick, or a name then `(`
-/// (spaces allowed between). Reported as `php_echo`. In a known binary
+/// `<?=` followed by PHP-shaped bytes: `$`, a backtick, `(`, or a name
+/// (`\` allowed in it) then `(`; spaces, `@` and `\` may stand in front. Reported as `php_echo`. In a known binary
 /// format the bare needle is a chance match (`<?=` is three bytes: every
 /// such hit in an image, a PDF or a zip on 2026-12-15 was one), so there
 /// only this verified form counts; elsewhere only the bare one does.
@@ -132,12 +132,15 @@ impl Matcher {
                 self.echo = match (self.echo, b) {
                     _ if self.echo_n > 40 => 0,
                     (1 | 3, _) if ws => self.echo,
-                    (1, b'$' | b'`') | (2 | 3, b'(') => {
+                    // `@` (no warnings) and `\` (the global namespace) may
+                    // stand before the expression; `(` opens one
+                    (1, b'@' | b'\\') => 1,
+                    (1, b'$' | b'`' | b'(') | (2 | 3, b'(') => {
                         hit(PHP_ECHO_V, i);
                         0
                     }
                     (1, _) if name => 2,
-                    (2, _) if name || b.is_ascii_digit() => 2,
+                    (2, _) if name || b.is_ascii_digit() || b == b'\\' => 2,
                     (2, _) if ws => 3,
                     _ => 0,
                 };

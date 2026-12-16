@@ -112,6 +112,12 @@ fn php_echo_in_a_binary_format_counts_when_php_follows() {
         (b"<?=\t\r\n$x", true),
         (b"<?=phpinfo()?>", true),
         (b"<?= passthru ($c)", true),
+        (b"<?=@`id`?>", true),
+        (b"<?=(`id`)?>", true),
+        (b"<?= @ $x", true),
+        (b"<?=\\system('id')", true),
+        (b"<?=\\A\\b('id')", true),
+        (b"<?=@\x9c", false),
         (b"<?=\x9c\x01", false),
         (b"<?=abc;", false),
         (b"<?=1+1", false),
@@ -524,4 +530,18 @@ fn declared_type_is_one_summary_field() {
     assert_eq!(f.parts[0].ct.as_deref(), Some("image/jp:e\"g\u{e9}\u{1}"));
     let s = f.summary();
     assert!(s.ends_with(" F:f:.jpg:image/jp_e_g___:text:1~mm"), "{s}");
+}
+
+#[test]
+fn php_echo_in_a_name_counts_once() {
+    let body = mp_body(&[("f<?=$a", Some("x<?=$b.txt"), None, b"hello")]);
+    let f = scan(MP, &body);
+    let names: Vec<_> = f.parts[0].name_hits.iter().map(|h| h.name()).collect();
+    assert_eq!(names, vec!["php_echo"]);
+    let f = scan(
+        b"application/x-www-form-urlencoded",
+        b"a%3C%3F%3D%24x=1&b=2",
+    );
+    let names: Vec<_> = f.parts[0].name_hits.iter().map(|h| h.name()).collect();
+    assert_eq!(names, vec!["php_echo"]);
 }

@@ -49,8 +49,8 @@ on top:
   type promises a binary (`shell.php` sent as `image/jpeg`).
 - **In a known binary format** (image, audio/video, PDF, archive, Office,
   ELF, EXE) with no script name, **`php_echo` (`<?=`, three bytes) counts
-  only when PHP follows it**: `$`, a backtick, or a name then `(`, spaces
-  allowed (`markers::PHP_ECHO_V`, still reported as `php_echo`). All 27 of
+  only when PHP follows it**: `$`, a backtick, `(`, or a name then `(`,
+  spaces, `@` and `\` allowed in front (`markers::PHP_ECHO_V`, still reported as `php_echo`). All 27 of
   the reading's `php_echo` hits in such files were chance bytes in
   compressed data, while `<?=`$_GET[c]`?>` behind a PNG header has no other
   marker at all. The strong markers (`<?php`, `system(`, ...) count as they

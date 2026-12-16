@@ -201,7 +201,7 @@ Fixed / Hardened / Security / Removed**.
   and sent to ClamAV whatever its magic, and an image under a `.php` name, or
   a `.php` sent as an image, is `~mm` (a PHP-in-JPEG upload raised nothing
   before). In a known binary format `php_echo` (`<?=`) counts only when PHP
-  follows it (`$`, a backtick, a name then `(`): every bare hit there on
+  follows it (`$`, a backtick, `(`, a name then `(`; `@` and `\` may precede them): every bare hit there on
   2026-12-15 was chance bytes, and a PNG-prefixed `<?=`$_GET[c]`?>` is still
   caught. A raw MPEG audio frame (an mp3 with no ID3; not Layer I, which is
   a UTF-16 byte-order mark) is `mp3`, not `bin` (the one false `~mm`).

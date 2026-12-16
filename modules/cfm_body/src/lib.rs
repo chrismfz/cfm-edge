@@ -1026,6 +1026,11 @@ impl Names {
         let m = self.m.get_or_insert_with(|| Matcher::new(n));
         let (hits, pos) = (&mut self.hits, self.pos);
         m.feed(n, bytes, |id, i| {
+            // a name is no binary format: the bare `<?=` counts, so its
+            // verified form would count it twice
+            if id == markers::PHP_ECHO_V {
+                return;
+            }
             let end = pos + i as u64 + 1;
             match hits.iter_mut().find(|h| h.id == id) {
                 Some(h) => h.count = h.count.saturating_add(1),
