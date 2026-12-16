@@ -25,9 +25,6 @@ no_shuffle();
 repeat_each(1);
 no_long_string();
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
-# the workers' user (Test::Nginx runs them as nobody when run as root): a
-# file a Lua handler writes is theirs, and owner= must say so
-$ENV{TEST_NGINX_NOBODY_UID} ||= (getpwnam('nobody'))[2];
 
 sub pem { my ($t) = @_;
     ("-----BEGIN CERTIFICATE-----\\n$t\\n-----END CERTIFICATE-----\\n",
@@ -39,8 +36,24 @@ our $DUMP = '{"version":"v1","complete":true,"generated_at":"2026-12-16T00:00:00
   . '],"wild":[' . entry("suffix", "b.example", "B") . ']}';
 our $DUMP2 = $DUMP =~ s/"v1"/"v2"/r =~ s/\],"wild"/,@{[entry("host", "c.example", "C")]}],"wild"/r;
 
+# chmod / chown for the Lua handlers that write the file (FFI: libc)
+our $FS = q{
+    init_by_lua_block {
+        package.preload["cfm_test_fs"] = function()
+            local ffi = require "ffi"
+            ffi.cdef [[
+                int chmod(const char *path, unsigned int mode);
+                int chown(const char *path, unsigned int owner, unsigned int group);
+            ]]
+            return { chmod = ffi.C.chmod, chown = ffi.C.chown }
+        end
+    }
+};
+
 add_block_preprocessor(sub {
     my $b = shift;
+    my $hc = $b->http_config // "";
+    $b->set_value("http_config", $hc . $::FS) if $b->config && $b->config =~ /cfm_test_fs/;
     $b->set_value("request", "GET /t") unless defined $b->request || defined $b->raw_request || defined $b->pipelined_requests;
     $b->set_value("config", 'location = /t { return 200 "ok\n"; }') unless defined $b->config;
 });
@@ -153,15 +166,18 @@ loaded ver=
 
 === TEST 7: a new file, renamed in as the daemon writes it, is loaded again
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
 'location = /swap {
         content_by_lua_block {
             local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
             local function put(body)
                 local f = assert(io.open(dir .. "dump.json.tmp", "w"))
                 f:write(body)
                 f:close()
+                -- as the daemon writes it: 0644 (nginx runs with umask 0)
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
                 assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
             end
             put([=[' . $::DUMP . ']=])
@@ -270,15 +286,18 @@ loaded ver=
 
 === TEST 13: a complete dump with no usable entry keeps what is loaded (the Lua's mode=none)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
 'location = /swap {
         content_by_lua_block {
             local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
             local function put(body)
                 local f = assert(io.open(dir .. "dump.json.tmp", "w"))
                 f:write(body)
                 f:close()
+                -- as the daemon writes it: 0644 (nginx runs with umask 0)
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
                 assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
             end
             put([=[' . $::DUMP . ']=])
@@ -304,15 +323,18 @@ loaded ver=v0
 
 === TEST 14: the same content renamed in again is not parsed again
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
 'location = /swap {
         content_by_lua_block {
             local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
             local function put(body)
                 local f = assert(io.open(dir .. "dump.json.tmp", "w"))
                 f:write(body)
                 f:close()
+                -- as the daemon writes it: 0644 (nginx runs with umask 0)
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
                 assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
             end
             put([=[' . $::DUMP . ']=])
@@ -359,10 +381,13 @@ check FAILED
 --- config eval
 'location = /t {
         content_by_lua_block {
-            local dir = ngx.config.prefix() .. "html/"
-            local f = assert(io.open(dir .. "dump.json", "w"))
+            local fs = require("cfm_test_fs")
+            local path = ngx.config.prefix() .. "html/dump.json"
+            local f = assert(io.open(path, "w"))
             f:write([=[' . $::DUMP . ']=])
             f:close()
+            assert(fs.chmod(path, 420) == 0)
+            assert(fs.chown(path, 65534, 65534) == 0)
             ngx.say("ok")
         }
     }'
@@ -370,7 +395,7 @@ check FAILED
 ok
 --- wait: 3
 --- error_log eval
-qr/refused \S+: owned by uid \d+ mode 644, not uid 0 and writable by its owner only/
+qr/refused \S+: owned by uid 65534 mode 644, not uid 0 and writable by its owner only/
 --- no_error_log
 loaded ver=
 
@@ -378,15 +403,18 @@ loaded ver=
 
 === TEST 17: an incomplete dump is merged into what is loaded (the Lua's merge_incomplete)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s owner=$TEST_NGINX_NOBODY_UID;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
 'location = /swap {
         content_by_lua_block {
             local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
             local function put(body)
                 local f = assert(io.open(dir .. "dump.json.tmp", "w"))
                 f:write(body)
                 f:close()
+                -- as the daemon writes it: 0644 (nginx runs with umask 0)
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
                 assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
             end
             put([=[' . $::DUMP . ']=])
@@ -407,3 +435,28 @@ loaded ver=v3 complete=0 mode=merge exact=3 wild=1 ok=1 fail=0 pairs=3
 checked gen=2 ver=v3 exact=3 wild=1 pairs=3 bad=0
 --- no_error_log
 [error]
+
+
+
+=== TEST 18: a root file others can write is refused too
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local path = ngx.config.prefix() .. "html/dump.json"
+            local f = assert(io.open(path, "w"))
+            f:write([=[' . $::DUMP . ']=])
+            f:close()
+            assert(fs.chmod(path, 438) == 0)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- wait: 3
+--- error_log eval
+qr/refused \S+: owned by uid 0 mode 666, not uid 0 and writable by its owner only/
+--- no_error_log
+loaded ver=
