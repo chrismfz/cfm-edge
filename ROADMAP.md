@@ -393,7 +393,7 @@ Done (spec `--without-*`):
     pairs deduplicated). `BlobView::open` checks every range and the sort
     before a lookup, and every read is bounds-checked, so a corrupt blob
     gives a wrong answer or none, never a crash (a test flips every byte).
-  - `cfm_certs_shadow <path> [max=64m] [interval=10s];` (http block) adds a
+  - `cfm_certs_shadow <path> [max=96m] [interval=10s];` (http block) adds a
     zone of two halves of `max=`. Each worker's timer stats the file; on a
     change one worker (a try-lock in the zone, never waited on; a holder
     that died or held it 5 min is taken over) reads it, checks the blob
@@ -407,11 +407,30 @@ Done (spec `--without-*`):
     gen= ms=` at warn (the Lua's `ingest` line is warn too: the canary
     compares the two), `worker N checked gen= ... bad=` at info, `check
     FAILED` at error.
-  - Cost measured on a generated dump of titan's shape, twice its size
+  - Cost, measured on a generated dump of titan's shape at twice its size
     (41 MB): load 165 ms and self-check 7 ms, in ONE worker, once per
-    version (the Lua decodes in each worker). The timer blocks that worker
-    for that time; a thread pool is the fix if a node's dump makes it
-    matter.
+    version. The Lua, measured on earth's real file (2026-12-16, 60 MB,
+    7241 exact + 291 wildcard names): `cjson.decode` alone 160 ms, in EACH
+    of the 6 workers, then an OpenSSL parse of every pair in each worker
+    (not measured). So a load costs about what the Lua's decode costs; the
+    gain is once per node instead of once per worker, and one copy in
+    memory instead of one per worker. The timer blocks its worker for that
+    time (no thread pool: `--with-threads` is out, above).
+  - Sizes. `max=` bounds the blob (names, and each certificate + key once),
+    not the JSON: earth's 60 MB JSON is ~7.9 MB of distinct PEM, since each
+    name entry repeats its pair's PEM. A pair is ~3-6 KB (RSA with its
+    chain more, ECDSA less), so the default 96m holds roughly 15-30
+    thousand distinct certificates. The zone is 2 x `max=` of address space;
+    only the pages written are memory (~2 x 8 MB on earth). Strict
+    overcommit (`vm.overcommit_memory=2`) counts all of it. A blob over
+    `max=` is refused with `raise max=` and the Lua serves as before: no
+    site goes down. With many thousands of certificates (a standalone
+    reverse proxy), `max=` is not the first limit:
+    1. the load blocks one worker for ~4 ms per MB of JSON (60 MB ~ 0.25 s,
+       500 MB ~ 2 s), once per version (the Lua does it in every worker);
+    2. the reader refuses a JSON over 512 MiB, ~65 thousand names at
+       earth's ~8 KB a name.
+    The blob from the daemon (below) removes both.
   - Known differences, by design: the shadow checks a PEM's shape, not its
     parse (the Lua parses with OpenSSL; phase 2 serves through nginx, which
     parses), and it replaces on each complete file where the Lua keeps a
@@ -434,6 +453,24 @@ Done (spec `--without-*`):
   miss, the static default certificate last. Its own decision, after phase
   2 has run a while. **Phase 4:** the Lua store goes once every node runs a
   cfm-edge that carries it (CFM `edge-native/`, CLAUDE.md).
+
+  **Later, each its own decision (2026-12-16):**
+  - **The daemon writes the blob.** CFM's Go writes the `CFMCERT1` layout
+    next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
+    even for 96 MB) and copies it, with no JSON parser in nginx. This is
+    the step that pays: the load leaves the worker, and the 512 MiB JSON
+    limit stops mattering. It ties the format between Go and Rust, so it
+    needs a parity test (the same index written by both, byte for byte, and
+    the lookup fixture run on both), and it comes only after the native
+    store decides (phase 3). The JSON stays for the Lua while the Lua is
+    the fallback.
+  - **DER instead of PEM.** About 25% smaller and no base64 decode, but
+    `ssl_certificate` with a `data:` value takes PEM, so it belongs with
+    phase 3 or later, when the native code hands nginx the certificate
+    itself.
+  - **Deltas instead of the whole dump.** The largest I/O gain and the
+    riskiest: a lost or misapplied delta is a wrong certificate. Last, if
+    ever, and only with a full-dump check that catches any drift.
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
   `docs/ROADMAP.md` §9g). Nothing is built; read in its source, v0.4.2

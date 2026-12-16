@@ -39,7 +39,7 @@ use ngx::ffi::{
 use ngx::ngx_log_error;
 
 /// Default and bounds of `max=` (the size of ONE half of the zone).
-const MAX_DEFAULT: usize = 64 << 20;
+const MAX_DEFAULT: usize = 96 << 20;
 const MAX_MIN: usize = 1 << 20;
 const MAX_MAX: usize = 1 << 30;
 /// Default and bounds of `interval=`, in ms.
