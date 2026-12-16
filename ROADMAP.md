@@ -308,19 +308,40 @@ Done (spec `--without-*`):
     and more, ~30 µs for a small one; p50 20 µs, p99 202 µs. The costliest
     shape is many small parts: a 1001-part probe body on virgo took ~31
     ms/MB (36 ms for 1.1 MB), linear in the parts;
-  - still open: the module's facts against the Lua shadow scan's
-    (`kind=parts`) request by request; the kind=parts reading of the same
-    day was done on its own.
+  - the module's facts against the Lua shadow scan's (`kind=parts`),
+    request by request (2026-12-16, titan and virgo, same client, host,
+    path and body length): 140 pairs, every one of the 117 multipart
+    bodies alike in parts, classes, sizes, markers and `~mm`; 0 real
+    mismatches. Where they differ the module is the one PHP agrees with:
+    it keeps a field name's case (the Lua lowercases it; PHP's keys are
+    case-sensitive), it reads past the Lua's 1 MiB and 64 parts, and it
+    sees JSON (raw) bodies the Lua does not log.
 
-  Then a normal build with the module, by hand on virgo, titan and a third
-  node without the drop-in (the off path), before `make sync`. Off, it
-  installs nothing (no body filter, no log handler).
-- [ ] **`cfm_body` on across the fleet**, still shadow: CFM writes the
-  drop-in behind a key and reports "not reported" on an edge without the
-  module (CFM `docs/ROADMAP.md` §9f). Later candidates, each its own
-  decision: the facts feeding the WAF (then the 32 KB cut goes), and the
-  certificates sslcollector hands to Lua today (held once per worker) served
-  from shared memory.
+  Then a normal build with the module, by hand on virgo, titan and rigel
+  (no drop-in: the off path) on 2026-12-15. All 8 edges reloaded together
+  that evening and were sampled hourly for 13 h: every node's worker RSS
+  rose for ~3 h and then flattened, with or without the module (titan,
+  `cfm_body on`, 0 MB/h over the last 9 h; rigel, off, like the old
+  builds). `make sync` on 2026-12-16: every node runs it, off unless the
+  drop-in turns it on. Off, it installs nothing (no body filter, no log
+  handler).
+- [ ] **`cfm_body` into use, step by step** (order agreed 2026-12-16):
+  1. the parser's rules from the fleet's `kind=parts` reading
+     (2026-12-15, CFM `docs/ROADMAP.md` §9f): a script extension wins over
+     benign magic (PHP in a JPEG went unflagged), `~mm` groups (image to
+     image, OOXML to zip or OLE) and MPEG frame sync, no text markers in
+     binary media (all 27 `php_echo` hits there were chance bytes), field
+     names normalised (a scanner sends `%72equests`). A `cfm_body` change:
+     `make fuzz-body` and the ASan runs (CLAUDE.md);
+  2. `cfm_body` on across the fleet, still shadow: CFM writes the drop-in
+     behind a key and reports "not reported" on an edge without the module
+     (CFM `docs/ROADMAP.md` §9f), a node or two first;
+  3. the facts feeding the WAF, logonly first (a marker past the 32 KB the
+     Lua rules read, `past=1`), then the promotion ladder; then the 32 KB
+     cut goes.
+
+  Later, its own decision: the certificates sslcollector hands to Lua today
+  (held once per worker) served from shared memory.
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
   `docs/ROADMAP.md` §9g). Nothing is built; read in its source, v0.4.2
