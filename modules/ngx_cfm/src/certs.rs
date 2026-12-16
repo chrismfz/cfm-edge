@@ -295,6 +295,11 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if h.magic != MAGIC || h.max != mcf.max {
                 return Status::NGX_ERROR.into();
             }
+            // a reload may change path= or owner=: the file is judged again
+            // under the new settings (the blob stays until it is)
+            write_id(&h.tried_id, [0; 5]);
+            h.input_len.store(0, Ordering::Release);
+            h.input_sum.store(0, Ordering::Release);
             (*zone).data = data;
             return Status::NGX_OK.into();
         }
@@ -705,6 +710,18 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
         // SAFETY: the current half of this process's own mapping; nobody
         // writes it while this process holds the lock
         let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+        // merged only from a half that is what the loader wrote: a damaged
+        // one would be carried into a blob with a fresh checksum
+        if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
+            write_id(&h.tried_id, [0; 5]);
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} complete=0 not merged: the current blob fails its checksum (a complete dump rebuilds it)",
+                ver
+            );
+            return;
+        }
         match BlobView::open(cur) {
             Ok(v) => {
                 let mut ix = Index::from_blob(&v);
@@ -792,6 +809,16 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; 5]) {
     h.sum[target].store(fnv64(&blob), Ordering::Release);
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    // the half that was current is idle now: clear it, so a site the new
+    // blob dropped leaves no key behind (nothing reads an idle half)
+    if active <= 1 {
+        let old = active as usize;
+        let old_len = (h.len[old].load(Ordering::Acquire) as usize).min(w.max);
+        // SAFETY: the idle half of this process's mapping, under the lock
+        unsafe { ptr::write_bytes(w.buf[old] as *mut u8, 0, old_len) };
+        h.len[old].store(0, Ordering::Release);
+        h.sum[old].store(fnv64(&[]), Ordering::Release);
+    }
     h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare

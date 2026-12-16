@@ -468,13 +468,20 @@ Done (spec `--without-*`):
     `owner=` (root) that only its owner can write, so a file the edge's
     user made is refused; what that user can still do is rename an OLDER
     root-owned dump back in (a replay). In phase 3 that would serve a
-    stale pair; the Lua has the same exposure today. Before phase 3: the
+    stale pair; the Lua has the same exposure today. Swapping two saved
+    dumps each interval also makes one worker parse a full file every
+    tick (CPU, no privilege gain: that user already holds every key
+    through the Lua's dict). Cheap now, on the CFM side: the sticky bit on
+    the directory (`chmod 1770`), so `cfm` can no longer rename or unlink
+    root's files (protects the Lua's reader too). Before phase 3: the
     directory root-owned and not group-writable (the daemon writes, the
     workers only read), or the snapshot signed by the daemon.
   - Also open for later: a load holds the parsed index and the blob at
     once (about 2 x the JSON at its peak, in one worker; the input is
     dropped after the parse and the index takes the dump's strings); freed
-    heap holding PEM is not zeroed. The lookup parity runner
+    heap holding PEM is not zeroed; a merge rebuilds the index from the
+    blob with one copy of a pair per name (shared pairs would bound it by
+    the blob; not needed at the fleet's name counts). The lookup parity runner
     (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
     pins set_cert's lookup, not the ingest (or-chains, fail counts).
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
