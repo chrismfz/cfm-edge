@@ -61,8 +61,10 @@ pub const NEEDLES: &[(&str, &str)] = &[
     ("sg_globals", "$globals"),
     // base64("<?php") (2026-12-17): the start of a smuggled PHP payload, what
     // CFM's rule 438 looks for. Wider than 438 (case-insensitive, anywhere,
-    // not only where a base64 value starts), so a body 438 hits always
-    // carries it. Only `<?php`: the 4-character `<?=` / `<? ` forms (`PD89`,
+    // not only where a base64 value starts), so it is in every part 438
+    // can hit that PHP reads (438 reads the raw body: a part header other
+    // than Content-Disposition / Content-Type, or a part PHP skips, is not
+    // scanned here). Only `<?php`: the 4-character `<?=` / `<? ` forms (`PD89`,
     // `PD8g`) collide with ordinary base64, and 438 left them out for that.
     ("b64_php", "pd9waha"),
 ];
