@@ -9,6 +9,16 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Changed
+- **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
+  One worker reads and parses a new snapshot under a claim of its own (the
+  slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
+  lock is now taken only to make the new half current and zero the old one,
+  a few milliseconds instead of the whole parse (~0.5 s on earth). Nothing
+  reads the store at handshake time yet; this is the groundwork for phase 3a
+  (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
+  to the Lua when it is busy. Both locks are freed by the master when a
+  worker dies holding one. A new `[warn]`, `not published: the data lock
+  stayed busy`, can only appear once a reader exists.
 - **`cfm_certs_shadow`: a reload no longer re-parses the certificate
   snapshot it already holds.** Measured on the canaries (2026-12-17): on
   earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one

@@ -396,11 +396,18 @@ Done (spec `--without-*`):
     gives a wrong answer or none, never a crash (a test flips every byte).
   - `cfm_certs_shadow <path> [max=96m] [interval=10s] [owner=0];` (http
     block) adds a zone of two halves of `max=`. Each worker's timer lstats
-    the file; on a change one worker takes the zone's lock and reads it.
-    The lock is the zone's own slab mutex, tried, never waited on; the
-    master frees it when a worker dies holding it (`ngx_unlock_mutexes`),
-    so no process ever guesses whether a holder is alive. A holder that
-    keeps it 5 min is reported. The file is opened without following a
+    the file; on a change one worker takes the claim and reads it.
+    Two locks, each a zone's slab mutex, which the master frees when a
+    worker dies holding it (`ngx_unlock_mutexes`, every zone's), so no
+    process ever guesses whether a holder is alive: the claim (the slab
+    mutex of a small zone of its own, `cfm_certs_shadow_claim`), tried,
+    never waited on, held by the one worker that reads, parses and writes
+    the idle half, and by a check; and the data lock (the main zone's), held
+    only to make the new half current and zero the old one (2026-12-17,
+    before 3a: a parse no longer holds the lock a handshake reader takes).
+    The loader retries a busy data lock for up to 100 ms (only a reader
+    holds it otherwise) and else publishes nothing and parses again next
+    tick. A claim held 5 min is reported. The file is opened without following a
     symlink or blocking on a FIFO, must be the file stat saw, a regular
     file owned by `owner=` (root, as the daemon writes it) and writable by
     its owner only, of at most 256 MiB. The loader checks the blob answers
@@ -529,7 +536,7 @@ Done (spec `--without-*`):
       stricter `owner=`: decide before 3b whether it should (3b's freshness
       gate already stops it from serving an old version);
     - the old half is zeroed right after the flip, which is safe only while
-      every reader holds the lock: a lock-free reader (phase 4) needs a
+      every reader holds the data lock: a lock-free reader (phase 4) needs a
       grace period before a half is reused or zeroed.
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
@@ -561,11 +568,11 @@ Done (spec `--without-*`):
     already references, so it is linked; `-Wl,-E` (lua-nginx-module's
     `config`) then exports it, and `smoke.sh`'s `nm -D` loop and `%check`
     check it like `ngx_http_cfm_module`. The reader:
-    - takes the zone's lock with a try-lock; a busy lock is a miss here
-      (the Lua answers, counted). For that miss to be rare the loader must
-      hold the lock only for the copy and the flip, not the parse: today
-      `load()` holds it for the whole parse (earth: ~0.5 s per version). A
-      separate claim decides which worker parses;
+    - takes the data lock with a try-lock; a busy lock is a miss here (the
+      Lua answers, counted). Done 2026-12-17: the loader holds the data
+      lock only to make a half current and zero the old one (milliseconds),
+      never for the parse (earth: ~0.5 s per version), which runs under the
+      separate claim;
     - copies what it returns (the Lua takes the PEMs with `ffi.string`
       before the lock is released) and never hands out a pointer into the
       zone that outlives the call;
@@ -612,11 +619,10 @@ Done (spec `--without-*`):
     so).
   - **Before 3b (all in this section above):** `merge_shrink` mirrored
     (`keep_old` is covered by the fallback); the publish window closed
-    (fence and re-check); the lock held only for the copy and the flip; the
-    two open items on a tried merge and on a refusal (above); the directory
+    (fence and re-check); the two open items on a tried merge and on a refusal (above); the directory
     mode checked on every node it turns on for (trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's index
-    (it does not exist yet: checks A–I today).
+    (done: check J, `served-cert`, CFM #2129, on all 8 nodes 2026-12-17).
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**
