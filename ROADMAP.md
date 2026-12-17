@@ -527,14 +527,15 @@ Done (spec `--without-*`):
       (until its QUIT) or is mid-load could undo what the master decided for
       the new configuration. The decision now runs at `init_module`, after
       nginx commits the new cycle (a reload that fails earlier changes
-      nothing), and the header's epoch, raised by the new configuration's
-      workers when they start, stops an older worker from writing anything
-      there and from publishing a load it started before. The last check now
+      nothing), and the header's epoch, raised by the master at that commit
+      and again by the new configuration's workers when they start, stops
+      an older worker from writing anything there and from publishing a
+      load it started before. The last check now
       runs once the data lock is held, right before the flip (2026-12-17),
       the master raises the epoch itself once the reload is committed
       (`on_commit`, so the old workers are stale from then, not only once a
       new worker has started), and the header's bookkeeping follows the flip
-      with the old half zeroed last (2026-12-18): what is left is an old
+      with the old half zeroed last (2026-12-17): what is left is an old
       worker past its last check at the instant the master decides, which
       can still publish over the decision for that one load (the flip and a
       few stores); phase 3 needs a fence and a re-check after the publish;
@@ -571,7 +572,7 @@ Done (spec `--without-*`):
   with the Lua behind it (the earlier idea here): the fallback has to live
   inside ONE callback. Two steps, each its own decision, canary first:
   - **3a, both read at handshake time, the Lua serves.** `ngx_cfm` exports
-    a lookup for Lua's FFI (cfm-edge side built 2026-12-18; the CFM side is
+    a lookup for Lua's FFI (cfm-edge side built 2026-12-17; the CFM side is
     next): `cfm_certs_lookup_v1(sni, len, buf, cap, opts, *answer)` -> `1`
     a hit, `0` a miss, or "not asked": `-1` not configured, `-2` the data
     lock busy (a publish, or another worker's lookup), `-3` nothing loaded,
@@ -619,7 +620,7 @@ Done (spec `--without-*`):
     on both sides: the native pair id is an index into the blob and the
     Lua's store keeps only parsed objects, so the Lua's ingest keeps a
     per-pair hash of the PEMs (or the dump's `fingerprint`) and the native
-    lookup returns the same. Chosen 2026-12-18 (two reviews): a digest of
+    lookup returns the same. Chosen 2026-12-17 (two reviews): a digest of
     the `cert_pem` string itself, the same bytes on both sides (the dump's
     PEM, leaf and chain): the Lua takes it at ingest (once per distinct PEM,
     `ngx.md5`, kept per name, carried by a merge like the pair) and, on a

@@ -17,6 +17,8 @@ fuzz_target!(|data: &[u8]| {
                 let mut s = b"x.".to_vec();
                 s.extend_from_slice(name);
                 let _ = v.lookup(&s);
+                // the FFI's path: the matched entry must be lookup_id's
+                assert_eq!(v.lookup_match(&s).map(|(_, _, p)| p), v.lookup_id(&s));
             }
             let _ = v.lookup(b"a.example");
             let _ = v.pair(usize::MAX);

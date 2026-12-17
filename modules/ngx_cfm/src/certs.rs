@@ -1165,6 +1165,10 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     w.publish_fails = 0;
     w.publish_retry_at = 0;
+    // under the data lock with the flip: a lookup reads `merged` with the
+    // generation, so the two always describe the same blob
+    h.merged
+        .store(u32::from(mode == "merge"), Ordering::Release);
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
@@ -1175,8 +1179,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.input_sum.store(input_sum, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
-    h.merged
-        .store(u32::from(mode == "merge"), Ordering::Release);
     h.tried_loaded.store(1, Ordering::Release);
     h.reseed.store(RESEED_NONE, Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
