@@ -9,6 +9,20 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
+  start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
+  the body facts did not carry it: on 2026-12-17 the WAF's prefilter
+  measurement counted 438 hits on bodies whose facts had no marker (a
+  Jetpack backup helper, an admin-ajax save). The marker is found anywhere
+  and in any case, so it is wider than 438 in what the parser scans. 438
+  reads the raw body, so it still sees some bytes the facts never mark:
+  what PHP never reads (a part header other than Content-Disposition /
+  Content-Type, a part PHP skips, the multipart preamble and epilogue), a
+  part or field whose first bytes are an archive (zip, gzip, …: never
+  scanned), and a part past the 256th (`max_parts`, counted but not
+  listed). The `<?=` and `<? ` forms (`PD89`, `PD8g`) are not markers: four
+  base64 characters collide with ordinary data. Facts only, no CFM change
+  needed.
 - **`cfm_body`: two new kinds of marker in the body facts.**
   - The request superglobals (`sg_get`, `sg_post`, `sg_request`,
     `sg_cookie`, `sg_server`, `sg_files`, `sg_globals`).

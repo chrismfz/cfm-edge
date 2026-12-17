@@ -23,8 +23,9 @@ reports:
   Aho-Corasick pass per part whose state carries across chunk boundaries,
   plus the verified `O:<n>:"` / `C:<n>:"`, and (2026-12-16) the request
   superglobals (`sg_get` … `sg_globals`: `$_GET`, `$_POST`, `$_REQUEST`,
-  `$_COOKIE`, `$_SERVER`, `$_FILES`, `$GLOBALS`), which the Lua list does not
-  have, and the short open tag followed by PHP, `php_short` (`<?`, then white
+  `$_COOKIE`, `$_SERVER`, `$_FILES`, `$GLOBALS`) and (2026-12-17) `b64_php`
+  (`PD9waHA`, base64 of `<?php`, what CFM's rule 438 looks for), which the Lua
+  list does not have, and the short open tag followed by PHP, `php_short` (`<?`, then white
   space, then within 40 bytes `$`, a backtick, `(`, a name then `(`, or a
   statement such as `echo` / `eval` / `include`; never `<?php`, `<?=` or
   `<?xml`). A shell with no function name (`$f = $_GET[1]; $f($_POST[2]);`)

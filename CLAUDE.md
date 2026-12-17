@@ -157,6 +157,16 @@ a canary**.
   a worker crash or a `[crit]` fails every case). A new patch's variable
   gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
   so a case that needs a new connection per request has to close it.
+- **Every code PR is reviewed adversarially before it opens**, as in CFM
+  (its CLAUDE.md §9): a high-effort review of the diff (the `code-review`
+  skill, or a skeptical read that tries to break it), with the confirmed
+  findings folded into the same PR and noted in its body. A patch, a module
+  (`ngx_cfm`, `cfm_body`, `cfm_certs`) or a script that runs on a node also
+  gets a second, independent review: a fresh reviewer given the code and the
+  consumers it feeds (CFM's Lua for the facts), not the author's
+  conclusions. On #62 the author's review found one gap in the docs; the
+  independent one found three more (archives, the multipart preamble,
+  `max_parts`). Docs-only and comment-only PRs may skip both.
 
 ## Before you push
 
