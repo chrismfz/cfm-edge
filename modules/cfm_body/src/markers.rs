@@ -2,7 +2,8 @@
 //! boundaries. The needle list is the Lua shadow scan's (`cfm_body_facts.lua`
 //! MARKERS), same names, so the two can be compared hit for hit (but for
 //! `php_echo` in a binary format: see `PHP_ECHO_V`), and for the superglobal
-//! needles (`sg_*`, 2026-12-16), which the Lua list does not have; the
+//! needles (`sg_*`, 2026-12-16) and `b64_php` (2026-12-17), which the Lua
+//! list does not have; the
 //! verified ones (`O:<n>:"`, `C:<n>:"`, `<?=` followed by PHP, and the short
 //! open tag `<?` followed by PHP) run as a small state machine beside it.
 
@@ -58,6 +59,12 @@ pub const NEEDLES: &[(&str, &str)] = &[
     ("sg_server", "$_server"),
     ("sg_files", "$_files"),
     ("sg_globals", "$globals"),
+    // base64("<?php") (2026-12-17): the start of a smuggled PHP payload, what
+    // CFM's rule 438 looks for. Wider than 438 (case-insensitive, anywhere,
+    // not only where a base64 value starts), so a body 438 hits always
+    // carries it. Only `<?php`: the 4-character `<?=` / `<? ` forms (`PD89`,
+    // `PD8g`) collide with ordinary base64, and 438 left them out for that.
+    ("b64_php", "pd9waha"),
 ];
 
 /// Ids past the needles: the verified markers.

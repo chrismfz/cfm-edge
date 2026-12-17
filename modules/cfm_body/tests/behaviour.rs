@@ -621,3 +621,29 @@ fn superglobals_are_markers() {
     let body = mp_body(&[("t", None, None, b"price $ 5 _GET")]);
     assert!(hit_names(&scan(MP, &body).parts[0]).is_empty());
 }
+
+#[test]
+fn base64_php_opener_is_a_marker() {
+    // base64("<?php system($_GET[1]); ?>"), the way rule 438's payloads come.
+    let b64 = b"PD9waHAgc3lzdGVtKCRfR0VUWzFdKTsgPz4=";
+    let mut body = b"a=1&p=".to_vec();
+    body.extend_from_slice(b64);
+    let f = scan(b"application/x-www-form-urlencoded", &body);
+    assert_eq!(hit_names(&f.parts[1]), vec!["b64_php"]);
+    // Split anywhere, it is still one marker.
+    for cut in 1..body.len() {
+        let f = scan_chunks(
+            b"application/x-www-form-urlencoded",
+            &[&body[..cut], &body[cut..]],
+        );
+        assert_eq!(hit_names(&f.parts[1]), vec!["b64_php"], "cut at {cut}");
+    }
+    // Wider than rule 438: mid-value and in any case.
+    let body = mp_body(&[("t", None, None, b"xxPD9WAHAyy")]);
+    assert_eq!(hit_names(&scan(MP, &body).parts[0]), vec!["b64_php"]);
+    // base64("<?= 1 ?>") and a bare `PD8g` are not markers (too short).
+    for v in [&b"PD89IDEgPz4="[..], b"PD8gZWNobyAxOyA/Pg=="] {
+        let body = mp_body(&[("t", None, None, v)]);
+        assert!(hit_names(&scan(MP, &body).parts[0]).is_empty());
+    }
+}
