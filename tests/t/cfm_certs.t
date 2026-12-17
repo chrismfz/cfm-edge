@@ -15,7 +15,9 @@
 #     dump is merged into what is loaded, as the Lua does;
 #   - a reload keeps a blob loaded from a complete file without reading it
 #     again, and re-reads one that came from a merge (reason=reload);
-#   - the directive refuses what it cannot use.
+#   - the directive refuses what it cannot use;
+#   - cfm_certs_lookup_v1 (phase 3a, the LuaJIT FFI) answers as set_cert,
+#     copies into the caller's buffer, and says not configured or empty.
 # The index's own answers are cfm_certs' tests (cargo test, the lookup
 # fixture the edge Lua also runs).
 use Test::Nginx::Socket 'no_plan';
@@ -648,3 +650,155 @@ has held the claim
 --- must_die
 --- error_log
 "cfm_certs_shadow" directive could not add its shared memory zone
+
+
+
+=== TEST 24: cfm_certs_lookup_v1 (phase 3a, LuaJIT FFI) answers as set_cert: exact, normalised, wildcard, miss, a short buffer, a long name
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            assert(ffi.sizeof("cfm_certs_answer_v1_t") == 32)
+            ngx.sleep(2.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            local function ask(sni, opts, cap)
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, cap or 4096, opts, out)
+                local v, n = tonumber(out.version_len), tonumber(out.name_len)
+                local c, k = tonumber(out.cert_len), tonumber(out.key_len)
+                if rc < 0 then
+                    return string.format("rc=%d v=%d n=%d c=%d k=%d", rc, v, n, c, k)
+                end
+                local s = ffi.string(buf, v + n + c + k)
+                return string.format("rc=%d gen=%d ver=%s kind=%d name=%s cert=%s key=%s flags=%d", rc,
+                    tonumber(out.generation), s:sub(1, v), tonumber(out.kind),
+                    s:sub(v + 1, v + n),
+                    (s:sub(v + n + 1, v + n + c):match("\n(%w+)\n") or "-"),
+                    (s:sub(v + n + c + 1):match("\n(%w+)\n") or "-"),
+                    tonumber(out.flags))
+            end
+            ngx.say(ask("a.example", 0))
+            ngx.say(ask("a.example", 1))
+            ngx.say(ask(" WWW.A.example. ", 1))
+            ngx.say(ask("x.b.example", 1))
+            ngx.say(ask("b.example", 1))
+            ngx.say(ask("nope.example", 1))
+            ngx.say(ask("a.example", 1, 4))
+            ngx.say(ask(string.rep("a", 250) .. ".b.example", 1))
+            ngx.say(ask("", 1))
+            ngx.say(ask("a.example", 2))
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- response_body
+rc=1 gen=1 ver=v1 kind=1 name=a.example cert=A key=- flags=0
+rc=1 gen=1 ver=v1 kind=1 name=a.example cert=A key=A flags=0
+rc=1 gen=1 ver=v1 kind=1 name=www.a.example cert=A key=A flags=0
+rc=1 gen=1 ver=v1 kind=2 name=b.example cert=B key=B flags=0
+rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
+rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
+rc=-4 v=2 n=9 c=56 k=56
+rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
+rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
+rc=-6 v=0 n=0 c=0 k=0
+--- timeout: 10
+--- no_error_log
+[error]
+
+
+
+=== TEST 25: cfm_certs_lookup_v1 without the directive: not configured (the symbol is always there; the Lua then answers alone); bad arguments
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 64)
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, nil))
+            ngx.say(ffi.C.cfm_certs_lookup_v1(nil, 9, buf, 64, 1, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, nil, 64, 1, out))
+        }
+    }
+--- response_body
+-1
+-6
+-6
+-6
+--- no_error_log
+[error]
+
+
+
+=== TEST 26: cfm_certs_lookup_v1 before anything is loaded: empty (the file is not there)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/none.json interval=1s;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 64)
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, out))
+        }
+    }
+--- response_body
+-3
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: cfm_certs_lookup_v1 says a merged blob (an incomplete dump merged into what is loaded): the Lua's own store may differ then
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            put([=[{"version":"v3","complete":false,"exact":[' . ::entry("host", "c.example", "C") . '],"wild":[]}]=])
+            ngx.sleep(2.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            for _, sni in ipairs({"a.example", "c.example"}) do
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                ngx.say(sni, " rc=", rc, " gen=", tonumber(out.generation), " flags=", tonumber(out.flags))
+            end
+        }
+    }'
+--- response_body
+a.example rc=1 gen=2 flags=1
+c.example rc=1 gen=2 flags=1
+--- timeout: 10
+--- no_error_log
+[error]

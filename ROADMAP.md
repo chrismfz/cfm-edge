@@ -527,16 +527,18 @@ Done (spec `--without-*`):
       (until its QUIT) or is mid-load could undo what the master decided for
       the new configuration. The decision now runs at `init_module`, after
       nginx commits the new cycle (a reload that fails earlier changes
-      nothing), and the header's epoch, raised by the new configuration's
-      workers when they start, stops an older worker from writing anything
-      there and from publishing a load it started before. The last check now
-      runs once the data lock is held, right before the flip (2026-12-17):
-      what is left is an old worker past that check when the master decides
-      (the flip, then the zeroing of the old half, milliseconds for tens of
-      MB, then the header's bookkeeping), which can still publish over the
-      decision, for one load. Before 3a: write the bookkeeping right after
-      the flip and zero the old half last, so the window is the flip alone;
-      phase 3 needs a fence and a re-check after the publish;
+      nothing), and the header's epoch, raised by the master at that commit
+      and again by the new configuration's workers when they start, stops
+      an older worker from writing anything there and from publishing a
+      load it started before. The last check now
+      runs once the data lock is held, right before the flip (2026-12-17),
+      the master raises the epoch itself once the reload is committed
+      (`on_commit`, so the old workers are stale from then, not only once a
+      new worker has started), and the header's bookkeeping follows the flip
+      with the old half zeroed last (2026-12-17): what is left is an old
+      worker past its last check at the instant the master decides, which
+      can still publish over the decision for that one load (the flip and a
+      few stores); phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace (before 3b;
@@ -570,8 +572,29 @@ Done (spec `--without-*`):
   with the Lua behind it (the earlier idea here): the fallback has to live
   inside ONE callback. Two steps, each its own decision, canary first:
   - **3a, both read at handshake time, the Lua serves.** `ngx_cfm` exports
-    a lookup for Lua's FFI: `cfm_certs_lookup(sni)` -> the loaded version,
-    the pair's identity and its PEMs, or a miss. It is a
+    a lookup for Lua's FFI (cfm-edge side built 2026-12-17; the CFM side is
+    next): `cfm_certs_lookup_v1(sni, len, buf, cap, opts, *answer)` -> `1`
+    a hit, `0` a miss, or "not asked": `-1` not configured, `-2` the data
+    lock busy (a publish, or another worker's lookup), `-3` nothing loaded,
+    `-4` `buf` too small (the lengths say what it needs), `-5` a blob that
+    does not open, `-6` bad arguments (also an unknown `opts` bit). Into
+    `buf` it copies, in order, the store's version (also on a miss), the
+    matched entry's name as stored (the exact name, or a wildcard's suffix),
+    the certificate PEM, and the key PEM only with `opts` bit 1; the
+    32-byte answer (`CfmCertsAnswerV1`) holds their lengths, the store's
+    generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags` (bit 1:
+    the current blob came from a merge, where the Lua may legitimately
+    differ). The ABI is versioned by the symbol's name: a change to the
+    struct or the call is `_v2`, and a Lua that resolves `_v1` by name never
+    meets another layout. The caller passes the RAW SNI
+    (`ssl.server_name()`): the lookup normalises it once, as set_cert does,
+    and normalising twice is not the same (`"a.."`). `-1` is also the answer
+    inside `init_worker_by_lua`, which runs before ngx_cfm's init_process:
+    the Lua resolves the symbol there but asks only from handshakes or
+    timers. Each call opens the current half with BlobView's
+    full check (every range, the sort: tens of microseconds for earth's
+    7.5 k names), which suits a sample of handshakes; 3b, which asks on
+    every handshake, keeps the opened view per generation. It is a
     `#[unsafe(no_mangle)] pub extern "C"` function in `ngx_cfm` (not in
     `cfm_certs`, which forbids unsafe code), next to the module struct nginx
     already references, so it is linked; `-Wl,-E` (lua-nginx-module's
@@ -597,7 +620,22 @@ Done (spec `--without-*`):
     on both sides: the native pair id is an index into the blob and the
     Lua's store keeps only parsed objects, so the Lua's ingest keeps a
     per-pair hash of the PEMs (or the dump's `fingerprint`) and the native
-    lookup returns the same. The Lua still serves. This moves the
+    lookup returns the same. Chosen 2026-12-17 (two reviews): a digest of
+    the `cert_pem` string itself, the same bytes on both sides (the dump's
+    PEM, leaf and chain): the Lua takes it at ingest (once per distinct PEM,
+    `ngx.md5`, kept per name, carried by a merge like the pair) and, on a
+    sampled handshake, of the certificate bytes the lookup copied. Not the
+    dump's `fingerprint`: it is the leaf's sha256 at scan time, while
+    `cert_pem` is read again at dump time (a renewal between the two
+    differs), it cannot see a chain-only change, and `cert_pem_to_der`
+    returns the whole chain's DER, not the leaf's. A disagreement counts
+    only when the native answer is a hit or a miss, its version equals the
+    worker's `_worker_version`, the Lua's store is clean, and the native
+    blob is not merged; the whole comparison runs under `pcall` after the
+    Lua's own `set_cert` (the hook has none, and an error there fails the
+    handshake), from a per-worker buffer (16 KB, grown once on `-4`), with
+    `opts` 0 (no key copied), and its log lines are rate-limited and the SNI
+    sanitised (a miss is reachable with any SNI). The Lua still serves. This moves the
     comparison from equal counts per version to the same answer per name
     in live traffic.
   - **3b, the native store serves, from inside the Lua's callback.** The

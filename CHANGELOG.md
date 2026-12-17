@@ -8,58 +8,21 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
-### Fixed
-- **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
-  is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
-  the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with
-  100–2000 fields). A request that put ~100 padding fields before a
-  `shell.php` sent as an image pushed the shell out of the line, where
-  CFM's rules 418 / 419, which read only the parts the line lists, never
-  saw it; past the 256th part it was not kept at all. Now each part has a
-  rank by what CFM's rules read (`Part::rank`): the files PHP reads with
-  evidence first (at most 20, always kept and always in the line, in a
-  compact token when needed), then PHP in a field, then other evidence,
-  then plain files and fields. The line drops whole parts from the
-  highest rank down and ends with `drop=<parts left out of the line>
-  hidden=<parts with evidence not in it>`; past `max_parts` a part is kept
-  by the same ranks (PHP in a field up to 32 more, other evidence up to
-  16). The independent review showed why ranks: cheap decoys such as 200
-  `a=$_SERVER` fields count as evidence but no rule acts on them, and
-  they had filled the line. CFM's Lua reads the new line unchanged (it
-  ignores `drop=` / `hidden=`); `cut=1` now appears only for a head over
-  4 KB. `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz
-  target's new invariants and the inputs in `fuzz/regressions/` pin it.
-  Known gap, older than this: a host whose PHP `max_file_uploads` is above
-  20 (earth's ea-php82: 50) reads files past the 20th that the scanner does
-  not (`modules/cfm_body/README.md`).
-
-### Changed
-- **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
-  One worker reads and parses a new snapshot under a claim of its own (the
-  slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
-  lock is now taken only to make the new half current and zero the old one,
-  a few milliseconds instead of the whole parse (~0.5 s on earth). Nothing
-  reads the store at handshake time yet; this is the groundwork for phase 3a
-  (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
-  to the Lua when it is busy. Both locks are freed by the master when a
-  worker dies holding one. A new `[warn]`, `not published: the data lock
-  stayed busy` (with the holder's pid; said once, then hourly, with a
-  backoff up to 5 min between tries), can only appear once a reader
-  exists. The old half is now zeroed after the data lock is released, and
-  a reload is checked for once more right before the flip.
-- **`cfm_certs_shadow`: a reload no longer re-parses the certificate
-  snapshot it already holds.** Measured on the canaries (2026-12-17): on
-  earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
-  worker, 18 reloads a day) for the content it already had. Now a reload
-  keeps the blob without reading the file when it came from a complete file
-  that the path still names; otherwise (a merged blob, a refused file, a
-  file that changed since the last check, another `path=`) the next load
-  replaces it from the file, as the Lua's new workers seed from it. A blob
-  kept this way is not judged again under a changed `owner=` (a refusal
-  never evicts what is loaded). A reload that fails changes nothing. The
-  `loaded` line ends with `reason=file|reload|check`.
-
 ### Added
+- **`cfm_certs_lookup_v1`, the certificate store's lookup for LuaJIT's FFI
+  (phase 3a, ROADMAP §4).** Exported from every build, it answers one SNI as
+  the edge Lua's `set_cert` does (normalised, exact then the longest
+  wildcard) from the shared store, under its data lock taken with a
+  try-lock: it copies the store's version, the matched entry's name, the
+  certificate PEM and, if asked, the key PEM into the caller's buffer, and
+  says whether the match was exact or a wildcard and whether the current
+  blob came from a merge. Anything but a hit or a miss (not configured,
+  busy, nothing loaded, a short buffer, a damaged blob, bad arguments)
+  means "not asked". No pointer into shared memory leaves the call; the ABI
+  is versioned by the symbol's name. Nothing calls it yet: CFM's
+  `sslcollector.lua` will ask it on a sample of handshakes and log a
+  disagreement, still serving from its own store. `smoke.sh` and `%check`
+  fail a binary that does not export it.
 - **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
   start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
   the body facts did not carry it: on 2026-12-17 the WAF's prefilter
@@ -280,6 +243,36 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
+- `cfm_certs_shadow`: a reload's old workers are stale as soon as the
+  master commits the new configuration (it raises the store's epoch then,
+  not only once a new worker starts), and after a publish the header's
+  bookkeeping is written right after the flip with the old half zeroed
+  last. Together these leave an old worker almost no moment to publish over
+  a reload's decision (before: until the first new worker started).
+- **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
+  One worker reads and parses a new snapshot under a claim of its own (the
+  slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
+  lock is now taken only to make the new half current and zero the old one,
+  a few milliseconds instead of the whole parse (~0.5 s on earth). Nothing
+  reads the store at handshake time yet; this is the groundwork for phase 3a
+  (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
+  to the Lua when it is busy. Both locks are freed by the master when a
+  worker dies holding one. A new `[warn]`, `not published: the data lock
+  stayed busy` (with the holder's pid; said once, then hourly, with a
+  backoff up to 5 min between tries), can only appear once a reader
+  exists. The old half is now zeroed after the data lock is released, and
+  a reload is checked for once more right before the flip.
+- **`cfm_certs_shadow`: a reload no longer re-parses the certificate
+  snapshot it already holds.** Measured on the canaries (2026-12-17): on
+  earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
+  worker, 18 reloads a day) for the content it already had. Now a reload
+  keeps the blob without reading the file when it came from a complete file
+  that the path still names; otherwise (a merged blob, a refused file, a
+  file that changed since the last check, another `path=`) the next load
+  replaces it from the file, as the Lua's new workers seed from it. A blob
+  kept this way is not judged again under a changed `owner=` (a refusal
+  never evicts what is loaded). A reload that fails changes nothing. The
+  `loaded` line ends with `reason=file|reload|check`.
 - **`cfm_body`: three rules from the fleet's `kind=parts` reading.** A
   script's name or declared type (`.php`, `.phtml`, `.htaccess`,
   `shell.php.jpg`, `x.cgi.png`, `.user.ini`, `application/x-php`, ...) is always scanned
@@ -330,6 +323,29 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
+  is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
+  the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with
+  100–2000 fields). A request that put ~100 padding fields before a
+  `shell.php` sent as an image pushed the shell out of the line, where
+  CFM's rules 418 / 419, which read only the parts the line lists, never
+  saw it; past the 256th part it was not kept at all. Now each part has a
+  rank by what CFM's rules read (`Part::rank`): the files PHP reads with
+  evidence first (at most 20, always kept and always in the line, in a
+  compact token when needed), then PHP in a field, then other evidence,
+  then plain files and fields. The line drops whole parts from the
+  highest rank down and ends with `drop=<parts left out of the line>
+  hidden=<parts with evidence not in it>`; past `max_parts` a part is kept
+  by the same ranks (PHP in a field up to 32 more, other evidence up to
+  16). The independent review showed why ranks: cheap decoys such as 200
+  `a=$_SERVER` fields count as evidence but no rule acts on them, and
+  they had filled the line. CFM's Lua reads the new line unchanged (it
+  ignores `drop=` / `hidden=`); `cut=1` now appears only for a head over
+  4 KB. `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz
+  target's new invariants and the inputs in `fuzz/regressions/` pin it.
+  Known gap, older than this: a host whose PHP `max_file_uploads` is above
+  20 (earth's ea-php82: 50) reads files past the 20th that the scanner does
+  not (`modules/cfm_body/README.md`).
 - **`shdict:incr` with an init value no longer loses counters on a crc32
   collision** (`patches/lua-nginx-module/0001`, the same bug in upstream
   master). A new key was put in the dict's tree before its bytes were

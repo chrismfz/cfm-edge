@@ -31,8 +31,8 @@
 //!   the idle half, and checks the current one. Tried, never waited on: busy
 //!   means "next tick". All the header's bookkeeping is changed under it.
 //! - the data lock (the main zone's slab mutex): held only to make the new
-//!   half current and to zero the old one, a few milliseconds, never for a
-//!   parse (~0.5 s for earth's 60 MB). A handshake reader (phase 3a, ROADMAP
+//!   half current (the old one is zeroed after it), never for a parse
+//!   (~0.5 s for earth's 60 MB). A handshake reader (phase 3a, ROADMAP
 //!   §4) reads the current half under it, so a busy data lock is rare. The
 //!   loader takes it holding the claim (claim, then data: one order only),
 //!   and retries a busy one briefly: only such a reader holds it otherwise.
@@ -46,7 +46,7 @@
 //! FIFO): the directory was group-writable by the edge's own user before CFM
 //! #2123 (0750 since), and a node whose daemon has not restarted still has it.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::ffi::OsStr;
@@ -197,12 +197,13 @@ struct Header {
     /// reload judges a refused file again (`owner=` or `path=` may have
     /// changed), never a loaded one.
     tried_loaded: AtomicU32,
-    /// the newest configuration whose workers have started. A reload that
-    /// keeps the zone gives its configuration the next epoch (zone_init, in
-    /// the master), and that configuration's workers raise this to it when
-    /// they start: only a reload that succeeded has workers, so a reload that
-    /// fails later in nginx's cycle init leaves the old workers running and
-    /// current. A worker of an older epoch (an old worker still ticking until
+    /// the newest configuration nginx committed. A reload that keeps the
+    /// zone gives its configuration the next epoch (zone_init, in the
+    /// master); the master raises this to it once the cycle is committed
+    /// (`on_commit`, init_module: a failure after that is fatal), and that
+    /// configuration's workers raise it again when they start. A reload that
+    /// fails before the commit (a listen, another zone) changes nothing, so
+    /// the old workers stay current. A worker of an older epoch (an old worker still ticking until
     /// its QUIT arrives) no longer writes anything here: it would undo what
     /// the master decided for the new configuration.
     epoch: AtomicU64,
@@ -427,7 +428,13 @@ pub unsafe fn on_commit(mcf: &MainConf) {
         return;
     }
     // SAFETY: the kept zone's header, mapped by the committed cycle
-    unsafe { on_reload(&*(mcf.reused as *const Header), str_of(&mcf.path)) };
+    let h = unsafe { &*(mcf.reused as *const Header) };
+    // the new configuration is committed (a failure from here on is
+    // fatal): the old workers are stale from now, not only once a new worker
+    // has started, so none of them publishes over the decision below after
+    // its next `stale` check
+    h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
+    on_reload(h, str_of(&mcf.path));
 }
 
 /// The last epoch zone_init gave a configuration (in the master, which keeps
@@ -459,9 +466,10 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if h.magic != MAGIC || h.max != mcf.max {
                 return Status::NGX_ERROR.into();
             }
-            // the reload's decision (on_reload) waits for init_module: a cycle
-            // init can still fail after this (listen, another zone) and keep
-            // the old workers, which must then go on as they were
+            // the reload's decision (on_reload) and the epoch's raise wait for
+            // init_module: a cycle init can still fail after this (listen,
+            // another zone) and keep the old workers, which must then go on
+            // as they were
             (*(*zone).data.cast::<MainConf>()).reused = data;
             // the epoch this configuration's workers take: past every epoch
             // given before (two reloads can follow before the first one's
@@ -1157,9 +1165,22 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     w.publish_fails = 0;
     w.publish_retry_at = 0;
+    // under the data lock with the flip: a lookup reads `merged` with the
+    // generation, so the two always describe the same blob
+    h.merged
+        .store(u32::from(mode == "merge"), Ordering::Release);
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
+    // the header's bookkeeping right after the flip, before the zeroing
+    // below (milliseconds for tens of MB): an old worker past its last
+    // `stale` check overwrites a reload's decision only in this short window
+    h.input_len.store(input_len, Ordering::Release);
+    h.input_sum.store(input_sum, Ordering::Release);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    h.tried_loaded.store(1, Ordering::Release);
+    h.reseed.store(RESEED_NONE, Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the
@@ -1172,14 +1193,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         h.len[old].store(0, Ordering::Release);
         h.sum[old].store(fnv64(&[]), Ordering::Release);
     }
-    h.input_len.store(input_len, Ordering::Release);
-    h.input_sum.store(input_sum, Ordering::Release);
-    h.tried_len.store(0, Ordering::Release);
-    h.tried_sum.store(0, Ordering::Release);
-    h.merged
-        .store(u32::from(mode == "merge"), Ordering::Release);
-    h.tried_loaded.store(1, Ordering::Release);
-    h.reseed.store(RESEED_NONE, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
         NGX_LOG_WARN,
@@ -1306,4 +1319,205 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
 /// For init_process's "nothing set up" line.
 pub fn configured(mcf: Option<&MainConf>) -> bool {
     mcf.is_some_and(|m| !m.zone.is_null())
+}
+
+/// What `cfm_certs_lookup_v1` fills: C layout, for LuaJIT's FFI (CFM's
+/// sslcollector.lua declares the same struct; 32 bytes). Lengths are of what
+/// was written to the caller's buffer, in this order: the store's version,
+/// the matched entry's name, the certificate PEM, the key PEM (only when
+/// asked); or, when the buffer is too small (`LOOKUP_SHORT`), of what it
+/// needs. A change to this struct or to the call is a new symbol (`_v2`), so
+/// a Lua built for one never meets the other: it resolves the symbol by name
+/// and an older binary simply lacks the newer one.
+#[repr(C)]
+pub struct CfmCertsAnswerV1 {
+    /// the store's generation the answer came from (one per publish)
+    pub generation: u64,
+    pub version_len: u32,
+    /// the matched entry's name as stored: the exact name, or a wildcard's
+    /// suffix without `*.`
+    pub name_len: u32,
+    pub cert_len: u32,
+    pub key_len: u32,
+    /// LOOKUP_KIND_*
+    pub kind: u32,
+    /// LOOKUP_FLAG_*
+    pub flags: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<CfmCertsAnswerV1>() == 32);
+
+/// `cfm_certs_lookup_v1`'s results. Anything but HIT and MISS is "not
+/// asked": the caller answers from its own store.
+pub const LOOKUP_HIT: c_int = 1;
+pub const LOOKUP_MISS: c_int = 0;
+/// no `cfm_certs_shadow` in this process, not a worker, or a worker whose
+/// init_process has not run yet (lua's init_worker runs before ngx_cfm's)
+pub const LOOKUP_NOT_CONFIGURED: c_int = -1;
+/// the data lock is held (a publish, or another worker's lookup): tried
+/// once, never waited on
+pub const LOOKUP_BUSY: c_int = -2;
+/// nothing loaded yet
+pub const LOOKUP_EMPTY: c_int = -3;
+/// the buffer is too small: the lengths say what it needs
+pub const LOOKUP_SHORT: c_int = -4;
+/// the current blob does not open (its checks failed): the next check
+/// rebuilds it
+pub const LOOKUP_BAD_BLOB: c_int = -5;
+/// a null `out`, a null `sni` / `buf` with a non-zero length, or an unknown
+/// `opts` bit
+pub const LOOKUP_BAD_ARGS: c_int = -6;
+
+/// `opts` bit: copy the key PEM too (3b serves it; 3a compares without it)
+pub const LOOKUP_OPT_KEY: c_int = 1;
+/// `kind`
+pub const LOOKUP_KIND_NONE: u32 = 0;
+pub const LOOKUP_KIND_EXACT: u32 = 1;
+pub const LOOKUP_KIND_WILD: u32 = 2;
+/// `flags` bit: the current blob came from a merge (an incomplete dump
+/// merged into what was loaded), where the Lua may legitimately differ
+pub const LOOKUP_FLAG_MERGED: u32 = 1;
+
+/// The store's answer for one SNI, for LuaJIT's FFI (phase 3a, ROADMAP §4:
+/// the Lua asks it next to its own store and logs a disagreement; it serves
+/// nothing from it yet). Takes the data lock with a try-lock (busy: the Lua
+/// answers), opens the current half (every range checked, as BlobView does;
+/// a damaged blob answers BAD_BLOB, never a crash), looks the RAW SNI up as
+/// set_cert does (normalised here, once: the caller must not normalise it,
+/// normalisation is not idempotent on "a.."), and COPIES the version, the
+/// matched name and the pair into `buf` before the lock is released: no
+/// pointer into the zone ever leaves this call. Exported (`-Wl,-E`);
+/// `smoke.sh` and `%check` check it.
+///
+/// # Safety
+/// `sni` must point to `sni_len` readable bytes, `buf` to `cap` writable
+/// bytes (either may be null with a zero length), and `out` to a
+/// `CfmCertsAnswerV1`. To be called in a worker's own thread (the Lua's
+/// handlers), never from another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_lookup_v1(
+    sni: *const u8,
+    sni_len: usize,
+    buf: *mut u8,
+    cap: usize,
+    opts: c_int,
+    out: *mut CfmCertsAnswerV1,
+) -> c_int {
+    if out.is_null() {
+        return LOOKUP_BAD_ARGS;
+    }
+    // SAFETY: the caller's `out`; zeroed first, so no answer of an earlier
+    // call is ever read as this one's
+    let out = unsafe { &mut *out };
+    *out = CfmCertsAnswerV1 {
+        generation: 0,
+        version_len: 0,
+        name_len: 0,
+        cert_len: 0,
+        key_len: 0,
+        kind: LOOKUP_KIND_NONE,
+        flags: 0,
+    };
+    if (sni.is_null() && sni_len != 0) || (buf.is_null() && cap != 0) || opts & !LOOKUP_OPT_KEY != 0
+    {
+        return LOOKUP_BAD_ARGS;
+    }
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return LOOKUP_NOT_CONFIGURED;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    let w = unsafe { &*w };
+    let name: &[u8] = if sni_len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's `sni_len` bytes
+        unsafe { core::slice::from_raw_parts(sni, sni_len) }
+    };
+    // SAFETY: the main zone's slab mutex, mapped for this worker's life
+    if unsafe { ngx_shmtx_trylock(ptr::addr_of_mut!((*w.sp).mutex)) } == 0 {
+        return LOOKUP_BUSY;
+    }
+    // SAFETY: as above; the rest runs under the data lock, which keeps the
+    // current half current and whole
+    let rc = unsafe { lookup_locked(w, name, buf, cap, opts & LOOKUP_OPT_KEY != 0, out) };
+    unlock_data(w);
+    rc
+}
+
+/// `cfm_certs_lookup_v1` under the data lock.
+///
+/// # Safety
+/// The data lock is held by this process; `buf` holds `cap` writable bytes.
+unsafe fn lookup_locked(
+    w: &Worker,
+    sni: &[u8],
+    buf: *mut u8,
+    cap: usize,
+    want_key: bool,
+    out: &mut CfmCertsAnswerV1,
+) -> c_int {
+    // SAFETY: the zone's header, mapped for this worker's life
+    let h = unsafe { &*w.header };
+    let active = h.active.load(Ordering::Acquire);
+    if active > 1 {
+        return LOOKUP_EMPTY;
+    }
+    let a = active as usize;
+    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: the current half of this process's own mapping: written
+    // before `active` named it, and neither written nor zeroed while the
+    // data lock is held
+    let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+    let Ok(v) = BlobView::open(blob) else {
+        return LOOKUP_BAD_BLOB;
+    };
+    out.generation = h.generation.load(Ordering::Acquire);
+    if h.merged.load(Ordering::Acquire) != 0 {
+        out.flags |= LOOKUP_FLAG_MERGED;
+    }
+    let ver = v.version();
+    let hit = v
+        .lookup_match(sni)
+        .and_then(|(wild, n, i)| v.pair(i).map(|(c, k)| (wild, n, c, k)));
+    let (matched, cert, key): (&[u8], &[u8], &[u8]) = match hit {
+        Some((wild, n, c, k)) => {
+            out.kind = if wild {
+                LOOKUP_KIND_WILD
+            } else {
+                LOOKUP_KIND_EXACT
+            };
+            (n, c, if want_key { k } else { &[] })
+        }
+        None => (&[], &[], &[]),
+    };
+    let fits = |x: &[u8]| u32::try_from(x.len()).ok();
+    let (Some(vl), Some(nl), Some(cl), Some(kl)) =
+        (fits(ver), fits(matched), fits(cert), fits(key))
+    else {
+        return LOOKUP_BAD_BLOB;
+    };
+    out.version_len = vl;
+    out.name_len = nl;
+    out.cert_len = cl;
+    out.key_len = kl;
+    let need = ver.len() + matched.len() + cert.len() + key.len();
+    if need > cap {
+        return LOOKUP_SHORT;
+    }
+    let mut at = 0usize;
+    for part in [ver, matched, cert, key] {
+        if !part.is_empty() {
+            // SAFETY: `at + part.len() <= need <= cap` bytes of the caller's
+            // buffer; the zone and the buffer never overlap
+            unsafe { ptr::copy_nonoverlapping(part.as_ptr(), buf.add(at), part.len()) };
+            at += part.len();
+        }
+    }
+    if hit.is_some() {
+        LOOKUP_HIT
+    } else {
+        LOOKUP_MISS
+    }
 }

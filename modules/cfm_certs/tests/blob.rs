@@ -38,6 +38,14 @@ fn round_trip_and_dedupe() {
     assert_eq!((v.n_exact(), v.n_wild(), v.n_pairs()), (3, 1, 3));
     assert_eq!(v.lookup_id(b"a.gr"), v.lookup_id(b"WWW.A.GR."));
     assert_ne!(v.lookup_id(b"a.gr"), v.lookup_id(b"x.a.gr"));
+    // lookup_match names the entry lookup_id took, and says its kind
+    for sni in [&b"a.gr"[..], b"WWW.A.GR.", b"x.a.gr", b"nope.example", b""] {
+        assert_eq!(v.lookup_match(sni).map(|(_, _, p)| p), v.lookup_id(sni));
+    }
+    let m = |sni: &[u8]| v.lookup_match(sni).map(|(w, n, _)| (w, n.to_vec()));
+    assert_eq!(m(b"WWW.A.GR."), Some((false, b"www.a.gr".to_vec())));
+    assert_eq!(m(b"x.a.gr"), Some((true, b"a.gr".to_vec())));
+    assert_eq!(m(b"nope.example"), None);
     assert!(v.lookup(b"c.gr").is_none());
     assert_eq!(cfm_certs::self_check(&ix, &b).unwrap(), 0);
     assert_eq!(v.names().count(), 4);
