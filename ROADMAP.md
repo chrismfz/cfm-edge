@@ -540,33 +540,46 @@ Done (spec `--without-*`):
   `ssl_certificate_cache`, nginx 1.31.11 has both), read-locked at
   handshake time, the Lua's `ssl_certificate_by_lua` the fallback on a
   miss, the static default certificate last. Its own decision, after phase
-  2 has run a while. **Phase 4:** the Lua store goes once every node runs a
-  cfm-edge that carries it (CFM `edge-native/`, CLAUDE.md).
+  2 has run a while.
+  **Phase 3b (the daemon writes the blob), after phase 3, before phase 4**
+  (order agreed 2026-12-17). CFM's Go writes the blob layout (`CFMCERT*`)
+  next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
+  even for 96 MB) and copies it, with no JSON parser in nginx. This is the
+  step that pays: the load leaves the worker (earth, 2026-12-17: 418–547 ms
+  per load, ~3 loads a day since a reload no longer re-reads) and the
+  JSON's size limit stops mattering. Not earlier, on purpose: through
+  phases 2 and 3 the native store reads the SAME JSON as the Lua, so the
+  canary measures the native store's parity with the Lua, not a second
+  encoder; a blob from Go would move that question to the Go writer. It
+  ties the format between Go and Rust, so it needs a parity test (the same
+  index written by both, byte for byte, and the lookup fixture run on
+  both), and a Go blob is compared on a canary against the edge's own
+  encoding of the JSON before the edge reads it. The JSON stays, written
+  next to the blob, while the Lua is the fallback: each reader reads its
+  own file, both carry the same version (the canary compares them), and
+  the JSON remains for debugging.
+  **Phase 4:** the Lua store goes once every node runs a cfm-edge that
+  carries it (CFM `edge-native/`, CLAUDE.md). The JSON may stay after it,
+  for debugging only.
 
   **Later, each its own decision (2026-12-16):**
-  - **A dump without repetition (2026-12-17, from the canaries).** The
-    JSON is mostly repetition: earth's 60 MB holds 7532 names but 1053
-    pairs, each name carrying its pair's whole PEM (plus fingerprints and
-    metadata). A pair table that names point into would cut it to ~10 MB
-    for the Lua's `/dumpall` and decode in every worker too, long before
-    the Lua goes. It changes the daemon, the Lua and `cfm_certs` together,
-    with both old and new shapes read during the change.
-  - **The daemon writes the blob.** CFM's Go writes the `CFMCERT1` layout
-    next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
-    even for 96 MB) and copies it, with no JSON parser in nginx. This is
-    the step that pays: the load leaves the worker, and the 512 MiB JSON
-    limit stops mattering. It ties the format between Go and Rust, so it
-    needs a parity test (the same index written by both, byte for byte, and
-    the lookup fixture run on both), and it comes only after the native
-    store decides (phase 3). The JSON stays for the Lua while the Lua is
-    the fallback.
+  - **A dump without repetition (2026-12-17, from the canaries), any time,
+    independent of the phases.** The JSON is mostly repetition: earth's
+    60 MB holds 7532 names but 1053 pairs, each name carrying its pair's
+    whole PEM (plus fingerprints and metadata). A pair table that names
+    point into would cut it to ~10 MB for the Lua's `/dumpall` and decode
+    in every worker too, long before the Lua goes. It changes the daemon,
+    the Lua and `cfm_certs` together, with both old and new shapes read
+    during the change.
   - **DER instead of PEM.** About 25% smaller and no base64 decode, but
     `ssl_certificate` with a `data:` value takes PEM, so it belongs with
     phase 3 or later, when the native code hands nginx the certificate
     itself.
   - **Deltas instead of the whole dump.** The largest I/O gain and the
     riskiest: a lost or misapplied delta is a wrong certificate. Last, if
-    ever, and only with a full-dump check that catches any drift.
+    ever, and only with a full-dump check that catches any drift; with the
+    blob from the daemon (3b) a version costs milliseconds, so most likely
+    never.
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
   `docs/ROADMAP.md` §9g). Nothing is built; read in its source, v0.4.2
