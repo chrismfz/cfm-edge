@@ -1115,8 +1115,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.len[target].store(blob.len() as u64, Ordering::Release);
     h.sum[target].store(fnv64(&blob), Ordering::Release);
     // the data lock: no reader is in the current half while it stops being
-    // current and is zeroed
-    // the data lock: no reader is in the current half while it stops being
     // current
     if !lock_data(w) {
         unpublish(w, h, target, blob.len());

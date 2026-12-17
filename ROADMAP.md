@@ -532,8 +532,11 @@ Done (spec `--without-*`):
       there and from publishing a load it started before. The last check now
       runs once the data lock is held, right before the flip (2026-12-17):
       what is left is an old worker past that check when the master decides
-      (a flip, microseconds), which can still publish over the decision,
-      for one load; phase 3 needs a fence and a re-check after the publish;
+      (the flip, then the zeroing of the old half, milliseconds for tens of
+      MB, then the header's bookkeeping), which can still publish over the
+      decision, for one load. Before 3a: write the bookkeeping right after
+      the flip and zero the old half last, so the window is the flip alone;
+      phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace (before 3b;
