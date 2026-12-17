@@ -117,7 +117,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5433; // "CFMCERT3": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5434; // "CFMCERT4": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -151,23 +151,55 @@ struct Header {
     /// when the daemon only re-stamps its time
     tried_len: AtomicU64,
     tried_sum: AtomicU64,
-    /// 1: the next load replaces, even an incomplete dump (after a reload,
-    /// as the Lua's workers seed from the file; after a failed check, whose
-    /// blob must not be merged)
+    /// not RESEED_NONE: the next load replaces, even an incomplete dump,
+    /// and says why (after a reload over a merged blob, as the Lua's new
+    /// workers seed from the file; after a failed check, whose blob must not
+    /// be merged)
     reseed: AtomicU32,
+    /// 1: the current blob came from a merge (an incomplete dump merged into
+    /// what was loaded). A reload re-reads only such a blob: a replaced one
+    /// is the file's content alone, which the same file gives again.
+    merged: AtomicU32,
+    /// 1: `tried_id` names the file the current blob was loaded from (or
+    /// the same content renamed in); 0: a file refused, or not yet tried. A
+    /// reload judges a refused file again (`owner=` or `path=` may have
+    /// changed), never a loaded one.
+    tried_loaded: AtomicU32,
 }
 
 const ID_LEN: usize = 7;
 
-/// Forgets the file and its content and asks the next load to replace: the
-/// next tick reads the file again whatever it was.
-fn forget(h: &Header) {
+const RESEED_NONE: u32 = 0;
+const RESEED_RELOAD: u32 = 1;
+const RESEED_CHECK: u32 = 2;
+
+/// Forgets the file and its content and asks the next load to replace,
+/// saying `why`: the next tick reads the file again whatever it was.
+fn forget(h: &Header, why: u32) {
     write_id(&h.tried_id, [0; ID_LEN]);
     h.input_len.store(0, Ordering::Release);
     h.input_sum.store(0, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
-    h.reseed.store(1, Ordering::Release);
+    h.tried_loaded.store(0, Ordering::Release);
+    h.reseed.store(why, Ordering::Release);
+}
+
+/// What a reload does to a kept zone. A blob that came from a merge is read
+/// again and replaced, as the Lua's new workers seed from the file. A file
+/// that was refused is judged again (the new configuration's `owner=` or
+/// `path=`). A blob loaded from a complete file is kept, and the same file
+/// is not read again: on earth (2026-12-17) every reload re-parsed 60 MB
+/// (~0.55 s in one worker, 18 reloads a day) for the content it already
+/// held.
+fn on_reload(h: &Header) {
+    if h.merged.load(Ordering::Acquire) != 0 {
+        forget(h, RESEED_RELOAD);
+    } else if h.tried_loaded.load(Ordering::Acquire) == 0 {
+        write_id(&h.tried_id, [0; ID_LEN]);
+        h.tried_len.store(0, Ordering::Release);
+        h.tried_sum.store(0, Ordering::Release);
+    }
 }
 
 const _: () = assert!(core::mem::align_of::<Header>() <= 8);
@@ -319,10 +351,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if h.magic != MAGIC || h.max != mcf.max {
                 return Status::NGX_ERROR.into();
             }
-            // a reload may change path= or owner=: the file is judged again
-            // under the new settings (the blob stays until it is), and the
-            // next load replaces, as the Lua's new workers seed from the file
-            forget(h);
+            on_reload(h);
             (*zone).data = data;
             return Status::NGX_OK.into();
         }
@@ -348,7 +377,9 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 input_sum: AtomicU64::new(0),
                 tried_len: AtomicU64::new(0),
                 tried_sum: AtomicU64::new(0),
-                reseed: AtomicU32::new(0),
+                reseed: AtomicU32::new(RESEED_NONE),
+                merged: AtomicU32::new(0),
+                tried_loaded: AtomicU32::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -651,6 +682,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         Err(ReadErr::Moved) => return,
         Err(ReadErr::Refused(id, e)) => {
             write_id(&h.tried_id, id);
+            h.tried_loaded.store(0, Ordering::Release);
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
@@ -682,6 +714,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // from here on the file decides: whatever happens, it is not read
     // again until it changes
     write_id(&h.tried_id, seen);
+    h.tried_loaded.store(0, Ordering::Release);
     let active = h.active.load(Ordering::Acquire);
     let input_len = bytes.len() as u64;
     let input_sum = fnv64(&bytes);
@@ -696,6 +729,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
             w.shown
         );
+        h.tried_loaded.store(1, Ordering::Release);
         return;
     }
     // content a parse was already started on and did not publish (refused,
@@ -746,7 +780,13 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // reload or a failed check (`reseed`), and only from a half that is
     // what the loader wrote: a damaged one would be carried into a blob
     // with a fresh checksum. Otherwise the dump replaces.
-    let reseed = h.reseed.load(Ordering::Acquire) != 0;
+    let reseed_why = h.reseed.load(Ordering::Acquire);
+    let reseed = reseed_why != RESEED_NONE;
+    let reason = match reseed_why {
+        RESEED_RELOAD => "reload",
+        RESEED_CHECK => "check",
+        _ => "file",
+    };
     let (ix, mode) = if !complete && active <= 1 && !reseed {
         let a = active as usize;
         let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
@@ -854,12 +894,15 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.input_sum.store(input_sum, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
-    h.reseed.store(0, Ordering::Release);
+    h.merged
+        .store(u32::from(mode == "merge"), Ordering::Release);
+    h.tried_loaded.store(1, Ordering::Release);
+    h.reseed.store(RESEED_NONE, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
         NGX_LOG_WARN,
         log,
-        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={}",
+        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={}",
         ver,
         u8::from(complete),
         mode,
@@ -870,7 +913,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
         blob.len(),
         generation,
-        t.elapsed().as_millis()
+        t.elapsed().as_millis(),
+        reason
     );
 }
 
@@ -954,7 +998,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         );
     } else {
         // the next tick reads the file again and replaces the bad half
-        forget(h);
+        forget(h, RESEED_CHECK);
         ngx_log_error!(
             NGX_LOG_ERR,
             log,

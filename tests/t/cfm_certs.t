@@ -13,6 +13,8 @@
 #   - a wildcard set_cert never reaches (one label) is no check failure;
 #   - only a file of owner= (root by default) is read, and an incomplete
 #     dump is merged into what is loaded, as the Lua does;
+#   - a reload keeps a blob loaded from a complete file without reading it
+#     again, and re-reads one that came from a merge (reason=reload);
 #   - the directive refuses what it cannot use.
 # The index's own answers are cfm_certs' tests (cargo test, the lookup
 # fixture the edge Lua also runs).
@@ -44,8 +46,16 @@ our $FS = q{
             ffi.cdef [[
                 int chmod(const char *path, unsigned int mode);
                 int chown(const char *path, unsigned int owner, unsigned int group);
+                int kill(int pid, int sig);
             ]]
-            return { chmod = ffi.C.chmod, chown = ffi.C.chown }
+            -- reload: SIGHUP to the master, whose pid nginx wrote
+            local function reload()
+                local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid"))
+                local pid = tonumber(f:read("*l"))
+                f:close()
+                assert(ffi.C.kill(pid, 1) == 0)
+            end
+            return { chmod = ffi.C.chmod, chown = ffi.C.chown, reload = reload }
         end
     }
 };
@@ -463,3 +473,76 @@ ok
 --- error_log eval
 [qr/refused \S+: owned by uid 0 mode 666, not uid 0 and writable by its owner only/,
  qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1/]
+
+
+
+=== TEST 19: a reload keeps a blob loaded from a complete file: no second load
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+            f:write([=[' . $::DUMP . ']=])
+            f:close()
+            assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            ngx.sleep(2.5)
+            fs.reload()
+            -- the new workers tick (1 s, 1.125 s, then each second)
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 10
+--- wait: 1
+--- grep_error_log eval
+qr/cfm_certs_shadow: loaded ver=\S+ .* reason=\w+/
+--- grep_error_log_out eval
+qr/\A(?:cfm_certs_shadow: loaded ver=v1 complete=1 mode=replace [^\n]* reason=file\n){1}\z/
+--- error_log
+reconfiguring
+--- no_error_log
+[error]
+
+
+
+=== TEST 20: a reload re-reads a blob that came from a merge, and replaces it as the Lua's new workers seed from the file
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            put([=[{"version":"v3","complete":false,"exact":[' . ::entry("host", "c.example", "C") . '],"wild":[]}]=])
+            ngx.sleep(2.5)
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 12
+--- wait: 1
+--- error_log
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
+loaded ver=v3 complete=0 mode=merge exact=3 wild=1 ok=1 fail=0 pairs=3
+loaded ver=v3 complete=0 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1
+reason=reload
+--- no_error_log
+[error]

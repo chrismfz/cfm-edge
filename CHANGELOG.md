@@ -8,6 +8,16 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Changed
+- **`cfm_certs_shadow`: a reload no longer re-parses the certificate
+  snapshot it already holds.** Measured on the canaries (2026-12-17): on
+  earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
+  worker, 18 reloads a day) for the content it already had. Now a reload
+  reads the file again only when the blob came from a merge (an incomplete
+  dump; then it replaces, as the Lua's new workers seed from the file) or
+  the file had been refused (a changed `owner=` or `path=` is applied). The
+  `loaded` line ends with `reason=file|reload|check`.
+
 ### Added
 - **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
   start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
