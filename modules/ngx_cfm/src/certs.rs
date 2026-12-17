@@ -4,7 +4,7 @@
 //! block, each worker looks at the cfm daemon's sslcollector snapshot
 //! (`/var/lib/cfm/sslcollector/dump.json`, the file the edge Lua seeds its
 //! own store from) every `interval`. When the file changed, ONE worker (the
-//! zone's own mutex, tried, never waited on) reads it with `cfm_certs` (the
+//! claim lock, tried, never waited on) reads it with `cfm_certs` (the
 //! Lua's semantics), checks the result against its own index, and writes it
 //! as a flat blob into the idle half of a shared-memory zone, then makes that
 //! half the current one. Every worker then checks the current blob (its
@@ -23,11 +23,22 @@
 //! the old cycle's zone and log, so a single process sets nothing up.
 //! cfm-edge ROADMAP.md §4 holds the design and the phases.
 //!
-//! Never blocks a worker on another: the lock is tried, never waited on (a
-//! busy lock means "next tick"), and it is the zone's slab mutex, which the
-//! master frees when a worker dies holding it (ngx_unlock_mutexes). Nothing
-//! here runs outside the timer. Without the directive nothing is set up (no
-//! zone, no timer), and each process says so at info.
+//! Two locks, both a zone's slab mutex, which the master frees when a worker
+//! dies holding it (ngx_unlock_mutexes, every zone's), so no process ever
+//! guesses whether a holder is alive:
+//! - the claim (the slab mutex of a small zone of its own,
+//!   `cfm_certs_shadow_claim`): one worker at a time reads, parses and writes
+//!   the idle half, and checks the current one. Tried, never waited on: busy
+//!   means "next tick". All the header's bookkeeping is changed under it.
+//! - the data lock (the main zone's slab mutex): held only to make the new
+//!   half current and to zero the old one, a few milliseconds, never for a
+//!   parse (~0.5 s for earth's 60 MB). A handshake reader (phase 3a, ROADMAP
+//!   §4) reads the current half under it, so a busy data lock is rare. The
+//!   loader takes it holding the claim (claim, then data: one order only),
+//!   and retries a busy one briefly: only such a reader holds it otherwise.
+//!
+//! Nothing here runs outside the timer. Without the directive nothing is set
+//! up (no zone, no timer), and each process says so at info.
 //!
 //! The file is trusted only as the daemon writes it: a regular file owned by
 //! `owner=` (root by default) and not group- or world-writable. Any other
@@ -51,7 +62,7 @@ use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
     ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
-    ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
+    ngx_pagesize, ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
     ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
     ngx_worker,
 };
@@ -67,6 +78,10 @@ const INTERVAL_MIN: ngx_msec_t = 1_000;
 /// A lock one live process has held this long is reported (it is never
 /// taken from a live process; the master frees it if the holder dies).
 const LOCK_STALE_SECS: u64 = 300;
+/// How long the loader retries a busy data lock before it gives up the
+/// publish (a reader holds it for a lookup, microseconds; only a holder that
+/// died is freed by the master).
+const DATA_LOCK_WAIT_MS: u128 = 100;
 /// A worker re-checks the current blob this often even when it did not
 /// change, so a corruption of the zone is seen.
 const RECHECK_SECS: u64 = 600;
@@ -98,6 +113,8 @@ pub struct MainConf {
     pub interval: ngx_msec_t,
     pub owner: u32,
     pub zone: *mut ngx_shm_zone_t,
+    /// the claim's zone: its slab mutex is the claim (see the module doc)
+    pub claim_zone: *mut ngx_shm_zone_t,
     /// the zone epoch this configuration's workers raise the header to when
     /// they start (zone_init sets it; see Header::epoch)
     pub epoch: u64,
@@ -118,6 +135,7 @@ impl Default for MainConf {
             interval: 0,
             owner: 0,
             zone: ptr::null_mut(),
+            claim_zone: ptr::null_mut(),
             epoch: 0,
             reused: ptr::null(),
         }
@@ -134,7 +152,11 @@ const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
 /// the blob in it). `buf` and `max` are written there and never change; a
 /// worker does not follow them: it takes the halves from its own mapping
 /// (`Worker::buf`) and checks they agree. Everything else is an atomic,
-/// changed only by the holder of the zone's mutex.
+/// changed only by the holder of the claim, and by the master's reload
+/// decision (`on_reload`), which takes no lock: an old configuration's
+/// worker may be mid-load then, and checks `stale` before each write so as
+/// not to undo it (ROADMAP §4 names the window left). `active` changes under
+/// the data lock too, which a reader holds while it reads the current half.
 #[repr(C)]
 struct Header {
     magic: u64,
@@ -366,8 +388,28 @@ pub unsafe extern "C" fn directive(
         if !(*zone).data.is_null() {
             return c"zone \"cfm_certs_shadow\" is already in use".as_ptr() as *mut c_char;
         }
+        // the claim's own zone: nothing but its slab mutex is used
+        let mut claim_name = ngx_str_t {
+            len: b"cfm_certs_shadow_claim".len(),
+            data: b"cfm_certs_shadow_claim".as_ptr() as *mut u8,
+        };
+        let claim = ngx_shared_memory_add(
+            cf,
+            &mut claim_name,
+            8 * ngx_pagesize,
+            ptr::addr_of_mut!(crate::ngx_http_cfm_module) as *mut c_void,
+        );
+        if claim.is_null() {
+            return c"could not add its shared memory zone".as_ptr() as *mut c_char;
+        }
+        if !(*claim).data.is_null() {
+            return c"zone \"cfm_certs_shadow_claim\" is already in use".as_ptr() as *mut c_char;
+        }
+        (*claim).init = Some(claim_zone_init);
+        (*claim).data = conf;
         (*zone).init = Some(zone_init);
         (*zone).data = conf;
+        mcf.claim_zone = claim;
         mcf.path = path;
         mcf.max = max;
         mcf.interval = interval;
@@ -391,6 +433,20 @@ pub unsafe fn on_commit(mcf: &MainConf) {
 /// The last epoch zone_init gave a configuration (in the master, which keeps
 /// it across reloads).
 static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The claim zone's init, in the master: nginx made its slab pool and mutex,
+/// which is all it is for. `data` (kept on a reload) is only a marker.
+unsafe extern "C" fn claim_zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
+    // SAFETY: nginx's zone, mapped
+    unsafe {
+        (*zone).data = if data.is_null() {
+            (*zone).shm.addr.cast()
+        } else {
+            data
+        };
+    }
+    Status::NGX_OK.into()
+}
 
 /// The zone's init, in the master. `data` is the previous zone's header when
 /// a reload keeps the zone (same name and size): the blob in it stays.
@@ -463,8 +519,10 @@ struct Worker {
     interval: ngx_msec_t,
     owner: u32,
     header: *const Header,
-    /// the zone's slab pool: its mutex is the lock
+    /// the main zone's slab pool: its mutex is the data lock
     sp: *mut ngx_slab_pool_t,
+    /// the claim zone's slab pool: its mutex is the claim
+    claim_sp: *mut ngx_slab_pool_t,
     /// the two halves and their size, from this process's own mapping
     buf: [usize; 2],
     max: usize,
@@ -477,6 +535,11 @@ struct Worker {
     busy: Option<(u64, u64, bool)>,
     /// the zone's epoch when this worker started (see Header::epoch)
     epoch: u64,
+    /// publishes given up in a row on a busy data lock, when to try a load
+    /// again, and when it was last said
+    publish_fails: u32,
+    publish_retry_at: u64,
+    publish_said_at: u64,
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -488,6 +551,14 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
     unsafe {
         let log = (*cycle).log;
         if mcf.zone.is_null() || (*mcf.zone).data.is_null() {
+            return;
+        }
+        if mcf.claim_zone.is_null() || (*mcf.claim_zone).shm.addr.is_null() {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: the claim's zone is missing: not started"
+            );
             return;
         }
         let zone = &*mcf.zone;
@@ -529,6 +600,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             owner: mcf.owner,
             header: h,
             sp: zone.shm.addr as *mut ngx_slab_pool_t,
+            claim_sp: (*mcf.claim_zone).shm.addr as *mut ngx_slab_pool_t,
             buf: [b0, b1],
             max,
             checked_gen: 0,
@@ -537,6 +609,9 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             read_err: None,
             busy: None,
             epoch: mcf.epoch,
+            publish_fails: 0,
+            publish_retry_at: 0,
+            publish_said_at: 0,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -614,14 +689,14 @@ fn write_id(a: &[AtomicU64; ID_LEN], v: [u64; ID_LEN]) {
     }
 }
 
-/// The lock: the zone's slab mutex, tried once, never waited on. Nothing
-/// else allocates from this zone after its init, so only this module takes
-/// it; the master frees it when a worker dies holding it. A holder that
-/// keeps it LOCK_STALE_SECS (a worker stuck in a load) is reported once.
-fn try_lock(w: &mut Worker, log: *mut ngx_log_t) -> bool {
-    // SAFETY: the zone's slab pool, mapped for this worker's whole life
+/// The claim: the claim zone's slab mutex, tried once, never waited on.
+/// Nothing allocates from that zone, so only this module takes it; the
+/// master frees it when a worker dies holding it. A holder that keeps it
+/// LOCK_STALE_SECS (a worker stuck in a load) is reported once.
+fn try_claim(w: &mut Worker, log: *mut ngx_log_t) -> bool {
+    // SAFETY: the claim zone's slab pool, mapped for this worker's whole life
     unsafe {
-        let mtx = ptr::addr_of_mut!((*w.sp).mutex);
+        let mtx = ptr::addr_of_mut!((*w.claim_sp).mutex);
         if ngx_shmtx_trylock(mtx) != 0 {
             w.busy = None;
             return true;
@@ -636,7 +711,7 @@ fn try_lock(w: &mut Worker, log: *mut ngx_log_t) -> bool {
                     ngx_log_error!(
                         NGX_LOG_WARN,
                         log,
-                        "ngx_cfm: cfm_certs_shadow: pid {} has held the lock over {}s: nothing loads until it lets go",
+                        "ngx_cfm: cfm_certs_shadow: pid {} has held the claim over {}s: nothing loads until it lets go",
                         holder,
                         LOCK_STALE_SECS
                     );
@@ -648,8 +723,58 @@ fn try_lock(w: &mut Worker, log: *mut ngx_log_t) -> bool {
     }
 }
 
-fn unlock(w: &Worker) {
-    // SAFETY: the zone's slab mutex, held by this process
+fn unclaim(w: &Worker) {
+    // SAFETY: the claim zone's slab mutex, held by this process
+    unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.claim_sp).mutex)) };
+}
+
+/// The data lock (the main zone's slab mutex), taken by the claim holder to
+/// make a half current. A reader holds it for a lookup only, so a busy one
+/// is retried for up to DATA_LOCK_WAIT_MS; false after that (a reader that
+/// died holding it is freed by the master).
+fn lock_data(w: &Worker) -> bool {
+    let t = Instant::now();
+    // SAFETY: the main zone's slab pool, mapped for this worker's whole life
+    unsafe {
+        let mtx = ptr::addr_of_mut!((*w.sp).mutex);
+        loop {
+            if ngx_shmtx_trylock(mtx) != 0 {
+                return true;
+            }
+            if t.elapsed().as_millis() >= DATA_LOCK_WAIT_MS {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// A half written and not published: zeroed again (an idle half holds no
+/// key), and, unless a reload made this worker stale, the file is forgotten
+/// so that a later tick parses it again (its content is not marked tried).
+fn unpublish(w: &Worker, h: &Header, target: usize, len: usize) {
+    // SAFETY: the idle half this process just wrote, under the claim
+    unsafe { ptr::write_bytes(w.buf[target] as *mut u8, 0, len) };
+    h.len[target].store(0, Ordering::Release);
+    h.sum[target].store(fnv64(&[]), Ordering::Release);
+    if !stale(w, h) {
+        write_id(&h.tried_id, [0; ID_LEN]);
+        h.tried_len.store(0, Ordering::Release);
+        h.tried_sum.store(0, Ordering::Release);
+    }
+}
+
+/// The pid holding the data lock, for a log line (0: none or unknown).
+fn data_holder(w: &Worker) -> u64 {
+    // SAFETY: the main zone's slab mutex, mapped for this worker's life
+    unsafe {
+        let lockp = (*w.sp).mutex.lock;
+        if lockp.is_null() { 0 } else { *lockp }
+    }
+}
+
+fn unlock_data(w: &Worker) {
+    // SAFETY: the main zone's slab mutex, held by this process
     unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.sp).mutex)) };
 }
 
@@ -677,22 +802,22 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         Ok(m) => {
             w.stat_err = None;
             let id = file_id(&m);
-            if id != read_id(&h.tried_id) && try_lock(w, log) {
+            if id != read_id(&h.tried_id) && now >= w.publish_retry_at && try_claim(w, log) {
                 // another worker may have just loaded it
                 if id != read_id(&h.tried_id) {
                     load(w, h, log, id);
                 }
-                unlock(w);
+                unclaim(w);
             }
         }
     }
     let generation = h.generation.load(Ordering::Acquire);
     if generation != 0
         && (generation != w.checked_gen || now.saturating_sub(w.checked_at) >= RECHECK_SECS)
-        && try_lock(w, log)
+        && try_claim(w, log)
     {
         verify(w, h, log);
-        unlock(w);
+        unclaim(w);
     }
 }
 
@@ -759,8 +884,8 @@ fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
     Ok(bytes)
 }
 
-/// Reads, checks and publishes one file. Under the lock. `seen` is the file
-/// as stat saw it.
+/// Reads, checks and publishes one file. Under the claim; the data lock only
+/// to make the new half current. `seen` is the file as stat saw it.
 fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let t = Instant::now();
     let bytes = match read_file(w, seen) {
@@ -890,8 +1015,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let (ix, mode) = if !complete && active <= 1 && !reseed {
         let a = active as usize;
         let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
-        // SAFETY: the current half of this process's own mapping; nobody
-        // writes it while this process holds the lock
+        // SAFETY: the current half of this process's own mapping; only the
+        // claim holder writes a half, and this process holds the claim
         let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
         let trusted = fnv64(cur) == h.sum[a].load(Ordering::Acquire);
         match BlobView::open(cur) {
@@ -976,9 +1101,10 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // this process dies half way, the next write zeroes all of it
     h.len[target].store(prev.max(blob.len()) as u64, Ordering::Release);
     // SAFETY: the idle half, w.max bytes of this process's mapping of the
-    // zone; no process reads it (readers hold the lock, which this process
-    // holds). The rest of the half, up to what was there, is zeroed: no old
-    // key stays behind the new blob.
+    // zone. No process reads it: only the claim holder (this process) writes
+    // a half, verify reads the current one under the claim, and a reader
+    // reads the current one under the data lock. The rest of the half, up to
+    // what was there, is zeroed: no old key stays behind the new blob.
     unsafe {
         let dst = w.buf[target] as *mut u8;
         ptr::copy_nonoverlapping(blob.as_ptr(), dst, blob.len());
@@ -988,14 +1114,60 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     h.len[target].store(blob.len() as u64, Ordering::Release);
     h.sum[target].store(fnv64(&blob), Ordering::Release);
+    // the data lock: no reader is in the current half while it stops being
+    // current
+    if !lock_data(w) {
+        unpublish(w, h, target, blob.len());
+        let now = mono_secs();
+        w.publish_fails = w.publish_fails.saturating_add(1);
+        // back off: a reader that keeps the lock (wedged, alive) would
+        // otherwise cost a full parse every tick
+        let wait = (w.interval as u64 / 1000)
+            .max(1)
+            .saturating_mul(1u64 << (w.publish_fails - 1).min(6))
+            .min(LOCK_STALE_SECS);
+        w.publish_retry_at = now + wait;
+        if now.saturating_sub(w.publish_said_at) >= STAT_LOG_SECS || w.publish_fails == 1 {
+            w.publish_said_at = now;
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} not published: the data lock stayed busy {}ms (held by pid {}; {} in a row, next try in {}s)",
+                ver,
+                DATA_LOCK_WAIT_MS,
+                data_holder(w),
+                w.publish_fails,
+                wait
+            );
+        }
+        return;
+    }
+    // a reload while the lock was awaited: the new configuration's workers
+    // decide (the master's decision is not overwritten)
+    if stale(w, h) {
+        unlock_data(w);
+        unpublish(w, h, target, blob.len());
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} not published: the configuration was reloaded meanwhile",
+            ver
+        );
+        return;
+    }
+    w.publish_fails = 0;
+    w.publish_retry_at = 0;
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    unlock_data(w);
     // the half that was current is idle now: clear it, so a site the new
-    // blob dropped leaves no key behind (nothing reads an idle half)
+    // blob dropped leaves no key behind. After the data lock: a reader takes
+    // `active` under it, so none is in (or can reach) the old half now; the
+    // claim keeps every writer out.
     if active <= 1 {
         let old = active as usize;
         let old_len = (h.len[old].load(Ordering::Acquire) as usize).min(w.max);
-        // SAFETY: the idle half of this process's mapping, under the lock
+        // SAFETY: the idle half of this process's mapping, under the claim
         unsafe { ptr::write_bytes(w.buf[old] as *mut u8, 0, old_len) };
         h.len[old].store(0, Ordering::Release);
         h.sum[old].store(fnv64(&[]), Ordering::Release);
@@ -1028,7 +1200,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     );
 }
 
-/// Checks the current blob as this worker sees it. Under the lock. A failed
+/// Checks the current blob as this worker sees it. Under the claim (no half
+/// is written meanwhile; a reader's data lock is not needed). A failed
 /// check forgets the file and its content, so the next tick builds the
 /// blob again from the file.
 fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
@@ -1046,8 +1219,8 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         (false, false, format!("bad length {len}"))
     } else {
         // SAFETY: the current half of this process's own mapping, written
-        // before `active` named it; nobody writes it while this process
-        // holds the lock
+        // before `active` named it; only the claim holder writes a half, and
+        // this process holds the claim
         let b = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
         let sum_ok = fnv64(b) == h.sum[a].load(Ordering::Acquire);
         match BlobView::open(b) {
