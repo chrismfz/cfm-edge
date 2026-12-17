@@ -15,14 +15,20 @@ Fixed / Hardened / Security / Removed**.
   100–2000 fields). A request that put ~100 padding fields before a
   `shell.php` sent as an image pushed the shell out of the line, where
   CFM's rules 418 / 419, which read only the parts the line lists, never
-  saw it; past the 256th part it was not kept at all. Now the line drops
-  whole parts, plain fields first and parts with a marker or `~mm` last,
-  and ends with `drop=<parts left out> hidden=<of those, with evidence>`.
-  A part with evidence is kept past `max_parts`, up to 32 more, and
-  counted past that. CFM's Lua reads the new line unchanged (it ignores
-  `drop=` / `hidden=`); `cut=1` now appears only for a head over 4 KB.
-  `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz target's
-  new invariants and `fuzz/regressions/scan-padded-shell` pin it.
+  saw it; past the 256th part it was not kept at all. Now each part has a
+  rank by what CFM's rules read (`Part::rank`): the files PHP reads with
+  evidence first (at most 20, always kept and always in the line, in a
+  compact token when needed), then PHP in a field, then other evidence,
+  then plain files and fields. The line drops whole parts from the
+  highest rank down and ends with `drop=<parts left out of the line>
+  hidden=<parts with evidence not in it>`; past `max_parts` a part is kept
+  by the same ranks (PHP in a field up to 32 more, other evidence up to
+  16). The independent review showed why ranks: cheap decoys such as 200
+  `a=$_SERVER` fields count as evidence but no rule acts on them, and
+  they had filled the line. CFM's Lua reads the new line unchanged (it
+  ignores `drop=` / `hidden=`); `cut=1` now appears only for a head over
+  4 KB. `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz
+  target's new invariants and the inputs in `fuzz/regressions/` pin it.
 
 ### Changed
 - **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**

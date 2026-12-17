@@ -62,7 +62,10 @@ pub unsafe extern "C" fn cfm_body_feed(h: *mut CfmBody, data: *const u8, len: us
 
 /// End the scan, free the handle, and write its summary line into `out`
 /// (at most `cap` bytes, not NUL-terminated). Returns the line's full length,
-/// which is more than `cap` when it was cut.
+/// which is more than `cap` when it was cut. This is the whole `summary()`,
+/// cut at `cap`: ngx_cfm does not use it (it calls `summary_max`, which drops
+/// whole parts and keeps the evidence); a C caller with a size limit should
+/// not rely on the bytes past a cut.
 ///
 /// # Safety
 /// `h` is NULL or a handle from `cfm_body_new` not yet finished or freed (it

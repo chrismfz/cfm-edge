@@ -43,9 +43,12 @@ pub struct Limits {
     /// but for a part with evidence (`Part::evidence`), kept up to
     /// `max_evidence_parts` more.
     pub max_parts: usize,
-    /// Parts with evidence kept past `max_parts`: padding a body with
-    /// hundreds of plain fields must not hide a shell after them. Past both
-    /// caps they are counted (`Facts::unkept_evidence`).
+    /// Parts with evidence kept past `max_parts` (`Part::rank`): a file PHP
+    /// stores with evidence (rank 0, at most `php_max_file_uploads`) always;
+    /// a part with PHP in it (rank 1) up to this many; other evidence (rank
+    /// 2) up to half of it. Padding a body with hundreds of plain fields, or
+    /// with evidence the rules do not act on, must not hide a shell after
+    /// them. Past their caps they are counted (`Facts::unkept_evidence`).
     pub max_evidence_parts: usize,
     /// PHP's max_file_uploads (php.ini, default 20): past it PHP uploads no
     /// file, and reads none.
@@ -175,6 +178,88 @@ impl Part {
         !self.hits.is_empty() || !self.name_hits.is_empty() || self.mismatch
     }
 
+    /// Which parts a long body keeps first, and a summary drops last (0
+    /// first). 0: a file PHP stores (`php_key`) with evidence, what CFM's
+    /// rule 419 reads; PHP stores at most `php_max_file_uploads` of them, so
+    /// this rank is bounded whatever the sender does. 1: PHP context in the
+    /// content (an opening tag, the short tag, a webshell's name) or a call
+    /// next to a request superglobal, what rule 418 reads. 2: other evidence
+    /// (a lone `$_SERVER`, `base64_decode`, a name marker, `~mm` on a
+    /// non-script). 3: a plain file, or a part sent to ClamAV or left open.
+    /// 4: a plain field. Ranking by what the rules read keeps a sender's
+    /// cheap decoys (2026-12-17 review: 200 `a=$_SERVER` fields) from
+    /// crowding out a shell.
+    pub fn rank(&self) -> u8 {
+        if self.evidence() {
+            // a file PHP reads: stored (php_key), not empty (no_file is not
+            // read and not counted against max_file_uploads, so it would
+            // leave this rank unbounded: found by the fuzzer)
+            if self.file && self.php_key.is_some() && !self.no_file {
+                0
+            } else if self.php_evidence() {
+                1
+            } else {
+                2
+            }
+        } else if self.file || self.clamav || self.open {
+            3
+        } else {
+            4
+        }
+    }
+
+    fn php_evidence(&self) -> bool {
+        let names = || self.hits.iter().map(|h| h.name());
+        names().any(php_context) || (names().any(php_call) && names().any(|n| n.starts_with("sg_")))
+    }
+
+    /// The part's summary token.
+    pub fn token(&self) -> String {
+        part_tok(self)
+    }
+
+    /// A shorter token for a rank-0 part when the full ones do not fit:
+    /// the name cut to 16 bytes, no declared type (the rules read `~mm`,
+    /// not the type), no name markers, and at most 8 content markers, PHP
+    /// context first, then calls, then superglobals. Bounded (~180 bytes),
+    /// so the 20 files PHP stores always fit in 4 KB.
+    pub fn token_compact(&self) -> String {
+        let mut hits: Vec<&'static str> = Vec::new();
+        for pass in 0..4 {
+            for h in &self.hits {
+                let n = h.name();
+                let take = match pass {
+                    0 => php_context(n),
+                    1 => php_call(n),
+                    2 => n.starts_with("sg_"),
+                    _ => !(php_context(n) || php_call(n) || n.starts_with("sg_")),
+                };
+                if take && hits.len() < 8 {
+                    hits.push(n);
+                }
+            }
+        }
+        let mut s = format!(
+            "{}:{}:{}:-:{}:{}{}{}{}",
+            if self.file { 'F' } else { 'f' },
+            tok_n(&self.name, 16),
+            self.ext
+                .as_deref()
+                .map(|e| format!(".{e}"))
+                .unwrap_or("-".into()),
+            self.class.name(),
+            self.size,
+            if self.open { "+" } else { "" },
+            if self.mismatch { "~mm" } else { "" },
+            if self.clamav { "~av" } else { "" },
+        );
+        if !hits.is_empty() {
+            s.push('!');
+            s.push_str(&hits.join("+"));
+        }
+        s
+    }
+
     fn new(raw_start: u64) -> Part {
         Part {
             file: false,
@@ -255,40 +340,57 @@ impl Facts {
         let head = self.head();
         let full = head.len() + toks.iter().map(|t| t.len() + 1).sum::<usize>();
         if full <= max && self.unkept_evidence == 0 {
-            return self.summary();
+            let mut s = head;
+            for t in &toks {
+                s.push(' ');
+                s.push_str(t);
+            }
+            return s;
         }
         // room for " drop=<u64> hidden=<u64>"
         const RESERVE: usize = " drop= hidden=".len() + 2 * 20;
         let room = max.saturating_sub(head.len() + RESERVE);
-        let tier = |p: &Part| -> u8 {
-            if p.evidence() {
-                0
-            } else if p.file || p.clamav || p.open {
-                1
-            } else {
-                2
-            }
-        };
-        let mut keep = vec![false; toks.len()];
+        let ranks: Vec<u8> = self.parts.iter().map(Part::rank).collect();
+        // rank 0 (at most the 20 files PHP stores): whole tokens when they all
+        // fit, compact ones otherwise, so a sender's long decoy tokens cannot
+        // push a shell out
+        let r0_full: usize = toks
+            .iter()
+            .zip(&ranks)
+            .filter(|(_, &r)| r == 0)
+            .map(|(t, _)| t.len() + 1)
+            .sum();
+        let mut out: Vec<Option<String>> = vec![None; toks.len()];
         let mut used = 0usize;
-        for t in 0..3u8 {
+        for r in 0..5u8 {
             for (i, p) in self.parts.iter().enumerate() {
-                if tier(p) == t && used + toks[i].len() < room {
-                    keep[i] = true;
-                    used += toks[i].len() + 1;
+                if ranks[i] != r {
+                    continue;
+                }
+                let t = if r == 0 && r0_full >= room {
+                    p.token_compact()
+                } else {
+                    toks[i].clone()
+                };
+                if used + t.len() < room {
+                    used += t.len() + 1;
+                    out[i] = Some(t);
                 }
             }
         }
         let mut s = head;
         let (mut drop, mut hidden) = (0u64, self.unkept_evidence);
-        for (i, p) in self.parts.iter().enumerate() {
-            if keep[i] {
-                s.push(' ');
-                s.push_str(&toks[i]);
-            } else {
-                drop += 1;
-                if p.evidence() {
-                    hidden += 1;
+        for (i, t) in out.iter().enumerate() {
+            match t {
+                Some(t) => {
+                    s.push(' ');
+                    s.push_str(t);
+                }
+                None => {
+                    drop += 1;
+                    if self.parts[i].evidence() {
+                        hidden += 1;
+                    }
                 }
             }
         }
@@ -363,6 +465,41 @@ fn ct_tok(ct: &str) -> String {
     tok_n(ct.as_bytes(), 60)
 }
 
+/// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`).
+fn php_context(n: &str) -> bool {
+    matches!(
+        n,
+        "php_tag"
+            | "php_echo"
+            | "php_tag_pct"
+            | "php_echo_pct"
+            | "php_tag_json"
+            | "php_tag_json2"
+            | "php_short"
+    ) || n.starts_with("ws_")
+}
+
+/// The calls a shell runs (CFM `BF_PHP_CALLS`).
+fn php_call(n: &str) -> bool {
+    matches!(
+        n,
+        "eval"
+            | "assert"
+            | "create_func"
+            | "shell_exec"
+            | "passthru"
+            | "system"
+            | "proc_open"
+            | "fput_contents"
+            | "move_upload"
+            | "gzinflate"
+            | "str_rot13"
+            | "php_wrapper"
+            | "phar"
+            | "expect"
+    )
+}
+
 fn tok(b: &[u8]) -> String {
     tok_n(b, 40)
 }
@@ -419,6 +556,8 @@ pub struct Scanner<'a> {
     sink: Option<Sink>,
     totals: [u32; markers::COUNT],
     st: State,
+    /// Parts kept past `max_parts` at rank 1 and 2.
+    extra: [usize; 2],
 }
 
 enum State {
@@ -467,6 +606,7 @@ impl<'a> Scanner<'a> {
             sink: None,
             totals: [0; markers::COUNT],
             st,
+            extra: [0; 2],
         };
         if matches!(sc.st, State::Raw) {
             if enc == Encoding::Multipart {
@@ -546,20 +686,26 @@ impl<'a> Scanner<'a> {
         {
             p.mismatch = true;
         }
-        let kept = self.facts.parts.len();
-        if kept < self.limits.max_parts {
+        if self.facts.parts.len() < self.limits.max_parts {
+            self.facts.parts.push(s.part);
+            return;
+        }
+        // past the cap: what the rules read first, decoys last (Part::rank)
+        let keep = match s.part.rank() {
+            0 => true,
+            1 => self.extra[0] < self.limits.max_evidence_parts,
+            2 => self.extra[1] < self.limits.max_evidence_parts / 2,
+            _ => false,
+        };
+        if keep {
+            match s.part.rank() {
+                1 => self.extra[0] += 1,
+                2 => self.extra[1] += 1,
+                _ => {}
+            }
             self.facts.parts.push(s.part);
         } else if s.part.evidence() {
-            if kept
-                < self
-                    .limits
-                    .max_parts
-                    .saturating_add(self.limits.max_evidence_parts)
-            {
-                self.facts.parts.push(s.part);
-            } else {
-                self.facts.unkept_evidence += 1;
-            }
+            self.facts.unkept_evidence += 1;
         }
     }
 

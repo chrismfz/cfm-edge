@@ -227,3 +227,116 @@ fn the_budget_is_never_exceeded() {
         }
     }
 }
+
+// ── Decoys with evidence (the independent review, 2026-12-17) ────────────────
+// Evidence 418 / 419 do not act on (`$_SERVER` alone, a name marker) used to
+// rank with a shell's and fill the line, or take the slots past max_parts
+// first. What 419 reads, a file PHP stores with evidence (at most 20:
+// php_max_file_uploads), now ranks first, is always kept, and shrinks to a
+// compact token rather than drop.
+
+fn shell_in_line(line: &str) -> bool {
+    part_toks(line).iter().any(|t| {
+        t.starts_with("F:up") && t.contains(".php:") && t.contains("~mm") && t.contains("php_tag")
+    })
+}
+
+#[test]
+fn decoy_evidence_fields_do_not_push_the_shell_out() {
+    let names: Vec<String> = (0..200).map(|i| format!("a{i}")).collect();
+    let mut parts: Vec<MpPart> = names
+        .iter()
+        .map(|n| (n.as_str(), None, None, &b"$_SERVER"[..]))
+        .collect();
+    parts.push(("up", Some("shell.php"), Some("image/gif"), SHELL));
+    let f = scan(MP, &mp_body(&parts));
+    let line = f.summary_max(LINE_MAX);
+    assert!(line.len() <= LINE_MAX);
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn decoys_past_max_parts_do_not_take_the_shells_slot() {
+    let names: Vec<String> = (0..300).map(|i| format!("p{i}")).collect();
+    let mut parts: Vec<MpPart> = Vec::new();
+    for (i, n) in names.iter().enumerate() {
+        let v: &[u8] = if i < 256 { b"1" } else { b"$_SERVER" };
+        parts.push((n.as_str(), None, None, v));
+    }
+    parts.push(("up", Some("shell.php"), Some("image/gif"), SHELL));
+    let f = scan(MP, &mp_body(&parts));
+    assert!(
+        f.parts.iter().any(|p| p.file && p.mismatch),
+        "the shell is kept"
+    );
+    let line = f.summary_max(LINE_MAX);
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn twenty_files_with_long_tokens_all_fit() {
+    // 19 decoy files whose tokens are as long as a sender can make them (a
+    // 40-byte name, a 60-byte type, every marker), the shell as the 20th,
+    // and 200 evidence fields in front: every file PHP stores is in the line
+    let every: Vec<u8> = cfm_body::markers::NEEDLES
+        .iter()
+        .flat_map(|(_, n)| [n.as_bytes(), b" "].concat())
+        .collect();
+    let mut content = b"\x89PNG\r\n\x1a\n".to_vec();
+    content.extend_from_slice(&every);
+    let ct = "image/png-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let fnames: Vec<String> = (0..19)
+        .map(|i| format!("decoy_file_with_a_long_name_{i:011}.php"))
+        .collect();
+    let names: Vec<String> = (0..200).map(|i| format!("a{i}")).collect();
+    let mut parts: Vec<MpPart> = names
+        .iter()
+        .map(|n| (n.as_str(), None, None, &b"$_SERVER"[..]))
+        .collect();
+    for f in &fnames {
+        parts.push((
+            "upload_field_with_a_long_name_000000000",
+            Some(f.as_str()),
+            Some(ct),
+            &content[..],
+        ));
+    }
+    parts.push(("up", Some("shell.php"), Some("image/gif"), SHELL));
+    let f = scan(MP, &mp_body(&parts));
+    let full_files: usize = f.parts.iter().filter(|p| p.file).count();
+    assert_eq!(full_files, 20);
+    let line = f.summary_max(LINE_MAX);
+    assert!(line.len() <= LINE_MAX, "{} bytes", line.len());
+    assert_eq!(
+        part_toks(&line)
+            .iter()
+            .filter(|t| t.starts_with("F:"))
+            .count(),
+        20,
+        "{line}"
+    );
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn empty_uploads_do_not_take_rank_0() {
+    // a file part with an empty filename is not read by PHP and not counted
+    // against max_file_uploads: with a marker in its name it must not join
+    // rank 0, which is kept without a cap (found by the fuzzer)
+    let names: Vec<String> = (0..300).map(|i| format!("p{i}")).collect();
+    let mut parts: Vec<MpPart> = names
+        .iter()
+        .map(|n| (n.as_str(), None, None, &b"1"[..]))
+        .collect();
+    for _ in 0..200 {
+        parts.push(("<?php", Some(""), None, &b""[..]));
+    }
+    let f = scan(MP, &mp_body(&parts));
+    let l = Limits::default();
+    assert_eq!(f.parts.iter().filter(|p| p.rank() == 0).count(), 0);
+    assert!(
+        f.parts.len() <= l.max_parts + l.max_evidence_parts + l.max_evidence_parts / 2,
+        "{}",
+        f.parts.len()
+    );
+}

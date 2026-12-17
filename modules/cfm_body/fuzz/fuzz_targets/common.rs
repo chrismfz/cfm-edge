@@ -83,9 +83,10 @@ pub fn check_summary(s: &str, bytes: u64) {
 }
 
 /// `summary_max` within its budget: whole part tokens only (check_summary on
-/// the line without its tail), the parts in body order, `drop=` the parts left
-/// out, `hidden=` those with evidence plus the unkept ones, and no part with
-/// evidence dropped while a plain one is listed.
+/// the line without its tail), each a part's own token or its compact one, in
+/// body order; `drop=` the kept parts left out, `hidden=` those with evidence
+/// plus the unkept ones; and a part with evidence is dropped only when it did
+/// not fit after every kept part of its rank or a lower one (Part::rank).
 pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let full = f.summary();
     let s = f.summary_max(max);
@@ -98,38 +99,34 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let mut toks: Vec<&str> = s.split(' ').collect();
     let hidden: u64 = toks.pop().and_then(|t| t.strip_prefix("hidden=")).unwrap().parse().unwrap();
     let drop: u64 = toks.pop().and_then(|t| t.strip_prefix("drop=")).unwrap().parse().unwrap();
-    let body = toks.join(" ");
-    check_summary(&body, f.bytes);
+    check_summary(&toks.join(" "), f.bytes);
     let listed: Vec<&str> = toks[5..].to_vec();
     assert_eq!(listed.len() as u64 + drop, f.parts.len() as u64);
-    // the listed tokens are the parts' own, in body order
-    let all: Vec<String> = f.parts.iter().map(|p| {
-        let one = cfm_body::Facts { parts: vec![p.clone()], ..f.clone() };
-        one.summary().split(' ').skip(5).collect::<Vec<_>>().join(" ")
-    }).collect();
     let mut j = 0;
-    let mut kept = vec![false; all.len()];
+    let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];
     for t in &listed {
-        while j < all.len() && all[j] != *t {
+        // a part's own token, or its compact one at rank 0 only
+        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() == 0 && p.token_compact() == *t);
+        while j < f.parts.len() && !is(&f.parts[j]) {
             j += 1;
         }
-        assert!(j < all.len(), "token {t:?} not a part, or out of order");
-        kept[j] = true;
+        assert!(j < f.parts.len(), "token {t:?} not a part's, or out of order");
+        kept[j] = Some(t.len());
         j += 1;
     }
-    let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| !**k && p.evidence()).count() as u64;
+    let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
-    // a part with evidence is dropped only when it does not fit even with
-    // nothing but the evidence kept (the fill is greedy: a token too long for
-    // the room left is skipped, a later shorter one may still fit)
     let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
-    let kept_ev: usize = f.parts.iter().zip(&all).zip(&kept)
-        .filter(|((p, _), k)| **k && p.evidence())
-        .map(|((_, t), _)| t.len() + 1)
-        .sum();
-    for ((p, t), k) in f.parts.iter().zip(&all).zip(&kept) {
-        if !*k && p.evidence() {
-            assert!(kept_ev + t.len() + 1 > room, "evidence {t:?} dropped with room left");
+    for (p, k) in f.parts.iter().zip(&kept) {
+        if k.is_some() || !p.evidence() {
+            continue;
         }
+        let r = p.rank();
+        let before: usize = f.parts.iter().zip(&kept)
+            .filter(|(q, k)| k.is_some() && q.rank() <= r)
+            .map(|(_, k)| k.unwrap() + 1)
+            .sum();
+        let len = if r == 0 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
+        assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
     }
 }

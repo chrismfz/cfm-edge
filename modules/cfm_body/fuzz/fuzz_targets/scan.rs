@@ -29,7 +29,11 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(whole.bytes, body.len() as u64);
     assert!(whole.n_parts >= whole.parts.len() as u64);
     let l = Limits::default();
-    assert!(whole.parts.len() <= l.max_parts + l.max_evidence_parts);
+    // past max_parts: the files PHP reads with evidence (rank 0, at most
+    // php_max_file_uploads), and the rank-1 / rank-2 quotas
+    let bound = l.max_parts + l.php_max_file_uploads as usize + l.max_evidence_parts + l.max_evidence_parts / 2;
+    assert!(whole.parts.len() <= bound, "{} parts", whole.parts.len());
+    assert!(whole.parts.iter().filter(|p| p.rank() == 0).count() <= l.php_max_file_uploads as usize);
     let cut = run(&ct, &common::chunks(body, &cuts));
     assert_eq!(cut, whole, "cuts {cuts:?}");
     if body.len() <= 512 {
