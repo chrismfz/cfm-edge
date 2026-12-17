@@ -29,6 +29,9 @@ Fixed / Hardened / Security / Removed**.
   ignores `drop=` / `hidden=`); `cut=1` now appears only for a head over
   4 KB. `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz
   target's new invariants and the inputs in `fuzz/regressions/` pin it.
+  Known gap, older than this: a host whose PHP `max_file_uploads` is above
+  20 (earth's ea-php82: 50) reads files past the 20th that the scanner does
+  not (`modules/cfm_body/README.md`).
 
 ### Changed
 - **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**

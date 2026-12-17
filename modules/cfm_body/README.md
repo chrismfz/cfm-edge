@@ -256,6 +256,12 @@ not the reason for this crate; reading the whole body is.
   Facts::unkept_evidence>`. Cutting the line at 4 KB instead let ~100
   padding fields push a shell out of the facts CFM's rules read
   (`tests/summary_budget.rs`).
+- Known gap: `php_max_file_uploads` is PHP's default, 20. A host that
+  raises it (earth's ea-php82 has 50, 2026-12-17) reads files the scanner
+  takes for skipped: their bytes are not scanned, so a shell sent as the
+  21st file has no markers and no `~mm` in the facts. Raising the limit
+  here is not enough on its own: rank 0 is bounded by it, and 50 files'
+  compact tokens may not fit in 4 KB. A separate change.
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
   for tests only). In the package build they come from `ngx_cfm`'s
   `Cargo.lock`, vendored by `tools/fetch-sources.sh`.
