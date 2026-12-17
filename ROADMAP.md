@@ -429,13 +429,19 @@ Done (spec `--without-*`):
     gigabytes before). Both halves are kept out of core dumps
     (`MADV_DONTDUMP`), and the half that stops being current is zeroed (a
     site the new blob dropped leaves no key behind). A reload with the same
-    zone keeps the blob and judges the file again under the new settings
-    (`path=`, `owner=`); a binary
+    zone keeps the blob, and reads the file again only when it has to:
+    the blob is kept, without reading, only when it came from a complete
+    file that was published and the (new) path still names that very file
+    (lstat); anything else (a merged blob, a refused file, a file that
+    changed since the last tick, another path) makes the next load replace,
+    as the Lua's new workers seed from the file (`reason=reload`; the same
+    content renamed in is still skipped by its hash) (on earth, 2026-12-17, every reload had
+    re-parsed 60 MB, ~0.55 s in one worker, 18 reloads a day); a binary
     upgrade starts a new zone and loads again (both zones exist until the
     old master quits). Workers only: with `master_process off` nothing
     starts (a reload would leave the timer on the old cycle).
     Lines: `loaded ver= complete= mode= exact= wild= ok= fail= pairs= bytes=
-    gen= ms=` at warn (the Lua's `ingest` line is warn too: the canary
+    gen= ms= reason=` (`file`, `reload` or `check`) at warn (the Lua's `ingest` line is warn too: the canary
     compares the two), `worker N checked gen= ... bad=` at info, `check
     FAILED` at error.
   - Cost, measured on a generated dump of titan's shape at twice its size
@@ -493,17 +499,22 @@ Done (spec `--without-*`):
     the blob; not needed at the fleet's name counts). The lookup parity runner
     (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
     pins set_cert's lookup, not the ingest (or-chains, fail counts). No
-    test yet covers a HUP reload (the kept blob, the reseed) or a worker
-    killed mid-load (the master's unlock); both are for the canary's
+    test yet covers a worker killed mid-load (the master's unlock) or a
+    reload that fails after the zone's init; both are for the canary's
     reading too.
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
-    - before phase 2: the `loaded` line says why it loaded (`reason=file`,
-      `reload` or `check`): after every reload one worker parses the whole
-      file again (a reseed), which reads on the canary like a new dump;
-    - a reload while an OLD worker is mid-load: its publish clears the
-      reseed the master just set, so that one load can stay a merge the
-      Lua's new workers would not do (an epoch counter in the header, bumped
-      by `forget`, checked at publish, fixes it);
+    - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
+      line, and a reload re-reads only a merged blob or a refused file;
+    - mostly done 2026-12-17: a reload while an OLD worker still ticks
+      (until its QUIT) or is mid-load could undo what the master decided for
+      the new configuration. The decision now runs at `init_module`, after
+      nginx commits the new cycle (a reload that fails earlier changes
+      nothing), and the header's epoch, raised by the new configuration's
+      workers when they start, stops an older worker from writing anything
+      there and from publishing a load it started before. What is left: an
+      old worker already past its last check when the master decides (a
+      copy of a few MB, milliseconds) can still publish over the decision,
+      for one load; phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace;
@@ -533,6 +544,13 @@ Done (spec `--without-*`):
   cfm-edge that carries it (CFM `edge-native/`, CLAUDE.md).
 
   **Later, each its own decision (2026-12-16):**
+  - **A dump without repetition (2026-12-17, from the canaries).** The
+    JSON is mostly repetition: earth's 60 MB holds 7532 names but 1053
+    pairs, each name carrying its pair's whole PEM (plus fingerprints and
+    metadata). A pair table that names point into would cut it to ~10 MB
+    for the Lua's `/dumpall` and decode in every worker too, long before
+    the Lua goes. It changes the daemon, the Lua and `cfm_certs` together,
+    with both old and new shapes read during the change.
   - **The daemon writes the blob.** CFM's Go writes the `CFMCERT1` layout
     next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
     even for 96 MB) and copies it, with no JSON parser in nginx. This is

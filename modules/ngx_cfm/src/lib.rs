@@ -208,9 +208,21 @@ pub static mut ngx_http_cfm_module: ngx_module_t = ngx_module_t {
     // SAFETY: a static nginx reads at configuration time only
     commands: unsafe { &raw mut NGX_HTTP_CFM_COMMANDS[0] },
     type_: NGX_HTTP_MODULE as ngx_uint_t,
+    init_module: Some(init_module),
     init_process: Some(init_process),
     ..ngx_module_t::default()
 };
+
+/// After nginx committed a new cycle, in the master: the certificate store's
+/// reload decision (certs.rs, `on_commit`).
+unsafe extern "C" fn init_module(cycle: *mut ngx_cycle_t) -> ngx_int_t {
+    // SAFETY: the committed cycle's http main conf, if there is an http block
+    if let Some(m) = unsafe { Module::main_conf(&*cycle) } {
+        // SAFETY: its zone is mapped by this cycle
+        unsafe { certs::on_commit(m) };
+    }
+    Status::NGX_OK.into()
+}
 
 /// One line per process (workers, the cache manager and loader, a single
 /// process) at info (a node logs at warn and never sees it;
