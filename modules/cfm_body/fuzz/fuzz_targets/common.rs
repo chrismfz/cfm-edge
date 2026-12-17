@@ -81,3 +81,52 @@ pub fn check_summary(s: &str, bytes: u64) {
         assert!(f[5].bytes().next().is_some_and(|c| c.is_ascii_digit()), "size {t:?}");
     }
 }
+
+/// `summary_max` within its budget: whole part tokens only (check_summary on
+/// the line without its tail), each a part's own token or its compact one, in
+/// body order; `drop=` the kept parts left out, `hidden=` those with evidence
+/// plus the unkept ones; and a part with evidence is dropped only when it did
+/// not fit after every kept part of its rank or a lower one (Part::rank).
+pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
+    let full = f.summary();
+    let s = f.summary_max(max);
+    if full.len() <= max && f.unkept_evidence == 0 {
+        assert_eq!(s, full);
+        return;
+    }
+    let head_len = full.split(' ').take(5).map(|t| t.len() + 1).sum::<usize>() - 1;
+    assert!(s.len() <= max.max(head_len + 54), "{} bytes over {max}", s.len());
+    let mut toks: Vec<&str> = s.split(' ').collect();
+    let hidden: u64 = toks.pop().and_then(|t| t.strip_prefix("hidden=")).unwrap().parse().unwrap();
+    let drop: u64 = toks.pop().and_then(|t| t.strip_prefix("drop=")).unwrap().parse().unwrap();
+    check_summary(&toks.join(" "), f.bytes);
+    let listed: Vec<&str> = toks[5..].to_vec();
+    assert_eq!(listed.len() as u64 + drop, f.parts.len() as u64);
+    let mut j = 0;
+    let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];
+    for t in &listed {
+        // a part's own token, or its compact one at rank 0 only
+        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() == 0 && p.token_compact() == *t);
+        while j < f.parts.len() && !is(&f.parts[j]) {
+            j += 1;
+        }
+        assert!(j < f.parts.len(), "token {t:?} not a part's, or out of order");
+        kept[j] = Some(t.len());
+        j += 1;
+    }
+    let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
+    assert_eq!(hidden, dropped_ev + f.unkept_evidence);
+    let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
+    for (p, k) in f.parts.iter().zip(&kept) {
+        if k.is_some() || !p.evidence() {
+            continue;
+        }
+        let r = p.rank();
+        let before: usize = f.parts.iter().zip(&kept)
+            .filter(|(q, k)| k.is_some() && q.rank() <= r)
+            .map(|(_, k)| k.unwrap() + 1)
+            .sum();
+        let len = if r == 0 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
+        assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
+    }
+}

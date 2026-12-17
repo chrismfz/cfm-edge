@@ -323,6 +323,29 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
+  is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
+  the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with
+  100–2000 fields). A request that put ~100 padding fields before a
+  `shell.php` sent as an image pushed the shell out of the line, where
+  CFM's rules 418 / 419, which read only the parts the line lists, never
+  saw it; past the 256th part it was not kept at all. Now each part has a
+  rank by what CFM's rules read (`Part::rank`): the files PHP reads with
+  evidence first (at most 20, always kept and always in the line, in a
+  compact token when needed), then PHP in a field, then other evidence,
+  then plain files and fields. The line drops whole parts from the
+  highest rank down and ends with `drop=<parts left out of the line>
+  hidden=<parts with evidence not in it>`; past `max_parts` a part is kept
+  by the same ranks (PHP in a field up to 32 more, other evidence up to
+  16). The independent review showed why ranks: cheap decoys such as 200
+  `a=$_SERVER` fields count as evidence but no rule acts on them, and
+  they had filled the line. CFM's Lua reads the new line unchanged (it
+  ignores `drop=` / `hidden=`); `cut=1` now appears only for a head over
+  4 KB. `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz
+  target's new invariants and the inputs in `fuzz/regressions/` pin it.
+  Known gap, older than this: a host whose PHP `max_file_uploads` is above
+  20 (earth's ea-php82: 50) reads files past the 20th that the scanner does
+  not (`modules/cfm_body/README.md`).
 - **`shdict:incr` with an init value no longer loses counters on a crc32
   collision** (`patches/lua-nginx-module/0001`, the same bug in upstream
   master). A new key was put in the dict's tree before its bytes were

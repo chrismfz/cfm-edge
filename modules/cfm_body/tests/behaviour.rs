@@ -435,7 +435,11 @@ fn part_cap_counts_the_rest() {
     body.extend_from_slice(b"last=<?php");
     let f = scan(b"application/x-www-form-urlencoded", &body);
     assert_eq!(f.n_parts, 301);
-    assert_eq!(f.parts.len(), 256);
+    // the plain fields past the cap are counted only; the one with evidence
+    // is kept past it (Limits::max_evidence_parts, summary_budget.rs)
+    assert_eq!(f.parts.len(), 257);
+    assert_eq!(f.parts[256].name, b"last");
+    assert_eq!(f.unkept_evidence, 0);
     assert!(f
         .totals
         .iter()
