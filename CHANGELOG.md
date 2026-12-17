@@ -8,33 +8,18 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
-### Changed
-- **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
-  One worker reads and parses a new snapshot under a claim of its own (the
-  slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
-  lock is now taken only to make the new half current and zero the old one,
-  a few milliseconds instead of the whole parse (~0.5 s on earth). Nothing
-  reads the store at handshake time yet; this is the groundwork for phase 3a
-  (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
-  to the Lua when it is busy. Both locks are freed by the master when a
-  worker dies holding one. A new `[warn]`, `not published: the data lock
-  stayed busy` (with the holder's pid; said once, then hourly, with a
-  backoff up to 5 min between tries), can only appear once a reader
-  exists. The old half is now zeroed after the data lock is released, and
-  a reload is checked for once more right before the flip.
-- **`cfm_certs_shadow`: a reload no longer re-parses the certificate
-  snapshot it already holds.** Measured on the canaries (2026-12-17): on
-  earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
-  worker, 18 reloads a day) for the content it already had. Now a reload
-  keeps the blob without reading the file when it came from a complete file
-  that the path still names; otherwise (a merged blob, a refused file, a
-  file that changed since the last check, another `path=`) the next load
-  replaces it from the file, as the Lua's new workers seed from it. A blob
-  kept this way is not judged again under a changed `owner=` (a refusal
-  never evicts what is loaded). A reload that fails changes nothing. The
-  `loaded` line ends with `reason=file|reload|check`.
-
 ### Added
+- **`cfm_certs_lookup`, the certificate store's lookup for LuaJIT's FFI
+  (phase 3a, ROADMAP §4).** Exported from every build, it answers one SNI as
+  the edge Lua's `set_cert` does (normalised, exact then the longest
+  wildcard) from the shared store, under its data lock taken with a
+  try-lock: a hit copies the store's version, the certificate PEM and, if
+  asked, the key PEM into the caller's buffer; anything but a hit or a miss
+  (not configured, busy, nothing loaded, a short buffer, a damaged blob)
+  means "not asked". No pointer into shared memory leaves the call. Nothing
+  calls it yet: CFM's `sslcollector.lua` will ask it on a sample of
+  handshakes and log a disagreement, still serving from its own store.
+  `smoke.sh` and `%check` fail a binary that does not export it.
 - **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
   start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
   the body facts did not carry it: on 2026-12-17 the WAF's prefilter
@@ -255,6 +240,34 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
+- `cfm_certs_shadow`: after a publish the header's bookkeeping is written
+  right after the flip and the old half is zeroed last, so an old worker can
+  overwrite a reload's decision only for the moments of the flip, not for
+  the zeroing of tens of MB.
+- **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
+  One worker reads and parses a new snapshot under a claim of its own (the
+  slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
+  lock is now taken only to make the new half current and zero the old one,
+  a few milliseconds instead of the whole parse (~0.5 s on earth). Nothing
+  reads the store at handshake time yet; this is the groundwork for phase 3a
+  (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
+  to the Lua when it is busy. Both locks are freed by the master when a
+  worker dies holding one. A new `[warn]`, `not published: the data lock
+  stayed busy` (with the holder's pid; said once, then hourly, with a
+  backoff up to 5 min between tries), can only appear once a reader
+  exists. The old half is now zeroed after the data lock is released, and
+  a reload is checked for once more right before the flip.
+- **`cfm_certs_shadow`: a reload no longer re-parses the certificate
+  snapshot it already holds.** Measured on the canaries (2026-12-17): on
+  earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
+  worker, 18 reloads a day) for the content it already had. Now a reload
+  keeps the blob without reading the file when it came from a complete file
+  that the path still names; otherwise (a merged blob, a refused file, a
+  file that changed since the last check, another `path=`) the next load
+  replaces it from the file, as the Lua's new workers seed from it. A blob
+  kept this way is not judged again under a changed `owner=` (a refusal
+  never evicts what is loaded). A reload that fails changes nothing. The
+  `loaded` line ends with `reason=file|reload|check`.
 - **`cfm_body`: three rules from the fleet's `kind=parts` reading.** A
   script's name or declared type (`.php`, `.phtml`, `.htaccess`,
   `shell.php.jpg`, `x.cgi.png`, `.user.ini`, `application/x-php`, ...) is always scanned

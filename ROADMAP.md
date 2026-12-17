@@ -570,8 +570,17 @@ Done (spec `--without-*`):
   with the Lua behind it (the earlier idea here): the fallback has to live
   inside ONE callback. Two steps, each its own decision, canary first:
   - **3a, both read at handshake time, the Lua serves.** `ngx_cfm` exports
-    a lookup for Lua's FFI: `cfm_certs_lookup(sni)` -> the loaded version,
-    the pair's identity and its PEMs, or a miss. It is a
+    a lookup for Lua's FFI (cfm-edge side built 2026-12-18; the CFM side is
+    next): `cfm_certs_lookup(sni, len, buf, cap, want_key, *answer)` ->
+    `1` a hit (the version, the certificate PEM and, if asked, the key PEM
+    copied into `buf`; their lengths and the store's generation in
+    `answer`), `0` a miss (the version copied), or "not asked": `-1` not
+    configured, `-2` the data lock busy, `-3` nothing loaded, `-4` `buf` too
+    small (the lengths say what it needs), `-5` a blob that does not open,
+    `-6` bad arguments. Each call opens the current half with BlobView's
+    full check (every range, the sort: tens of microseconds for earth's
+    7.5 k names), which suits a sample of handshakes; 3b, which asks on
+    every handshake, keeps the opened view per generation. It is a
     `#[unsafe(no_mangle)] pub extern "C"` function in `ngx_cfm` (not in
     `cfm_certs`, which forbids unsafe code), next to the module struct nginx
     already references, so it is linked; `-Wl,-E` (lua-nginx-module's
@@ -597,7 +606,12 @@ Done (spec `--without-*`):
     on both sides: the native pair id is an index into the blob and the
     Lua's store keeps only parsed objects, so the Lua's ingest keeps a
     per-pair hash of the PEMs (or the dump's `fingerprint`) and the native
-    lookup returns the same. The Lua still serves. This moves the
+    lookup returns the same. Chosen 2026-12-18, so that the blob's layout
+    does not change: the identity is the leaf certificate's sha256, the
+    dump's `fingerprint` (the daemon's own sha256 of the leaf). The Lua
+    keeps it per name at ingest, and on a sampled handshake computes it from
+    the certificate PEM the native lookup returned (`cert_pem_to_der`, then
+    `resty.sha256`). The Lua still serves. This moves the
     comparison from equal counts per version to the same answer per name
     in live traffic.
   - **3b, the native store serves, from inside the Lua's callback.** The

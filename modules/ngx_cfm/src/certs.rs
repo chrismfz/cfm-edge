@@ -46,7 +46,7 @@
 //! FIFO): the directory was group-writable by the edge's own user before CFM
 //! #2123 (0750 since), and a node whose daemon has not restarted still has it.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::ffi::OsStr;
@@ -1160,6 +1160,17 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
+    // the header's bookkeeping right after the flip, before the zeroing
+    // below (milliseconds for tens of MB): an old worker past its last
+    // `stale` check overwrites a reload's decision only in this short window
+    h.input_len.store(input_len, Ordering::Release);
+    h.input_sum.store(input_sum, Ordering::Release);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    h.merged
+        .store(u32::from(mode == "merge"), Ordering::Release);
+    h.tried_loaded.store(1, Ordering::Release);
+    h.reseed.store(RESEED_NONE, Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the
@@ -1172,14 +1183,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         h.len[old].store(0, Ordering::Release);
         h.sum[old].store(fnv64(&[]), Ordering::Release);
     }
-    h.input_len.store(input_len, Ordering::Release);
-    h.input_sum.store(input_sum, Ordering::Release);
-    h.tried_len.store(0, Ordering::Release);
-    h.tried_sum.store(0, Ordering::Release);
-    h.merged
-        .store(u32::from(mode == "merge"), Ordering::Release);
-    h.tried_loaded.store(1, Ordering::Release);
-    h.reseed.store(RESEED_NONE, Ordering::Release);
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
         NGX_LOG_WARN,
@@ -1306,4 +1309,158 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
 /// For init_process's "nothing set up" line.
 pub fn configured(mcf: Option<&MainConf>) -> bool {
     mcf.is_some_and(|m| !m.zone.is_null())
+}
+
+/// What `cfm_certs_lookup` fills: C layout, for LuaJIT's FFI (CFM's
+/// sslcollector.lua declares the same struct). Lengths are of what was
+/// written to the caller's buffer, in this order: the store's version, the
+/// certificate PEM, the key PEM; or, when the buffer is too small
+/// (`LOOKUP_SHORT`), of what it needs.
+#[repr(C)]
+pub struct CfmCertsAnswer {
+    /// the store's generation the answer came from (one per publish)
+    pub generation: u64,
+    pub version_len: u32,
+    pub cert_len: u32,
+    pub key_len: u32,
+    pub reserved: u32,
+}
+
+/// `cfm_certs_lookup`'s results. Anything but HIT and MISS is "not asked":
+/// the caller answers from its own store.
+pub const LOOKUP_HIT: c_int = 1;
+pub const LOOKUP_MISS: c_int = 0;
+/// no `cfm_certs_shadow` in this process (or not a worker)
+pub const LOOKUP_NOT_CONFIGURED: c_int = -1;
+/// the data lock is held (a publish): tried once, never waited on
+pub const LOOKUP_BUSY: c_int = -2;
+/// nothing loaded yet
+pub const LOOKUP_EMPTY: c_int = -3;
+/// the buffer is too small: the lengths say what it needs
+pub const LOOKUP_SHORT: c_int = -4;
+/// the current blob does not open (its checks failed): the next check
+/// rebuilds it
+pub const LOOKUP_BAD_BLOB: c_int = -5;
+/// a null `out`, or a null `sni` / `buf` with a non-zero length
+pub const LOOKUP_BAD_ARGS: c_int = -6;
+
+/// The store's answer for one SNI, for LuaJIT's FFI (phase 3a, ROADMAP §4:
+/// the Lua asks it next to its own store and logs a disagreement; it serves
+/// nothing from it yet). Takes the data lock with a try-lock (busy: the Lua
+/// answers), opens the current half (every range checked, as BlobView does;
+/// a damaged blob answers BAD_BLOB, never a crash), looks the name up as
+/// set_cert does (normalised, exact then the longest wildcard), and COPIES
+/// the version and the pair into `buf` before the lock is released: no
+/// pointer into the zone ever leaves this call. `want_key` 0 copies the
+/// certificate only. Exported (`-Wl,-E`); `smoke.sh` and `%check` check it.
+///
+/// # Safety
+/// `sni` must point to `sni_len` readable bytes, `buf` to `cap` writable
+/// bytes (either may be null with a zero length), and `out` to a
+/// `CfmCertsAnswer`. To be called in a worker's own thread (the Lua's
+/// handlers), never from another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_lookup(
+    sni: *const u8,
+    sni_len: usize,
+    buf: *mut u8,
+    cap: usize,
+    want_key: c_int,
+    out: *mut CfmCertsAnswer,
+) -> c_int {
+    if out.is_null() || (sni.is_null() && sni_len != 0) || (buf.is_null() && cap != 0) {
+        return LOOKUP_BAD_ARGS;
+    }
+    // SAFETY: the caller's `out`
+    let out = unsafe { &mut *out };
+    *out = CfmCertsAnswer {
+        generation: 0,
+        version_len: 0,
+        cert_len: 0,
+        key_len: 0,
+        reserved: 0,
+    };
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return LOOKUP_NOT_CONFIGURED;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    let w = unsafe { &*w };
+    let name: &[u8] = if sni_len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's `sni_len` bytes
+        unsafe { core::slice::from_raw_parts(sni, sni_len) }
+    };
+    // SAFETY: the main zone's slab mutex, mapped for this worker's life
+    if unsafe { ngx_shmtx_trylock(ptr::addr_of_mut!((*w.sp).mutex)) } == 0 {
+        return LOOKUP_BUSY;
+    }
+    // SAFETY: as above; the rest runs under the data lock, which keeps the
+    // current half current and whole
+    let rc = unsafe { lookup_locked(w, name, buf, cap, want_key != 0, out) };
+    unlock_data(w);
+    rc
+}
+
+/// `cfm_certs_lookup` under the data lock.
+///
+/// # Safety
+/// The data lock is held by this process; `buf` holds `cap` writable bytes.
+unsafe fn lookup_locked(
+    w: &Worker,
+    name: &[u8],
+    buf: *mut u8,
+    cap: usize,
+    want_key: bool,
+    out: &mut CfmCertsAnswer,
+) -> c_int {
+    // SAFETY: the zone's header, mapped for this worker's life
+    let h = unsafe { &*w.header };
+    let active = h.active.load(Ordering::Acquire);
+    if active > 1 {
+        return LOOKUP_EMPTY;
+    }
+    let a = active as usize;
+    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: the current half of this process's own mapping: written
+    // before `active` named it, and neither written nor zeroed while the
+    // data lock is held
+    let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+    let Ok(v) = BlobView::open(blob) else {
+        return LOOKUP_BAD_BLOB;
+    };
+    out.generation = h.generation.load(Ordering::Acquire);
+    let ver = v.version();
+    let pair = v.lookup_id(name).and_then(|i| v.pair(i));
+    let (cert, key): (&[u8], &[u8]) = match pair {
+        Some((c, k)) => (c, if want_key { k } else { &[] }),
+        None => (&[], &[]),
+    };
+    let fits = |x: &[u8]| u32::try_from(x.len()).ok();
+    let (Some(vl), Some(cl), Some(kl)) = (fits(ver), fits(cert), fits(key)) else {
+        return LOOKUP_BAD_BLOB;
+    };
+    out.version_len = vl;
+    out.cert_len = cl;
+    out.key_len = kl;
+    let need = ver.len() + cert.len() + key.len();
+    if need > cap {
+        return LOOKUP_SHORT;
+    }
+    let mut at = 0usize;
+    for part in [ver, cert, key] {
+        if !part.is_empty() {
+            // SAFETY: `at + part.len() <= need <= cap` bytes of the caller's
+            // buffer; the zone and the buffer never overlap
+            unsafe { ptr::copy_nonoverlapping(part.as_ptr(), buf.add(at), part.len()) };
+            at += part.len();
+        }
+    }
+    if pair.is_some() {
+        LOOKUP_HIT
+    } else {
+        LOOKUP_MISS
+    }
 }
