@@ -39,7 +39,8 @@ pub struct Pair {
 /// certificate block and a private-key block. It is NOT a parse: the Lua's
 /// `store_pair` parses with OpenSSL and counts a pair it cannot read as a
 /// failure, so a pair that passes here and fails there is a known, logged
-/// difference of the shadow (phase 2 serves through nginx, which parses).
+/// difference of the shadow (phase 3b turns each pair into certificate objects,
+/// and a pair that does not parse falls back to the Lua's store).
 pub fn pem_shape_ok(p: &Pair) -> bool {
     p.cert_pem.contains("-----BEGIN CERTIFICATE-----")
         && p.key_pem.contains("-----BEGIN ")
