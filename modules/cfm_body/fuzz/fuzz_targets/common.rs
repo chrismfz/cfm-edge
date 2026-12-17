@@ -81,3 +81,55 @@ pub fn check_summary(s: &str, bytes: u64) {
         assert!(f[5].bytes().next().is_some_and(|c| c.is_ascii_digit()), "size {t:?}");
     }
 }
+
+/// `summary_max` within its budget: whole part tokens only (check_summary on
+/// the line without its tail), the parts in body order, `drop=` the parts left
+/// out, `hidden=` those with evidence plus the unkept ones, and no part with
+/// evidence dropped while a plain one is listed.
+pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
+    let full = f.summary();
+    let s = f.summary_max(max);
+    if full.len() <= max && f.unkept_evidence == 0 {
+        assert_eq!(s, full);
+        return;
+    }
+    let head_len = full.split(' ').take(5).map(|t| t.len() + 1).sum::<usize>() - 1;
+    assert!(s.len() <= max.max(head_len + 54), "{} bytes over {max}", s.len());
+    let mut toks: Vec<&str> = s.split(' ').collect();
+    let hidden: u64 = toks.pop().and_then(|t| t.strip_prefix("hidden=")).unwrap().parse().unwrap();
+    let drop: u64 = toks.pop().and_then(|t| t.strip_prefix("drop=")).unwrap().parse().unwrap();
+    let body = toks.join(" ");
+    check_summary(&body, f.bytes);
+    let listed: Vec<&str> = toks[5..].to_vec();
+    assert_eq!(listed.len() as u64 + drop, f.parts.len() as u64);
+    // the listed tokens are the parts' own, in body order
+    let all: Vec<String> = f.parts.iter().map(|p| {
+        let one = cfm_body::Facts { parts: vec![p.clone()], ..f.clone() };
+        one.summary().split(' ').skip(5).collect::<Vec<_>>().join(" ")
+    }).collect();
+    let mut j = 0;
+    let mut kept = vec![false; all.len()];
+    for t in &listed {
+        while j < all.len() && all[j] != *t {
+            j += 1;
+        }
+        assert!(j < all.len(), "token {t:?} not a part, or out of order");
+        kept[j] = true;
+        j += 1;
+    }
+    let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| !**k && p.evidence()).count() as u64;
+    assert_eq!(hidden, dropped_ev + f.unkept_evidence);
+    // a part with evidence is dropped only when it does not fit even with
+    // nothing but the evidence kept (the fill is greedy: a token too long for
+    // the room left is skipped, a later shorter one may still fit)
+    let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
+    let kept_ev: usize = f.parts.iter().zip(&all).zip(&kept)
+        .filter(|((p, _), k)| **k && p.evidence())
+        .map(|((_, t), _)| t.len() + 1)
+        .sum();
+    for ((p, t), k) in f.parts.iter().zip(&all).zip(&kept) {
+        if !*k && p.evidence() {
+            assert!(kept_ev + t.len() + 1 > room, "evidence {t:?} dropped with room left");
+        }
+    }
+}

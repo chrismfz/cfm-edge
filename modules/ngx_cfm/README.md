@@ -39,7 +39,10 @@ variable is for an access log (shadow) until the facts are trusted.
   early) is finished at the log phase, marked `partial=1`. The module's log
   handler runs before the access log's for that reason.
 - Every line ends with `us=<n>`, the scanner's own time for that body. A
-  summary over 4 KB is cut and marked `cut=1`.
+  summary over 4 KB drops whole parts to fit, plain fields first, parts with
+  a marker or `~mm` last, and says so: `drop=<parts left out>
+  hidden=<of those, with evidence>` (`cfm_body` `summary_max`). Only a head
+  longer than 4 KB would still be cut (`cut=1`).
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 

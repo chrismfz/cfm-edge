@@ -39,8 +39,14 @@ use std::fmt::Write as _;
 /// bytes read (the whole body is always read).
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Parts / fields whose facts are kept; past it they are counted only.
+    /// Parts / fields whose facts are kept; past it they are counted only,
+    /// but for a part with evidence (`Part::evidence`), kept up to
+    /// `max_evidence_parts` more.
     pub max_parts: usize,
+    /// Parts with evidence kept past `max_parts`: padding a body with
+    /// hundreds of plain fields must not hide a shell after them. Past both
+    /// caps they are counted (`Facts::unkept_evidence`).
+    pub max_evidence_parts: usize,
     /// PHP's max_file_uploads (php.ini, default 20): past it PHP uploads no
     /// file, and reads none.
     pub php_max_file_uploads: u32,
@@ -55,6 +61,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_parts: 256,
+            max_evidence_parts: 32,
             php_max_file_uploads: 20,
             max_name: 256,
             window: 32768,
@@ -161,6 +168,13 @@ pub struct Part {
 }
 
 impl Part {
+    /// What a rule reads in a part: a marker in its content or its names, or
+    /// bytes that are not what its name or declared type says. A part with
+    /// evidence is kept past `max_parts` and is the last a summary drops.
+    pub fn evidence(&self) -> bool {
+        !self.hits.is_empty() || !self.name_hits.is_empty() || self.mismatch
+    }
+
     fn new(raw_start: u64) -> Part {
         Part {
             file: false,
@@ -209,65 +223,135 @@ pub struct Facts {
     pub totals: Vec<(u16, u32)>,
     /// Some marker ended past `Limits::window` in the raw body.
     pub past: bool,
+    /// Parts with evidence past both `max_parts` and `max_evidence_parts`:
+    /// counted, not kept (a summary reports them in `hidden=`).
+    pub unkept_evidence: u64,
 }
 
 impl Facts {
     /// One line, the shape of the Lua `kind=parts_req` line, for logs and tests.
     pub fn summary(&self) -> String {
-        let mut s = String::new();
+        let mut s = self.head();
+        for p in &self.parts {
+            s.push(' ');
+            s.push_str(&part_tok(p));
+        }
+        s
+    }
+
+    /// The summary in at most `max` bytes (the head alone may be longer), for
+    /// a log line with a size limit (ngx_cfm's `$cfm_body_facts`, 4 KB).
+    /// Whole parts are dropped, never cut: plain fields first, then plain
+    /// files, and parts with evidence (`Part::evidence`) last; the kept ones
+    /// stay in body order. When anything is left out, ` drop=<parts left out>
+    /// hidden=<of those, with evidence, plus Facts::unkept_evidence>` ends the
+    /// line. A line that fits, with nothing unkept, is `summary()`.
+    ///
+    /// Cutting the line at the limit instead let ~100 padding fields push a
+    /// `shell.php` sent as an image out of the line, where CFM's rules, which
+    /// read only the parts the line lists, never saw it.
+    pub fn summary_max(&self, max: usize) -> String {
+        let toks: Vec<String> = self.parts.iter().map(part_tok).collect();
+        let head = self.head();
+        let full = head.len() + toks.iter().map(|t| t.len() + 1).sum::<usize>();
+        if full <= max && self.unkept_evidence == 0 {
+            return self.summary();
+        }
+        // room for " drop=<u64> hidden=<u64>"
+        const RESERVE: usize = " drop= hidden=".len() + 2 * 20;
+        let room = max.saturating_sub(head.len() + RESERVE);
+        let tier = |p: &Part| -> u8 {
+            if p.evidence() {
+                0
+            } else if p.file || p.clamav || p.open {
+                1
+            } else {
+                2
+            }
+        };
+        let mut keep = vec![false; toks.len()];
+        let mut used = 0usize;
+        for t in 0..3u8 {
+            for (i, p) in self.parts.iter().enumerate() {
+                if tier(p) == t && used + toks[i].len() < room {
+                    keep[i] = true;
+                    used += toks[i].len() + 1;
+                }
+            }
+        }
+        let mut s = head;
+        let (mut drop, mut hidden) = (0u64, self.unkept_evidence);
+        for (i, p) in self.parts.iter().enumerate() {
+            if keep[i] {
+                s.push(' ');
+                s.push_str(&toks[i]);
+            } else {
+                drop += 1;
+                if p.evidence() {
+                    hidden += 1;
+                }
+            }
+        }
+        let _ = write!(s, " drop={drop} hidden={hidden}");
+        s
+    }
+
+    fn head(&self) -> String {
         let enc = match self.enc {
             Encoding::Multipart => "mp",
             Encoding::Urlencoded => "ue",
             Encoding::Raw => "raw",
         };
-        let _ = write!(
-            s,
+        format!(
             "enc={} bytes={} n={} closed={} past={}",
             enc, self.bytes, self.n_parts, self.closed as u8, self.past as u8
-        );
-        for p in &self.parts {
-            let _ = write!(
-                s,
-                " {}:{}:{}:{}:{}:{}{}{}{}{}",
-                if p.file { 'F' } else { 'f' },
-                tok(&p.name),
-                p.ext
-                    .as_deref()
-                    .map(|e| format!(".{e}"))
-                    .unwrap_or("-".into()),
-                p.ct.as_deref().map(ct_tok).unwrap_or("-".into()),
-                p.class.name(),
-                p.size,
-                if p.open { "+" } else { "" },
-                if p.mismatch { "~mm" } else { "" },
-                if p.clamav { "~av" } else { "" },
-                if p.hits.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "!{}",
-                        p.hits
-                            .iter()
-                            .map(|h| h.name())
-                            .collect::<Vec<_>>()
-                            .join("+")
-                    )
-                }
-            );
-            if !p.name_hits.is_empty() {
-                let _ = write!(
-                    s,
-                    "!name:{}",
-                    p.name_hits
-                        .iter()
-                        .map(|h| h.name())
-                        .collect::<Vec<_>>()
-                        .join("+")
-                );
-            }
-        }
-        s
+        )
     }
+}
+
+/// One part's summary token.
+fn part_tok(p: &Part) -> String {
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "{}:{}:{}:{}:{}:{}{}{}{}{}",
+        if p.file { 'F' } else { 'f' },
+        tok(&p.name),
+        p.ext
+            .as_deref()
+            .map(|e| format!(".{e}"))
+            .unwrap_or("-".into()),
+        p.ct.as_deref().map(ct_tok).unwrap_or("-".into()),
+        p.class.name(),
+        p.size,
+        if p.open { "+" } else { "" },
+        if p.mismatch { "~mm" } else { "" },
+        if p.clamav { "~av" } else { "" },
+        if p.hits.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "!{}",
+                p.hits
+                    .iter()
+                    .map(|h| h.name())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            )
+        }
+    );
+    if !p.name_hits.is_empty() {
+        let _ = write!(
+            s,
+            "!name:{}",
+            p.name_hits
+                .iter()
+                .map(|h| h.name())
+                .collect::<Vec<_>>()
+                .join("+")
+        );
+    }
+    s
 }
 
 /// A part's declared Content-Type as one summary field, cleaned as the Lua
@@ -377,6 +461,7 @@ impl<'a> Scanner<'a> {
                 skipped: 0,
                 totals: Vec::new(),
                 past: false,
+                unkept_evidence: 0,
             },
             raw_pos: 0,
             sink: None,
@@ -461,8 +546,20 @@ impl<'a> Scanner<'a> {
         {
             p.mismatch = true;
         }
-        if self.facts.parts.len() < self.limits.max_parts {
+        let kept = self.facts.parts.len();
+        if kept < self.limits.max_parts {
             self.facts.parts.push(s.part);
+        } else if s.part.evidence() {
+            if kept
+                < self
+                    .limits
+                    .max_parts
+                    .saturating_add(self.limits.max_evidence_parts)
+            {
+                self.facts.parts.push(s.part);
+            } else {
+                self.facts.unkept_evidence += 1;
+            }
         }
     }
 

@@ -8,6 +8,22 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Fixed
+- **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
+  is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
+  the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with
+  100–2000 fields). A request that put ~100 padding fields before a
+  `shell.php` sent as an image pushed the shell out of the line, where
+  CFM's rules 418 / 419, which read only the parts the line lists, never
+  saw it; past the 256th part it was not kept at all. Now the line drops
+  whole parts, plain fields first and parts with a marker or `~mm` last,
+  and ends with `drop=<parts left out> hidden=<of those, with evidence>`.
+  A part with evidence is kept past `max_parts`, up to 32 more, and
+  counted past that. CFM's Lua reads the new line unchanged (it ignores
+  `drop=` / `hidden=`); `cut=1` now appears only for a head over 4 KB.
+  `tests/summary_budget.rs`, `tests/t/cfm_body.t` 22, the fuzz target's
+  new invariants and `fuzz/regressions/scan-padded-shell` pin it.
+
 ### Changed
 - **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
   One worker reads and parses a new snapshot under a claim of its own (the

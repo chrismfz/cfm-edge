@@ -13,7 +13,8 @@
 # nothing breaks), and an `on` anywhere, a nested location included, turns
 # the module on. The variable is empty either way, so each process says at
 # info (unseen at a node's warn) whether the module installed anything, and
-# 18, 20 and 21 check that line.
+# 18, 20 and 21 check that line. 22: a long line drops plain fields, not the
+# parts with evidence (a shell after 100 padding fields stays in it).
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -425,3 +426,21 @@ ok
 --- no_error_log
 [error]
 nothing installed
+
+
+
+=== TEST 22: 100 padding fields, then a shell: the line drops plain fields, never the shell
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $b = "";
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"elementor_page_settings_field_" . sprintf("%010d", $_) . "\"\r\n\r\n1\r\n" for 0 .. 99;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
+::post("/up", $b)
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=101 closed=1 past=0 f:elementor_page_settings_field_0000000000:-:-:text:1 [^\]]* F:up:\.php:image\/gif:gif:\d+~mm~av![a-z_+]*php_tag[^\]]* drop=\d+ hidden=0 us=\d+\]/]
+--- no_error_log
+[error]
+cut=1

@@ -165,7 +165,10 @@ or any bytes), up to seven cut points and the body:
 - **`scan`**: never a panic; every byte counted; the same facts for the
   whole body, for the cut chunks and, up to 512 bytes, byte by byte; and the
   summary line is one log field: printable ASCII, the five head keys, and
-  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field.
+  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field. The
+  line within a budget (`summary_max`, 0 / 120 / 600 / 4096 bytes): whole
+  part tokens in body order, `drop=` and `hidden=` that add up, and no part
+  with evidence dropped while it would still fit.
 - **`ffi`**: the C ABI as `ngx_cfm` calls it: feeds per chunk and a NULL
   feed, then `cfm_body_finish` into a buffer of any size up to 4 KB (the
   whole line's length returned, nothing written past `cap`, the bytes equal
@@ -231,7 +234,17 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - No allocation per byte, and bounded state per part. The kept part list is
-  capped (`Limits::max_parts`), but every part is still read and counted.
+  capped (`Limits::max_parts`), but every part is still read and counted. A
+  part with evidence (a marker, a name marker, `~mm`) is kept past the cap,
+  up to `Limits::max_evidence_parts` (32) more, and counted past both
+  (`Facts::unkept_evidence`): padding a body with hundreds of plain fields
+  must not hide a shell after them.
+- `Facts::summary_max` fits the summary line into a budget (ngx_cfm's 4 KB)
+  by dropping whole parts: plain fields first, then plain files, parts with
+  evidence last, the rest in body order, and ends the line with
+  `drop=<parts left out> hidden=<of those, with evidence, plus the unkept>`.
+  Cutting the line at 4 KB instead let ~100 padding fields push a shell out
+  of the facts CFM's rules read (`tests/summary_budget.rs`).
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
   for tests only). In the package build they come from `ngx_cfm`'s
   `Cargo.lock`, vendored by `tools/fetch-sources.sh`.

@@ -21,7 +21,8 @@
 //! - A body cut short (the client went away) is finished at the log phase,
 //!   with `partial=1` in front.
 //! - Each line ends with `us=<n>`: the scanner's own time for that body, in
-//!   microseconds. A summary over 4 KB is cut and marked `cut=1`.
+//!   microseconds. A summary over 4 KB drops whole parts, plain fields first
+//!   (`drop=<n> hidden=<n with evidence>`); never one with evidence while room is left.
 //!
 //! `cfm_certs_shadow <path>;` (http block) is the native certificate store's
 //! phase 1: a loader and a check in a timer, serving nothing (`certs.rs`).
@@ -310,9 +311,13 @@ impl Ctx {
         if partial {
             line.push_str("partial=1 ");
         }
-        line.push_str(&facts.summary());
-        // a body of many parts would make a log line of tens of KB: keep the
-        // head (encoding, counts, the first parts) and say it was cut
+        // a body of many parts would make a log line of tens of KB: drop whole
+        // parts, plain fields first, never one with evidence while room is
+        // left (`drop=` / `hidden=` say what went). Cutting the line at 4 KB
+        // instead let ~100 padding fields push a shell out of the facts CFM's
+        // rules read.
+        line.push_str(&facts.summary_max(LINE_MAX - line.len()));
+        // only a head longer than the whole budget is still cut (cut=1)
         if line.len() > LINE_MAX {
             let mut cut = LINE_MAX;
             while !line.is_char_boundary(cut) {
