@@ -505,10 +505,12 @@ Done (spec `--without-*`):
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
     - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
       line, and a reload re-reads only a merged blob or a refused file;
-    - a reload while an OLD worker is mid-load: its publish clears the
-      reseed the master just set (now only set over a merged blob), so that
-      one load can stay a merge the Lua's new workers would not do (an epoch counter in the header, bumped
-      by `forget`, checked at publish, fixes it);
+    - done 2026-12-17: a reload while an OLD worker still ticks (until its
+      QUIT) or is mid-load could undo what the master decided for the new
+      configuration. The header's epoch, bumped by every reload that keeps
+      the zone, stops an older worker from writing anything there and from
+      publishing a load it started before the reload;
+
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace;

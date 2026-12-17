@@ -165,6 +165,11 @@ struct Header {
     /// reload judges a refused file again (`owner=` or `path=` may have
     /// changed), never a loaded one.
     tried_loaded: AtomicU32,
+    /// bumped by every reload that keeps the zone (`on_reload`, in the
+    /// master). A worker started before it (an old worker still ticking
+    /// until its QUIT arrives) no longer writes anything here: it would undo
+    /// what the master just decided for the new configuration.
+    epoch: AtomicU64,
 }
 
 const ID_LEN: usize = 7;
@@ -199,6 +204,7 @@ fn forget(h: &Header, why: u32) {
 ///   dump. The content hash is kept, so the same content renamed in is
 ///   still not parsed again.
 fn on_reload(h: &Header, path: &[u8]) {
+    h.epoch.fetch_add(1, Ordering::AcqRel);
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
@@ -398,6 +404,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 reseed: AtomicU32::new(RESEED_NONE),
                 merged: AtomicU32::new(0),
                 tried_loaded: AtomicU32::new(0),
+                epoch: AtomicU64::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -427,6 +434,8 @@ struct Worker {
     read_err: Option<(String, u64)>,
     /// the holder seen on a busy lock and since when; whether it was said
     busy: Option<(u64, u64, bool)>,
+    /// the zone's epoch when this worker started (see Header::epoch)
+    epoch: u64,
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -486,6 +495,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             stat_err: None,
             read_err: None,
             busy: None,
+            epoch: h.epoch.load(Ordering::Acquire),
         });
         let w = Box::into_raw(w);
         WORKER = w;
@@ -516,9 +526,25 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
         }
         let log = (*ev).log;
         let h = &*w.header;
+        if stale(w, h) {
+            // a reload kept the zone for a new configuration: this worker
+            // belongs to the old one and is about to be told to quit
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_certs_shadow: worker of an older configuration: stopped"
+            );
+            return;
+        }
         run(w, h, log);
         ngx_add_timer(ev, w.interval);
     }
+}
+
+/// Whether a reload has replaced this worker's configuration since it
+/// started: it then writes nothing more to the zone.
+fn stale(w: &Worker, h: &Header) -> bool {
+    h.epoch.load(Ordering::Acquire) != w.epoch
 }
 
 fn file_id(m: &std::fs::Metadata) -> [u64; ID_LEN] {
@@ -698,6 +724,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             b
         }
         Err(ReadErr::Moved) => return,
+        Err(ReadErr::Refused(_, _)) if stale(w, h) => return,
         Err(ReadErr::Refused(id, e)) => {
             write_id(&h.tried_id, id);
             h.tried_loaded.store(0, Ordering::Release);
@@ -731,6 +758,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     };
     // from here on the file decides: whatever happens, it is not read
     // again until it changes
+    if stale(w, h) {
+        return;
+    }
     write_id(&h.tried_id, seen);
     h.tried_loaded.store(0, Ordering::Release);
     let active = h.active.load(Ordering::Acquire);
@@ -748,8 +778,10 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             w.shown
         );
         // the blob IS this file's content: nothing left to reseed
-        h.tried_loaded.store(1, Ordering::Release);
-        h.reseed.store(RESEED_NONE, Ordering::Release);
+        if !stale(w, h) {
+            h.tried_loaded.store(1, Ordering::Release);
+            h.reseed.store(RESEED_NONE, Ordering::Release);
+        }
         return;
     }
     // content a parse was already started on and did not publish (refused,
@@ -763,6 +795,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             "ngx_cfm: cfm_certs_shadow: {} holds content already tried: skipped",
             w.shown
         );
+        return;
+    }
+    if stale(w, h) {
         return;
     }
     h.tried_len.store(input_len, Ordering::Release);
@@ -877,6 +912,16 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             ver,
             blob.len(),
             w.max
+        );
+        return;
+    }
+    // a reload during the parse: the new configuration's workers decide
+    if stale(w, h) {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} not published: the configuration was reloaded meanwhile",
+            ver
         );
         return;
     }
@@ -1018,7 +1063,9 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         );
     } else {
         // the next tick reads the file again and replaces the bad half
-        forget(h, RESEED_CHECK);
+        if !stale(w, h) {
+            forget(h, RESEED_CHECK);
+        }
         ngx_log_error!(
             NGX_LOG_ERR,
             log,

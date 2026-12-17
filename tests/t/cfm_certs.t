@@ -476,7 +476,7 @@ ok
 
 
 
-=== TEST 19: a reload keeps a blob loaded from a complete file: no second load
+=== TEST 19: a reload keeps a blob loaded from a complete file: no second load; the new workers check it (one load, 2 + 2 checks)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -501,13 +501,15 @@ ok
 --- timeout: 10
 --- wait: 1
 --- grep_error_log eval
-qr/cfm_certs_shadow: loaded ver=\S+ .* reason=\w+/
+qr/cfm_certs_shadow: (?:loaded ver=\S+|worker \d checked gen=\d+)/
 --- grep_error_log_out eval
-qr/\A(?:cfm_certs_shadow: loaded ver=v1 complete=1 mode=replace [^\n]* reason=file\n){1}\z/
---- error_log
-reconfiguring
+qr/\A(?=(?:[^\n]*\n)*?cfm_certs_shadow: loaded ver=v1\n)(?:cfm_certs_shadow: (?:loaded ver=v1|worker [01] checked gen=1)\n){5}\z/
+--- error_log eval
+[qr/reconfiguring/, qr/loaded ver=v1 complete=1 mode=replace [^\n]* reason=file/]
 --- no_error_log
 [error]
+[emerg]
+reason=reload
 
 
 
