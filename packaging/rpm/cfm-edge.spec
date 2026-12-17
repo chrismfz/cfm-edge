@@ -365,7 +365,7 @@ grep -q -- "--add-module=.*lua-nginx-module" version.txt
 grep -q -- "--add-module=.*modules/ngx_cfm" version.txt
 nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
 # the certificate store's lookup, resolved by name from LuaJIT's FFI
-nm -D --defined-only "$bin" | grep -qw cfm_certs_lookup
+nm -D --defined-only "$bin" | grep -qw cfm_certs_lookup_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
 # ASan in, statically (no libasan to install), and nginx without its pool

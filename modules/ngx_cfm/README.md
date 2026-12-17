@@ -52,13 +52,14 @@ the design, the safety terms and the phases are in ROADMAP.md §4. Without
 the directive nothing is set up and each process says so at info
 (`ngx_cfm: cfm_certs_shadow not set: no certificate store`).
 
-For phase 3a the binary exports `cfm_certs_lookup` for LuaJIT's FFI (CFM's
+For phase 3a the binary exports `cfm_certs_lookup_v1` for LuaJIT's FFI (CFM's
 `sslcollector.lua` asks it next to its own store on a sample of handshakes
 and logs a disagreement; it still serves from its own store). The answer is
 copied into the caller's buffer under the store's data lock; without the
 directive it answers "not configured" (`-1`), so removing the drop-in turns
 the comparison off. C declaration and results: `src/certs.rs`
-(`CfmCertsAnswer`, `LOOKUP_*`) and ROADMAP.md §4 3a. `smoke.sh` and the
+(`CfmCertsAnswerV1`, `LOOKUP_*`) and ROADMAP.md §4 3a; a change to the
+call or the struct is a new symbol (`_v2`). `smoke.sh` and the
 rpm's `%check` fail a binary that does not export it.
 
 ## Build

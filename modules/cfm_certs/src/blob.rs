@@ -237,12 +237,18 @@ impl<'a> BlobView<'a> {
     }
 
     fn find(&self, tab: usize, n: usize, key: &[u8]) -> Option<usize> {
+        self.find_entry(tab, n, key).map(|(_, p)| p)
+    }
+
+    /// The entry stored under `key` in a table: its name (the blob's own
+    /// bytes) and pair.
+    fn find_entry(&self, tab: usize, n: usize, key: &[u8]) -> Option<(&'a [u8], usize)> {
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let (name, pair) = self.name_at(tab, mid)?;
             match name.cmp(key) {
-                std::cmp::Ordering::Equal => return Some(pair),
+                std::cmp::Ordering::Equal => return Some((name, pair)),
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
             }
@@ -272,6 +278,22 @@ impl<'a> BlobView<'a> {
         }
         wild.iter()
             .find_map(|s| self.find(self.wild_tab, self.n_wild, s))
+    }
+
+    /// What [`lookup_id`](Self::lookup_id) matched: whether it is a
+    /// wildcard, the entry's name as stored (the exact name, or the
+    /// wildcard's suffix without `*.`), and its pair. The same entry
+    /// `lookup_id` gives, in the same order (exact, then the longest
+    /// wildcard suffix).
+    pub fn lookup_match(&self, raw_sni: &[u8]) -> Option<(bool, &'a [u8], usize)> {
+        let (exact, wild) = lookup_order(raw_sni)?;
+        if let Some((name, p)) = self.find_entry(self.exact_tab, self.n_exact, &exact) {
+            return Some((false, name, p));
+        }
+        wild.iter().find_map(|s| {
+            self.find_entry(self.wild_tab, self.n_wild, s)
+                .map(|(name, p)| (true, name, p))
+        })
     }
 
     pub fn lookup(&self, raw_sni: &[u8]) -> Option<(&'a [u8], &'a [u8])> {

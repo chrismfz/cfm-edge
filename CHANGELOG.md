@@ -9,17 +9,20 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
-- **`cfm_certs_lookup`, the certificate store's lookup for LuaJIT's FFI
+- **`cfm_certs_lookup_v1`, the certificate store's lookup for LuaJIT's FFI
   (phase 3a, ROADMAP §4).** Exported from every build, it answers one SNI as
   the edge Lua's `set_cert` does (normalised, exact then the longest
   wildcard) from the shared store, under its data lock taken with a
-  try-lock: a hit copies the store's version, the certificate PEM and, if
-  asked, the key PEM into the caller's buffer; anything but a hit or a miss
-  (not configured, busy, nothing loaded, a short buffer, a damaged blob)
-  means "not asked". No pointer into shared memory leaves the call. Nothing
-  calls it yet: CFM's `sslcollector.lua` will ask it on a sample of
-  handshakes and log a disagreement, still serving from its own store.
-  `smoke.sh` and `%check` fail a binary that does not export it.
+  try-lock: it copies the store's version, the matched entry's name, the
+  certificate PEM and, if asked, the key PEM into the caller's buffer, and
+  says whether the match was exact or a wildcard and whether the current
+  blob came from a merge. Anything but a hit or a miss (not configured,
+  busy, nothing loaded, a short buffer, a damaged blob, bad arguments)
+  means "not asked". No pointer into shared memory leaves the call; the ABI
+  is versioned by the symbol's name. Nothing calls it yet: CFM's
+  `sslcollector.lua` will ask it on a sample of handshakes and log a
+  disagreement, still serving from its own store. `smoke.sh` and `%check`
+  fail a binary that does not export it.
 - **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
   start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
   the body facts did not carry it: on 2026-12-17 the WAF's prefilter
@@ -240,10 +243,12 @@ Fixed / Hardened / Security / Removed**.
   - The transaction never fails because of it.
 
 ### Changed
-- `cfm_certs_shadow`: after a publish the header's bookkeeping is written
-  right after the flip and the old half is zeroed last, so an old worker can
-  overwrite a reload's decision only for the moments of the flip, not for
-  the zeroing of tens of MB.
+- `cfm_certs_shadow`: a reload's old workers are stale as soon as the
+  master commits the new configuration (it raises the store's epoch then,
+  not only once a new worker starts), and after a publish the header's
+  bookkeeping is written right after the flip with the old half zeroed
+  last. Together these leave an old worker almost no moment to publish over
+  a reload's decision (before: until the first new worker started).
 - **`cfm_certs_shadow`: the parse no longer holds the store's data lock.**
   One worker reads and parses a new snapshot under a claim of its own (the
   slab mutex of a small new zone, `cfm_certs_shadow_claim`); the main zone's
