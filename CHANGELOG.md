@@ -14,9 +14,13 @@ Fixed / Hardened / Security / Removed**.
   the body facts did not carry it: on 2026-12-17 the WAF's prefilter
   measurement counted 438 hits on bodies whose facts had no marker (a
   Jetpack backup helper, an admin-ajax save). The marker is found anywhere
-  and in any case, so it is wider than 438 wherever PHP reads the body (438
-  also reads what PHP never sees, such as a part header other than
-  Content-Disposition / Content-Type, which the parser leaves out). The `<?=` and `<? ` forms (`PD89`, `PD8g`) are not markers: four
+  and in any case, so it is wider than 438 in what the parser scans. 438
+  reads the raw body, so it still sees some bytes the facts never mark:
+  what PHP never reads (a part header other than Content-Disposition /
+  Content-Type, a part PHP skips, the multipart preamble and epilogue), a
+  part or field whose first bytes are an archive (zip, gzip, …: never
+  scanned), and a part past the 256th (`max_parts`, counted but not
+  listed). The `<?=` and `<? ` forms (`PD89`, `PD8g`) are not markers: four
   base64 characters collide with ordinary data. Facts only, no CFM change
   needed.
 - **`cfm_body`: two new kinds of marker in the body facts.**
