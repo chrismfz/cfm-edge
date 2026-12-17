@@ -165,7 +165,12 @@ or any bytes), up to seven cut points and the body:
 - **`scan`**: never a panic; every byte counted; the same facts for the
   whole body, for the cut chunks and, up to 512 bytes, byte by byte; and the
   summary line is one log field: printable ASCII, the five head keys, and
-  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field.
+  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field. The
+  line within a budget (`summary_max`, 0 / 120 / 600 / 4096 bytes): whole
+  part tokens (a compact one at rank 0 only) in body order, `drop=` and
+  `hidden=` that add up, and no part with evidence dropped while it would
+  still fit after the kept parts of its rank or a lower one. At most 20
+  parts at rank 0, and the kept parts within the caps.
 - **`ffi`**: the C ABI as `ngx_cfm` calls it: feeds per chunk and a NULL
   feed, then `cfm_body_finish` into a buffer of any size up to 4 KB (the
   whole line's length returned, nothing written past `cap`, the bytes equal
@@ -232,6 +237,31 @@ not the reason for this crate; reading the whole body is.
   arbitrary bytes.
 - No allocation per byte, and bounded state per part. The kept part list is
   capped (`Limits::max_parts`), but every part is still read and counted.
+  Past the cap a part is kept by its rank (`Part::rank`, what CFM's rules
+  read first): 0, a file PHP reads with evidence (a marker, a name marker,
+  `~mm`), always (PHP reads at most `php_max_file_uploads`, 20); 1, PHP in
+  the content (an opening tag, the short tag, a webshell's name, or a call
+  next to a superglobal), up to `Limits::max_evidence_parts` (32); 2, other
+  evidence, up to 16. Past those it is counted (`Facts::unkept_evidence`).
+  Padding a body with hundreds of plain fields, or with cheap evidence the
+  rules ignore (`a=$_SERVER`), must not hide a shell after them.
+- `Facts::summary_max` fits the summary line into a budget (ngx_cfm's 4 KB)
+  by dropping whole parts, highest rank first (plain fields, then plain
+  files, then the evidence the rules ignore), rank 0 last; rank 0's tokens
+  become compact ones (`Part::token_compact`: name cut to 16 bytes, no
+  declared type, 8 markers at most, ~180 bytes) when they do not all fit
+  whole, so the 20 files PHP reads always fit. The kept parts stay in body
+  order, and the line ends with `drop=<kept parts left out of the line>
+  hidden=<parts with evidence not in the line: those dropped plus
+  Facts::unkept_evidence>`. Cutting the line at 4 KB instead let ~100
+  padding fields push a shell out of the facts CFM's rules read
+  (`tests/summary_budget.rs`).
+- Known gap: `php_max_file_uploads` is PHP's default, 20. A host that
+  raises it (earth's ea-php82 has 50, 2026-12-17) reads files the scanner
+  takes for skipped: their bytes are not scanned, so a shell sent as the
+  21st file has no markers and no `~mm` in the facts. Raising the limit
+  here is not enough on its own: rank 0 is bounded by it, and 50 files'
+  compact tokens may not fit in 4 KB. A separate change.
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
   for tests only). In the package build they come from `ngx_cfm`'s
   `Cargo.lock`, vendored by `tools/fetch-sources.sh`.
