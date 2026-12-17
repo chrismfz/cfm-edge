@@ -152,10 +152,11 @@ const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
 /// the blob in it). `buf` and `max` are written there and never change; a
 /// worker does not follow them: it takes the halves from its own mapping
 /// (`Worker::buf`) and checks they agree. Everything else is an atomic,
-/// changed only by the holder of the claim (and the master's reload decision,
-/// `on_reload`, with no worker loading for the new configuration yet);
-/// `active` and the old half's zeroing also under the data lock, which a
-/// reader holds while it reads the current half.
+/// changed only by the holder of the claim, and by the master's reload
+/// decision (`on_reload`), which takes no lock: an old configuration's
+/// worker may be mid-load then, and checks `stale` before each write so as
+/// not to undo it (ROADMAP §4 names the window left). `active` changes under
+/// the data lock too, which a reader holds while it reads the current half.
 #[repr(C)]
 struct Header {
     magic: u64,
@@ -534,6 +535,11 @@ struct Worker {
     busy: Option<(u64, u64, bool)>,
     /// the zone's epoch when this worker started (see Header::epoch)
     epoch: u64,
+    /// publishes given up in a row on a busy data lock, when to try a load
+    /// again, and when it was last said
+    publish_fails: u32,
+    publish_retry_at: u64,
+    publish_said_at: u64,
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -544,11 +550,15 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
     // the master before the fork
     unsafe {
         let log = (*cycle).log;
-        if mcf.zone.is_null()
-            || (*mcf.zone).data.is_null()
-            || mcf.claim_zone.is_null()
-            || (*mcf.claim_zone).shm.addr.is_null()
-        {
+        if mcf.zone.is_null() || (*mcf.zone).data.is_null() {
+            return;
+        }
+        if mcf.claim_zone.is_null() || (*mcf.claim_zone).shm.addr.is_null() {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: the claim's zone is missing: not started"
+            );
             return;
         }
         let zone = &*mcf.zone;
@@ -599,6 +609,9 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             read_err: None,
             busy: None,
             epoch: mcf.epoch,
+            publish_fails: 0,
+            publish_retry_at: 0,
+            publish_said_at: 0,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -736,6 +749,30 @@ fn lock_data(w: &Worker) -> bool {
     }
 }
 
+/// A half written and not published: zeroed again (an idle half holds no
+/// key), and, unless a reload made this worker stale, the file is forgotten
+/// so that a later tick parses it again (its content is not marked tried).
+fn unpublish(w: &Worker, h: &Header, target: usize, len: usize) {
+    // SAFETY: the idle half this process just wrote, under the claim
+    unsafe { ptr::write_bytes(w.buf[target] as *mut u8, 0, len) };
+    h.len[target].store(0, Ordering::Release);
+    h.sum[target].store(fnv64(&[]), Ordering::Release);
+    if !stale(w, h) {
+        write_id(&h.tried_id, [0; ID_LEN]);
+        h.tried_len.store(0, Ordering::Release);
+        h.tried_sum.store(0, Ordering::Release);
+    }
+}
+
+/// The pid holding the data lock, for a log line (0: none or unknown).
+fn data_holder(w: &Worker) -> u64 {
+    // SAFETY: the main zone's slab mutex, mapped for this worker's life
+    unsafe {
+        let lockp = (*w.sp).mutex.lock;
+        if lockp.is_null() { 0 } else { *lockp }
+    }
+}
+
 fn unlock_data(w: &Worker) {
     // SAFETY: the main zone's slab mutex, held by this process
     unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.sp).mutex)) };
@@ -765,7 +802,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         Ok(m) => {
             w.stat_err = None;
             let id = file_id(&m);
-            if id != read_id(&h.tried_id) && try_claim(w, log) {
+            if id != read_id(&h.tried_id) && now >= w.publish_retry_at && try_claim(w, log) {
                 // another worker may have just loaded it
                 if id != read_id(&h.tried_id) {
                     load(w, h, log, id);
@@ -1079,40 +1116,64 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.sum[target].store(fnv64(&blob), Ordering::Release);
     // the data lock: no reader is in the current half while it stops being
     // current and is zeroed
+    // the data lock: no reader is in the current half while it stops being
+    // current
     if !lock_data(w) {
-        // not published: the written half is zeroed again (an idle half
-        // holds no key), and the next tick parses the file again (its
-        // content is not marked tried)
-        // SAFETY: the idle half this process just wrote, under the claim
-        unsafe { ptr::write_bytes(w.buf[target] as *mut u8, 0, blob.len()) };
-        h.len[target].store(0, Ordering::Release);
-        h.sum[target].store(fnv64(&[]), Ordering::Release);
-        write_id(&h.tried_id, [0; ID_LEN]);
-        h.tried_len.store(0, Ordering::Release);
-        h.tried_sum.store(0, Ordering::Release);
+        unpublish(w, h, target, blob.len());
+        let now = mono_secs();
+        w.publish_fails = w.publish_fails.saturating_add(1);
+        // back off: a reader that keeps the lock (wedged, alive) would
+        // otherwise cost a full parse every tick
+        let wait = (w.interval as u64 / 1000)
+            .max(1)
+            .saturating_mul(1u64 << (w.publish_fails - 1).min(6))
+            .min(LOCK_STALE_SECS);
+        w.publish_retry_at = now + wait;
+        if now.saturating_sub(w.publish_said_at) >= STAT_LOG_SECS || w.publish_fails == 1 {
+            w.publish_said_at = now;
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} not published: the data lock stayed busy {}ms (held by pid {}; {} in a row, next try in {}s)",
+                ver,
+                DATA_LOCK_WAIT_MS,
+                data_holder(w),
+                w.publish_fails,
+                wait
+            );
+        }
+        return;
+    }
+    // a reload while the lock was awaited: the new configuration's workers
+    // decide (the master's decision is not overwritten)
+    if stale(w, h) {
+        unlock_data(w);
+        unpublish(w, h, target, blob.len());
         ngx_log_error!(
-            NGX_LOG_WARN,
+            NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: ver={} not published: the data lock stayed busy {}ms (tried again next tick)",
-            ver,
-            DATA_LOCK_WAIT_MS
+            "ngx_cfm: cfm_certs_shadow: ver={} not published: the configuration was reloaded meanwhile",
+            ver
         );
         return;
     }
+    w.publish_fails = 0;
+    w.publish_retry_at = 0;
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    unlock_data(w);
     // the half that was current is idle now: clear it, so a site the new
-    // blob dropped leaves no key behind (nothing reads an idle half)
+    // blob dropped leaves no key behind. After the data lock: a reader takes
+    // `active` under it, so none is in (or can reach) the old half now; the
+    // claim keeps every writer out.
     if active <= 1 {
         let old = active as usize;
         let old_len = (h.len[old].load(Ordering::Acquire) as usize).min(w.max);
         // SAFETY: the idle half of this process's mapping, under the claim
-        // and the data lock: no reader is in it
         unsafe { ptr::write_bytes(w.buf[old] as *mut u8, 0, old_len) };
         h.len[old].store(0, Ordering::Release);
         h.sum[old].store(fnv64(&[]), Ordering::Release);
     }
-    unlock_data(w);
     h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);

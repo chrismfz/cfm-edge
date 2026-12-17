@@ -147,6 +147,16 @@ EOF
     else
         bad "ngx_cfm build, but CFM's config has no include of /etc/cfm-edge/cfm-body.con[f]: the module could never be turned on"
     fi
+    # The certificate store's shadow drop-in, as the canaries carry it (its
+    # two zones next to every zone of CFM's config), on a file that is not
+    # there: it says so at warn and keeps nothing loaded. A CFM config
+    # without the include runs as before (an older CFM).
+    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
+        echo "cfm_certs_shadow $R/no-sslcollector/dump.json;" >"$R/conf/cfm-certs.conf"
+        ok "ngx_cfm: the certificate store's shadow drop-in is in place (cfm-certs.con[f])"
+    else
+        echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-certs.con[f] (an older CFM): the store's drop-in not tried"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi

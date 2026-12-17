@@ -406,8 +406,13 @@ Done (spec `--without-*`):
     only to make the new half current and zero the old one (2026-12-17,
     before 3a: a parse no longer holds the lock a handshake reader takes).
     The loader retries a busy data lock for up to 100 ms (only a reader
-    holds it otherwise) and else publishes nothing and parses again next
-    tick. A claim held 5 min is reported. The file is opened without following a
+    holds it otherwise); else it publishes nothing, zeroes the half it
+    wrote, says which pid holds the lock (once, then hourly) and tries
+    again after a backoff that doubles up to 5 min, since a reader that
+    keeps the lock would otherwise cost a full parse every tick. The old
+    half is zeroed after the data lock is released (a reader takes
+    `active` under it, so none can reach the old half then). A claim held
+    5 min is reported. The file is opened without following a
     symlink or blocking on a FIFO, must be the file stat saw, a regular
     file owned by `owner=` (root, as the daemon writes it) and writable by
     its owner only, of at most 256 MiB. The loader checks the blob answers
@@ -524,9 +529,10 @@ Done (spec `--without-*`):
       nginx commits the new cycle (a reload that fails earlier changes
       nothing), and the header's epoch, raised by the new configuration's
       workers when they start, stops an older worker from writing anything
-      there and from publishing a load it started before. What is left: an
-      old worker already past its last check when the master decides (a
-      copy of a few MB, milliseconds) can still publish over the decision,
+      there and from publishing a load it started before. The last check now
+      runs once the data lock is held, right before the flip (2026-12-17):
+      what is left is an old worker past that check when the master decides
+      (a flip, microseconds), which can still publish over the decision,
       for one load; phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
@@ -621,8 +627,9 @@ Done (spec `--without-*`):
     (`keep_old` is covered by the fallback); the publish window closed
     (fence and re-check); the two open items on a tried merge and on a refusal (above); the directory
     mode checked on every node it turns on for (trust boundary, above);
-    CFM's `edge_health` comparing the served serial with the daemon's index
-    (done: check J, `served-cert`, CFM #2129, on all 8 nodes 2026-12-17).
+    CFM's `edge_health` comparing the served serial with the daemon's
+    index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
+    2026-12-17).
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**

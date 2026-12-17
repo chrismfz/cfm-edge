@@ -591,3 +591,60 @@ reason=reload
 --- no_error_log
 mode=merge
 [error]
+
+
+
+=== TEST 22: a reload with another max= starts a new store (a new zone) under the same claim: the new workers load it from the file
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+            f:write([=[' . $::DUMP . ']=])
+            f:close()
+            assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+            assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            ngx.sleep(2.5)
+            -- the same configuration with max=2m: the main zone has another
+            -- size, so nginx makes a new one; the claim zone (fixed size) is
+            -- kept
+            local conf = ngx.config.prefix() .. "conf/nginx.conf"
+            local c = assert(io.open(conf)):read("*a")
+            local n
+            c, n = c:gsub("interval=1s;", "interval=1s max=2m;", 1)
+            assert(n == 1)
+            local w = assert(io.open(conf, "w"))
+            w:write(c)
+            w:close()
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 10
+--- wait: 1
+--- grep_error_log eval
+qr/cfm_certs_shadow: loaded ver=\S+ [^\n]* reason=\w+/
+--- grep_error_log_out eval
+qr/\A(?:cfm_certs_shadow: loaded ver=v1 [^\n]* reason=file\n){2}\z/
+--- error_log eval
+[qr/reconfiguring/, qr/worker [01] checked gen=1 ver=v1/]
+--- no_error_log
+[error]
+[emerg]
+has held the claim
+
+
+
+=== TEST 23: the claim's zone name is the module's: another zone of that name fails the configuration
+--- http_config
+    limit_req_zone $binary_remote_addr zone=cfm_certs_shadow_claim:1m rate=1r/s;
+    cfm_certs_shadow /x/dump.json;
+--- must_die
+--- error_log
+"cfm_certs_shadow" directive could not add its shared memory zone

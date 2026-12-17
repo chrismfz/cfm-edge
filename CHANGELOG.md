@@ -18,7 +18,10 @@ Fixed / Hardened / Security / Removed**.
   (ROADMAP §4), whose reader takes that lock with a try-lock and falls back
   to the Lua when it is busy. Both locks are freed by the master when a
   worker dies holding one. A new `[warn]`, `not published: the data lock
-  stayed busy`, can only appear once a reader exists.
+  stayed busy` (with the holder's pid; said once, then hourly, with a
+  backoff up to 5 min between tries), can only appear once a reader
+  exists. The old half is now zeroed after the data lock is released, and
+  a reload is checked for once more right before the flip.
 - **`cfm_certs_shadow`: a reload no longer re-parses the certificate
   snapshot it already holds.** Measured on the canaries (2026-12-17): on
   earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
