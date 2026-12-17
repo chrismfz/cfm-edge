@@ -30,9 +30,10 @@
 //! zone, no timer), and each process says so at info.
 //!
 //! The file is trusted only as the daemon writes it: a regular file owned by
-//! `owner=` (root by default) and not group- or world-writable. Its directory
-//! is group-writable by the edge's own user, so any other file there is
-//! refused, never followed (a symlink) and never waited on (a FIFO).
+//! `owner=` (root by default) and not group- or world-writable. Any other
+//! file there is refused, never followed (a symlink) and never waited on (a
+//! FIFO): the directory was group-writable by the edge's own user before CFM
+//! #2123 (0750 since), and a node whose daemon has not restarted still has it.
 
 use core::ffi::{c_char, c_void};
 use core::ptr;

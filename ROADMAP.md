@@ -350,8 +350,9 @@ Done (spec `--without-*`):
        fuzzed), and `make fuzz-body` plus the ASan runs. The 32 KB cut goes
        rule by rule, each kept in Lua as shadow until nothing is lost.
 
-- [ ] **The certificate store in shared memory (`cfm_certs`), phase 1
-  built, nothing on a node.** Today every worker of every node fetches the
+- [ ] **The certificate store in shared memory (`cfm_certs`), phase 2:
+  shadow canary on titan, virgo, rigel and earth (2026-12-17), nothing
+  served from it.** Today every worker of every node fetches the
   daemon's whole certificate list (`/dumpall`), decodes it with cjson and
   holds its own parsed copy (titan, 2026-12-16: a 20 MB dump of 3420 exact
   and 83 wildcard names; 35 full ingests per worker in 6 h, 25 of them
@@ -449,48 +450,53 @@ Done (spec `--without-*`):
     version. The Lua, measured on earth's real file (2026-12-16, 60 MB,
     7241 exact + 291 wildcard names): `cjson.decode` alone 160 ms, in EACH
     of the 6 workers, then an OpenSSL parse of every pair in each worker
-    (not measured). So a load costs about what the Lua's decode costs; the
-    gain is once per node instead of once per worker, and one copy in
-    memory instead of one per worker. The timer blocks its worker for that
+    (not measured). On the canaries (2026-12-17) the native load of the real
+    file costs more than the container's figure: earth 418–547 ms for
+    60 MB (~7–9 ms per MB, about 3 times the Lua's decode), titan 69–89 ms,
+    virgo 258–441 ms, rigel 29–32 ms. The gain is once per node instead of
+    once per worker, and one copy in memory instead of one per worker. The timer blocks its worker for that
     time (no thread pool: `--with-threads` is out, above).
   - Sizes. `max=` bounds the blob (names, and each certificate + key once),
     not the JSON: earth's 60 MB JSON is ~7.9 MB of distinct PEM, since each
-    name entry repeats its pair's PEM. A pair is ~3-6 KB (RSA with its
-    chain more, ECDSA less), so the default 96m holds roughly 15-30
-    thousand distinct certificates. The zone is 2 x `max=` of address space;
+    name entry repeats its pair's PEM. A pair is ~7.5–8 KB in the blob
+    (earth: 1053 pairs, 8.2 MB; mostly RSA with its chain), so the default
+    96m holds roughly 12 thousand distinct certificates (more with ECDSA). The zone is 2 x `max=` of address space;
     only the pages written are memory (~2 x 8 MB on earth). Strict
     overcommit (`vm.overcommit_memory=2`) counts all of it. A blob over
     `max=` is refused with `raise max=` and the Lua serves as before: no
     site goes down. With many thousands of certificates (a standalone
     reverse proxy), `max=` is not the first limit:
-    1. the load blocks one worker for ~4 ms per MB of JSON (60 MB ~ 0.25 s,
-       500 MB ~ 2 s), once per version (the Lua does it in every worker);
-    2. the reader refuses a JSON over 512 MiB, ~65 thousand names at
-       earth's ~8 KB a name.
+    1. the load blocks one worker for ~7–9 ms per MB of JSON (earth: 60 MB
+       ~0.5 s; 250 MB ~2 s), once per version (the Lua does it in every
+       worker);
+    2. the loader refuses a file over 256 MiB (`INPUT_MAX`, before the JSON
+       reader's own 512 MiB), ~32 thousand names at earth's ~8 KB a name.
     The blob from the daemon (below) removes both.
   - Known differences, by design: the shadow checks a PEM's shape, not its
-    parse (the Lua parses with OpenSSL; phase 2 serves through nginx, which
-    parses), and it replaces on each complete file where the Lua keeps a
+    parse (the Lua parses with OpenSSL; 3b turns each pair into
+    certificate objects, a pair that does not parse falling back to the
+    Lua), and it replaces on each complete file where the Lua keeps a
     pair whose new copy fails to parse (`keep_old`) and holds back a shrink
-    (`merge_shrink`). Both are phase-3 blockers, not just differences: the
-    native store must keep a pair and hold a shrink as the Lua does before
-    it serves. A JSON `null` or a number where the Lua reads a string is
+    (`merge_shrink`). `keep_old` is covered in 3b by that same fallback (the
+    Lua still holds the old pair) and must be native before phase 4.
+    `merge_shrink` is a 3b blocker: most of a shrink is native misses, which
+    fall back, but a dropped exact name that a wildcard still covers would
+    get the wildcard natively while the Lua serves its held exact pair. A JSON `null` or a number where the Lua reads a string is
     absent here; lua-cjson makes `null` a truthy value and the Lua takes a
     number with `tostring` (the daemon writes neither).
-  - **Trust boundary (security review, 2026-12-16).** The snapshot's
-    directory is `rwxrwx--- root:cfm` (earth, read 2026-12-16): the edge's
-    own user can rename any file in. Phase 1 reads only a regular file of
-    `owner=` (root) that only its owner can write, so a file the edge's
-    user made is refused; what that user can still do is rename an OLDER
-    root-owned dump back in (a replay). In phase 3 that would serve a
-    stale pair; the Lua has the same exposure today. Swapping two saved
-    dumps each interval also makes one worker parse a full file every
-    tick (CPU, no privilege gain: that user already holds every key
-    through the Lua's dict). Cheap now, on the CFM side: the sticky bit on
-    the directory (`chmod 1770`), so `cfm` can no longer rename or unlink
-    root's files (protects the Lua's reader too). Before phase 3: the
-    directory root-owned and not group-writable (the daemon writes, the
-    workers only read), or the snapshot signed by the daemon.
+  - **Trust boundary (security review, 2026-12-16; closed by CFM #2123).**
+    The snapshot's directory was `rwxrwx--- root:cfm` (earth, read
+    2026-12-16): the edge's own user could rename any file in. Phase 1
+    reads only a regular file of `owner=` (root) that only its owner can
+    write, so a file the edge's user made is refused; what that user could
+    still do was rename an OLDER root-owned dump back in (a replay, which
+    the Lua shared). Since CFM #2123 (on the fleet 2026-12-17, all 8 nodes
+    read `0750 root:cfm`) the daemon makes the directory `0750` at start, so
+    only root can rename into it. What remains: a node whose daemon has not
+    restarted on that CFM still has `0770`; before 3b, check the mode on
+    every node it turns on for, or have the loader refuse a group-writable
+    parent directory. A signed manifest (3c) would also stop a replay by
+    root.
   - Also open for later: a load holds the parsed index and the blob at
     once (about 2 x the JSON at its peak, in one worker; the input is
     dropped after the parse and the index takes the dump's strings); freed
@@ -517,50 +523,161 @@ Done (spec `--without-*`):
       for one load; phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
-      changes or a reload: retry such a merge once as a replace;
+      changes or a reload: retry such a merge once as a replace (before 3b;
+      until then 3b's freshness gate sends the handshake to the Lua);
     - a refusal never evicts what is loaded, also after a reload with a
-      stricter `owner=`: phase 3 must decide whether it should;
+      stricter `owner=`: decide before 3b whether it should (3b's freshness
+      gate already stops it from serving an old version);
     - the old half is zeroed right after the flip, which is safe only while
-      every reader holds the lock: phase 3's lock-free reader needs a
-      grace period there.
+      every reader holds the lock: a lock-free reader (phase 4) needs a
+      grace period before a half is reused or zeroed.
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
     `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals: bad
     JSON, over `max=`, missing, a symlink, a FIFO, the wrong owner; a file
     renamed in; the same content again; an empty dump; an incomplete one
-    merged; a one-label wildcard; directive errors).
+    merged; a one-label wildcard; directive errors; a chmod that fixes a
+    refused file (ctime); a reload that keeps the blob, one that re-reads a
+    merged blob, and a file renamed in just before a reload).
 
   **Phase 2 (canary, shadow):** the drop-in on one node, then a few. Read:
   the `loaded` version and counts against the Lua's `ingest` lines on
   every version change; no `check FAILED`, no `[alert]`; worker RSS and the
   zone's size. CFM side: `edge_health` compares the served serial with
   the daemon's index (worth having on its own).
-  **Phase 3 (native serves, Lua the fallback):** a variable answered from
-  the zone (`ssl_certificate $cfm_cert` with nginx's `data:` value and
-  `ssl_certificate_cache`, nginx 1.31.11 has both), read-locked at
-  handshake time, the Lua's `ssl_certificate_by_lua` the fallback on a
-  miss, the static default certificate last. Its own decision, after phase
-  2 has run a while.
-  **Phase 3b (the daemon writes the blob), after phase 3, before phase 4**
-  (order agreed 2026-12-17). CFM's Go writes the blob layout (`CFMCERT*`)
-  next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
-  even for 96 MB) and copies it, with no JSON parser in nginx. This is the
-  step that pays: the load leaves the worker (earth, 2026-12-17: 418–547 ms
-  per load, ~3 loads a day since a reload no longer re-reads) and the
-  JSON's size limit stops mattering. Not earlier, on purpose: through
-  phases 2 and 3 the native store reads the SAME JSON as the Lua, so the
-  canary measures the native store's parity with the Lua, not a second
-  encoder; a blob from Go would move that question to the Go writer. It
-  ties the format between Go and Rust, so it needs a parity test (the same
-  index written by both, byte for byte, and the lookup fixture run on
-  both), and a Go blob is compared on a canary against the edge's own
-  encoding of the JSON before the edge reads it. The JSON stays, written
-  next to the blob, while the Lua is the fallback: each reader reads its
-  own file, both carry the same version (the canary compares them), and
-  the JSON remains for debugging.
-  **Phase 4:** the Lua store goes once every node runs a cfm-edge that
-  carries it (CFM `edge-native/`, CLAUDE.md). The JSON may stay after it,
-  for debugging only.
+  **Phase 3 (native serves, Lua the fallback), design agreed 2026-12-17.**
+  One SSL_CTX has ONE certificate callback (`SSL_CTX_set_cert_cb`): nginx
+  sets it for `ssl_certificate $variable` (ngx_http_ssl_module.c:818),
+  lua-nginx-module sets it again for `ssl_certificate_by_lua`
+  (ngx_http_lua_module.c:1420), and the last one set wins. So nginx's own
+  `ssl_certificate $cfm_cert` with `data:` cannot sit in front of the Lua
+  with the Lua behind it (the earlier idea here): the fallback has to live
+  inside ONE callback. Two steps, each its own decision, canary first:
+  - **3a, both read at handshake time, the Lua serves.** `ngx_cfm` exports
+    a lookup for Lua's FFI: `cfm_certs_lookup(sni)` -> the loaded version,
+    the pair's identity and its PEMs, or a miss. It is a
+    `#[unsafe(no_mangle)] pub extern "C"` function in `ngx_cfm` (not in
+    `cfm_certs`, which forbids unsafe code), next to the module struct nginx
+    already references, so it is linked; `-Wl,-E` (lua-nginx-module's
+    `config`) then exports it, and `smoke.sh`'s `nm -D` loop and `%check`
+    check it like `ngx_http_cfm_module`. The reader:
+    - takes the zone's lock with a try-lock; a busy lock is a miss here
+      (the Lua answers, counted). For that miss to be rare the loader must
+      hold the lock only for the copy and the flip, not the parse: today
+      `load()` holds it for the whole parse (earth: ~0.5 s per version). A
+      separate claim decides which worker parses;
+    - copies what it returns (the Lua takes the PEMs with `ffi.string`
+      before the lock is released) and never hands out a pointer into the
+      zone that outlives the call;
+    - answers "not configured" without the directive, so turning the drop-in
+      off (3a's rollback) turns the comparison off.
+
+    On the CFM side `sslcollector.lua` resolves the symbol once per worker,
+    under `pcall` (an older cfm-edge has none, and an error in
+    `ssl_certificate_by_lua` fails the handshake: absent means not asked),
+    then `set_cert` asks it next to its own store and, on a sample of
+    handshakes, logs when the two disagree for a real SNI: another pair, a
+    miss on one side, or another version. "Another pair" needs one identity
+    on both sides: the native pair id is an index into the blob and the
+    Lua's store keeps only parsed objects, so the Lua's ingest keeps a
+    per-pair hash of the PEMs (or the dump's `fingerprint`) and the native
+    lookup returns the same. The Lua still serves. This moves the
+    comparison from equal counts per version to the same answer per name
+    in live traffic.
+  - **3b, the native store serves, from inside the Lua's callback.** The
+    same `set_cert`, native first, under three conditions; otherwise the
+    Lua's store serves, in the SAME handshake, then nginx's default
+    certificate:
+    - **only while the native store is as fresh as the Lua's**: its loaded
+      version equals the version the Lua's store holds. A native hit can be
+      old (a refused file, a merge over `max=`, an I/O error, a stuck
+      lock: the native store keeps its version and its hits serve old,
+      maybe expired, pairs while the Lua has the new one), and versions are
+      hashes with no order, so equal is the only test. A mismatch that
+      lasts (minutes) is logged and counted;
+    - a hit whose pair parses into certificate and key objects; a miss, an
+      error, a pair that does not parse, or a store that is not ready goes
+      to the Lua;
+    - both objects ready before `ssl.clear_certs()`: after the clear a
+      failure leaves the handshake with no certificate at all, so the
+      fallback must be decided before it.
+
+    A per-node switch in CFM's config turns it on and off with a reload, no
+    new binary. The native PEMs are turned into certificate and key objects
+    once per worker and pair, as the Lua does today (`cert_der`), never per
+    handshake. The cache is keyed by the pair's content (the same hash as
+    3a), not the pair id, which every encode renumbers; on a version change
+    the entries the new version no longer holds are freed explicitly
+    (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
+    so).
+  - **Before 3b (all in this section above):** `merge_shrink` mirrored
+    (`keep_old` is covered by the fallback); the publish window closed
+    (fence and re-check); the lock held only for the copy and the flip; the
+    two open items on a tried merge and on a refusal (above); the directory
+    mode checked on every node it turns on for (trust boundary, above);
+    CFM's `edge_health` comparing the served serial with the daemon's index
+    (it does not exist yet: checks A–I today).
+  - **Rollback at every step:** the switch off (3b), or the drop-in off
+    (3a); the Lua's store is never emptied while it is the fallback.
+  **Phase 3c (the daemon writes the blob), after 3b, before phase 4**
+  (order agreed 2026-12-17; #64 called it 3b). CFM's Go writes the blob
+  layout next to `dump.json`; the edge checks it (`BlobView::open`,
+  milliseconds even for 96 MB) and copies it, with no JSON parser in nginx.
+  This is the step that pays: the load leaves the worker (earth,
+  2026-12-17: 418–547 ms per load, ~3 loads a day since a reload no longer
+  re-reads) and the JSON's size limit stops mattering. Not earlier, on
+  purpose: through phases 2 and 3 the native store reads the SAME JSON as
+  the Lua, so the canary measures the native store's parity with the Lua,
+  not a second encoder; a blob from Go would move that question to the Go
+  writer. It ties the format between Go and Rust, so it needs a parity test
+  (the same index written by both, byte for byte, and the lookup fixture
+  run on both), and a Go blob is compared on a canary against the edge's
+  own encoding of the JSON before the edge reads it. The blob layout is
+  `CFMCERT1` today (the zone's header is `CFMCERT5`, which Go never
+  writes); if Go needs fields the layout lacks, that is a new layout
+  (`CFMCERT2`), read next to the old one during the change.
+
+  Both files are written for good: the blob for the native store, the JSON
+  for the Lua (while it is the fallback) and, after phase 4, as the native
+  store's own fallback. **Which file the edge reads is decided by a
+  manifest, never by times or by guessing:**
+  - the daemon writes `dump.manifest` LAST, by rename, after both files
+    are in place: the version, a sequence number that only grows, the time
+    it was made, and for each file its name, size and sha256;
+  - the edge reads the manifest each tick (a few hundred bytes, with the
+    same owner, mode, O_NOFOLLOW and identity checks as the dump) and acts
+    only when the sequence number changed;
+  - then it reads the blob and loads it only if its size and sha256 match
+    the manifest and its header carries the manifest's version; otherwise
+    the JSON, under the same match; if neither matches (the daemon is
+    between two writes, or a file is damaged), it keeps what is loaded and
+    tries again at the next tick;
+  - so the two files can never come from two versions, a half-written or
+    older file is never read, and a file renamed in from an older dump no
+    longer matches the manifest (a manifest signed by the daemon later
+    would stop even root's replay). The sha256 of an 8 MB blob is ~20 ms,
+    against ~0.5 s for parsing the JSON.
+
+  Timestamps were considered and rejected: a file's mtime does not say it
+  is complete, two files can share a second, and the JSON's `generated_at`
+  is a string with a local offset (a DST change breaks a comparison) that
+  sits inside the JSON.
+  **Phase 4: the native store is the callback.** `ngx_cfm` installs its
+  own certificate callback and `ssl_certificate_by_lua` goes from CFM's
+  config; nginx's default certificate is the last resort, as today
+  (QUIC handshakes take the same callback). `ngx_cfm` runs after
+  lua-nginx-module, so its callback would silently replace the Lua's: it
+  refuses a configuration that has both. Before it: a reader that takes no
+  lock (one word for the current half and its generation, a grace period
+  before a half is reused or zeroed, copy then re-check the generation),
+  `keep_old` native, and the freshness check of 3b kept as an `edge_health`
+  alert (no Lua left to fall back to). With it the edge stops asking the
+  daemon's socket for certificates: today every worker polls `/stats`
+  every 10 s and fetches the whole `/dumpall` on each new version (earth:
+  6 x 60 MB). The Lua store goes once every node runs a cfm-edge that
+  carries this (CFM `edge-native/`, CLAUDE.md). The JSON stays, as the
+  native store's fallback when the blob does not match the manifest; the
+  daemon's socket stays for its own tools.
 
   **Later, each its own decision (2026-12-16):**
   - **A dump without repetition (2026-12-17, from the canaries), any time,
@@ -571,14 +688,14 @@ Done (spec `--without-*`):
     in every worker too, long before the Lua goes. It changes the daemon,
     the Lua and `cfm_certs` together, with both old and new shapes read
     during the change.
-  - **DER instead of PEM.** About 25% smaller and no base64 decode, but
-    `ssl_certificate` with a `data:` value takes PEM, so it belongs with
-    phase 3 or later, when the native code hands nginx the certificate
-    itself.
+  - **DER instead of PEM.** About 25% smaller and no base64 decode: the
+    Lua (`parse_der_cert`, `parse_der_priv_key`) and a native callback
+    (phase 4) both take DER, so it fits the blob from the daemon (3c); the
+    JSON keeps its PEMs for the Lua's own store.
   - **Deltas instead of the whole dump.** The largest I/O gain and the
     riskiest: a lost or misapplied delta is a wrong certificate. Last, if
     ever, and only with a full-dump check that catches any drift; with the
-    blob from the daemon (3b) a version costs milliseconds, so most likely
+    blob from the daemon (3c) a version costs milliseconds, so most likely
     never.
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
