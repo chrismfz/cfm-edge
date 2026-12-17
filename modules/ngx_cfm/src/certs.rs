@@ -97,6 +97,9 @@ pub struct MainConf {
     pub interval: ngx_msec_t,
     pub owner: u32,
     pub zone: *mut ngx_shm_zone_t,
+    /// the zone epoch this configuration's workers raise the header to when
+    /// they start (zone_init sets it; see Header::epoch)
+    pub epoch: u64,
 }
 
 impl Default for MainConf {
@@ -110,6 +113,7 @@ impl Default for MainConf {
             interval: 0,
             owner: 0,
             zone: ptr::null_mut(),
+            epoch: 0,
         }
     }
 }
@@ -165,10 +169,14 @@ struct Header {
     /// reload judges a refused file again (`owner=` or `path=` may have
     /// changed), never a loaded one.
     tried_loaded: AtomicU32,
-    /// bumped by every reload that keeps the zone (`on_reload`, in the
-    /// master). A worker started before it (an old worker still ticking
-    /// until its QUIT arrives) no longer writes anything here: it would undo
-    /// what the master just decided for the new configuration.
+    /// the newest configuration whose workers have started. A reload that
+    /// keeps the zone gives its configuration the next epoch (zone_init, in
+    /// the master), and that configuration's workers raise this to it when
+    /// they start: only a reload that succeeded has workers, so a reload that
+    /// fails later in nginx's cycle init leaves the old workers running and
+    /// current. A worker of an older epoch (an old worker still ticking until
+    /// its QUIT arrives) no longer writes anything here: it would undo what
+    /// the master decided for the new configuration.
     epoch: AtomicU64,
 }
 
@@ -204,7 +212,6 @@ fn forget(h: &Header, why: u32) {
 ///   dump. The content hash is kept, so the same content renamed in is
 ///   still not parsed again.
 fn on_reload(h: &Header, path: &[u8]) {
-    h.epoch.fetch_add(1, Ordering::AcqRel);
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
@@ -364,6 +371,10 @@ pub unsafe extern "C" fn directive(
     }
 }
 
+/// The last epoch zone_init gave a configuration (in the master, which keeps
+/// it across reloads).
+static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 /// The zone's init, in the master. `data` is the previous zone's header when
 /// a reload keeps the zone (same name and size): the blob in it stays.
 unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
@@ -376,6 +387,16 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 return Status::NGX_ERROR.into();
             }
             on_reload(h, str_of(&mcf.path));
+            // the epoch this configuration's workers take: past every epoch
+            // given before (two reloads can follow before the first one's
+            // workers have raised the header)
+            let next = h
+                .epoch
+                .load(Ordering::Acquire)
+                .max(LAST_EPOCH.load(Ordering::Relaxed))
+                + 1;
+            LAST_EPOCH.store(next, Ordering::Relaxed);
+            (*(*zone).data.cast::<MainConf>()).epoch = next;
             (*zone).data = data;
             return Status::NGX_OK.into();
         }
@@ -495,8 +516,10 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             stat_err: None,
             read_err: None,
             busy: None,
-            epoch: h.epoch.load(Ordering::Acquire),
+            epoch: mcf.epoch,
         });
+        // this configuration's workers have started: older workers stop
+        h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
         let w = Box::into_raw(w);
         WORKER = w;
         (*w).ev.handler = Some(tick);
@@ -527,8 +550,10 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
         let log = (*ev).log;
         let h = &*w.header;
         if stale(w, h) {
-            // a reload kept the zone for a new configuration: this worker
-            // belongs to the old one and is about to be told to quit
+            // a reload kept the zone and its new workers have started: this
+            // worker belongs to the old configuration and is about to be told
+            // to quit (info: it happens on every reload that succeeds; a
+            // reload that fails starts no worker and stops nobody)
             ngx_log_error!(
                 NGX_LOG_INFO,
                 log,

@@ -507,9 +507,10 @@ Done (spec `--without-*`):
       line, and a reload re-reads only a merged blob or a refused file;
     - done 2026-12-17: a reload while an OLD worker still ticks (until its
       QUIT) or is mid-load could undo what the master decided for the new
-      configuration. The header's epoch, bumped by every reload that keeps
-      the zone, stops an older worker from writing anything there and from
-      publishing a load it started before the reload;
+      configuration. The header's epoch, raised by the new configuration's
+      workers when they start (so a reload that fails later in nginx's
+      cycle init stops nobody), stops an older worker from writing anything
+      there and from publishing a load it started before the reload;
 
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
