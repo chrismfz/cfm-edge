@@ -185,20 +185,38 @@ fn forget(h: &Header, why: u32) {
     h.reseed.store(why, Ordering::Release);
 }
 
-/// What a reload does to a kept zone. A blob that came from a merge is read
-/// again and replaced, as the Lua's new workers seed from the file. A file
-/// that was refused is judged again (the new configuration's `owner=` or
-/// `path=`). A blob loaded from a complete file is kept, and the same file
-/// is not read again: on earth (2026-12-17) every reload re-parsed 60 MB
-/// (~0.55 s in one worker, 18 reloads a day) for the content it already
-/// held.
-fn on_reload(h: &Header) {
-    if h.merged.load(Ordering::Acquire) != 0 {
-        forget(h, RESEED_RELOAD);
-    } else if h.tried_loaded.load(Ordering::Acquire) == 0 {
+/// What a reload does to a kept zone, in the master. The Lua's new workers
+/// seed from the file as it is now, so the native store must too, unless
+/// what it holds is already exactly that file:
+/// - the blob came from a complete file, that file was published
+///   (`tried_loaded`), and the path still names it (lstat, `path` of the
+///   new configuration): kept, the file not read again. On earth
+///   (2026-12-17) every reload had re-parsed 60 MB (~0.55 s in one worker,
+///   18 reloads a day) for the content it already held;
+/// - anything else (a merged blob, a refused or never-tried file, a file
+///   that changed since the last tick, a path that is gone or another file):
+///   the next load replaces (`reason=reload`), even with an incomplete
+///   dump. The content hash is kept, so the same content renamed in is
+///   still not parsed again.
+fn on_reload(h: &Header, path: &[u8]) {
+    let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
+        .ok()
+        .map(|m| file_id(&m));
+    let kept = h.merged.load(Ordering::Acquire) == 0
+        && h.tried_loaded.load(Ordering::Acquire) != 0
+        && now == Some(read_id(&h.tried_id));
+    if !kept {
         write_id(&h.tried_id, [0; ID_LEN]);
         h.tried_len.store(0, Ordering::Release);
         h.tried_sum.store(0, Ordering::Release);
+        h.tried_loaded.store(0, Ordering::Release);
+        if h.merged.load(Ordering::Acquire) != 0 {
+            // the merged content is not the file's: a same-content skip
+            // must not keep it
+            h.input_len.store(0, Ordering::Release);
+            h.input_sum.store(0, Ordering::Release);
+        }
+        h.reseed.store(RESEED_RELOAD, Ordering::Release);
     }
 }
 
@@ -351,7 +369,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if h.magic != MAGIC || h.max != mcf.max {
                 return Status::NGX_ERROR.into();
             }
-            on_reload(h);
+            on_reload(h, str_of(&mcf.path));
             (*zone).data = data;
             return Status::NGX_OK.into();
         }
@@ -729,7 +747,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             "ngx_cfm: cfm_certs_shadow: {} changed name or time, not content: kept",
             w.shown
         );
+        // the blob IS this file's content: nothing left to reseed
         h.tried_loaded.store(1, Ordering::Release);
+        h.reseed.store(RESEED_NONE, Ordering::Release);
         return;
     }
     // content a parse was already started on and did not publish (refused,

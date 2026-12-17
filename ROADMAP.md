@@ -429,11 +429,13 @@ Done (spec `--without-*`):
     gigabytes before). Both halves are kept out of core dumps
     (`MADV_DONTDUMP`), and the half that stops being current is zeroed (a
     site the new blob dropped leaves no key behind). A reload with the same
-    zone keeps the blob, and reads the file again only when it has to: a
-    blob that came from a merge is replaced from the file (as the Lua's new
-    workers seed from it), a file that was refused is judged again under
-    the new settings (`path=`, `owner=`), and a blob loaded from a complete
-    file is kept without reading it (on earth, 2026-12-17, every reload had
+    zone keeps the blob, and reads the file again only when it has to:
+    the blob is kept, without reading, only when it came from a complete
+    file that was published and the (new) path still names that very file
+    (lstat); anything else (a merged blob, a refused file, a file that
+    changed since the last tick, another path) makes the next load replace,
+    as the Lua's new workers seed from the file (`reason=reload`; the same
+    content renamed in is still skipped by its hash) (on earth, 2026-12-17, every reload had
     re-parsed 60 MB, ~0.55 s in one worker, 18 reloads a day); a binary
     upgrade starts a new zone and loads again (both zones exist until the
     old master quits). Workers only: with `master_process off` nothing

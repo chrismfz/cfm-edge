@@ -546,3 +546,42 @@ loaded ver=v3 complete=0 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1
 reason=reload
 --- no_error_log
 [error]
+
+
+
+=== TEST 21: a file that changed just before a reload replaces, as the Lua's new workers seed from it (not merged)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=5s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP . ']=])
+            -- the first ticks (1 s, 1.625 s) load v1; the next are 5 s later
+            ngx.sleep(2.5)
+            -- an incomplete dump, then a reload before any tick reads it
+            put([=[{"version":"v3","complete":false,"exact":[' . ::entry("host", "c.example", "C") . '],"wild":[]}]=])
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 10
+--- wait: 1
+--- error_log
+loaded ver=v1 complete=1 mode=replace exact=2 wild=1
+loaded ver=v3 complete=0 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1
+reason=reload
+--- no_error_log
+mode=merge
+[error]

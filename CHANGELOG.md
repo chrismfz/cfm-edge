@@ -13,9 +13,10 @@ Fixed / Hardened / Security / Removed**.
   snapshot it already holds.** Measured on the canaries (2026-12-17): on
   earth every reload re-read and re-parsed the 60 MB dump (~0.55 s in one
   worker, 18 reloads a day) for the content it already had. Now a reload
-  reads the file again only when the blob came from a merge (an incomplete
-  dump; then it replaces, as the Lua's new workers seed from the file) or
-  the file had been refused (a changed `owner=` or `path=` is applied). The
+  keeps the blob without reading the file when it came from a complete file
+  that the path still names; otherwise (a merged blob, a refused file, a
+  file that changed since the last check, another `path=`) the next load
+  replaces it from the file, as the Lua's new workers seed from it. The
   `loaded` line ends with `reason=file|reload|check`.
 
 ### Added
