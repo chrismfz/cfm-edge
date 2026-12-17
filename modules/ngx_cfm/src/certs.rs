@@ -100,6 +100,10 @@ pub struct MainConf {
     /// the zone epoch this configuration's workers raise the header to when
     /// they start (zone_init sets it; see Header::epoch)
     pub epoch: u64,
+    /// the kept zone's header when a reload kept it (zone_init), so that
+    /// `init_module` applies the reload's decision once nginx has committed
+    /// the new cycle; null for a new zone
+    pub reused: *const c_void,
 }
 
 impl Default for MainConf {
@@ -114,6 +118,7 @@ impl Default for MainConf {
             owner: 0,
             zone: ptr::null_mut(),
             epoch: 0,
+            reused: ptr::null(),
         }
     }
 }
@@ -121,7 +126,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5434; // "CFMCERT4": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -371,6 +376,17 @@ pub unsafe extern "C" fn directive(
     }
 }
 
+/// The module's init_module hook, in the master after nginx committed a new
+/// cycle (a failure there is fatal, never a rollback): a reload that kept
+/// the zone applies its decision now.
+pub unsafe fn on_commit(mcf: &MainConf) {
+    if mcf.reused.is_null() {
+        return;
+    }
+    // SAFETY: the kept zone's header, mapped by the committed cycle
+    unsafe { on_reload(&*(mcf.reused as *const Header), str_of(&mcf.path)) };
+}
+
 /// The last epoch zone_init gave a configuration (in the master, which keeps
 /// it across reloads).
 static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -386,7 +402,10 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if h.magic != MAGIC || h.max != mcf.max {
                 return Status::NGX_ERROR.into();
             }
-            on_reload(h, str_of(&mcf.path));
+            // the reload's decision (on_reload) waits for init_module: a cycle
+            // init can still fail after this (listen, another zone) and keep
+            // the old workers, which must then go on as they were
+            (*(*zone).data.cast::<MainConf>()).reused = data;
             // the epoch this configuration's workers take: past every epoch
             // given before (two reloads can follow before the first one's
             // workers have raised the header)
@@ -1088,18 +1107,24 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         );
     } else {
         // the next tick reads the file again and replaces the bad half
-        if !stale(w, h) {
+        let old = stale(w, h);
+        if !old {
             forget(h, RESEED_CHECK);
         }
         ngx_log_error!(
             NGX_LOG_ERR,
             log,
-            "ngx_cfm: cfm_certs_shadow: worker {} check FAILED gen={} sum={} {}: reloading from the file",
+            "ngx_cfm: cfm_certs_shadow: worker {} check FAILED gen={} sum={} {}: {}",
             // SAFETY: nginx's worker number
             unsafe { ngx_worker },
             generation,
             if sum_ok { "ok" } else { "bad" },
-            detail
+            detail,
+            if old {
+                "left to the new configuration's workers"
+            } else {
+                "reloading from the file"
+            }
         );
     }
 }

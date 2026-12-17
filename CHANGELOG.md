@@ -16,7 +16,9 @@ Fixed / Hardened / Security / Removed**.
   keeps the blob without reading the file when it came from a complete file
   that the path still names; otherwise (a merged blob, a refused file, a
   file that changed since the last check, another `path=`) the next load
-  replaces it from the file, as the Lua's new workers seed from it. The
+  replaces it from the file, as the Lua's new workers seed from it. A blob
+  kept this way is not judged again under a changed `owner=` (a refusal
+  never evicts what is loaded). A reload that fails changes nothing. The
   `loaded` line ends with `reason=file|reload|check`.
 
 ### Added

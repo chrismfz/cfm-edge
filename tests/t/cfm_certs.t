@@ -566,8 +566,9 @@ reason=reload
                 assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
                 assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
             end
-            put([=[' . $::DUMP . ']=])
-            -- the first ticks (1 s, 1.625 s) load v1; the next are 5 s later
+            -- v1 is there from the start (user_files): the first ticks (1 s,
+            -- 1.625 s) load it whenever this request comes; the next are 5 s
+            -- later
             ngx.sleep(2.5)
             -- an incomplete dump, then a reload before any tick reads it
             put([=[{"version":"v3","complete":false,"exact":[' . ::entry("host", "c.example", "C") . '],"wild":[]}]=])
@@ -576,6 +577,8 @@ reason=reload
             ngx.say("ok")
         }
     }'
+--- user_files eval
+">>> dump.json\n$::DUMP"
 --- response_body
 ok
 --- timeout: 10

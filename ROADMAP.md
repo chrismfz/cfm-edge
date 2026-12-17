@@ -499,19 +499,22 @@ Done (spec `--without-*`):
     the blob; not needed at the fleet's name counts). The lookup parity runner
     (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
     pins set_cert's lookup, not the ingest (or-chains, fail counts). No
-    test yet covers a worker
-    killed mid-load (the master's unlock); both are for the canary's
+    test yet covers a worker killed mid-load (the master's unlock) or a
+    reload that fails after the zone's init; both are for the canary's
     reading too.
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
     - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
       line, and a reload re-reads only a merged blob or a refused file;
-    - done 2026-12-17: a reload while an OLD worker still ticks (until its
-      QUIT) or is mid-load could undo what the master decided for the new
-      configuration. The header's epoch, raised by the new configuration's
-      workers when they start (so a reload that fails later in nginx's
-      cycle init stops nobody), stops an older worker from writing anything
-      there and from publishing a load it started before the reload;
-
+    - mostly done 2026-12-17: a reload while an OLD worker still ticks
+      (until its QUIT) or is mid-load could undo what the master decided for
+      the new configuration. The decision now runs at `init_module`, after
+      nginx commits the new cycle (a reload that fails earlier changes
+      nothing), and the header's epoch, raised by the new configuration's
+      workers when they start, stops an older worker from writing anything
+      there and from publishing a load it started before. What is left: an
+      old worker already past its last check when the master decides (a
+      copy of a few MB, milliseconds) can still publish over the decision,
+      for one load; phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace;
