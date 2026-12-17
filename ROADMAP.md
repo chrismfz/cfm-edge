@@ -469,8 +469,9 @@ Done (spec `--without-*`):
        earth's ~8 KB a name.
     The blob from the daemon (below) removes both.
   - Known differences, by design: the shadow checks a PEM's shape, not its
-    parse (the Lua parses with OpenSSL; phase 2 serves through nginx, which
-    parses), and it replaces on each complete file where the Lua keeps a
+    parse (the Lua parses with OpenSSL; phase 3 turns each pair into
+    certificate objects, a pair that does not parse falling back to the
+    Lua), and it replaces on each complete file where the Lua keeps a
     pair whose new copy fails to parse (`keep_old`) and holds back a shrink
     (`merge_shrink`). Both are phase-3 blockers, not just differences: the
     native store must keep a pair and hold a shrink as the Lua does before
@@ -535,13 +536,43 @@ Done (spec `--without-*`):
   every version change; no `check FAILED`, no `[alert]`; worker RSS and the
   zone's size. CFM side: `edge_health` compares the served serial with
   the daemon's index (worth having on its own).
-  **Phase 3 (native serves, Lua the fallback):** a variable answered from
-  the zone (`ssl_certificate $cfm_cert` with nginx's `data:` value and
-  `ssl_certificate_cache`, nginx 1.31.11 has both), read-locked at
-  handshake time, the Lua's `ssl_certificate_by_lua` the fallback on a
-  miss, the static default certificate last. Its own decision, after phase
-  2 has run a while.
-  **Phase 3b (the daemon writes the blob), after phase 3, before phase 4**
+  **Phase 3 (native serves, Lua the fallback), design agreed 2026-12-17.**
+  One SSL_CTX has ONE certificate callback (`SSL_CTX_set_cert_cb`): nginx
+  sets it for `ssl_certificate $variable` (ngx_http_ssl_module.c:818),
+  lua-nginx-module sets it again for `ssl_certificate_by_lua`
+  (ngx_http_lua_module.c:1420), and the last one set wins. So nginx's own
+  `ssl_certificate $cfm_cert` with `data:` cannot sit in front of the Lua
+  with the Lua behind it (the earlier idea here): the fallback has to live
+  inside ONE callback. Two steps, each its own decision, canary first:
+  - **3a, both read at handshake time, the Lua serves.** `ngx_cfm` exports
+    a lookup (a C function, `-Wl,-E` already exports what Lua's FFI
+    needs: `cfm_certs_lookup(sni)` -> the pair's id and PEMs, or a miss).
+    `sslcollector.lua`'s `set_cert` asks it next to its own store and, on
+    a sample of handshakes, logs when the two disagree for a real SNI
+    (which pair, or a miss on one side). The Lua still serves. This moves
+    the comparison from equal counts per version to the same answer per
+    name in live traffic.
+  - **3b, the native store serves, from inside the Lua's callback.** The
+    same `set_cert`, native first: a hit is served; a miss, an error, a
+    pair that does not parse, or a store that is not ready falls back in
+    the SAME handshake to the Lua's store, then to nginx's default
+    certificate. A per-node switch in CFM's config turns it on and off
+    with a reload, no new binary. The native PEMs are turned into ready
+    certificate and key objects once per worker and pair (keyed by pair id
+    and generation), as the Lua does today (`cert_der`), never per
+    handshake.
+  - **Before 3b (all in this section above):** `keep_old` and
+    `merge_shrink` mirrored, so the native store holds a pair and a shrink
+    as the Lua does; the publish window closed (fence and re-check); a
+    handshake reader that never takes a lock (a try-lock at handshake time
+    is not acceptable: the reader reads the current half by generation
+    and the loader zeroes an old half only after a grace period); the
+    trust boundary (the directory is `0750` since CFM #2123, a replay of
+    an older root-owned dump is what remains); CFM's `edge_health`
+    comparing the served serial with the daemon's index.
+  - **Rollback at every step:** the switch off (3b), or the drop-in off
+    (3a); the Lua's store is never emptied while it is the fallback.
+  **Phase 3c (the daemon writes the blob), after phase 3, before phase 4**
   (order agreed 2026-12-17). CFM's Go writes the blob layout (`CFMCERT*`)
   next to `dump.json`; the edge checks it (`BlobView::open`, milliseconds
   even for 96 MB) and copies it, with no JSON parser in nginx. This is the
@@ -557,10 +588,21 @@ Done (spec `--without-*`):
   encoding of the JSON before the edge reads it. The JSON stays, written
   next to the blob, while the Lua is the fallback: each reader reads its
   own file, both carry the same version (the canary compares them), and
-  the JSON remains for debugging.
-  **Phase 4:** the Lua store goes once every node runs a cfm-edge that
-  carries it (CFM `edge-native/`, CLAUDE.md). The JSON may stay after it,
-  for debugging only.
+  the JSON remains for debugging. Which file the edge reads: the blob when
+  it is there, passes its checks and is at least as new as the JSON (the
+  same version, or a later `generated_at`); otherwise the JSON. Both are
+  written for good, so a blob the daemon failed to write, or one that is
+  older (the daemon stopped between the two writes), never holds the edge
+  back on an old certificate.
+  **Phase 4: the native store is the callback.** `ngx_cfm` installs its
+  own certificate callback and `ssl_certificate_by_lua` goes from CFM's
+  config; nginx's default certificate is the last resort, as today
+  (QUIC handshakes take the same callback). With it the edge stops asking
+  the daemon's socket for certificates: today every worker polls `/stats`
+  every 10 s and fetches the whole `/dumpall` on each new version (earth:
+  6 x 60 MB). The Lua store goes once every node runs a cfm-edge that
+  carries this (CFM `edge-native/`, CLAUDE.md). The JSON may stay after it,
+  for debugging only; the daemon's socket stays for its own tools.
 
   **Later, each its own decision (2026-12-16):**
   - **A dump without repetition (2026-12-17, from the canaries), any time,
@@ -571,14 +613,14 @@ Done (spec `--without-*`):
     in every worker too, long before the Lua goes. It changes the daemon,
     the Lua and `cfm_certs` together, with both old and new shapes read
     during the change.
-  - **DER instead of PEM.** About 25% smaller and no base64 decode, but
-    `ssl_certificate` with a `data:` value takes PEM, so it belongs with
-    phase 3 or later, when the native code hands nginx the certificate
-    itself.
+  - **DER instead of PEM.** About 25% smaller and no base64 decode: the
+    Lua's `set_der_cert` and a native callback (phase 4) both take DER, so
+    it fits the blob from the daemon (3c) once the Lua no longer reads the
+    JSON's PEMs.
   - **Deltas instead of the whole dump.** The largest I/O gain and the
     riskiest: a lost or misapplied delta is a wrong certificate. Last, if
     ever, and only with a full-dump check that catches any drift; with the
-    blob from the daemon (3b) a version costs milliseconds, so most likely
+    blob from the daemon (3c) a version costs milliseconds, so most likely
     never.
 - [ ] **`nginx-acme` (nginx.org's ACME module), when CFM needs it** — the
   certificates for CFM's Proxied VHosts and a standalone edge (CFM
