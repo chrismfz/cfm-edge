@@ -722,83 +722,154 @@ Done (spec `--without-*`):
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
 
-    **3b design (proposed and decided 2026-12-18, the operator's three
-    choices below).** Per handshake the Lua is cheap today because the work
-    is up front: `set_cert` is a Lua table lookup (O(1), a few µs) and
-    sets certificate and key objects parsed at ingest, every pair in every
-    worker on every version (earth: ~1050 pairs x 6 workers). The 3a
-    lookup is the opposite: each call takes the data lock and opens the
-    blob with its full check (every range, the sort: O(names), tens of µs
-    on earth's 7.5k), then copies PEMs; fine for 1 handshake in 64, not
-    for every one. 3b makes both costs small:
-    - **The lookup trusts a checked generation** (cfm-edge). Each worker
-      already checks every new generation in full (`verify`, under the
-      claim). A lookup that finds the generation it reads under the data
-      lock equal to the one this worker checked and found good opens the
-      blob without the full check (the ranges each access touches are
-      still bounds-checked): a binary search, about a µs. Same symbol, same
-      answers (`_v1`); a generation not checked yet takes the full check as
-      today.
-    - **Objects once per pair, lazily** (CFM Lua). A per-worker cache
-      keyed by the generation and the matched entry (kind and name) holds
-      the pair's digests and its parsed certificate and key objects; a
-      hit asks the lookup without a copy (a new `opts` bit: names and
-      digests only; an older cfm-edge answers `-6`, unknown bit, and the
-      Lua serves). Only pairs actually asked for are parsed (the Lua
-      parses all of them at ingest), and the cache is dropped whole when
-      the worker's version changes (OpenSSL's memory freed explicitly,
-      then a GC step, as ingest does). The key still passes through a Lua
-      string to be parsed (`ssl.parse_pem_priv_key`), as every key does
-      today from the payload: no new exposure; parsing it in ngx_cfm
-      (OpenSSL's C API declared by hand, no crate) is phase 4's.
-    - **The order in `set_cert`:** the Lua's own lookup first, as today
-      (the fallback and the comparison need it); then, when the switch is
-      on and the 3a terms hold (the worker's own version, flags 0, a
-      replaced store, no unclean candidate), the native answer; its
-      objects from the cache or parsed now; only when both objects are
-      ready, `clear_certs` and set them. Anything else, the Lua's objects,
-      in the same handshake.
-    - **Decided: in 3b the native store serves only what the Lua would
-      serve** (the same entry, the same cert and key digests); a
-      disagreement serves the Lua's pair and is logged, as in 3a. The
-      Lua's lookup runs anyway, so this costs one comparison of digests,
-      and it makes 3b serve native objects with no chance of serving
-      another certificate: what the canary proves is the native path
-      itself (lookup, copy, parse, cache, set). Phase 4, where the Lua
-      goes, is where the native answer stands alone.
-    - **The switch** (decided: a `serve=on` parameter of
-      `cfm_certs_shadow` in the drop-in; off when absent). ngx_cfm exports
-      `cfm_certs_serve_v1()` (1 on, 0 off or not configured), asked once
-      per worker on its first handshake (`init_worker_by_lua` runs before
-      ngx_cfm's init). On and off is an edit of the drop-in and a reload,
-      no binary; CFM's CLI (`cfm edge certs serve on|off`) writes it only
-      when the binary exports the symbol, runs `-t`, reloads. An older
-      cfm-edge refuses the unknown parameter at `-t`, so it never runs
-      with a switch it cannot honour. The other way (a CFM setting the
-      Lua reads) works on any binary and needs no new symbol, but splits
-      the native store's state between two places.
-    - **Reading:** the 10-minute summary adds `served_native=` and
-      `served_lua=` with the reasons the Lua served (off, version, flags,
-      unclean, miss, disagree, parse); `edge_health` J (`served-cert`)
-      keeps checking what the edge serves against the daemon's index,
-      whichever store served it; the handshake's cost through cfm-edge's
-      `$cfm_tls_rtt` (patch 0003) and the workers' CPU, before and
-      after on the same canary.
-    - **Rollout:** titan, then virgo, rigel, earth, a day each: `disagree`
-      0 with the key, `served_native` the large share, no alert, J ok, no
-      change in handshake time or CPU. Rollback: `serve=off` and a reload
-      (the Lua's store was serving all along as the fallback); the drop-in
-      off as before.
-    - **Work:** a cfm-edge PR (the trusted generation, the `opts` bit, the
-      switch and its symbol; Test::Nginx cases, fuzz, ASan, `cfm-conf`
-      with the switch on and off) and a CFM PR (the Lua path, the cache,
-      the counters, the CLI), each with its two reviews; both ship with
-      the switch off.
-    - **Decided by the operator (2026-12-18):** (1) the switch in the
-      drop-in, not in CFM's config; (2) 3b serves only what the Lua would
-      serve, not whatever the native store answers under the 3a terms;
-      (3) the object cache dropped whole on each version (simple,
-      re-parses only the pairs used), not per changed pair.
+    **3b design (decided 2026-12-18; revised the same day after an
+    adversarial and an independent review of the plan, which found two
+    paths to a handshake with no certificate, a rollback that leaves the
+    edge down, and a cache that never hits).** Per handshake the Lua is
+    cheap today because the work is up front: `set_cert` is a Lua table
+    lookup and sets objects parsed at ingest, every pair in every worker
+    on every version (earth: ~1050 pairs x 6 workers). The 3a lookup is the
+    opposite: each call takes the data lock and opens the blob with its
+    full check (every range, the sort: O(names), tens of µs on earth's
+    7.5k), then copies PEMs; fine for 1 handshake in 64, not for every one.
+    The operator's three decisions: (1) the switch in the drop-in, not in
+    CFM's config; (2) 3b serves natively only what the Lua would serve
+    (the same entry, the same certificate and key digests); (3) the object
+    cache is dropped whole, not per changed pair.
+    - **A generation the process found good is opened without the full
+      check** (cfm-edge). `good_gen` is set only when `verify` succeeds
+      (sum and every name) or when this process's own lookup opened the
+      generation with the full check, and cleared on any failure, the
+      10-minute recheck included; `checked_gen` is set before the check
+      and must not be used for this. A generation this process found bad
+      answers `-5`. The open without the full check (`open_trusted`)
+      keeps the header, `total_len` and table-bounds checks, O(1), and
+      skips only the per-entry loops; every accessor stays bounds-checked,
+      so a damaged blob gives a wrong answer at worst, never a panic. A
+      fuzz target pins it: no panic on any bytes, and the same answers as
+      `open` wherever `open` succeeds. Same symbol (`_v1`), same answers.
+      The first lookup of a new generation in each process takes the full
+      check, then trusts it (not until that process's next `verify`: a
+      reload rotates ticket keys and brings a burst of full handshakes).
+      A generation number restarts at 1 only in a new zone (a hot upgrade,
+      a new `max=`), which only new worker processes see.
+    - **The flip stores the generation first** (cfm-edge, needed by phase
+      4): today `active` is stored and the generation raised after it, so
+      a loader killed between the two leaves the new half current under
+      the old generation. The generation goes first, or both go in one
+      atomic word.
+    - **A lookup without the PEMs** (cfm-edge): `opts` bit 2 answers the
+      version, generation, kind, matched name and flags and copies no
+      PEM. The blob holds no digests (`CFMCERT1`: names, a pair table,
+      PEMs) and stays unchanged; an older cfm-edge answers `-6` (an
+      unknown bit), a reason for the Lua to serve.
+    - **Objects once per pair, lazily** (CFM Lua). Two maps per worker,
+      both for ONE native generation, held as a scalar `cache_gen =
+      tonumber(generation)` (a `uint64_t` cdata as a table key never
+      matches: every handshake would miss and add an entry): the Lua's
+      matched key (`e:`/`w:` and the name) to the pair's certificate and
+      key digests, and the digests to the parsed objects (earth: ~7 names
+      a pair; per name it would be ~7 times the objects). A hit costs one
+      lookup without PEMs. A miss takes the lookup with the PEMs and the
+      key (`opts` 1); its answer's generation, version, kind, name and
+      flags must equal the first answer's and the Lua's, or the Lua
+      serves; the digests are taken from the copied bytes as 3a does, and
+      the objects parsed from the buffer pointer
+      (`ngx_http_lua_ffi_parse_pem_cert` / `_priv_key`, so the key never
+      becomes a Lua string), wrapped in `ffi.gc`, and the buffer zeroed.
+      The maps are dropped whole when the answer's generation or the
+      worker's version changes: in `set_cert` they are only detached, the
+      objects are freed (`ffi.gc(x, nil)` before an explicit free, or a
+      double free) and the GC stepped in a timer, never in the handshake
+      (a full collect took 85-300 ms on titan). A cap on the objects (over
+      it, the Lua serves; no eviction, which an SNI sweep would turn into
+      a parse per handshake).
+    - **The order in `set_cert`:** the Lua's own lookup first, as today;
+      on a Lua miss the native store is never asked to serve. Then, when
+      the switch is on and the 3a terms hold, per name as 3a has them
+      since CFM #2137 (the worker's own `_worker_version`, flags 0,
+      `_worker_replaced`, no unclean candidate), the native answer, its
+      digests compared with the Lua's entry (decision 2: different, the
+      Lua serves and it is logged). The whole native branch runs under
+      `pcall`, and only with both objects ready does it `clear_certs` and
+      set them; any failure after the clear (`set_cert` or
+      `set_priv_key` returning nil, OpenSSL refusing a key that does not
+      match, an error thrown) clears again and sets the Lua's objects in
+      the same handshake (`set_fail`), and an error turns native serving
+      off in that worker, as 3a does after one.
+    - **Shadow before serving:** the 3a sample calls the new paths
+      (`open_trusted`, the lookup without PEMs, the cache fill) and
+      compares them with the full answer before any node turns `serve=on`.
+      A panic or a fault in the Rust path kills the worker on every
+      handshake and no `pcall` catches it; this is what the shadow and the
+      fuzz target are for. The sampled handshake keeps its own full lookup
+      on purpose: it is the only check of the cache against fresh bytes.
+    - **The switch:** a `serve=on` parameter of `cfm_certs_shadow` in the
+      drop-in, off when absent. ngx_cfm exports `cfm_certs_serve_v1()`
+      (1 on; 0 off, not configured, or before ngx_cfm's init in that
+      worker), read from the worker's own configuration; asked once per
+      worker on its first handshake (a reload makes new workers). An
+      older cfm-edge refuses the parameter (`has an unknown parameter`),
+      which makes the switch unsafe around binaries:
+      - CFM's CLI (`cfm edge certs serve on|off`) checks the symbol in the
+        RUNNING master's binary (`/proc/<master>/exe`), not only the file
+        on disk (`no-upgrade-restart`, or a refused upgrade restart, leaves
+        an older master running: `-t` on disk passes, the master's reload
+        refuses, and every later reload fails), runs `-t`, reloads, and
+        confirms the new workers log the switch on;
+      - a cfm-edge downgrade below the 3b build needs `serve` off and a
+        reload first (`upgrade-restart.sh` refuses a restart whose `-t`
+        fails, and the next cold start would leave the edge down); CFM's
+        package deploy removes `serve=on` when the binary lacks the
+        symbol, and `edge_health` warns while the drop-in and the binary
+        disagree.
+    - **Reading:** `set_cert` times itself on a sample (the monotonic
+      clock, µs) per path; the 10-minute summary gives `served_native=`,
+      `served_lua=` with every reason (off, version, flags, unclean, miss,
+      disagree, parse, busy, short, empty, bad, not configured or `-6`,
+      error, `set_fail`, cap), and their p50/p99. Not `$cfm_tls_rtt`:
+      patch 0003 starts its clock after the server's flight, so the
+      certificate callback is outside it, and it is empty on QUIC.
+      Resumed handshakes do not run the callback and are left out.
+      `edge_health` J keeps checking the served certificate against the
+      daemon's index, whichever store served it.
+    - **Rollout:** titan, then virgo, rigel, earth, a day each, each with
+      at least one version change and one reload while serving. Passing:
+      `disagree` 0 with the key, `set_fail` 0, no worker exited on a
+      signal, the worker RSS within a stated margin of the day before, the
+      `busy` share small, `served_native` the large share, J ok, the
+      sampled `set_cert` µs within a stated margin of the Lua's. Rollback:
+      `serve` off and a reload (the Lua's objects stay ready in every
+      worker throughout); this covers Lua-level failures, while a crash in
+      the Rust path is what the shadow above must rule out first.
+    - **What 3b proves, and what it does not:** under decision 2 it
+      serves objects parsed by the same OpenSSL calls from the same bytes;
+      what it proves is the native plumbing (the trusted generation, the
+      lookup without PEMs, the cache, the set and its fallback) in live
+      traffic. Phase 4 parses natively and stands alone; it is judged on
+      its own measurements.
+    - **Not changed by 3b:** no-SNI returns before any lookup (the
+      default certificate, as today); session resumption skips the
+      callback and serves the same bytes either way, so `serve` off needs
+      no ticket rotation; CFM's edge config has no OCSP stapling; QUIC
+      uses the same callback, and the native path neither yields nor does
+      I/O (`cfm-conf` with the switch on runs the QUIC handshake on EL9+).
+    - **Tests:** cfm-edge: Test::Nginx for the trusted generation (a
+      generation found bad answers `-5`), the lookup without PEMs, the
+      switch and its symbol, a reload that changes it; the `open_trusted`
+      fuzz target; ASan; `cfm-conf` with the switch on and off. CFM: fault
+      injection for every fallback (FFI stand-ins in `make test-lua`:
+      each result code, a failure after the clear, an error thrown, the
+      generation moving between the two calls, the cap), and `cfm-conf`
+      with the switch on comparing the served certificate per SNI with the
+      Lua's.
+    - **Work:** a cfm-edge PR (the good generation, `open_trusted` and
+      its fuzz target, the generation-first flip, `opts` bit 2, the switch
+      and its symbol), then a CFM PR (the shadow on the 3a sample, the Lua
+      path, the cache, the counters and timings, the CLI with its checks,
+      the deploy and `edge_health` guards); each with its two reviews;
+      both ship with the switch off, and the shadow runs on the canaries
+      before any `serve=on`.
   - **Before 3b (all in this section above):** the publish window closed
     (fence and re-check, done 2026-12-18); the directory checked by the
     loader (done 2026-12-18, trust boundary, above);
