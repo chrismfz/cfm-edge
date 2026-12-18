@@ -9,19 +9,18 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
-- **`cfm_body_max_uploads <n>;`: the body scanner reads as many files as
-  the host's PHP stores.** The scanner took PHP's default `max_file_uploads`
-  (20) and left every later file unread, as PHP does by default; a host
-  that raised it (earth's ea-php82: 50) stores files the scanner never
-  read, so a shell sent as the 25th file had no markers and no `~mm` in
+- **The body scanner reads up to 1000 files of one body
+  (`cfm_body_max_uploads <n>;`, default 1000).** It took PHP's default
+  `max_file_uploads` (20) and left every later file unread; a host that
+  raised it (earth's ea-php82: 50) stores files the scanner never read, so
+  a shell sent as the 25th file had no markers and no `~mm` in
   `$cfm_body_facts` and CFM's rule 419 (which blocks) could not see it.
-  The directive (http, server or location; 1 to 1000; default 20) sets the
-  limit. CFM's `cfm edge body on` (cfm from 2026-12-19) finds the host's
-  largest value (php.ini and its scan directory, php-fpm pools, httpd /
-  LiteSpeed `php_admin_value`, CloudLinux's per-user alt-php ini) and writes
-  it into the drop-in, only for a cfm-edge that has the directive
-  (`modules/ngx_cfm/README.md`); a node whose drop-in predates it stays at
-  20 until `cfm edge body on` runs again. With more files than
+  The default is the most the directive takes, not a host's value:
+  `max_file_uploads` is `PHP_INI_PERDIR`, so a tenant's `.user.ini` or
+  `.htaccess` raises it for its own directory and no host-wide reading
+  bounds it (independent review of the CFM side, which first read the
+  host's configs). The directive (http, server or location; 1 to 1000)
+  lowers it where no PHP takes more. With more files than
   fit in the 4 KB line, the files rule 419 blocks on now rank first
   (`cfm_body::rule419`, against the fixture `tests/fixtures/rule419.txt`
   that CFM's Lua runs too), so one is always in the line: 127 decoy files

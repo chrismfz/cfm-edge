@@ -50,10 +50,11 @@ pub struct Limits {
     /// with evidence the rules do not act on, must not hide a shell after
     /// them. Past their caps they are counted (`Facts::unkept_evidence`).
     pub max_evidence_parts: usize,
-    /// PHP's max_file_uploads (php.ini, default 20): past it PHP uploads no
-    /// file, and reads none. A host may raise it (earth's ea-php82: 50), and
+    /// PHP's max_file_uploads (default 20): past it PHP uploads no file, and
+    /// reads none. A php.ini, a pool or a directory's `.user.ini` /
+    /// `.htaccess` raises it (PHP_INI_PERDIR; earth's ea-php82: 50), and
     /// then PHP reads files the scanner would skip: ngx_cfm sets it from
-    /// `cfm_body_max_uploads`, the largest the host's PHP allows.
+    /// `cfm_body_max_uploads`, default 1000, the most it takes.
     pub php_max_file_uploads: u32,
     /// Bytes of a field name kept.
     pub max_name: usize,

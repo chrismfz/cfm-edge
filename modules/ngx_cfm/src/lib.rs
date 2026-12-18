@@ -63,20 +63,23 @@ use ngx::{ngx_log_error, ngx_string};
 /// `NGX_CONF_UNSET` for an `ngx_flag_t`.
 const UNSET: ngx_flag_t = -1;
 
-/// `cfm_body_max_uploads`: PHP's default `max_file_uploads`, and the bounds
-/// the directive accepts.
-const MAX_UPLOADS_DEFAULT: ngx_int_t = 20;
+/// `cfm_body_max_uploads`: the default, the most it accepts. The default is
+/// the most, not PHP's 20: `max_file_uploads` is PHP_INI_SYSTEM|PHP_INI_PERDIR
+/// (php-src main/main.c), so a tenant's `.user.ini` or `.htaccess` raises it
+/// for its own directory, and no host-wide value bounds what PHP saves.
+const MAX_UPLOADS_DEFAULT: ngx_int_t = 1000;
 const MAX_UPLOADS_MAX: ngx_int_t = 1000;
 
 #[repr(C)]
 pub struct LocConf {
     /// `cfm_body on|off`, default off.
     body: ngx_flag_t,
-    /// `cfm_body_max_uploads <n>`: how many files the host's PHP reads from
-    /// one body (php.ini `max_file_uploads`, default 20). The scanner reads
-    /// as many: a host that raised it (earth's ea-php82: 50) would otherwise
-    /// see a file past the 20th go unread here while PHP stores it. CFM
-    /// writes it, the largest its PHP allows.
+    /// `cfm_body_max_uploads <n>`: how many files of one body the scanner
+    /// reads, default 1000 (the most). PHP saves `max_file_uploads` files
+    /// (20 by default), and a host's php.ini, a pool, or a directory's
+    /// `.user.ini` / `.htaccess` raises it (earth's ea-php82: 50); a file
+    /// PHP saves and the scanner skipped would have no facts. Lower it only
+    /// where no PHP takes more.
     max_uploads: ngx_int_t,
 }
 

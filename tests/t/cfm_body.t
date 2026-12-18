@@ -448,9 +448,9 @@ cut=1
 
 
 
-=== TEST 23: cfm_body_max_uploads 50: a shell as the 30th file is read, as the host's PHP reads it
+=== TEST 23: by default (1000) a shell as the 30th file is read, as a PHP that takes 50 reads it
 --- http_config eval: $::HttpConfig
---- config eval: "cfm_body_max_uploads 50;\n" . $::Config
+--- config eval: $::Config
 --- raw_request eval
 my $b = "";
 $b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g$_\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
@@ -465,9 +465,9 @@ ok
 
 
 
-=== TEST 24: PHP's default (20): the 30th file is not read, here as in PHP
+=== TEST 24: cfm_body_max_uploads 20 (PHP's default): the 30th file is not read, here as in that PHP
 --- http_config eval: $::HttpConfig
---- config eval: $::Config
+--- config eval: "cfm_body_max_uploads 20;\n" . $::Config
 --- raw_request eval
 my $b = "";
 $b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g$_\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;

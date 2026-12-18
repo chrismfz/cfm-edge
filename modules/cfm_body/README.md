@@ -262,13 +262,13 @@ not the reason for this crate; reading the whole body is.
   Facts::unkept_evidence>`. Cutting the line at 4 KB instead let ~100
   padding fields push a shell out of the facts CFM's rules read
   (`tests/summary_budget.rs`).
-- `Limits::php_max_file_uploads` is PHP's default, 20, unless ngx_cfm's
-  `cfm_body_max_uploads` says otherwise. A host that raises
-  `max_file_uploads` (earth's ea-php82 has 50, 2026-12-17) reads files a
-  scanner at 20 takes for skipped, unread: a shell sent as the 21st file
-  had no markers and no `~mm` in the facts. Set it to the largest value the
-  host's PHP allows (`modules/ngx_cfm/README.md`; CFM's
-  `cfm edge body on` writes it).
+- `Limits::php_max_file_uploads` is PHP's default, 20, in the crate;
+  ngx_cfm passes `cfm_body_max_uploads`, default 1000
+  (`modules/ngx_cfm/README.md`). A host that raises `max_file_uploads`
+  (earth's ea-php82 has 50, 2026-12-17; a directory's `.user.ini` or
+  `.htaccess` can too) reads files a scanner at 20 takes for skipped,
+  unread: a shell sent as the 21st file had no markers and no `~mm` in the
+  facts.
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
   for tests only). In the package build they come from `ngx_cfm`'s
   `Cargo.lock`, vendored by `tools/fetch-sources.sh`.
