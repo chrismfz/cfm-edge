@@ -165,6 +165,22 @@ and reload; otherwise the upgrade script keeps the running edge (its `-t`
 fails), but the binary on disk refuses the config and the next restart or
 reboot leaves the edge down.
 
+The scanner reads up to 1000 files of one body (`cfm_body_max_uploads
+<n>;`, http, server or location, 1 to 1000, default 1000). PHP saves
+`max_file_uploads` files (default 20) and skips the rest, and that value is
+`PHP_INI_SYSTEM|PHP_INI_PERDIR` (php-src `main/main.c`): a php.ini, a
+php-fpm pool or httpd `php_admin_value`, and also a directory's
+`.user.ini` or `.htaccess` `php_value` raise it (earth's ea-php82: 50). A
+file PHP saves that the scanner skipped has no facts, so a shell sent as
+the 21st file would be invisible to rule 419; no host-wide value bounds
+what a tenant's directory allows, hence the default is the most. Lower it
+only where no PHP takes more. CFM writes nothing for it. A cfm-edge older
+than the directive refuses it at `-t`. Set above a vhost's own limit, the
+scanner reads files that vhost's PHP skips; past its limit PHP looks for
+the next boundary line by line, the scanner jumps to it, so a field could
+hide right after a skipped file's headers: fields are rule 418's
+(logonly), not 419's.
+
 The canary nodes of the `.rust` build were pinned (`dnf versionlock add
 cfm-edge`): once a normal build with the module is in the repo, remove the
 pin (`dnf versionlock delete cfm-edge`) and update; the file stays.

@@ -340,3 +340,155 @@ fn empty_uploads_do_not_take_rank_0() {
         f.parts.len()
     );
 }
+
+// ── Hosts whose PHP reads more than 20 files (max_file_uploads) ─────────────
+// earth's ea-php82 has 50 (2026-12-17). The scanner took a file past the 20th
+// for one PHP skips, read none of it, and a shell sent as the 25th had no
+// markers and no ~mm in the facts. Limits::php_max_file_uploads now follows
+// the host (ngx_cfm's cfm_body_max_uploads), and the files rule 419 blocks on
+// (cfm_body::rule419) rank before every other file.
+
+fn scan_limits(ct: &[u8], body: &[u8], l: Limits) -> cfm_body::Facts {
+    let mut s = cfm_body::Scanner::new(needles(), ct, l, cfm_body::Policy::default());
+    s.feed(body);
+    s.finish()
+}
+
+fn uploads(n: u32) -> Limits {
+    Limits {
+        php_max_file_uploads: n,
+        ..Limits::default()
+    }
+}
+
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo bytes";
+
+fn files_then_shell(n_before: usize) -> Vec<u8> {
+    let names: Vec<String> = (0..n_before).map(|i| format!("p{i}.jpg")).collect();
+    let mut parts: Vec<MpPart> = names
+        .iter()
+        .map(|n| ("gallery[]", Some(n.as_str()), Some("image/jpeg"), JPEG))
+        .collect();
+    parts.push(("up", Some("shell.php"), Some("image/gif"), SHELL));
+    mp_body(&parts)
+}
+
+#[test]
+fn a_shell_past_the_20th_file_is_read_where_php_reads_it() {
+    let body = files_then_shell(29);
+    // PHP's default: the 30th file is not read, by PHP or by the scanner
+    let f = scan_limits(MP, &body, uploads(20));
+    let shell = f.parts.iter().find(|p| p.name == b"up").unwrap();
+    assert!(
+        !shell.mismatch && shell.hits.is_empty(),
+        "PHP 20: the 30th file is not read"
+    );
+    // a host whose PHP reads 50: the scanner reads it too
+    let f = scan_limits(MP, &body, uploads(50));
+    let shell = f.parts.iter().find(|p| p.name == b"up").unwrap();
+    assert!(
+        shell.mismatch && !shell.hits.is_empty(),
+        "PHP 50: the 30th file is read"
+    );
+    assert_eq!(shell.rank(), 0);
+    let line = f.summary_max(LINE_MAX);
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn many_decoy_files_keep_the_419_part_in_the_line() {
+    // a host whose PHP reads 128 files: 127 decoys with evidence rule 419
+    // does not block on (`$_SERVER` in a text file) and compact tokens
+    // SHORTER than the shell's, more than 4 KB of them, then the shell. With
+    // the files in one rank the greedy fill takes the decoys in body order
+    // and the shell's longer token finds no room; ranked first, it is in.
+    let names: Vec<String> = (0..127).map(|i| format!("d{i}.txt")).collect();
+    let mut parts: Vec<MpPart> = names
+        .iter()
+        .map(|n| {
+            (
+                "upload_field_with_a_long_name_000000000",
+                Some(n.as_str()),
+                Some("text/plain"),
+                &b"$_SERVER"[..],
+            )
+        })
+        .collect();
+    let shell: &[u8] =
+        b"GIF89a\n<?php system($_GET['c']); eval($_POST['x']); shell_exec($_REQUEST['y']); ?>\n";
+    parts.push(("up", Some("shell.php"), Some("image/gif"), shell));
+    let f = scan_limits(MP, &mp_body(&parts), uploads(128));
+    assert_eq!(f.parts.iter().filter(|p| p.file).count(), 128);
+    assert!(
+        f.parts[..127].iter().all(|p| p.evidence() && p.rank() == 1),
+        "decoys: evidence, not 419"
+    );
+    let decoy = f.parts[0].token_compact().len();
+    let sh = f.parts[127].token_compact().len();
+    assert!(
+        sh > decoy,
+        "the shell's compact token ({sh}) is longer than a decoy's ({decoy})"
+    );
+    assert!(
+        127 * (decoy + 1) > LINE_MAX,
+        "the decoys alone are over the line"
+    );
+    let line = f.summary_max(LINE_MAX);
+    assert!(line.len() <= LINE_MAX, "{} bytes", line.len());
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn rank_0_is_the_part_rule_419_blocks_on() {
+    let f = scan(
+        MP,
+        &mp_body(&[
+            (
+                "a",
+                Some("notes.txt"),
+                Some("text/plain"),
+                b"$_SERVER base64_decode",
+            ),
+            ("up", Some("shell.php"), Some("image/gif"), SHELL),
+        ]),
+    );
+    assert_eq!(f.parts[0].rank(), 1, "a file with evidence 419 ignores");
+    assert_eq!(f.parts[1].rank(), 0, "the disguised shell");
+}
+
+/// The class, extension, `~mm` and content markers a token says, as CFM's
+/// parse_body_facts reads them, run through rule 419.
+fn token_rule419(t: &str) -> bool {
+    let t = t.split("!name:").next().unwrap();
+    let f: Vec<&str> = t.splitn(6, ':').collect();
+    let ext = f[2].strip_prefix('.');
+    let last = f[5];
+    let mm = last.contains("~mm");
+    let hits: Vec<&str> = last
+        .split_once('!')
+        .map(|(_, h)| h.split('+').collect())
+        .unwrap_or_default();
+    cfm_body::rule419(f[4], ext, mm, &hits)
+}
+
+#[test]
+fn a_compact_token_keeps_what_rule_419_needs() {
+    // independent review, 2026-12-18: a POLYGLOT that qualifies only by a
+    // call next to a superglobal, with the short tag and seven calls: the
+    // compact token took eight markers in order (context, calls, then
+    // superglobals) and lost the $_GET, so the part was in the line and
+    // rule 419 did not block on it
+    let body = b"GIF89a\n<? eval( assert( gzinflate( str_rot13( create_function shell_exec passthru( system( proc_open $_GET['c']\n";
+    let f = scan(
+        MP,
+        &mp_body(&[("up", Some("pic.gif"), Some("image/gif"), &body[..])]),
+    );
+    let p = &f.parts[0];
+    assert_eq!(p.rank(), 0, "rule 419 blocks on it");
+    assert!(token_rule419(&p.token()), "the whole token: {}", p.token());
+    assert!(
+        token_rule419(&p.token_compact()),
+        "the compact token: {}",
+        p.token_compact()
+    );
+}

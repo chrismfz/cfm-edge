@@ -105,8 +105,9 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let mut j = 0;
     let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];
     for t in &listed {
-        // a part's own token, or its compact one at rank 0 only
-        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() == 0 && p.token_compact() == *t);
+        // a part's own token, or its compact one for the files PHP reads
+        // (ranks 0 and 1) only
+        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() <= 1 && p.token_compact() == *t);
         while j < f.parts.len() && !is(&f.parts[j]) {
             j += 1;
         }
@@ -117,6 +118,26 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
     let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
+    // every rank-0 token in the line, read back as CFM's parse_body_facts
+    // reads it (class, extension, ~mm, content markers), still satisfies
+    // rule 419: a compact token must not drop what the rule decides on
+    for (p, k) in f.parts.iter().zip(&kept) {
+        if k.is_some() && p.rank() == 0 {
+            let t = if listed.contains(&p.token().as_str()) { p.token() } else { p.token_compact() };
+            assert!(token_rule419(&t), "a rank-0 token rule 419 no longer blocks on: {t:?}");
+        }
+    }
+    // a part rule 419 blocks on (rank 0) is in the line whenever there is one
+    // and the room holds its compact token: one is all the rule needs
+    let r0: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rank() == 0).collect();
+    if let Some(min) = r0.iter().map(|p| p.token_compact().len()).min() {
+        if min < room {
+            assert!(
+                f.parts.iter().zip(&kept).any(|(p, k)| k.is_some() && p.rank() == 0),
+                "no rank-0 part in the line though one fits"
+            );
+        }
+    }
     for (p, k) in f.parts.iter().zip(&kept) {
         if k.is_some() || !p.evidence() {
             continue;
@@ -126,7 +147,39 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             .filter(|(q, k)| k.is_some() && q.rank() <= r)
             .map(|(_, k)| k.unwrap() + 1)
             .sum();
-        let len = if r == 0 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
+        let len = if r <= 1 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
         assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
     }
+}
+
+/// The class, extension, `~mm` and content markers a part token says, read
+/// step by step as CFM's Lua `parse_bf_part` reads them
+/// (`^([Ff]):([^:]*):([^:]*):([^:]*):([^:]*):(%d+)(.*)$`, then `+`, `~mm`,
+/// `~av` in that order, then `!name:` and the content markers), run through
+/// rule 419. Unreadable is false: a token Lua cannot read blocks nothing.
+pub fn token_rule419(t: &str) -> bool {
+    let f: Vec<&str> = t.splitn(6, ':').collect();
+    if f.len() < 6 || !(f[0] == "F" || f[0] == "f") {
+        return false;
+    }
+    let last = f[5];
+    let digits = last.bytes().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let mut rest = &last[digits..];
+    if let Some(r) = rest.strip_prefix('+') {
+        rest = r;
+    }
+    let mm = rest.starts_with("~mm");
+    if mm {
+        rest = &rest[3..];
+    }
+    if let Some(r) = rest.strip_prefix("~av") {
+        rest = r;
+    }
+    let body = rest.split("!name:").next().unwrap();
+    let hits: Vec<&str> = body.strip_prefix('!').map(|h| h.split('+').filter(|m| !m.is_empty()).collect()).unwrap_or_default();
+    let ext = if f[2] == "-" { None } else { f[2].get(1..) };
+    cfm_body::rule419(f[4], ext, mm, &hits)
 }
