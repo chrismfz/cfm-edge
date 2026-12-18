@@ -339,6 +339,16 @@ Fixed / Hardened / Security / Removed**.
   2026-12-18. The exit codes the script reads are unchanged (checked on
   EL8's systemd 239); `tests/upgrade-restart_test.sh` fails a `systemd-run`
   without it. Units already left on a node go with `systemctl reset-failed`.
+- **A reload during a certificate store load can no longer have its
+  decision overwritten** (ROADMAP §4, the publish window, a 3b
+  prerequisite). An old worker past its last check could write over the
+  master's reload decision (a `reseed` put back to none, a file marked
+  loaded that the new configuration must judge again). A worker whose load wrote to the
+  store's header now fences and checks again before it lets the claim go,
+  and the master fences between raising the epoch and reading the header;
+  a worker that finds a reload committed meanwhile applies the reload's
+  decision itself, so the file is judged again (info: `a reload was
+  committed during this load: the file is judged again`).
 - **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
   is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
   the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with

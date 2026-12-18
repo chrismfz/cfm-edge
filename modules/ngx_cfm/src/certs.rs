@@ -50,7 +50,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
@@ -159,7 +159,8 @@ const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
 /// changed only by the holder of the claim, and by the master's reload
 /// decision (`on_reload`), which takes no lock: an old configuration's
 /// worker may be mid-load then, and checks `stale` before each write so as
-/// not to undo it (ROADMAP §4 names the window left). `active` changes under
+/// not to undo it; a write that lands after the master decided anyway is
+/// repaired by `settle` before the claim is let go. `active` changes under
 /// the data lock too, which a reader holds while it reads the current half.
 #[repr(C)]
 struct Header {
@@ -257,17 +258,48 @@ fn on_reload(h: &Header, path: &[u8]) {
         && h.tried_loaded.load(Ordering::Acquire) != 0
         && now == Some(read_id(&h.tried_id));
     if !kept {
-        write_id(&h.tried_id, [0; ID_LEN]);
-        h.tried_len.store(0, Ordering::Release);
-        h.tried_sum.store(0, Ordering::Release);
-        h.tried_loaded.store(0, Ordering::Release);
-        if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 {
-            // the merged content is not the file's: a same-content skip
-            // must not keep it
-            h.input_len.store(0, Ordering::Release);
-            h.input_sum.store(0, Ordering::Release);
-        }
-        h.reseed.store(RESEED_RELOAD, Ordering::Release);
+        reload_reseed(h);
+    }
+}
+
+/// A reload's "not kept": the file is judged again and the next load
+/// replaces (`reason=reload`). Also applied by a worker that finds, after
+/// its own writes, that a reload was committed meanwhile (`settle`).
+fn reload_reseed(h: &Header) {
+    write_id(&h.tried_id, [0; ID_LEN]);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    h.tried_loaded.store(0, Ordering::Release);
+    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 {
+        // the merged content is not the file's: a same-content skip
+        // must not keep it
+        h.input_len.store(0, Ordering::Release);
+        h.input_sum.store(0, Ordering::Release);
+    }
+    h.reseed.store(RESEED_RELOAD, Ordering::Release);
+}
+
+/// The fence after a worker's writes to the header (ROADMAP §4, the publish
+/// window). A worker checks `stale` before it writes, but the master can
+/// commit a reload between that check and the writes, and decide
+/// (`on_reload`) from a header the worker then overwrites: a `reseed` put
+/// back to none, a file marked tried or loaded that the new configuration
+/// must judge again. The two sides are ordered as in Dekker's: the worker
+/// writes, fences and reads the epoch; the master raises the epoch, fences
+/// and reads what it decides from. At least one sees the other: either the
+/// master decided from the worker's writes, or the worker sees it is stale
+/// now and applies the reload's "not kept" itself, the conservative answer
+/// (one more parse at most). Under the claim, so no new worker loads in
+/// between.
+fn settle(w: &Worker, h: &Header, log: *mut ngx_log_t) {
+    fence(Ordering::SeqCst);
+    if stale(w, h) {
+        reload_reseed(h);
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: a reload was committed during this load: the file is judged again"
+        );
     }
 }
 
@@ -443,6 +475,9 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // has started, so none of them publishes over the decision below after
     // its next `stale` check
     h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
+    // paired with `settle` in the workers: the epoch is raised before the
+    // header is read
+    fence(Ordering::SeqCst);
     on_reload(h, str_of(&mcf.path));
 }
 
@@ -557,6 +592,12 @@ struct Worker {
     publish_fails: u32,
     publish_retry_at: u64,
     publish_said_at: u64,
+    /// this tick's load wrote to the header after a `stale` check: `settle`
+    /// runs before the claim is let go. `verify`'s `forget` is not covered
+    /// and needs not be: it clears more than the reload's decision does, so
+    /// the next load replaces either way (its `loaded` line then says
+    /// `reason=check`)
+    wrote: bool,
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -629,6 +670,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             publish_fails: 0,
             publish_retry_at: 0,
             publish_said_at: 0,
+            wrote: false,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -823,6 +865,9 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
                 // another worker may have just loaded it
                 if id != read_id(&h.tried_id) {
                     load(w, h, log, id);
+                    if core::mem::take(&mut w.wrote) {
+                        settle(w, h, log);
+                    }
                 }
                 unclaim(w);
             }
@@ -967,6 +1012,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         Err(ReadErr::Moved) => return,
         Err(ReadErr::Refused(_, _)) if stale(w, h) => return,
         Err(ReadErr::Refused(id, e)) => {
+            w.wrote = true;
             write_id(&h.tried_id, id);
             h.tried_loaded.store(0, Ordering::Release);
             ngx_log_error!(
@@ -1002,6 +1048,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     if stale(w, h) {
         return;
     }
+    w.wrote = true;
     write_id(&h.tried_id, seen);
     h.tried_loaded.store(0, Ordering::Release);
     let active = h.active.load(Ordering::Acquire);
@@ -1245,8 +1292,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
     // the header's bookkeeping right after the flip, before the zeroing
-    // below (milliseconds for tens of MB): an old worker past its last
-    // `stale` check overwrites a reload's decision only in this short window
+    // below (milliseconds for tens of MB). An old worker past its last
+    // `stale` check may write it over a reload's decision: `settle` then
+    // applies the decision again, before the claim is let go
     h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);

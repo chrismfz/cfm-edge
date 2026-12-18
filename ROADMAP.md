@@ -532,14 +532,16 @@ Done (spec `--without-*`):
     the blob; not needed at the fleet's name counts). The lookup parity runner
     (`tools/lookup_parity.lua`) runs by hand against a CFM checkout; it
     pins set_cert's lookup, not the ingest (or-chains, fail counts). No
-    test yet covers a worker killed mid-load (the master's unlock) or a
-    reload that fails after the zone's init; both are for the canary's
-    reading too.
+    test yet covers a worker killed mid-load (the master's unlock), a
+    reload that fails after the zone's init, or a reload committed during
+    an old worker's load (`settle`'s stale branch: a race no Test::Nginx
+    case can time; its info line on a canary is the evidence); all are for
+    the canary's reading too.
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
     - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
       line, and a reload re-reads only a merged blob, one from an
       incomplete dump (2026-12-18) or a refused file;
-    - mostly done 2026-12-17: a reload while an OLD worker still ticks
+    - done 2026-12-17 and 2026-12-18: a reload while an OLD worker still ticks
       (until its QUIT) or is mid-load could undo what the master decided for
       the new configuration. The decision now runs at `init_module`, after
       nginx commits the new cycle (a reload that fails earlier changes
@@ -551,10 +553,19 @@ Done (spec `--without-*`):
       the master raises the epoch itself once the reload is committed
       (`on_commit`, so the old workers are stale from then, not only once a
       new worker has started), and the header's bookkeeping follows the flip
-      with the old half zeroed last (2026-12-17): what is left is an old
-      worker past its last check at the instant the master decides, which
-      can still publish over the decision for that one load (the flip and a
-      few stores); phase 3 needs a fence and a re-check after the publish;
+      with the old half zeroed last (2026-12-17). Closed 2026-12-18: a
+      worker that wrote to the header after a `stale` check fences and
+      checks again before it lets the claim go (`settle`), and the master
+      fences between raising the epoch and reading the header (Dekker's
+      order: at least one sees the other); a worker that finds itself stale
+      then applies the reload's "not kept" itself (the file is judged
+      again: a merged blob is replaced, a complete file's blob is kept by
+      the same-content check, one more parse at most). The flip itself can
+      still land for an old worker past its check under the data lock;
+      what it publishes is that worker's file, judged again the same way.
+      Loads only: `verify`'s `forget` runs outside it and needs no fence
+      (it clears more than the reload's decision; the next load says
+      `reason=check`);
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace. Not a 3b
@@ -711,8 +722,8 @@ Done (spec `--without-*`):
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
   - **Before 3b (all in this section above):** the publish window closed
-    (fence and re-check); the directory checked by the loader (done
-    2026-12-18, trust boundary, above);
+    (fence and re-check, done 2026-12-18); the directory checked by the
+    loader (done 2026-12-18, trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
     2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
