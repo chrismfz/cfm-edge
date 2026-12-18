@@ -168,3 +168,38 @@ fn from_blob_and_merge() {
     assert!(back.exact[&b"a.gr".to_vec()].cert_pem.contains("A2"));
     assert!(back.exact.contains_key(b"b.gr".as_slice()));
 }
+
+// open_trusted (ngx_cfm's lookup on a generation its process found good,
+// ROADMAP §4 3b): the same answers as open on a good blob, and on any
+// damaged one no panic, whatever the per-entry loops would have refused.
+#[test]
+fn open_trusted_answers_as_open_and_never_panics() {
+    let (ix, b) = sample();
+    let trusted = BlobView::open_trusted(&b).unwrap();
+    // the index the blob was written from, not open (which is open_trusted
+    // plus loops: the same view by construction)
+    for sni in [&b"a.gr"[..], b"www.a.gr", b"b.gr", b"x.a.gr", b"none.gr", b"", b"A.GR."] {
+        let want = ix.lookup(sni).map(|p| (p.cert_pem.as_bytes(), p.key_pem.as_bytes()));
+        assert_eq!(trusted.lookup(sni), want, "{sni:?}");
+    }
+    assert_eq!(trusted.version(), ix.version.as_bytes());
+    for n in 0..b.len() {
+        assert!(BlobView::open_trusted(&b[..n]).is_err(), "truncated at {n}");
+    }
+    for i in 0..b.len() {
+        for x in [0x01u8, 0x80, 0xff] {
+            let mut c = b.clone();
+            c[i] ^= x;
+            if let Ok(v) = BlobView::open_trusted(&c) {
+                for sni in [&b"a.gr"[..], b"x.a.gr", b"b.gr", b"www.a.gr"] {
+                    let m = v.lookup_match(sni);
+                    let _ = v.lookup(sni);
+                    if let Some((_, _, p)) = m {
+                        let _ = v.pair(p);
+                    }
+                }
+                let _ = v.names().count();
+            }
+        }
+    }
+}

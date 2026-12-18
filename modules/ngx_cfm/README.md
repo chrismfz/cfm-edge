@@ -47,7 +47,7 @@ variable is for an access log (shadow) until the facts are trusted.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -66,6 +66,15 @@ the comparison off. C declaration and results: `src/certs.rs`
 (`CfmCertsAnswerV1`, `LOOKUP_*`) and ROADMAP.md §4 3a; a change to the
 call or the struct is a new symbol (`_v2`). `smoke.sh` and the
 rpm's `%check` fail a binary that does not export it.
+
+For phase 3b (ROADMAP.md §4) the same lookup takes `opts` bit 2 (copy no PEM:
+the version and the matched name only, for the Lua's object cache), opens a
+generation its worker already found good without the full check
+(`BlobView::open_trusted`: the O(1) part of `open`, fuzzed for no panic on
+any bytes and for the index's answers), and the directive takes
+`serve=on` (off when absent): `cfm_certs_serve_v1()` answers 1 in each worker
+of a configuration that says so, 0 otherwise. The switch is read by CFM's Lua;
+an older cfm-edge refuses the parameter, so it goes off before a downgrade.
 
 ## Build
 

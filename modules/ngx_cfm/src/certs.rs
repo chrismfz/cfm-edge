@@ -48,6 +48,7 @@
 //! before CFM #2123 (0750 since, at every daemon start): a node whose daemon
 //! has not restarted since loads nothing here until it does.
 
+use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -126,6 +127,9 @@ pub struct MainConf {
     /// `init_module` applies the reload's decision once nginx has committed
     /// the new cycle; null for a new zone
     pub reused: *const c_void,
+    /// `serve=on`: 3b, the native store may serve (ROADMAP §4); the Lua asks
+    /// `cfm_certs_serve_v1`. Off when absent.
+    pub serve: bool,
 }
 
 impl Default for MainConf {
@@ -142,6 +146,7 @@ impl Default for MainConf {
             claim_zone: ptr::null_mut(),
             epoch: 0,
             reused: ptr::null(),
+            serve: false,
         }
     }
 }
@@ -352,7 +357,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -375,6 +380,7 @@ pub unsafe extern "C" fn directive(
         let mut max = MAX_DEFAULT;
         let mut interval = INTERVAL_DEFAULT;
         let mut owner: u32 = 0;
+        let mut serve = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -408,6 +414,10 @@ pub unsafe extern "C" fn directive(
                         return c"has an invalid owner= (a numeric uid)".as_ptr() as *mut c_char;
                     }
                 }
+            } else if s == b"serve=on" {
+                serve = true;
+            } else if s == b"serve=off" {
+                serve = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -456,6 +466,7 @@ pub unsafe extern "C" fn directive(
         mcf.max = max;
         mcf.interval = interval;
         mcf.owner = owner;
+        mcf.serve = serve;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -592,6 +603,16 @@ struct Worker {
     publish_fails: u32,
     publish_retry_at: u64,
     publish_said_at: u64,
+    /// the generation this process last found good (its `verify` passed, or
+    /// its lookup's full open did) and the one it last found bad (0: none):
+    /// a lookup opens a good generation without the full check
+    /// (`BlobView::open_trusted`) and answers BAD_BLOB for a bad one. Cells:
+    /// the lookup holds only `&Worker`. `checked_gen` is set BEFORE a check
+    /// and must never stand for "good".
+    good_gen: Cell<u64>,
+    bad_gen: Cell<u64>,
+    /// `serve=on` in this worker's configuration (`cfm_certs_serve_v1`)
+    serve: bool,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
     /// and needs not be: it clears more than the reload's decision does, so
@@ -671,6 +692,9 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             publish_retry_at: 0,
             publish_said_at: 0,
             wrote: false,
+            good_gen: Cell::new(0),
+            bad_gen: Cell::new(0),
+            serve: mcf.serve,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -687,9 +711,14 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms (shadow: serves nothing)",
+            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({})",
             (*w).shown,
-            (*w).interval
+            (*w).interval,
+            if (*w).serve {
+                "serve=on: the Lua may serve from it"
+            } else {
+                "shadow: serves nothing"
+            }
         );
     }
 }
@@ -1276,7 +1305,12 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     w.publish_fails = 0;
     w.publish_retry_at = 0;
     // under the data lock with the flip: a lookup reads `flags` with the
-    // generation, so the two always describe the same blob
+    // generation, so the two describe the same blob, except after a loader
+    // killed between these stores and `active` (the master frees the lock):
+    // the old half is then current with the new blob's flags, under a new
+    // generation. A wrong flag only makes the Lua skip or compare a pair it
+    // need not; one atomic word for flags and `active` is phase 4's
+    // (ROADMAP §4)
     let mut flags = 0;
     if mode == "merge" {
         flags |= LOOKUP_FLAG_MERGED;
@@ -1288,8 +1322,12 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         flags |= LOOKUP_FLAG_PARTIAL;
     }
     h.flags.store(flags, Ordering::Release);
-    h.active.store(target as u32, Ordering::Release);
+    // the generation first: a loader killed between the two stores (the
+    // master frees the lock) must leave the old half under a NEW generation,
+    // which a lookup checks in full before it trusts it, never the new half
+    // under an old one some process already found good (ROADMAP §4, 3b)
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    h.active.store(target as u32, Ordering::Release);
     unlock_data(w);
     // the header's bookkeeping right after the flip, before the zeroing
     // below (milliseconds for tens of MB). An old worker past its last
@@ -1401,6 +1439,12 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         }
     };
     if ok && sum_ok {
+        // a generation is one publish: found good here, a lookup may open it
+        // without the full check
+        w.good_gen.set(generation);
+        if w.bad_gen.get() == generation {
+            w.bad_gen.set(0);
+        }
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
@@ -1413,7 +1457,13 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
             t.elapsed().as_micros()
         );
     } else {
-        // the next tick reads the file again and replaces the bad half
+        // the next tick reads the file again and replaces the bad half; until
+        // then a lookup answers BAD_BLOB for this generation (the 10-minute
+        // recheck revokes a generation found good before)
+        w.bad_gen.set(generation);
+        if w.good_gen.get() == generation {
+            w.good_gen.set(0);
+        }
         let old = stale(w, h);
         if !old {
             forget(h, RESEED_CHECK);
@@ -1481,8 +1531,9 @@ pub const LOOKUP_BUSY: c_int = -2;
 pub const LOOKUP_EMPTY: c_int = -3;
 /// the buffer is too small: the lengths say what it needs
 pub const LOOKUP_SHORT: c_int = -4;
-/// the current blob does not open (its checks failed): the next check
-/// rebuilds it
+/// the current blob does not open (its checks failed), or this process found
+/// its generation bad (its `verify` failed: the sum, or a name the blob
+/// answers wrongly, even if it opens): the next load rebuilds it
 pub const LOOKUP_BAD_BLOB: c_int = -5;
 /// a null `out`, a null `sni` / `buf` with a non-zero length, or an unknown
 /// `opts` bit
@@ -1490,6 +1541,11 @@ pub const LOOKUP_BAD_ARGS: c_int = -6;
 
 /// `opts` bit: copy the key PEM too (3b serves it; 3a compares without it)
 pub const LOOKUP_OPT_KEY: c_int = 1;
+/// `opts` bit: copy no PEM, only the version and the matched name (3b's
+/// cache hit: the Lua holds the pair's digests and objects). With
+/// `LOOKUP_OPT_KEY` too it is BAD_ARGS. An older cfm-edge answers BAD_ARGS
+/// for it (an unknown bit): a reason for the Lua to serve.
+pub const LOOKUP_OPT_NO_PEM: c_int = 2;
 /// `kind`
 pub const LOOKUP_KIND_NONE: u32 = 0;
 pub const LOOKUP_KIND_EXACT: u32 = 1;
@@ -1544,7 +1600,10 @@ pub unsafe extern "C" fn cfm_certs_lookup_v1(
         kind: LOOKUP_KIND_NONE,
         flags: 0,
     };
-    if (sni.is_null() && sni_len != 0) || (buf.is_null() && cap != 0) || opts & !LOOKUP_OPT_KEY != 0
+    if (sni.is_null() && sni_len != 0)
+        || (buf.is_null() && cap != 0)
+        || opts & !(LOOKUP_OPT_KEY | LOOKUP_OPT_NO_PEM) != 0
+        || opts == LOOKUP_OPT_KEY | LOOKUP_OPT_NO_PEM
     {
         return LOOKUP_BAD_ARGS;
     }
@@ -1567,7 +1626,7 @@ pub unsafe extern "C" fn cfm_certs_lookup_v1(
     }
     // SAFETY: as above; the rest runs under the data lock, which keeps the
     // current half current and whole
-    let rc = unsafe { lookup_locked(w, name, buf, cap, opts & LOOKUP_OPT_KEY != 0, out) };
+    let rc = unsafe { lookup_locked(w, name, buf, cap, opts, out) };
     unlock_data(w);
     rc
 }
@@ -1581,9 +1640,11 @@ unsafe fn lookup_locked(
     sni: &[u8],
     buf: *mut u8,
     cap: usize,
-    want_key: bool,
+    opts: c_int,
     out: &mut CfmCertsAnswerV1,
 ) -> c_int {
+    let want_key = opts & LOOKUP_OPT_KEY != 0;
+    let no_pem = opts & LOOKUP_OPT_NO_PEM != 0;
     // SAFETY: the zone's header, mapped for this worker's life
     let h = unsafe { &*w.header };
     let active = h.active.load(Ordering::Acquire);
@@ -1596,10 +1657,31 @@ unsafe fn lookup_locked(
     // before `active` named it, and neither written nor zeroed while the
     // data lock is held
     let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-    let Ok(v) = BlobView::open(blob) else {
+    // the generation and `active` are stable under the data lock: one
+    // generation is one publish. A generation this process found good opens
+    // without the per-entry loops; one it found bad answers BAD_BLOB; any
+    // other gets the full check, which then decides (ROADMAP §4, 3b)
+    let generation = h.generation.load(Ordering::Acquire);
+    if generation != 0 && generation == w.bad_gen.get() {
+        return LOOKUP_BAD_BLOB;
+    }
+    let opened = if generation != 0 && generation == w.good_gen.get() {
+        BlobView::open_trusted(blob)
+    } else {
+        let full = BlobView::open(blob);
+        if generation != 0 {
+            if full.is_ok() {
+                w.good_gen.set(generation);
+            } else {
+                w.bad_gen.set(generation);
+            }
+        }
+        full
+    };
+    let Ok(v) = opened else {
         return LOOKUP_BAD_BLOB;
     };
-    out.generation = h.generation.load(Ordering::Acquire);
+    out.generation = generation;
     out.flags = h.flags.load(Ordering::Acquire);
     let ver = v.version();
     let hit = v
@@ -1612,7 +1694,11 @@ unsafe fn lookup_locked(
             } else {
                 LOOKUP_KIND_EXACT
             };
-            (n, c, if want_key { k } else { &[] })
+            if no_pem {
+                (n, &[][..], &[][..])
+            } else {
+                (n, c, if want_key { k } else { &[] })
+            }
         }
         None => (&[], &[], &[]),
     };
@@ -1644,4 +1730,24 @@ unsafe fn lookup_locked(
     } else {
         LOOKUP_MISS
     }
+}
+
+/// Whether this worker's configuration says `serve=on` (3b, ROADMAP §4): 1
+/// on; 0 off, without `cfm_certs_shadow`, outside a worker, or before
+/// ngx_cfm's init_process in this worker (lua's init_worker runs first, so
+/// the Lua asks on its first handshake). Read from the worker's own
+/// configuration, which a reload replaces with new workers. Exported
+/// (`-Wl,-E`); `smoke.sh` and `%check` check it.
+///
+/// # Safety
+/// To be called in a worker's own thread (the Lua's handlers).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_serve_v1() -> c_int {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return 0;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    c_int::from(unsafe { (*w).serve })
 }
