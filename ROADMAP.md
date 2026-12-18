@@ -721,13 +721,91 @@ Done (spec `--without-*`):
     the entries the new version no longer holds are freed explicitly
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
+
+    **3b design, proposed 2026-12-18 for the operator's decision (no code
+    before it).** Per handshake the Lua is cheap today because the work
+    is up front: `set_cert` is a Lua table lookup (O(1), a few µs) and
+    sets certificate and key objects parsed at ingest, every pair in every
+    worker on every version (earth: ~1050 pairs x 6 workers). The 3a
+    lookup is the opposite: each call takes the data lock and opens the
+    blob with its full check (every range, the sort: O(names), tens of µs
+    on earth's 7.5k), then copies PEMs; fine for 1 handshake in 64, not
+    for every one. 3b makes both costs small:
+    - **The lookup trusts a checked generation** (cfm-edge). Each worker
+      already checks every new generation in full (`verify`, under the
+      claim). A lookup that finds the generation it reads under the data
+      lock equal to the one this worker checked and found good opens the
+      blob without the full check (the ranges each access touches are
+      still bounds-checked): a binary search, about a µs. Same symbol, same
+      answers (`_v1`); a generation not checked yet takes the full check as
+      today.
+    - **Objects once per pair, lazily** (CFM Lua). A per-worker cache
+      keyed by the generation and the matched entry (kind and name) holds
+      the pair's digests and its parsed certificate and key objects; a
+      hit asks the lookup without a copy (a new `opts` bit: names and
+      digests only; an older cfm-edge answers `-6`, unknown bit, and the
+      Lua serves). Only pairs actually asked for are parsed (the Lua
+      parses all of them at ingest), and the cache is dropped whole when
+      the worker's version changes (OpenSSL's memory freed explicitly,
+      then a GC step, as ingest does). The key still passes through a Lua
+      string to be parsed (`ssl.parse_pem_priv_key`), as every key does
+      today from the payload: no new exposure; parsing it in ngx_cfm
+      (OpenSSL's C API declared by hand, no crate) is phase 4's.
+    - **The order in `set_cert`:** the Lua's own lookup first, as today
+      (the fallback and the comparison need it); then, when the switch is
+      on and the 3a terms hold (the worker's own version, flags 0, a
+      replaced store, no unclean candidate), the native answer; its
+      objects from the cache or parsed now; only when both objects are
+      ready, `clear_certs` and set them. Anything else, the Lua's objects,
+      in the same handshake.
+    - **Proposed: in 3b the native store serves only what the Lua would
+      serve** (the same entry, the same cert and key digests); a
+      disagreement serves the Lua's pair and is logged, as in 3a. The
+      Lua's lookup runs anyway, so this costs one comparison of digests,
+      and it makes 3b serve native objects with no chance of serving
+      another certificate: what the canary proves is the native path
+      itself (lookup, copy, parse, cache, set). Phase 4, where the Lua
+      goes, is where the native answer stands alone.
+    - **The switch** (proposed: a `serve=on` parameter of
+      `cfm_certs_shadow` in the drop-in; off when absent). ngx_cfm exports
+      `cfm_certs_serve_v1()` (1 on, 0 off or not configured), asked once
+      per worker on its first handshake (`init_worker_by_lua` runs before
+      ngx_cfm's init). On and off is an edit of the drop-in and a reload,
+      no binary; CFM's CLI (`cfm edge certs serve on|off`) writes it only
+      when the binary exports the symbol, runs `-t`, reloads. An older
+      cfm-edge refuses the unknown parameter at `-t`, so it never runs
+      with a switch it cannot honour. The other way (a CFM setting the
+      Lua reads) works on any binary and needs no new symbol, but splits
+      the native store's state between two places.
+    - **Reading:** the 10-minute summary adds `served_native=` and
+      `served_lua=` with the reasons the Lua served (off, version, flags,
+      unclean, miss, disagree, parse); `edge_health` J (`served-cert`)
+      keeps checking what the edge serves against the daemon's index,
+      whichever store served it; the handshake's cost through cfm-edge's
+      `$cfm_tls_rtt` (patch 0003) and the workers' CPU, before and
+      after on the same canary.
+    - **Rollout:** titan, then virgo, rigel, earth, a day each: `disagree`
+      0 with the key, `served_native` the large share, no alert, J ok, no
+      change in handshake time or CPU. Rollback: `serve=off` and a reload
+      (the Lua's store was serving all along as the fallback); the drop-in
+      off as before.
+    - **Work:** a cfm-edge PR (the trusted generation, the `opts` bit, the
+      switch and its symbol; Test::Nginx cases, fuzz, ASan, `cfm-conf`
+      with the switch on and off) and a CFM PR (the Lua path, the cache,
+      the counters, the CLI), each with its two reviews; both ship with
+      the switch off.
+    - **For the operator to decide:** (1) the switch in the drop-in
+      (proposed) or in CFM's config; (2) 3b serves only what the Lua
+      would serve (proposed) or whatever the native store answers under
+      the 3a terms; (3) the object cache dropped whole on each version
+      (proposed: simple, re-parses only the pairs used).
   - **Before 3b (all in this section above):** the publish window closed
     (fence and re-check, done 2026-12-18); the directory checked by the
     loader (done 2026-12-18, trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
-    2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
-    the key too (3a compares the certificate only: in Lua the key would be
+    2026-12-17); done 2026-12-18 in CFM #2137, from the reviews of 3a's
+    CFM side: compare the key too (3a compares the certificate only: in Lua the key would be
     a string nothing wipes), a content digest of the PEMs in the daemon's
     payload (its version hashes the scan's metadata, and each payload build
     reads the files again, so around a renewal one version can carry two
