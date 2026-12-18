@@ -267,8 +267,8 @@ not the reason for this crate; reading the whole body is.
   `max_file_uploads` (earth's ea-php82 has 50, 2026-12-17) reads files a
   scanner at 20 takes for skipped, unread: a shell sent as the 21st file
   had no markers and no `~mm` in the facts. Set it to the largest value the
-  host's PHP allows (`modules/ngx_cfm/README.md`; CFM does not write it
-  yet).
+  host's PHP allows (`modules/ngx_cfm/README.md`; CFM's
+  `cfm edge body on` writes it).
 - Dependencies are pinned exactly (`aho-corasick`, `memchr`; `serde_json`
   for tests only). In the package build they come from `ngx_cfm`'s
   `Cargo.lock`, vendored by `tools/fetch-sources.sh`.

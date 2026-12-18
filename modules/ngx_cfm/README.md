@@ -173,9 +173,9 @@ cannot), add `cfm_body_max_uploads <n>;` (http, server or location, 1 to
 1000, default 20), the largest value the host's PHP allows: the scanner
 then reads as many files as PHP stores, and a shell sent as the 21st file
 is in the facts. A cfm-edge older than the directive refuses it at `-t`.
-CFM does not write it yet (a separate change: it must find the largest
-value in all of those places, and write it only for an edge that has the
-directive). Set above a vhost's own limit, the scanner reads files that
+CFM's `cfm edge body on` writes it (cfm from 2026-12-19): it reads the
+largest value in all of those places, and writes the directive only for an
+edge that has it; run it again after raising `max_file_uploads`. Set above a vhost's own limit, the scanner reads files that
 vhost's PHP skips; past its limit PHP looks for the next boundary line by
 line, the scanner jumps to it, so a field could hide right after a skipped
 file's headers: fields are rule 418's (logonly), not 419's.

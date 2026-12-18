@@ -1,8 +1,8 @@
 # CFM rule 419 (cfm_waf_detectors.lua detect_body_facts_disguise) on one
 # file part, the condition cfm_body's Part::rank puts first (cfm_body::rule419).
-# Both sides run this file: cfm-edge tests/rule419.rs and, once its copy
-# lands with the CFM change that writes cfm_body_max_uploads, CFM
-# scripts/tests/cfm_waf_body_facts_test.lua (keep the two equal).
+# Both sides run this file: cfm-edge modules/cfm_body/tests/rule419.rs and
+# CFM scripts/tests/cfm_waf_body_facts_test.lua, from its copy
+# scripts/tests/fixtures/rule419.txt. Keep the two byte for byte equal.
 #
 # class  ext  mm  hits(comma-separated, - for none)  expect(1|0)  note
 jpeg   php   1  -                    1  DISGUISE: shell.php over JPEG bytes
@@ -98,8 +98,8 @@ jpeg     jsp   1  -                    1  DISGUISE: .jsp over JPEG bytes
 text     jsp   0  -                    0  .jsp of text, nothing disguised
 jpeg     jspx  1  -                    1  DISGUISE: .jspx over JPEG bytes
 text     jspx  0  -                    0  .jspx of text, nothing disguised
-jpeg     htaccess1  -                    1  DISGUISE: .htaccess over JPEG bytes
-text     htaccess0  -                    0  .htaccess of text, nothing disguised
+jpeg     htaccess 1  -                    1  DISGUISE: .htaccess over JPEG bytes
+text     htaccess 0  -                    0  .htaccess of text, nothing disguised
 php      jpg   1  -                    0  ~mm on .jpg is not a script name
 php      png   1  -                    0  ~mm on .png is not a script name
 php      gif   1  -                    0  ~mm on .gif is not a script name

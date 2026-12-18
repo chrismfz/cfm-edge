@@ -12,7 +12,13 @@ fn rule419_matches_the_fixture() {
             continue;
         }
         let f: Vec<&str> = line.split_whitespace().collect();
-        assert!(f.len() >= 5, "line {}: {line}", i + 1);
+        // mm and expect are 0 or 1: a row whose columns ran together
+        // (`htaccess1`) shifts every field and must fail, not pass by chance
+        assert!(
+            f.len() >= 5 && matches!(f[2], "0" | "1") && matches!(f[4], "0" | "1"),
+            "line {}: {line}",
+            i + 1
+        );
         let ext = (f[1] != "-").then_some(f[1]);
         let mm = f[2] == "1";
         let hits: Vec<&str> = if f[3] == "-" {
