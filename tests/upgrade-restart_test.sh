@@ -333,6 +333,9 @@ has "cfm-edge-ro-probe"
 
 run "/run read-only in the sandbox: no warning" active ON ON cfm-edge
 hasnt "/run is writable"; has "cfm-edge-ro-probe"; has "systemctl restart"
+# The probe is meant to fail: every transient run is collected, or each upgrade
+# leaves a failed run-u*.service behind (all 8 nodes, 2026-12-18).
+if awk '/^systemd-run / && !/--collect/ { f = 1 } END { exit !f }' <<<"$CALLS"; then fail "$CURRENT: a systemd-run without --collect"; fi
 
 # virgo, 2026-11-23 (the canary): nginx -t opens the pid file, and the
 # transient -t has no RuntimeDirectory, so its dir comes as a write path; the

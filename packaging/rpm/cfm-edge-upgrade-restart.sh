@@ -276,12 +276,12 @@ fi
 config_test() {
     # systemd-run usable at all (a bus, a running systemd)? Then any failure
     # of the sandboxed -t is the config's, never systemd-run's.
-    if command -v systemd-run >/dev/null 2>&1 && systemd-run --wait --quiet --pipe /bin/true >/dev/null 2>&1; then
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --wait --collect --quiet --pipe /bin/true >/dev/null 2>&1; then
         props="$(mktemp)"
         systemctl cat "$UNIT" 2>/dev/null | grep -E '^(Protect[A-Za-z]*|Private[A-Za-z]*|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths|NoNewPrivileges|CapabilityBoundingSet|RestrictAddressFamilies|RestrictNamespaces|RestrictRealtime|RestrictSUIDSGID|LockPersonality|SystemCall[A-Za-z]*|MemoryDenyWriteExecute|UMask|LimitNOFILE)=' >"$props"
         set --
         while IFS= read -r kv; do
-            if systemd-run --wait --quiet --pipe -p "$kv" /bin/true >/dev/null 2>&1; then
+            if systemd-run --wait --collect --quiet --pipe -p "$kv" /bin/true >/dev/null 2>&1; then
                 set -- "$@" -p "$kv"
             fi
         done <"$props"
@@ -291,15 +291,18 @@ config_test() {
         # (one of its own would remove the live pid dir at exit), so it gets
         # the dir as a write path instead.
         if [ -d "$RUNDIR" ]; then set -- "$@" -p "ReadWritePaths=$RUNDIR"; fi
-        if out="$(systemd-run --wait --quiet --pipe "$@" "$BIN" -t -q 2>&1)"; then
+        if out="$(systemd-run --wait --collect --quiet --pipe "$@" "$BIN" -t -q 2>&1)"; then
             # Does the sandbox still keep /run read-only? systemd 252/257 left
             # it rw under ProtectSystem=strict with ProtectKernelTunables= /
             # ProtectControlGroups= until the unit listed ReadOnlyPaths=/run;
             # a later systemd or directive could undo it without failing
             # anything. A missing hardening, not a broken config: warn, and
             # restart all the same.
+            # --collect on every run here: a probe is meant to fail, and
+            # without it each failed transient unit stays loaded and listed
+            # by systemctl --failed until the next boot.
             probe="/run/.cfm-edge-ro-probe-$$"
-            if systemd-run --wait --quiet --pipe "$@" /bin/sh -c "touch '$probe'" >/dev/null 2>&1; then
+            if systemd-run --wait --collect --quiet --pipe "$@" /bin/sh -c "touch '$probe'" >/dev/null 2>&1; then
                 rm -f "$probe"
                 say "WARNING: /run is writable inside cfm-edge's sandbox on this systemd (ReadOnlyPaths=/run does not hold): its master could write a unit into /run/systemd/system. Restarting anyway; report it."
             fi

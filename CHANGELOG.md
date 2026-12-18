@@ -330,6 +330,15 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **`upgrade-restart.sh` no longer leaves failed transient units behind.**
+  Its sandboxed checks (`systemd-run --wait`: the property probes, the
+  `-t`, the `/run` read-only probe) now pass `--collect`. The read-only
+  probe is meant to fail, and without `--collect` each upgrade left a
+  `run-uNNN.service` ("touch '/run/.cfm-edge-ro-probe-N'") in `systemctl
+  --failed` until the next boot: 12 to 19 on each of the 8 nodes on
+  2026-12-18. The exit codes the script reads are unchanged (checked on
+  EL8's systemd 239); `tests/upgrade-restart_test.sh` fails a `systemd-run`
+  without it. Units already left on a node go with `systemctl reset-failed`.
 - **A long body's facts no longer hide its evidence.** `$cfm_body_facts`
   is kept under 4 KB, and the line used to be cut there (`cut=1`, ~0.7% of
   the fleet's bodies on 2026-12-17, nearly all WordPress admin saves with
