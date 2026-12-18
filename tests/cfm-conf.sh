@@ -260,12 +260,11 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
         -addext "subjectAltName=DNS:example.com" \
         -keyout "$R/3b.key" -out "$R/3b.crt" >/dev/null 2>&1
-    python3 - "$R/3b.crt" "$R/3b.key" "$R/lib/sslcollector/dump.json" <<'PY'
-import json, sys
-c, k, out = sys.argv[1:4]
-e = {"host": "example.com", "cert_pem": open(c).read(), "key_pem": open(k).read(), "fingerprint": "x"}
-json.dump({"version": "cfm-conf-3b", "complete": True, "exact": [e], "wild": []}, open(out, "w"))
-PY
+    # the PEMs as JSON strings (the test images have no python): base64
+    # armour has no quote or backslash, so newlines are all to escape
+    pem_json() { awk 'BEGIN{ORS=""} {print $0 "\\n"}' "$1"; }
+    printf '{"version":"cfm-conf-3b","complete":true,"exact":[{"host":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}],"wild":[]}\n' \
+        "$(pem_json "$R/3b.crt")" "$(pem_json "$R/3b.key")" >"$R/lib/sslcollector/dump.json"
     chown 0:0 "$R/lib/sslcollector/dump.json"; chmod 0644 "$R/lib/sslcollector/dump.json"
     want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on;" >"$R/conf/cfm-certs.conf"
