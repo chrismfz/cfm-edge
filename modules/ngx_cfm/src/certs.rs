@@ -159,7 +159,8 @@ const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
 /// changed only by the holder of the claim, and by the master's reload
 /// decision (`on_reload`), which takes no lock: an old configuration's
 /// worker may be mid-load then, and checks `stale` before each write so as
-/// not to undo it (ROADMAP §4 names the window left). `active` changes under
+/// not to undo it; a write that lands after the master decided anyway is
+/// repaired by `settle` before the claim is let go. `active` changes under
 /// the data lock too, which a reader holds while it reads the current half.
 #[repr(C)]
 struct Header {
@@ -297,7 +298,7 @@ fn settle(w: &Worker, h: &Header, log: *mut ngx_log_t) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: a reload was committed during this load: the next load replaces"
+            "ngx_cfm: cfm_certs_shadow: a reload was committed during this load: the file is judged again"
         );
     }
 }
@@ -592,7 +593,10 @@ struct Worker {
     publish_retry_at: u64,
     publish_said_at: u64,
     /// this tick's load wrote to the header after a `stale` check: `settle`
-    /// runs before the claim is let go
+    /// runs before the claim is let go. `verify`'s `forget` is not covered
+    /// and needs not be: it clears more than the reload's decision does, so
+    /// the next load replaces either way (its `loaded` line then says
+    /// `reason=check`)
     wrote: bool,
 }
 
@@ -1288,8 +1292,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
     // the header's bookkeeping right after the flip, before the zeroing
-    // below (milliseconds for tens of MB): an old worker past its last
-    // `stale` check overwrites a reload's decision only in this short window
+    // below (milliseconds for tens of MB). An old worker past its last
+    // `stale` check may write it over a reload's decision: `settle` then
+    // applies the decision again, before the claim is let go
     h.input_len.store(input_len, Ordering::Release);
     h.input_sum.store(input_sum, Ordering::Release);
     h.tried_len.store(0, Ordering::Release);
