@@ -247,6 +247,92 @@ if [ "$NGX_CFM" = 1 ]; then
         bash -c "[ \$(grep -c ' POST /upload .*php_tag' '$R/logs/body_facts.log') -ge 2 ]"
 fi
 
+# Phase 3b (ROADMAP §4): the native store SERVES, through CFM's own Lua, on
+# this real binary: a dump with one real pair, the drop-in with serve=on, a
+# reload, then TLS handshakes with that SNI must get exactly that pair, and the
+# Lua's summary (its interval cut to seconds in this copy) must say the native
+# store served them with no set failure. Only where CFM's Lua has 3b (it
+# reads cfm_certs_serve_v1) and the config includes the store's drop-in.
+if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.lua" \
+   && grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
+    mkdir -p "$R/lib/sslcollector"
+    chown 0:0 "$R/lib/sslcollector"; chmod 0755 "$R/lib/sslcollector"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
+        -addext "subjectAltName=DNS:example.com,DNS:*.example.com" \
+        -keyout "$R/3b.key" -out "$R/3b.crt" >/dev/null 2>&1
+    # the PEMs as JSON strings (the test images have no python): base64
+    # armour has no quote or backslash, so newlines are all to escape
+    pem_json() { awk 'BEGIN{ORS=""} {print $0 "\\n"}' "$1"; }
+    # an exact name and a wildcard, one pair; $1 pads the file (another
+    # file, the same content for the Lua: a new native generation under the
+    # same version, which drops and frees the workers' caches)
+    write_dump() {
+        local c k
+        c="$(pem_json "$R/3b.crt")"; k="$(pem_json "$R/3b.key")"
+        printf '{"version":"cfm-conf-3b","complete":true,"exact":[{"host":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}],"wild":[{"suffix":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}]}%s\n' \
+            "$c" "$k" "$c" "$k" "${1:-}" >"$R/lib/sslcollector/dump.json.tmp"
+        chown 0:0 "$R/lib/sslcollector/dump.json.tmp"; chmod 0644 "$R/lib/sslcollector/dump.json.tmp"
+        mv -f "$R/lib/sslcollector/dump.json.tmp" "$R/lib/sslcollector/dump.json"
+    }
+    write_dump
+    chown 0:0 "$R/lib/sslcollector/dump.json"; chmod 0644 "$R/lib/sslcollector/dump.json"
+    want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
+    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on;" >"$R/conf/cfm-certs.conf"
+    # every handshake sampled and a summary every 2 s, in this copy only: the
+    # 3a comparison and its summary line are what say who served
+    sed -i -e 's/^local NATIVE_SUMMARY_SECS *= *[0-9]*/local NATIVE_SUMMARY_SECS  = 2/' \
+        -e 's/^local NATIVE_SAMPLE *= *[0-9]*/local NATIVE_SAMPLE        = 1/' "$R/lib/lua/sslcollector.lua"
+    if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t3b.out" && "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
+        ok "3b: the drop-in with serve=on passes -t and reloads"
+    else
+        bad "3b: the drop-in with serve=on"; cat "$R/t3b.out"
+    fi
+    sleep 4
+    shake() {  # $1 SNI, $2 count: the fingerprints served
+        for _ in $(seq 1 "$2"); do
+            echo | timeout 3 openssl s_client -connect 127.0.0.1:9043 -servername "$1" 2>/dev/null \
+                | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true
+        done
+    }
+    got="$(shake example.com 60; shake www.example.com 60)"
+    # a new native generation, the same version and pair: every worker's
+    # cache dropped and its objects freed in a timer (under ASan too)
+    write_dump " "
+    sleep 3
+    got="$got"$'\n'"$(shake example.com 60; shake x.example.com 60)"
+    sleep 3
+    shake example.com 40 >/dev/null
+    sleep 1
+    n_ok="$(grep -cxF "$want" <<<"$got" || true)"
+    echo "  3b    $n_ok/240 handshakes (exact and wildcard, over two generations) got the dump's certificate"
+    check "3b: every handshake got the dump's certificate (exact, wildcard, two generations)" test "$n_ok" = 240
+    check "3b: the second generation was loaded" grep -qa 'cfm_certs_shadow: loaded ver=cfm-conf-3b .* gen=2' "$R"/logs/error.log
+    summ="$( (grep -ah '3b serve=on native=' "$R"/logs/*.log || true) | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
+    echo "  3b    ${summ:-no summary}"
+    check "3b: native serving on in the workers" grep -qa 'native serving on in this worker' "$R"/logs/error.log
+    check "3b: the native store served (native=N>0, set_fail=0)" \
+        bash -c "grep -aE '3b serve=on native=[1-9][0-9]* .*set_fail=0' $R/logs/*.log >/dev/null"
+    check "3b: no failed native set, no native serving turned off" \
+        bash -c "! grep -aqE 'native set failed|native serving off' $R/logs/*.log"
+    # the switch off with the store loaded: the Lua serves, and the same
+    # path runs in shadow on the (here: every) sampled handshake
+    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s;" >"$R/conf/cfm-certs.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+    sleep 4
+    off="$(shake example.com 40; shake x.example.com 40)"
+    sleep 3
+    shake example.com 20 >/dev/null
+    sleep 1
+    n_off="$(grep -cxF "$want" <<<"$off" || true)"
+    check "3b off: every handshake got the dump's certificate" test "$n_off" = 80
+    soff="$( (grep -ah '3b serve=off ' "$R"/logs/*.log || true) | tail -1 | sed 's/.*| 3b //; s/, context.*//')"
+    echo "  3b    off: ${soff:-no summary}"
+    check "3b off: the shadow built the objects (shadow=ok:N) and nothing served natively" \
+        bash -c "grep -aE '3b serve=off native=0 .*shadow=ok:[1-9]' $R/logs/*.log >/dev/null"
+else
+    echo "  note: CFM's Lua has no 3b (cfm_certs_serve_v1) or no store drop-in: the serving path not tried"
+fi
+
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
 # Only ENTRY scripts may fail at require time (they run request logic at load:
 # cfm.lua & co, named by a *_by_lua_file in the config, plus the panel ones the
