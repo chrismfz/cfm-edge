@@ -9,6 +9,26 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **The certificate store's groundwork for 3b, off by default** (ROADMAP §4,
+  3b design reviewed twice):
+  - **A faster lookup.** It opens a generation its worker already found
+    good without the full check (`BlobView::open_trusted`: the O(1) header
+    and table bounds only, every read still bounds-checked). The first
+    lookup of a new generation checks it in full. A generation found bad
+    (by that check or by the worker's `verify`, the 10-minute recheck
+    included) answers `-5`. Same symbol, same answers: a new fuzz leg
+    pins `open_trusted` to `open`'s answers.
+  - **`opts` bit 2:** copy no PEM, only the version and the matched name
+    (an older binary answers `-6`).
+  - **`serve=on|off`** on `cfm_certs_shadow`, off when absent;
+    `cfm_certs_serve_v1()` says it in each worker, and each worker logs
+    it at start. Nothing serves from the store yet: CFM's Lua reads the
+    switch in its own, later, change. An older cfm-edge refuses the
+    parameter at `-t`, so turn it off before a downgrade.
+  - **The flip stores the generation before `active`.** A loader killed
+    between the two leaves the old half under a new generation (checked
+    in full before it is trusted), never the new half under an old one.
+  - `smoke.sh` and `%check` check the new symbol.
 - **`cfm_certs_lookup_v1`, the certificate store's lookup for LuaJIT's FFI
   (phase 3a, ROADMAP §4).** Exported from every build, it answers one SNI as
   the edge Lua's `set_cert` does (normalised, exact then the longest

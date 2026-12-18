@@ -18,7 +18,10 @@
 #     again, and re-reads one that came from a merge (reason=reload);
 #   - the directive refuses what it cannot use;
 #   - cfm_certs_lookup_v1 (phase 3a, the LuaJIT FFI) answers as set_cert,
-#     copies into the caller's buffer, and says not configured or empty.
+#     copies into the caller's buffer, and says not configured or empty;
+#     without the PEMs (opts 2, 3b) it copies the version and name only;
+#     a generation the process found good answers as the full check;
+#   - cfm_certs_serve_v1 says the 3b switch (serve=on in the drop-in).
 # The index's own answers are cfm_certs' tests (cargo test, the lookup
 # fixture the edge Lua also runs).
 use Test::Nginx::Socket 'no_plan';
@@ -654,7 +657,7 @@ has held the claim
 
 
 
-=== TEST 24: cfm_certs_lookup_v1 (phase 3a, LuaJIT FFI) answers as set_cert: exact, normalised, wildcard, miss, a short buffer, a long name
+=== TEST 24: cfm_certs_lookup_v1 (phase 3a, LuaJIT FFI) answers as set_cert: exact, normalised, wildcard, miss, a short buffer, a long name; without the PEMs (opts 2, 3b: an 11-byte buffer is enough); opts 1|2 and an unknown bit are bad arguments
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config
@@ -694,6 +697,9 @@ has held the claim
             ngx.say(ask(string.rep("a", 250) .. ".b.example", 1))
             ngx.say(ask("", 1))
             ngx.say(ask("a.example", 2))
+            ngx.say(ask("x.b.example", 2, 11))
+            ngx.say(ask("a.example", 3))
+            ngx.say(ask("a.example", 4))
         }
     }
 --- user_files eval
@@ -708,6 +714,9 @@ rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
 rc=-4 v=2 n=9 c=56 k=56
 rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
 rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
+rc=1 gen=1 ver=v1 kind=1 name=a.example cert=- key=- flags=0
+rc=1 gen=1 ver=v1 kind=2 name=b.example cert=- key=- flags=0
+rc=-6 v=0 n=0 c=0 k=0
 rc=-6 v=0 n=0 c=0 k=0
 --- timeout: 10
 --- no_error_log
@@ -896,3 +905,127 @@ ok
  qr/cannot read \S+: its directory has mode 757: writable by others than its owner/,
  qr/cannot read \S+: its directory is owned by uid 65534, not root or uid 0/,
  qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1/]
+
+
+
+=== TEST 30: the 3b switch: cfm_certs_serve_v1 says serve=on, 0 when off or absent; every worker logs it at start
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=on;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
+            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- response_body
+serve=1
+--- error_log
+serve=on: the Lua may serve from it
+--- no_error_log
+[error]
+
+
+
+=== TEST 31: the 3b switch off (serve=off, as when absent), and without the directive: 0
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=off;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
+            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP"
+--- response_body
+serve=0
+--- error_log
+(shadow: serves nothing)
+--- no_error_log
+serve=on
+
+
+
+=== TEST 32: without the directive cfm_certs_serve_v1 answers 0 (the symbol is always there)
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
+            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
+        }
+    }
+--- response_body
+serve=0
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: the directive refuses another value of serve=
+--- http_config
+    cfm_certs_shadow /x/dump.json serve=yes;
+--- must_die
+--- error_log
+has an unknown parameter
+
+
+
+=== TEST 34: the trusted generation answers as the full check: many lookups over two generations give the same answers each time (the first lookup of a generation checks it in full, the rest trust it)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            local function run(snis)
+                local seen = {}
+                for i = 1, 200 do
+                    for _, sni in ipairs(snis) do
+                        local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 1, out)
+                        local a = rc .. "/" .. tonumber(out.generation) .. "/" .. tonumber(out.kind)
+                            .. "/" .. ffi.string(buf, out.version_len + out.name_len + out.cert_len + out.key_len)
+                        seen[sni] = seen[sni] or a
+                        if seen[sni] ~= a then return "differs at " .. i .. " for " .. sni end
+                    end
+                end
+                local r = {}
+                for _, sni in ipairs(snis) do r[#r + 1] = sni .. "=" .. seen[sni]:match("^([^/]*/[^/]*/[^/]*)") end
+                return table.concat(r, " ")
+            end
+            local snis = { "a.example", "www.a.example", "x.b.example", "c.example", "nope.example" }
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            ngx.say(run(snis))
+            put([=[' . $::DUMP2 . ']=])
+            ngx.sleep(2.5)
+            ngx.say(run(snis))
+        }
+    }'
+--- response_body
+a.example=1/1/1 www.a.example=1/1/1 x.b.example=1/1/2 c.example=0/1/0 nope.example=0/1/0
+a.example=1/2/1 www.a.example=1/2/1 x.b.example=1/2/2 c.example=1/2/1 nope.example=0/2/0
+--- timeout: 12
+--- no_error_log
+[error]

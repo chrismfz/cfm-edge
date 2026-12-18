@@ -151,6 +151,47 @@ fn range(b: &[u8], off: usize, len: usize) -> Option<&[u8]> {
 
 impl<'a> BlobView<'a> {
     pub fn open(b: &'a [u8]) -> Result<BlobView<'a>, BlobError> {
+        let v = Self::open_trusted(b)?;
+        let r = |at| rd(b, at).ok_or(BlobError::Truncated);
+        for i in 0..v.n_pairs {
+            let at = v.pair_tab + i * PAIR_REC;
+            let ok = range(b, r(at)?, r(at + 4)?).is_some()
+                && range(b, r(at + 8)?, r(at + 12)?).is_some();
+            if !ok {
+                return Err(BlobError::OutOfBounds("pair"));
+            }
+        }
+        for (tab, n, what) in [
+            (v.exact_tab, v.n_exact, "exact"),
+            (v.wild_tab, v.n_wild, "wild"),
+        ] {
+            let mut prev: Option<&[u8]> = None;
+            for i in 0..n {
+                let at = tab + i * NAME_REC;
+                let name = range(b, r(at)?, r(at + 4)?).ok_or(BlobError::OutOfBounds(what))?;
+                if r(at + 8)? >= v.n_pairs {
+                    return Err(BlobError::OutOfBounds(what));
+                }
+                if let Some(p) = prev {
+                    if p >= name {
+                        return Err(BlobError::Unsorted(what));
+                    }
+                }
+                prev = Some(name);
+            }
+        }
+        Ok(v)
+    }
+
+    /// The O(1) part of [`open`](Self::open): the header, `total_len`, the
+    /// version's range and the three tables' bounds, not the per-entry
+    /// loops (every pair's ranges, each name's range and pair, the sort).
+    /// For a blob a full `open` already passed (ngx_cfm's lookup trusts a
+    /// generation its process found good, ROADMAP §4 3b): every read still
+    /// goes through `get`, so on any other bytes it answers wrongly or not
+    /// at all, never out of bounds (the fuzz target checks both: no panic,
+    /// and the same answers as `open` wherever `open` succeeds).
+    pub fn open_trusted(b: &'a [u8]) -> Result<BlobView<'a>, BlobError> {
         if b.len() < HDR {
             return Err(BlobError::Truncated);
         }
@@ -180,33 +221,6 @@ impl<'a> BlobView<'a> {
             || !tab_ok(v.pair_tab, v.n_pairs, PAIR_REC)
         {
             return Err(BlobError::OutOfBounds("table"));
-        }
-        for i in 0..v.n_pairs {
-            let at = v.pair_tab + i * PAIR_REC;
-            let ok = range(b, r(at)?, r(at + 4)?).is_some()
-                && range(b, r(at + 8)?, r(at + 12)?).is_some();
-            if !ok {
-                return Err(BlobError::OutOfBounds("pair"));
-            }
-        }
-        for (tab, n, what) in [
-            (v.exact_tab, v.n_exact, "exact"),
-            (v.wild_tab, v.n_wild, "wild"),
-        ] {
-            let mut prev: Option<&[u8]> = None;
-            for i in 0..n {
-                let at = tab + i * NAME_REC;
-                let name = range(b, r(at)?, r(at + 4)?).ok_or(BlobError::OutOfBounds(what))?;
-                if r(at + 8)? >= v.n_pairs {
-                    return Err(BlobError::OutOfBounds(what));
-                }
-                if let Some(p) = prev {
-                    if p >= name {
-                        return Err(BlobError::Unsorted(what));
-                    }
-                }
-                prev = Some(name);
-            }
         }
         Ok(v)
     }
