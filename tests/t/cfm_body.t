@@ -453,7 +453,7 @@ cut=1
 --- config eval: "cfm_body_max_uploads 50;\n" . $::Config
 --- raw_request eval
 my $b = "";
-$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g[]\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g$_\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
 $b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
 ::post("/up", $b)
 --- response_body
@@ -470,7 +470,7 @@ ok
 --- config eval: $::Config
 --- raw_request eval
 my $b = "";
-$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g[]\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g$_\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
 $b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
 ::post("/up", $b)
 --- response_body
@@ -485,6 +485,8 @@ ok
 === TEST 25: cfm_body_max_uploads refuses a value outside 1 to 1000
 --- http_config
     cfm_body_max_uploads 0;
+--- config
+    location = /t { return 200; }
 --- must_die
 --- error_log
 "cfm_body_max_uploads" directive needs a number from 1 to 1000
