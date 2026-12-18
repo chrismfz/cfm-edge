@@ -859,6 +859,36 @@ Done (spec `--without-*`):
       lookup without PEMs, the cache, the set and its fallback) in live
       traffic. Phase 4 parses natively and stands alone; it is judged on
       its own measurements.
+    - **Timings, measured (2026-12-18), the record phase 4 is compared
+      with.** What `set_cert` µs measure: from the end of the Lua's own
+      lookup (its table probe, a few µs, is outside both) to the
+      certificate and key set. `us_lua` is then the Lua's `clear_certs` +
+      `set_cert` + `set_priv_key` with the DER objects it parsed at
+      ingest. `us_native` is the native lookup through FFI (the data
+      lock, the binary search, the version and name copied), the 3a terms
+      and decision 2's compares in Lua, the per-worker object cache (a
+      parse of the chain and key on a miss), then the same three calls:
+      "Lua and native", not "native". Per node, the median over the
+      10-minute summaries of each worker's p50 and p99 (ranges in
+      brackets), from the error log of 2026-12-18:
+
+      | node (CPU) | Lua only, `serve` off (17:54-21:04) | Lua + native, `serve=on` (first 30-40 min) |
+      |---|---|---|
+      | titan (Ryzen 9 7950X3D) | p50 15 (13-17), p99 27 (24-32), 108 windows | p50 31 (30-36), p99 63 (52-366), 24 windows |
+      | rigel (EPYC 4545P) | p50 14 (12-16), p99 29 (24-35), 102 | p50 30 (29-34), p99 151 (52-370), 18 |
+      | virgo (Xeon E5-2695 v4) | p50 16 (13-27), p99 89 (42-239), 102 | p50 56 (48-71), p99 913 (798-1390), 18 |
+      | earth (Xeon E5-2697 v3) | p50 11 (9-17), p99 81 (28-106), 126 | still shadow |
+
+      The first windows after `serve=on` carry the cache's fills (on
+      virgo ~150 parses in ~770 handshakes per worker): titan's second
+      window already read p99 56-87 µs on 4 of its 6 workers. The steady
+      state is read again the morning after. Against a full handshake's
+      CPU (~0.3-0.4 ms, §7) the difference does not show to a visitor.
+      Phase 4 must time the WHOLE callback (from its first line: the
+      native lookup is then the only one) on these same nodes, next to
+      this table; a native-only path does one lookup, no Lua compares and
+      no second store, so it is expected under the "Lua + native" column,
+      not proven to beat "Lua only" until measured.
     - **Not changed by 3b:** no-SNI returns before any lookup (the
       default certificate, as today); session resumption skips the
       callback and serves the same bytes either way, so `serve` off needs
