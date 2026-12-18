@@ -268,7 +268,10 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     chown 0:0 "$R/lib/sslcollector/dump.json"; chmod 0644 "$R/lib/sslcollector/dump.json"
     want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on;" >"$R/conf/cfm-certs.conf"
-    sed -i 's/^local NATIVE_SUMMARY_SECS *= *[0-9]*/local NATIVE_SUMMARY_SECS  = 2/' "$R/lib/lua/sslcollector.lua"
+    # every handshake sampled and a summary every 2 s, in this copy only: the
+    # 3a comparison and its summary line are what say who served
+    sed -i -e 's/^local NATIVE_SUMMARY_SECS *= *[0-9]*/local NATIVE_SUMMARY_SECS  = 2/' \
+        -e 's/^local NATIVE_SAMPLE *= *[0-9]*/local NATIVE_SAMPLE        = 1/' "$R/lib/lua/sslcollector.lua"
     if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t3b.out" && "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
         ok "3b: the drop-in with serve=on passes -t and reloads"
     else
@@ -287,7 +290,7 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     n_ok="$(grep -cxF "$want" <<<"$got" || true)"
     echo "  3b    $n_ok/120 handshakes got the dump's certificate"
     check "3b: every handshake with that SNI got the dump's certificate" test "$n_ok" = 120
-    summ="$(grep -ah '3b serve=on native=' "$R"/logs/*.log | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
+    summ="$( (grep -ah '3b serve=on native=' "$R"/logs/*.log || true) | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
     echo "  3b    ${summ:-no summary}"
     check "3b: native serving on in the workers" grep -qa 'native serving on in this worker' "$R"/logs/error.log
     check "3b: the native store served (native=N>0, set_fail=0)" \
