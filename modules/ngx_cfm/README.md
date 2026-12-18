@@ -165,13 +165,20 @@ and reload; otherwise the upgrade script keeps the running edge (its `-t`
 fails), but the binary on disk refuses the config and the next restart or
 reboot leaves the edge down.
 
-On a host whose PHP reads more than 20 files from one body (php.ini
-`max_file_uploads`, `PHP_INI_SYSTEM`: a php.ini raises it, not `.htaccess`
-or `.user.ini`; CloudLinux's PHP selector can set it per user), add `cfm_body_max_uploads <n>;` (http, server or location, 1 to
+On a host whose PHP reads more than 20 files from one body
+(`max_file_uploads`, `PHP_INI_SYSTEM`: a php.ini, a php-fpm pool's
+`php_admin_value`, an httpd `php_admin_value` (LSAPI, mod_php) or
+CloudLinux's PHP selector raise it; `.htaccess` php_value and `.user.ini`
+cannot), add `cfm_body_max_uploads <n>;` (http, server or location, 1 to
 1000, default 20), the largest value the host's PHP allows: the scanner
 then reads as many files as PHP stores, and a shell sent as the 21st file
-is in the facts. A cfm-edge older than the directive refuses it at `-t`,
-so CFM writes it only for an edge that has it.
+is in the facts. A cfm-edge older than the directive refuses it at `-t`.
+CFM does not write it yet (a separate change: it must find the largest
+value in all of those places, and write it only for an edge that has the
+directive). Set above a vhost's own limit, the scanner reads files that
+vhost's PHP skips; past its limit PHP looks for the next boundary line by
+line, the scanner jumps to it, so a field could hide right after a skipped
+file's headers: fields are rule 418's (logonly), not 419's.
 
 The canary nodes of the `.rust` build were pinned (`dnf versionlock add
 cfm-edge`): once a normal build with the module is in the repo, remove the

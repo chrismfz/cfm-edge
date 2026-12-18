@@ -16,11 +16,18 @@ Fixed / Hardened / Security / Removed**.
   read, so a shell sent as the 25th file had no markers and no `~mm` in
   `$cfm_body_facts` and CFM's rule 419 (which blocks) could not see it.
   The directive (http, server or location; 1 to 1000; default 20) sets the
-  limit; CFM writes it from the host's php.ini files. With more files than
+  limit. CFM does not write it yet: until a CFM change finds the host's
+  largest value (php.ini, php-fpm pools, httpd `php_admin_value`, the
+  CloudLinux selector) and writes it, a node stays at 20 unless the drop-in
+  is edited by hand (`modules/ngx_cfm/README.md`). With more files than
   fit in the 4 KB line, the files rule 419 blocks on now rank first
   (`cfm_body::rule419`, against the fixture `tests/fixtures/rule419.txt`
   that CFM's Lua runs too), so one is always in the line: 127 decoy files
-  with short tokens could otherwise push the shell out. `tests/t/cfm_body.t`
+  with short tokens could otherwise push the shell out. The compact token
+  of such a part keeps what the rule decides on (a context marker, a call,
+  a superglobal) before the rest of its markers: in plain order the short
+  tag and seven calls could take the eight slots and drop the superglobal
+  (independent review). `tests/t/cfm_body.t`
   23–25, `tests/summary_budget.rs`, `tests/rule419.rs`, the fuzz target's
   invariants.
 - **A downgrade no longer leaves the edge unable to start over the
