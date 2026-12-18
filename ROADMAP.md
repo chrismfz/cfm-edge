@@ -551,10 +551,15 @@ Done (spec `--without-*`):
       the master raises the epoch itself once the reload is committed
       (`on_commit`, so the old workers are stale from then, not only once a
       new worker has started), and the header's bookkeeping follows the flip
-      with the old half zeroed last (2026-12-17): what is left is an old
-      worker past its last check at the instant the master decides, which
-      can still publish over the decision for that one load (the flip and a
-      few stores); phase 3 needs a fence and a re-check after the publish;
+      with the old half zeroed last (2026-12-17). Closed 2026-12-18: a
+      worker that wrote to the header after a `stale` check fences and
+      checks again before it lets the claim go (`settle`), and the master
+      fences between raising the epoch and reading the header (Dekker's
+      order: at least one sees the other); a worker that finds itself stale
+      then applies the reload's "not kept" itself (the next load replaces:
+      one more parse at most). The flip itself can still land for an old
+      worker past its check under the data lock; what it publishes is that
+      worker's file, and the reseed makes the next load replace it;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
       changes or a reload: retry such a merge once as a replace. Not a 3b
@@ -711,8 +716,8 @@ Done (spec `--without-*`):
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
   - **Before 3b (all in this section above):** the publish window closed
-    (fence and re-check); the directory checked by the loader (done
-    2026-12-18, trust boundary, above);
+    (fence and re-check, done 2026-12-18); the directory checked by the
+    loader (done 2026-12-18, trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
     2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
