@@ -100,8 +100,20 @@ mkdir -p "$root/DEBIAN"
 size_kb="$(du -sk --exclude=DEBIAN "$root" | cut -f1)"
 sed -e "s/@VERSION@/$version/" -e "s/@INSTALLED_SIZE@/$size_kb/" \
     "$REPO_DIR/packaging/deb/control.in" >"$root/DEBIAN/control"
+# The certificate store's downgrade guard has a path of its own per build
+# (the spec says why): prerm and postrm name exactly this package's.
+shopt -s nullglob
+guards=("$root"/usr/lib/cfm-edge/certs-serve-guard-*.sh)
+shopt -u nullglob
+[ "${#guards[@]}" = 1 ] || { echo "build-deb: want exactly one usr/lib/cfm-edge/certs-serve-guard-*.sh in the rpm, found ${#guards[@]}" >&2; exit 1; }
+guard="/${guards[0]#"$root"/}"
 for s in postinst prerm postrm; do
-    install -m 0755 "$REPO_DIR/packaging/deb/$s" "$root/DEBIAN/$s"
+    sed "s|@CERTS_GUARD@|$guard|g" "$REPO_DIR/packaging/deb/$s" >"$root/DEBIAN/$s"
+    chmod 0755 "$root/DEBIAN/$s"
+    if grep -q '@[A-Z_]*@' "$root/DEBIAN/$s"; then
+        echo "build-deb: $s keeps a placeholder" >&2
+        exit 1
+    fi
 done
 install -m 0644 "$REPO_DIR/packaging/deb/triggers" "$root/DEBIAN/triggers"
 (cd "$root" && find . -path ./DEBIAN -prune -o -type f -printf '%P\0' \

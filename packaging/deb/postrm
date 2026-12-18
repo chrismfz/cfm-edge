@@ -1,5 +1,7 @@
 #!/bin/sh
-# cfm-edge .deb postrm: reload systemd after a removal; on purge, remove the
+# cfm-edge .deb postrm: on an upgrade to another version (a downgrade too),
+# drop a native-certificate `serve=` an older binary cannot read
+# (certs-serve-guard-<version>-<release>.sh); reload systemd after a removal; on purge, remove the
 # /etc files postinst seeded (only those still as we installed them: an edited
 # one stays, as dpkg leaves an edited conffile) and /var/lib/cfm-edge. The
 # logs stay.
@@ -8,6 +10,17 @@ set -e
 SUMS=/var/lib/cfm-edge/config-files.sha256
 
 case "$1" in
+upgrade)
+    # Another version replaces this one: the rpm's preun step. On a
+    # downgrade the older package's files are in place and this package's
+    # certs-serve-guard-<version>.sh not removed yet (dpkg removes the files the new
+    # version lacks after this). Remove a `serve=` the older binary cannot
+    # read, before its postinst trigger tests the config.
+    # This build's own copy (build-deb.sh writes its versioned path).
+    if [ -x @CERTS_GUARD@ ]; then
+        @CERTS_GUARD@ package || :
+    fi
+    ;;
 remove)
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || :
