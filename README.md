@@ -1,31 +1,14 @@
 # cfm-edge
 
-CFM's own in-path edge proxy: the **pristine nginx.org release** plus exactly
-the Lua stack CFM's edge needs, packaged under its own name so it conflicts
-with nothing (OpenResty, Angie, ea-nginx).
+CFM's own in-path hardened edge proxy
 
-Why it exists: on 2026-11-18 nginx 1.31.9 fixed ten CVEs (among them the
-nginx2root HTTP/2 RCE, CVE-2026-123007). A day later neither OpenResty nor
-Angie had shipped it, and every CFM edge waited on two third parties. With
-cfm-edge the wait is the time from nginx.org's release to our own build.
-
-What comes next (hardening, the fleet blockers): ROADMAP.md. The
-integration state and next steps: HANDOFF.md.
 
 ## A hardened edge
-
-**Why.** The edge parses every request to every site on the server, before
-WAF or challenge. An RCE in it (nginx2root, CVE-2026-123007, was one; there
-will be others) hands the attacker that process. Two things then decide the
-damage: how soon the fix runs, and what the process may touch until it does.
-On a cPanel server `/home` is every customer's site, and the access logs hold
-every visitor's IP and full URL.
 
 **Against what the fleet ran before** (measured 2026-11-23):
 
 | | OpenResty / WebShield, as packaged | cfm-edge |
 |---|---|---|
-| Time to an nginx security fix | the vendor's: nginx 1.31.9 shipped 2026-11-18, OpenResty 1.31.9.1 reached the nodes 2026-11-23 | our own build from nginx.org; `check-deps` looks every 2 h and flags a `Security:` release |
 | Inputs | the vendor's | nginx sha256 + PGP, OpenSSL sha256, git tags pinned to commits (`versions.env`) |
 | `systemd-analyze security` | 9.2 UNSAFE (`openresty.service`, rigel), 9.6 UNSAFE (`imunify360-webshield`, titan) | 4.3 (EL8) / 4.2 (EL9+) OK |
 | Filesystem | writable wherever root can write | read-only but the 5 measured write paths; `/home` hidden; `/run` read-only, so a compromised root master cannot write a unit into `/run/systemd/system` |
@@ -61,21 +44,6 @@ edge, it fails a large upload later.
 
 All pins live in **`versions.env`**, and nothing else repeats a version.
 
-**nginx modules:** `http_ssl`, `http_v2`, `http_v3`, `realip` and
-`auth_request` are added, plus lua-nginx-module, NDK and our own `ngx_cfm`
-(off until `cfm_body on`), plus the defaults (proxy, `limit_req`, geo/map,
-gzip, upstream keepalive, cache). Left out, because CFM's edge uses none of
-them: fastcgi, uwsgi, scgi, grpc, memcached, ssi, autoindex, userid, mirror,
-empty_gif, split_clients, auth_basic (also drops the libcrypt dependency),
-`stub_status`, and thread pools / file AIO (`--with-threads`,
-`--with-file-aio`: CFM's config has no `aio` or `thread_pool`). A module
-goes in when CFM needs it, not because it exists (CLAUDE.md).
-
-**Not included:** lua-resty-openssl. lua-resty-http logs one WARN that mTLS
-to upstreams is unavailable; OpenResty nodes log the same, since their
-install script does not add it either. cfm_clearance's HMAC runs on
-`resty.sha256` over the FFI here, because stock ngx_lua has no
-`ngx.hmac_sha256`; the smoke test pins that path.
 
 **Our patches:**
 
