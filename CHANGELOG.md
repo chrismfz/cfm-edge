@@ -431,6 +431,21 @@ Fixed / Hardened / Security / Removed**.
   - **Now:** a `;` after ON/OFF is read like a space.
 
 ### Hardened
+- **The certificate store reads its file only from a directory that only
+  root or `owner=` can write** (ROADMAP §4, trust boundary, a 3b
+  prerequisite). The loader opens the directory (`O_PATH`: search
+  permission is enough, as before), checks its owner and mode on that
+  descriptor, and opens the file from it (`openat`), so the directory
+  cannot be swapped between the check and the open. A group-writable
+  directory let the edge's own user rename an older root-owned dump back
+  in (a replay that every check on the file passed). CFM has made the
+  directory `0750 root:cfm` at every daemon start since CFM #2123, and all
+  8 nodes read that on 2026-12-18. A directory that fails is logged as
+  `cannot read ...: its directory has mode M: ...` or `... is owned by uid
+  N, ...` (ERR, hourly), keeps what is loaded, and is tried again each
+  tick: once it is fixed, the file loads without changing. Only this
+  directory is checked; the directories above it must not be writable by
+  the edge's user either (CFM's `/var/lib/cfm` is `0701 root`).
 - **The edge drops `CAP_NET_BIND_SERVICE` and hides other users' processes
   from its workers (`ProtectProc=invisible`).** Every listener in CFM's
   config is above 1024 on all 8 nodes, so the capability was unused; a

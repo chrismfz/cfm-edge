@@ -490,11 +490,17 @@ Done (spec `--without-*`):
     certificate objects, a pair that does not parse falling back to the
     Lua), and it replaces on each complete file where the Lua keeps a
     pair whose new copy fails to parse (`keep_old`) and holds back a shrink
-    (`merge_shrink`). `keep_old` is covered in 3b by that same fallback (the
-    Lua still holds the old pair) and must be native before phase 4.
-    `merge_shrink` is a 3b blocker: most of a shrink is native misses, which
-    fall back, but a dropped exact name that a wildcard still covers would
-    get the wildcard natively while the Lua serves its held exact pair. A JSON `null` or a number where the Lua reads a string is
+    (`merge_shrink`). Neither blocks 3b (decided 2026-12-18): 3b serves
+    natively only when both stores are clean (below), and a worker whose
+    Lua kept an old pair or held a shrink is not clean, so the Lua serves
+    there. Mirroring the shrink hold would not have been enough on its own:
+    the Lua takes a held shrink at its next forced `/dumpall`, up to an hour
+    after the hold ends, and the native store from the file; the two would
+    differ under one version for that time (a dropped exact name that a
+    wildcard still covers: the wildcard natively, the held exact pair from
+    the Lua). Both must be native before phase 4, where the native store
+    decides alone (its own shrink guard: a scan that lost a mount must not
+    strip the edge). A JSON `null` or a number where the Lua reads a string is
     absent here; lua-cjson makes `null` a truthy value and the Lua takes a
     number with `tostring` (the daemon writes neither).
   - **Trust boundary (security review, 2026-12-16; closed by CFM #2123).**
@@ -505,11 +511,19 @@ Done (spec `--without-*`):
     still do was rename an OLDER root-owned dump back in (a replay, which
     the Lua shared). Since CFM #2123 (on the fleet 2026-12-17, all 8 nodes
     read `0750 root:cfm`) the daemon makes the directory `0750` at start, so
-    only root can rename into it. What remains: a node whose daemon has not
-    restarted on that CFM still has `0770`; before 3b, check the mode on
-    every node it turns on for, or have the loader refuse a group-writable
-    parent directory. A signed manifest (3c) would also stop a replay by
-    root.
+    only root can rename into it. Done 2026-12-18 (all 8 nodes read `0750
+    root:cfm` again, none a symlink): the loader opens the directory
+    (`O_PATH`), checks on that descriptor that it is owned by root or
+    `owner=` and that only its owner can write it, and opens the file from
+    it (`openat`); a directory that fails is an I/O error (logged hourly,
+    tried each tick, what is loaded kept), so a node whose daemon has not
+    restarted on that CFM loads nothing natively until it does. Only the
+    file's own directory is checked: a directory above it that the edge's
+    user could write would let it rename a whole root-owned directory with
+    an old dump into place (CFM's `/var/lib/cfm` is `0701 root`). A dump
+    planted while the directory was writable loads once it is fixed, until
+    the daemon writes the next one, as it does for the Lua. A signed
+    manifest (3c) would also stop a replay by root.
   - Also open for later: a load holds the parsed index and the blob at
     once (about 2 x the JSON at its peak, in one worker; the input is
     dropped after the parse and the index takes the dump's strings); freed
@@ -543,11 +557,16 @@ Done (spec `--without-*`):
       few stores); phase 3 needs a fence and a re-check after the publish;
     - content is marked tried before the parse, so a failure that depends
       on the store (a merged blob over `max=`) skips that content until it
-      changes or a reload: retry such a merge once as a replace (before 3b;
-      until then 3b's freshness gate sends the handshake to the Lua);
+      changes or a reload: retry such a merge once as a replace. Not a 3b
+      blocker (2026-12-18): the failed merge publishes nothing, so the
+      native store keeps its previous version while the Lua takes the new
+      one (or merged the same incomplete payload and is not clean): the
+      version or the clean condition of 3b sends the handshake to the Lua
+      until the content changes;
     - a refusal never evicts what is loaded, also after a reload with a
-      stricter `owner=`: decide before 3b whether it should (3b's freshness
-      gate already stops it from serving an old version);
+      stricter `owner=`. Decided 2026-12-18: it stays so; 3b's freshness
+      gate stops an old blob from serving (the Lua has moved on), and
+      emptying it would gain nothing;
     - the old half is zeroed right after the flip, which is safe only while
       every reader holds the data lock: a lock-free reader (phase 4) needs a
       grace period before a half is reused or zeroed.
@@ -646,9 +665,29 @@ Done (spec `--without-*`):
     comparison from equal counts per version to the same answer per name
     in live traffic.
   - **3b, the native store serves, from inside the Lua's callback.** The
-    same `set_cert`, native first, under three conditions; otherwise the
+    same `set_cert`, native first, under four conditions; otherwise the
     Lua's store serves, in the SAME handshake, then nginx's default
     certificate:
+    - **only while both stores are clean** (decided 2026-12-18), the same
+      terms as 3a's comparison: the native answer's `flags` is 0 (not
+      merged, not from an incomplete dump, no pair refused) and the Lua's
+      store is clean (`_worker_clean`: its last ingest replaced, with no
+      failure). While they coexist they must give the same answer, and
+      each decides on its own when to take a held shrink, an incomplete
+      dump or a kept pair: the Lua at its next `/dumpall`, the native store
+      at its next file. A worker where either side is not clean is served
+      by the Lua, as today. 3a measured how often: outside the seconds
+      around a version change, `skipped` was 0 on all four canaries
+      (2026-12-18). Clean on both sides and one version is the same set
+      of names, not yet the same bytes: the daemon reads the PEMs again for
+      each payload and for the file, so around a renewal one version can
+      carry the old pair in one and the new in the other. Harmless for 3a's
+      comparison, not for serving (the native store could serve the old,
+      maybe self-signed, pair while the Lua serves the new one): the content
+      digest in the daemon's payload (below) closes it, and is a 3b
+      blocker. The version compared is the worker's own
+      (`_worker_version`), never the shared `meta:version`, which any
+      worker's ingest writes, a merge's too;
     - **only while the native store is as fresh as the Lua's**: its loaded
       version equals the version the Lua's store holds. A native hit can be
       old (a refused file, a merge over `max=`, an I/O error, a stuck
@@ -671,10 +710,9 @@ Done (spec `--without-*`):
     the entries the new version no longer holds are freed explicitly
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
-  - **Before 3b (all in this section above):** `merge_shrink` mirrored
-    (`keep_old` is covered by the fallback); the publish window closed
-    (fence and re-check); the two open items on a tried merge and on a refusal (above); the directory
-    mode checked on every node it turns on for (trust boundary, above);
+  - **Before 3b (all in this section above):** the publish window closed
+    (fence and re-check); the directory checked by the loader (done
+    2026-12-18, trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
     2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
@@ -682,8 +720,15 @@ Done (spec `--without-*`):
     a string nothing wipes), a content digest of the PEMs in the daemon's
     payload (its version hashes the scan's metadata, and each payload build
     reads the files again, so around a renewal one version can carry two
-    PEM byte strings, a known benign disagreement), and skip per name, not
-    per worker, after a pair the Lua could not parse.
+    PEM byte strings: benign for 3a's comparison, a blocker for serving,
+    see the clean condition of 3b above), and skip per name, not
+    per worker, after a pair the Lua could not parse (then the clean
+    condition of 3b holds per name, and the names it skips must include
+    every name `keep_old` kept: a pair that did not parse, or a missing
+    PEM). No longer blockers
+    (2026-12-18, the "both clean" condition of 3b): `merge_shrink` and
+    `keep_old` mirrored (both before phase 4 instead), the retry of a tried
+    merge, and evicting on a refusal (decided: no).
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**
