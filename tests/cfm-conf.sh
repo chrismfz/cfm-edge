@@ -247,6 +247,58 @@ if [ "$NGX_CFM" = 1 ]; then
         bash -c "[ \$(grep -c ' POST /upload .*php_tag' '$R/logs/body_facts.log') -ge 2 ]"
 fi
 
+# Phase 3b (ROADMAP §4): the native store SERVES, through CFM's own Lua, on
+# this real binary: a dump with one real pair, the drop-in with serve=on, a
+# reload, then TLS handshakes with that SNI must get exactly that pair, and the
+# Lua's summary (its interval cut to seconds in this copy) must say the native
+# store served them with no set failure. Only where CFM's Lua has 3b (it
+# reads cfm_certs_serve_v1) and the config includes the store's drop-in.
+if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.lua" \
+   && grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
+    mkdir -p -m 0755 "$R/lib/sslcollector"
+    chown 0:0 "$R/lib/sslcollector"; chmod 0755 "$R/lib/sslcollector"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
+        -addext "subjectAltName=DNS:example.com" \
+        -keyout "$R/3b.key" -out "$R/3b.crt" >/dev/null 2>&1
+    python3 - "$R/3b.crt" "$R/3b.key" "$R/lib/sslcollector/dump.json" <<'PY'
+import json, sys
+c, k, out = sys.argv[1:4]
+e = {"host": "example.com", "cert_pem": open(c).read(), "key_pem": open(k).read(), "fingerprint": "x"}
+json.dump({"version": "cfm-conf-3b", "complete": True, "exact": [e], "wild": []}, open(out, "w"))
+PY
+    chown 0:0 "$R/lib/sslcollector/dump.json"; chmod 0644 "$R/lib/sslcollector/dump.json"
+    want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
+    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on;" >"$R/conf/cfm-certs.conf"
+    sed -i 's/^local NATIVE_SUMMARY_SECS *= *[0-9]*/local NATIVE_SUMMARY_SECS  = 2/' "$R/lib/lua/sslcollector.lua"
+    if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t3b.out" && "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
+        ok "3b: the drop-in with serve=on passes -t and reloads"
+    else
+        bad "3b: the drop-in with serve=on"; cat "$R/t3b.out"
+    fi
+    sleep 4
+    got=""
+    for _ in $(seq 1 120); do
+        f="$(echo | timeout 3 openssl s_client -connect 127.0.0.1:9043 -servername example.com 2>/dev/null \
+             | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+        got="$got$f"$'\n'
+    done
+    sleep 3
+    for _ in $(seq 1 70); do echo | timeout 3 openssl s_client -connect 127.0.0.1:9043 -servername example.com >/dev/null 2>&1 || true; done
+    sleep 1
+    n_ok="$(grep -cxF "$want" <<<"$got" || true)"
+    echo "  3b    $n_ok/120 handshakes got the dump's certificate"
+    check "3b: every handshake with that SNI got the dump's certificate" test "$n_ok" = 120
+    summ="$(grep -ah '3b serve=on native=' "$R"/logs/*.log | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
+    echo "  3b    ${summ:-no summary}"
+    check "3b: native serving on in the workers" grep -qa 'native serving on in this worker' "$R"/logs/error.log
+    check "3b: the native store served (native=N>0, set_fail=0)" \
+        bash -c "grep -aE '3b serve=on native=[1-9][0-9]* .*set_fail=0' $R/logs/*.log >/dev/null"
+    check "3b: no failed native set, no native serving turned off" \
+        bash -c "! grep -aqE 'native set failed|native serving off' $R/logs/*.log"
+else
+    echo "  note: CFM's Lua has no 3b (cfm_certs_serve_v1) or no store drop-in: the serving path not tried"
+fi
+
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
 # Only ENTRY scripts may fail at require time (they run request logic at load:
 # cfm.lua & co, named by a *_by_lua_file in the config, plus the panel ones the
