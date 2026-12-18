@@ -722,8 +722,8 @@ Done (spec `--without-*`):
     (LuaJIT's GC does not see OpenSSL's memory, `sslcollector.lua` says
     so).
 
-    **3b design, proposed 2026-12-18 for the operator's decision (no code
-    before it).** Per handshake the Lua is cheap today because the work
+    **3b design (proposed and decided 2026-12-18, the operator's three
+    choices below).** Per handshake the Lua is cheap today because the work
     is up front: `set_cert` is a Lua table lookup (O(1), a few µs) and
     sets certificate and key objects parsed at ingest, every pair in every
     worker on every version (earth: ~1050 pairs x 6 workers). The 3a
@@ -758,7 +758,7 @@ Done (spec `--without-*`):
       objects from the cache or parsed now; only when both objects are
       ready, `clear_certs` and set them. Anything else, the Lua's objects,
       in the same handshake.
-    - **Proposed: in 3b the native store serves only what the Lua would
+    - **Decided: in 3b the native store serves only what the Lua would
       serve** (the same entry, the same cert and key digests); a
       disagreement serves the Lua's pair and is logged, as in 3a. The
       Lua's lookup runs anyway, so this costs one comparison of digests,
@@ -766,7 +766,7 @@ Done (spec `--without-*`):
       another certificate: what the canary proves is the native path
       itself (lookup, copy, parse, cache, set). Phase 4, where the Lua
       goes, is where the native answer stands alone.
-    - **The switch** (proposed: a `serve=on` parameter of
+    - **The switch** (decided: a `serve=on` parameter of
       `cfm_certs_shadow` in the drop-in; off when absent). ngx_cfm exports
       `cfm_certs_serve_v1()` (1 on, 0 off or not configured), asked once
       per worker on its first handshake (`init_worker_by_lua` runs before
@@ -794,11 +794,11 @@ Done (spec `--without-*`):
       with the switch on and off) and a CFM PR (the Lua path, the cache,
       the counters, the CLI), each with its two reviews; both ship with
       the switch off.
-    - **For the operator to decide:** (1) the switch in the drop-in
-      (proposed) or in CFM's config; (2) 3b serves only what the Lua
-      would serve (proposed) or whatever the native store answers under
-      the 3a terms; (3) the object cache dropped whole on each version
-      (proposed: simple, re-parses only the pairs used).
+    - **Decided by the operator (2026-12-18):** (1) the switch in the
+      drop-in, not in CFM's config; (2) 3b serves only what the Lua would
+      serve, not whatever the native store answers under the 3a terms;
+      (3) the object cache dropped whole on each version (simple,
+      re-parses only the pairs used), not per changed pair.
   - **Before 3b (all in this section above):** the publish window closed
     (fence and re-check, done 2026-12-18); the directory checked by the
     loader (done 2026-12-18, trust boundary, above);
