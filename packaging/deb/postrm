@@ -13,11 +13,12 @@ case "$1" in
 upgrade)
     # Another version replaces this one: the rpm's preun step. On a
     # downgrade the older package's files are in place and this package's
-    # certs-serve-guard.sh not removed yet (dpkg removes the files the new
+    # certs-serve-guard-<version>.sh not removed yet (dpkg removes the files the new
     # version lacks after this). Remove a `serve=` the older binary cannot
     # read, before its postinst trigger tests the config.
-    if [ -x /usr/lib/cfm-edge/certs-serve-guard.sh ]; then
-        /usr/lib/cfm-edge/certs-serve-guard.sh package || :
+    # This build's own copy (build-deb.sh writes its versioned path).
+    if [ -x @CERTS_GUARD@ ]; then
+        @CERTS_GUARD@ package || :
     fi
     ;;
 remove)

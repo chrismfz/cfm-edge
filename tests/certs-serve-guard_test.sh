@@ -8,11 +8,11 @@
 set -u
 
 SCRIPT=packaging/rpm/cfm-edge-certs-serve-guard.sh
-fails=0
-fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
-
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# failures go to a file: run() is called in command substitutions, whose
+# subshell would lose a counter
+fail() { echo "FAIL: $*" >&2; echo x >>"$tmp/fails"; }
 old=$tmp/old-cfm-edge
 new=$tmp/new-cfm-edge
 printf '\177ELF cfm_certs_lookup_v1 ngx_cfm' >"$old"
@@ -62,6 +62,22 @@ for in in $'cfm_certs_shadow /d.json;\n' $'cfm_certs_shadow /d.json; # serve=on 
     [ -s "$tmp/out" ] && fail "no serve=: said $(cat "$tmp/out")"
 done
 
+# remove: serve= goes whatever the binary (none left, or this one)
+for b in "$new" "$tmp/absent"; do
+    got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)
+    [ "${got%x}" = $'cfm_certs_shadow /d.json; # x\n' ] || fail "remove ($(basename "$b")): $(printf %q "${got%x}")"
+done
+got=$(run "$new" remove $'cfm_certs_shadow /d.json;\n'; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json;\n' ] || fail "remove without serve=: changed"
+
+# the owner is kept (as root, where chown can)
+if [ "$(id -u)" = 0 ]; then
+    printf 'cfm_certs_shadow /d.json serve=on;\n' >"$drop"
+    chown 0:5 "$drop"
+    CFM_CERTS_DROPIN=$drop CFM_EDGE_BIN=$old sh "$SCRIPT" package >/dev/null 2>&1
+    [ "$(stat -c %u:%g "$drop")" = 0:5 ] || fail "owner changed: $(stat -c %u:%g "$drop")"
+fi
+
 # no drop-in: nothing, exit 0
 rm -f "$drop"
 CFM_CERTS_DROPIN=$drop CFM_EDGE_BIN=$old sh "$SCRIPT" package >"$tmp/out" 2>&1 || fail "no drop-in: exit code"
@@ -84,21 +100,32 @@ if [ "$(id -u)" != 0 ]; then
     chmod 0755 "$tmp/ro"
 fi
 
-# where it runs: the spec installs it and runs it in preun for $1 >= 1 (not
-# in postun: a downgrade has removed it by then), the .deb's postrm on upgrade
+# where it runs: the spec installs it under a path of its own per build and
+# runs that copy in preun (package for $1 >= 1, remove for 0; not in postun:
+# a downgrade has removed it by then); the .deb's postrm on upgrade and
+# prerm on remove, with the path build-deb.sh writes in
 spec=packaging/rpm/cfm-edge.spec
+G='%{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh'
 grep -q '^Source[0-9]*: *cfm-edge-certs-serve-guard.sh$' "$spec" || fail "spec: no Source for the guard"
-grep -q 'install -D -p -m 0755 %{SOURCE[0-9]*} %{buildroot}%{edge_libdir}/certs-serve-guard.sh' "$spec" || fail "spec: the guard is not installed"
-preun=$(awk '/^%preun$/{f=1; next} /^%(pre|post|postun|posttrans|files|changelog|check|install)$/{f=0} f' "$spec")
-printf '%s\n' "$preun" | grep -q '^if \[ "\$1" -ge 1 \] && \[ -x %{edge_libdir}/certs-serve-guard.sh \]; then$' || fail "spec: preun does not run the guard for \$1 >= 1"
-printf '%s\n' "$preun" | grep -q '^    %{edge_libdir}/certs-serve-guard.sh package || :$' || fail "spec: preun's guard call"
-awk '/^%postun$/{f=1; next} /^%(pre|post|preun|posttrans|files|changelog|check|install)$/{f=0} f' "$spec" | grep -q certs-serve-guard && fail "spec: the guard in postun (gone by then on a downgrade)"
+grep -qF "install -D -p -m 0755 %{SOURCE26} %{buildroot}$G" "$spec" || fail "spec: the guard is not installed at its versioned path"
+grep -q '^Source26: *cfm-edge-certs-serve-guard.sh$' "$spec" || fail "spec: Source26 is not the guard"
+section() { awk -v h="$1" '$0 == h {f=1; next} /^%(pre|post|preun|postun|posttrans|files|changelog|check|install|build|prep)( |$)/ {f=0} f' "$spec"; }
+preun=$(section '%preun')
+printf '%s\n' "$preun" | grep -qxF "if [ -x $G ]; then" || fail "spec: preun does not test its own copy"
+printf '%s\n' "$preun" | grep -qxF '    if [ "$1" -ge 1 ]; then' || fail "spec: preun's \$1 >= 1 branch"
+printf '%s\n' "$preun" | grep -qxF "        $G package || :" || fail "spec: preun's package call"
+printf '%s\n' "$preun" | grep -qxF "        $G remove || :" || fail "spec: preun's remove call"
+[ -n "$(section '%postun')" ] || fail "spec: postun section not found (the check below would be vacuous)"
+section '%postun' | grep -q certs-serve-guard && fail "spec: the guard in postun (gone by then on a downgrade)"
 grep -q 'cfm-edge-certs-serve-guard.sh' Makefile || fail "Makefile: the guard is not staged into SOURCES"
-awk '/^upgrade\)$/{f=1} f && /;;/{exit} f' packaging/deb/postrm | grep -q '/usr/lib/cfm-edge/certs-serve-guard.sh package || :' \
+awk '/^upgrade\)$/{f=1} f && /;;/{exit} f' packaging/deb/postrm | grep -qxF '        @CERTS_GUARD@ package || :' \
     || fail "deb postrm: upgrade does not run the guard"
+awk '/^remove\)$/{f=1} f && /;;/{exit} f' packaging/deb/prerm | grep -qxF '        @CERTS_GUARD@ remove || :' \
+    || fail "deb prerm: remove does not run the guard"
+grep -q 's|@CERTS_GUARD@|\$guard|g' tools/build-deb.sh || fail "build-deb.sh does not write the guard's path"
 
-if [ "$fails" -gt 0 ]; then
-    echo "$fails failure(s)" >&2
+if [ -s "$tmp/fails" ]; then
+    echo "$(wc -l <"$tmp/fails") failure(s)" >&2
     exit 1
 fi
 echo "certs-serve-guard_test: ok"

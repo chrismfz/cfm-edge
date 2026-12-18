@@ -9,6 +9,13 @@ set -e
 
 case "$1" in
 remove)
+    # The certificate store's serve= goes with the package, so a later
+    # install of an older version does not meet it (the rpm's preun, $1 = 0;
+    # certs-serve-guard-<version>.sh says why). Its versioned path is
+    # written by build-deb.sh.
+    if [ -x @CERTS_GUARD@ ]; then
+        @CERTS_GUARD@ remove || :
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl --no-reload disable --now cfm-edge.service >/dev/null 2>&1 || :
     fi

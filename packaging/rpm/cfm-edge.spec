@@ -354,7 +354,7 @@ install -D -p -m 0644 %{SOURCE20} %{buildroot}%{_unitdir}/cfm-edge.service
 install -D -p -m 0644 %{SOURCE21} %{buildroot}%{_sysconfdir}/logrotate.d/cfm-edge
 install -D -p -m 0644 %{SOURCE25} %{buildroot}%{_tmpfilesdir}/cfm-edge.conf
 install -D -p -m 0755 %{SOURCE23} %{buildroot}%{edge_libdir}/upgrade-restart.sh
-install -D -p -m 0755 %{SOURCE26} %{buildroot}%{edge_libdir}/certs-serve-guard.sh
+install -D -p -m 0755 %{SOURCE26} %{buildroot}%{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh
 
 %check
 bin=%{buildroot}%{_sbindir}/cfm-edge
@@ -401,13 +401,19 @@ chmod o-rwx %{edge_logdir}/* 2>/dev/null || :
 
 %preun
 %systemd_preun cfm-edge.service
-# Another version replaces this one ($1 >= 1). On a downgrade the older
-# package's files are already in place here, this package's not yet removed
-# (the postun section runs too late: the script is gone). Remove a `serve=`
-# the older binary cannot read before its posttrans tests the config
-# (certs-serve-guard.sh says why; a newer binary changes nothing).
-if [ "$1" -ge 1 ] && [ -x %{edge_libdir}/certs-serve-guard.sh ]; then
-    %{edge_libdir}/certs-serve-guard.sh package || :
+# The certificate store's serve= (certs-serve-guard says why). Another
+# version replaces this one ($1 >= 1): on a downgrade the older package's
+# files are already in place here, this package's not yet removed (the
+# postun section runs too late: the script is gone), so a serve= the older
+# binary cannot read goes before its posttrans tests the config; a newer
+# binary changes nothing. A removal ($1 = 0): serve= goes, so a later older
+# install does not meet it. This build's own copy, by its versioned path.
+if [ -x %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh ]; then
+    if [ "$1" -ge 1 ]; then
+        %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh package || :
+    else
+        %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh remove || :
+    fi
 fi
 
 # No blind restart on upgrade: this is the in-path edge. A plain stop+start
