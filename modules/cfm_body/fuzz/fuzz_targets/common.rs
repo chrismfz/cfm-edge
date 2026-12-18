@@ -105,8 +105,9 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let mut j = 0;
     let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];
     for t in &listed {
-        // a part's own token, or its compact one at rank 0 only
-        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() == 0 && p.token_compact() == *t);
+        // a part's own token, or its compact one for the files PHP reads
+        // (ranks 0 and 1) only
+        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() <= 1 && p.token_compact() == *t);
         while j < f.parts.len() && !is(&f.parts[j]) {
             j += 1;
         }
@@ -117,6 +118,17 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
     let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
+    // a part rule 419 blocks on (rank 0) is in the line whenever there is one
+    // and the room holds its compact token: one is all the rule needs
+    let r0: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rank() == 0).collect();
+    if let Some(min) = r0.iter().map(|p| p.token_compact().len()).min() {
+        if min < room {
+            assert!(
+                f.parts.iter().zip(&kept).any(|(p, k)| k.is_some() && p.rank() == 0),
+                "no rank-0 part in the line though one fits"
+            );
+        }
+    }
     for (p, k) in f.parts.iter().zip(&kept) {
         if k.is_some() || !p.evidence() {
             continue;
@@ -126,7 +138,7 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             .filter(|(q, k)| k.is_some() && q.rank() <= r)
             .map(|(_, k)| k.unwrap() + 1)
             .sum();
-        let len = if r == 0 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
+        let len = if r <= 1 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
         assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
     }
 }

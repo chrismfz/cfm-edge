@@ -16,7 +16,11 @@ fn needles() -> &'static Needles {
 }
 
 fn run(ct: &[u8], chunks: &[&[u8]]) -> Facts {
-    let mut s = Scanner::new(needles(), ct, Limits::default(), Policy::default());
+    run_with(ct, chunks, Limits::default())
+}
+
+fn run_with(ct: &[u8], chunks: &[&[u8]], limits: Limits) -> Facts {
+    let mut s = Scanner::new(needles(), ct, limits, Policy::default());
     for c in chunks {
         s.feed(c);
     }
@@ -28,12 +32,7 @@ fuzz_target!(|data: &[u8]| {
     let whole = run(&ct, &[body]);
     assert_eq!(whole.bytes, body.len() as u64);
     assert!(whole.n_parts >= whole.parts.len() as u64);
-    let l = Limits::default();
-    // past max_parts: the files PHP reads with evidence (rank 0, at most
-    // php_max_file_uploads), and the rank-1 / rank-2 quotas
-    let bound = l.max_parts + l.php_max_file_uploads as usize + l.max_evidence_parts + l.max_evidence_parts / 2;
-    assert!(whole.parts.len() <= bound, "{} parts", whole.parts.len());
-    assert!(whole.parts.iter().filter(|p| p.rank() == 0).count() <= l.php_max_file_uploads as usize);
+    check_bounds(&whole, &Limits::default());
     let cut = run(&ct, &common::chunks(body, &cuts));
     assert_eq!(cut, whole, "cuts {cuts:?}");
     if body.len() <= 512 {
@@ -44,4 +43,21 @@ fuzz_target!(|data: &[u8]| {
     for max in [0, 120, 600, 4096] {
         common::check_summary_max(&whole, max);
     }
+    // a host whose PHP reads few or many files (cfm_body_max_uploads)
+    for n in [2, 64] {
+        let l = Limits { php_max_file_uploads: n, ..Limits::default() };
+        let f = run_with(&ct, &[body], l.clone());
+        check_bounds(&f, &l);
+        common::check_summary_max(&f, 4096);
+    }
 });
+
+/// Past max_parts: the files PHP reads with evidence (ranks 0 and 1, at most
+/// php_max_file_uploads), and the rank-2 / rank-3 quotas.
+fn check_bounds(f: &Facts, l: &Limits) {
+    let bound = l.max_parts + l.php_max_file_uploads as usize + l.max_evidence_parts + l.max_evidence_parts / 2;
+    assert!(f.parts.len() <= bound, "{} parts", f.parts.len());
+    assert!(f.parts.iter().filter(|p| p.rank() <= 1).count() <= l.php_max_file_uploads as usize);
+    // the parts rule 419 blocks on rank first (cfm_body::rule419)
+    assert!(f.parts.iter().all(|p| (p.rank() == 0) == (p.rank() <= 1 && p.rule419())));
+}

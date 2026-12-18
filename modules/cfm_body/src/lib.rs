@@ -44,14 +44,16 @@ pub struct Limits {
     /// `max_evidence_parts` more.
     pub max_parts: usize,
     /// Parts with evidence kept past `max_parts` (`Part::rank`): a file PHP
-    /// stores with evidence (rank 0, at most `php_max_file_uploads`) always;
-    /// a part with PHP in it (rank 1) up to this many; other evidence (rank
-    /// 2) up to half of it. Padding a body with hundreds of plain fields, or
+    /// reads with evidence (ranks 0 and 1, at most `php_max_file_uploads`)
+    /// always; a part with PHP in it (rank 2) up to this many; other evidence
+    /// (rank 3) up to half of it. Padding a body with hundreds of plain fields, or
     /// with evidence the rules do not act on, must not hide a shell after
     /// them. Past their caps they are counted (`Facts::unkept_evidence`).
     pub max_evidence_parts: usize,
     /// PHP's max_file_uploads (php.ini, default 20): past it PHP uploads no
-    /// file, and reads none.
+    /// file, and reads none. A host may raise it (earth's ea-php82: 50), and
+    /// then PHP reads files the scanner would skip: ngx_cfm sets it from
+    /// `cfm_body_max_uploads`, the largest the host's PHP allows.
     pub php_max_file_uploads: u32,
     /// Bytes of a field name kept.
     pub max_name: usize,
@@ -179,33 +181,49 @@ impl Part {
     }
 
     /// Which parts a long body keeps first, and a summary drops last (0
-    /// first). 0: a file PHP stores (`php_key`) with evidence, what CFM's
-    /// rule 419 reads; PHP stores at most `php_max_file_uploads` of them, so
-    /// this rank is bounded whatever the sender does. 1: PHP context in the
-    /// content (an opening tag, the short tag, a webshell's name) or a call
-    /// next to a request superglobal, what rule 418 reads. 2: other evidence
-    /// (a lone `$_SERVER`, `base64_decode`, a name marker, `~mm` on a
-    /// non-script). 3: a plain file, or a part sent to ClamAV or left open.
-    /// 4: a plain field. Ranking by what the rules read keeps a sender's
-    /// cheap decoys (2026-12-17 review: 200 `a=$_SERVER` fields) from
-    /// crowding out a shell.
+    /// first). 0: a file PHP reads on which CFM's rule 419 blocks the
+    /// request (`rule419`): one such part in the facts is enough, and a
+    /// decoy that also qualifies blocks the request itself. 1: any other
+    /// file PHP reads (`php_key`, not empty) with evidence. PHP reads at
+    /// most `php_max_file_uploads` files, so ranks 0 and 1 are bounded
+    /// whatever the sender does. 2: PHP context in the content (an opening
+    /// tag, the short tag, a webshell's name) or a call next to a request
+    /// superglobal, what rule 418 reads. 3: other evidence (a lone
+    /// `$_SERVER`, `base64_decode`, a name marker, `~mm` on a non-script).
+    /// 4: a plain file, or a part sent to ClamAV or left open. 5: a plain
+    /// field. Ranking by what the rules read keeps a sender's cheap decoys
+    /// (2026-12-17 review: 200 `a=$_SERVER` fields; 63 long-token files on a
+    /// host whose PHP reads 64) from crowding out a shell.
     pub fn rank(&self) -> u8 {
         if self.evidence() {
             // a file PHP reads: stored (php_key), not empty (no_file is not
             // read and not counted against max_file_uploads, so it would
-            // leave this rank unbounded: found by the fuzzer)
+            // leave these ranks unbounded: found by the fuzzer)
             if self.file && self.php_key.is_some() && !self.no_file {
-                0
+                if self.rule419() {
+                    0
+                } else {
+                    1
+                }
             } else if self.php_evidence() {
-                1
-            } else {
                 2
+            } else {
+                3
             }
         } else if self.file || self.clamav || self.open {
-            3
-        } else {
             4
+        } else {
+            5
         }
+    }
+
+    /// CFM's rule 419 on this part (`rule419`), a file part only.
+    pub fn rule419(&self) -> bool {
+        if !self.file {
+            return false;
+        }
+        let hits: Vec<&str> = self.hits.iter().map(|h| h.name()).collect();
+        rule419(self.class.name(), self.ext.as_deref(), self.mismatch, &hits)
     }
 
     fn php_evidence(&self) -> bool {
@@ -218,11 +236,14 @@ impl Part {
         part_tok(self)
     }
 
-    /// A shorter token for a rank-0 part when the full ones do not fit:
+    /// A shorter token for a file PHP reads (ranks 0 and 1) when the full
+    /// ones do not fit:
     /// the name cut to 16 bytes, no declared type (the rules read `~mm`,
     /// not the type), no name markers, and at most 8 content markers, PHP
-    /// context first, then calls, then superglobals. Bounded (~180 bytes),
-    /// so the 20 files PHP stores always fit in 4 KB.
+    /// context first, then calls, then superglobals. Bounded (~190 bytes),
+    /// so the 20 files of PHP's default always fit in 4 KB; with more, rank
+    /// 0 (the files rule 419 blocks on) goes first, and one of them is all
+    /// the rule needs.
     pub fn token_compact(&self) -> String {
         let mut hits: Vec<&'static str> = Vec::new();
         for pass in 0..4 {
@@ -351,23 +372,24 @@ impl Facts {
         const RESERVE: usize = " drop= hidden=".len() + 2 * 20;
         let room = max.saturating_sub(head.len() + RESERVE);
         let ranks: Vec<u8> = self.parts.iter().map(Part::rank).collect();
-        // rank 0 (at most the 20 files PHP stores): whole tokens when they all
-        // fit, compact ones otherwise, so a sender's long decoy tokens cannot
-        // push a shell out
+        // ranks 0 and 1 (the files PHP reads, php_max_file_uploads at most):
+        // whole tokens when they all fit, compact ones otherwise, rank 0 (the
+        // files rule 419 blocks on) first, so a sender's long decoy tokens
+        // cannot push a shell out: the first compact token always fits
         let r0_full: usize = toks
             .iter()
             .zip(&ranks)
-            .filter(|(_, &r)| r == 0)
+            .filter(|(_, &r)| r <= 1)
             .map(|(t, _)| t.len() + 1)
             .sum();
         let mut out: Vec<Option<String>> = vec![None; toks.len()];
         let mut used = 0usize;
-        for r in 0..5u8 {
+        for r in 0..6u8 {
             for (i, p) in self.parts.iter().enumerate() {
                 if ranks[i] != r {
                     continue;
                 }
-                let t = if r == 0 && r0_full >= room {
+                let t = if r <= 1 && r0_full >= room {
                     p.token_compact()
                 } else {
                     toks[i].clone()
@@ -463,6 +485,34 @@ fn part_tok(p: &Part) -> String {
 /// bytes. `Part::ct` keeps the value as sent.
 fn ct_tok(ct: &str) -> String {
     tok_n(ct.as_bytes(), 60)
+}
+
+/// CFM's rule 419 (`cfm_waf_detectors.lua` `detect_body_facts_disguise`) on
+/// one file part, given what its facts token says: DISGUISE, `~mm` on a
+/// script extension; POLYGLOT, a binary format (CFM `BF_BINARY_CLASS`)
+/// carrying PHP context (not the short tag; `<?=` only next to a call or a
+/// superglobal) or a call next to a superglobal. A copy of the Lua: both
+/// run `tests/fixtures/rule419.txt` (CFM keeps the same file), so a change
+/// to one fails the other's test until both agree.
+pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) -> bool {
+    if mismatch && ext.and_then(magic::ext_group) == Some(magic::Group::Script) {
+        return true;
+    }
+    const BINARY: &[&str] = &[
+        "jpeg", "png", "gif", "webp", "tiff", "ico", "pdf", "heif_mp4", "riff", "mkv", "mp3",
+        "ogg", "flac", "ole", "rtf",
+    ];
+    if !BINARY.contains(&class) {
+        return false;
+    }
+    let call = hits.iter().any(|n| php_call(n));
+    let sg = hits.iter().any(|n| n.starts_with("sg_"));
+    let echo_ok = call || sg;
+    let context = hits.iter().any(|n| {
+        let echo = matches!(*n, "php_echo" | "php_echo_pct");
+        *n != "php_short" && php_context(n) && (!echo || echo_ok)
+    });
+    context || (call && sg)
 }
 
 /// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`).
@@ -692,15 +742,15 @@ impl<'a> Scanner<'a> {
         }
         // past the cap: what the rules read first, decoys last (Part::rank)
         let keep = match s.part.rank() {
-            0 => true,
-            1 => self.extra[0] < self.limits.max_evidence_parts,
-            2 => self.extra[1] < self.limits.max_evidence_parts / 2,
+            0 | 1 => true,
+            2 => self.extra[0] < self.limits.max_evidence_parts,
+            3 => self.extra[1] < self.limits.max_evidence_parts / 2,
             _ => false,
         };
         if keep {
             match s.part.rank() {
-                1 => self.extra[0] += 1,
-                2 => self.extra[1] += 1,
+                2 => self.extra[0] += 1,
+                3 => self.extra[1] += 1,
                 _ => {}
             }
             self.facts.parts.push(s.part);

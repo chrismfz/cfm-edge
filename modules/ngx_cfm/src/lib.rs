@@ -33,7 +33,7 @@
 //! release profile aborts on a panic, so a bug kills one worker (the master
 //! starts another) and never unwinds through nginx.
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 
 mod certs;
 use core::ptr;
@@ -45,7 +45,7 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_FLAG, NGX_CONF_TAKE1234, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE1234, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
@@ -63,15 +63,61 @@ use ngx::{ngx_log_error, ngx_string};
 /// `NGX_CONF_UNSET` for an `ngx_flag_t`.
 const UNSET: ngx_flag_t = -1;
 
+/// `cfm_body_max_uploads`: PHP's default `max_file_uploads`, and the bounds
+/// the directive accepts.
+const MAX_UPLOADS_DEFAULT: ngx_int_t = 20;
+const MAX_UPLOADS_MAX: ngx_int_t = 1000;
+
 #[repr(C)]
 pub struct LocConf {
     /// `cfm_body on|off`, default off.
     body: ngx_flag_t,
+    /// `cfm_body_max_uploads <n>`: how many files the host's PHP reads from
+    /// one body (php.ini `max_file_uploads`, default 20). The scanner reads
+    /// as many: a host that raised it (earth's ea-php82: 50) would otherwise
+    /// see a file past the 20th go unread here while PHP stores it. CFM
+    /// writes it, the largest its PHP allows.
+    max_uploads: ngx_int_t,
 }
 
 impl Default for LocConf {
     fn default() -> Self {
-        LocConf { body: UNSET }
+        LocConf { body: UNSET, max_uploads: UNSET as ngx_int_t }
+    }
+}
+
+/// `cfm_body_max_uploads <n>`, 1 to 1000; at `-t`, a bad value fails.
+unsafe extern "C" fn set_max_uploads(
+    cf: *mut ngx_conf_t,
+    _cmd: *mut ngx_command_t,
+    conf: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: nginx calls a directive's handler with its configuration being
+    // parsed (two arguments: the name and the value) and this module's
+    // location conf
+    unsafe {
+        let lcf = &mut *(conf as *mut LocConf);
+        if lcf.max_uploads != UNSET as ngx_int_t {
+            return c"is duplicate".as_ptr() as *mut c_char;
+        }
+        let v = (*(*cf).args).elts as *mut ngx_str_t;
+        let a = *v.add(1);
+        let b: &[u8] = if a.data.is_null() || a.len == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(a.data, a.len)
+        };
+        let n = core::str::from_utf8(b)
+            .ok()
+            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|s| s.parse::<ngx_int_t>().ok());
+        match n {
+            Some(n) if (1..=MAX_UPLOADS_MAX).contains(&n) => {
+                lcf.max_uploads = n;
+                ptr::null_mut()
+            }
+            _ => c"needs a number from 1 to 1000".as_ptr() as *mut c_char,
+        }
     }
 }
 
@@ -93,6 +139,13 @@ impl Merge for LocConf {
     fn merge(&mut self, prev: &LocConf) -> Result<(), MergeConfigError> {
         if self.body == UNSET {
             self.body = if prev.body == UNSET { 0 } else { prev.body };
+        }
+        if self.max_uploads == UNSET as ngx_int_t {
+            self.max_uploads = if prev.max_uploads == UNSET as ngx_int_t {
+                MAX_UPLOADS_DEFAULT
+            } else {
+                prev.max_uploads
+            };
         }
         if self.body == 1 {
             ANY_ON.store(true, Ordering::Relaxed);
@@ -181,7 +234,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 3] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 4] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -189,6 +242,15 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 3] = [
         set: Some(ngx_conf_set_flag_slot),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
         offset: core::mem::offset_of!(LocConf, body),
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_body_max_uploads"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1)
+            as ngx_uint_t,
+        set: Some(set_max_uploads),
+        conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
         post: ptr::null_mut(),
     },
     ngx_command_t {
@@ -393,8 +455,16 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
     // chain's buffers are read, never changed, and handed on unchanged
     unsafe {
         let main = (*r).main;
-        let on = Module::location_conf(&*main).is_some_and(|c| c.body == 1);
+        let lcf = Module::location_conf(&*main);
+        let on = lcf.is_some_and(|c| c.body == 1);
         if on {
+            let limits = Limits {
+                php_max_file_uploads: lcf
+                    .map(|c| c.max_uploads)
+                    .filter(|&n| (1..=MAX_UPLOADS_MAX).contains(&n))
+                    .unwrap_or(MAX_UPLOADS_DEFAULT) as u32,
+                ..Limits::default()
+            };
             let mut ctx = ctx_of(main);
             if ctx.is_null() {
                 let ct_h = (*main).headers_in.content_type;
@@ -404,7 +474,7 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                     core::slice::from_raw_parts((*ct_h).value.data, (*ct_h).value.len)
                 };
                 let t = Instant::now();
-                let scan = Scanner::new(needles(), ct, Limits::default(), Policy::default());
+                let scan = Scanner::new(needles(), ct, limits, Policy::default());
                 let c = Ctx {
                     scan: Some(Box::new(scan)),
                     line: Vec::new(),

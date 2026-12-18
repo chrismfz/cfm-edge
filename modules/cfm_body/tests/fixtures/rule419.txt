@@ -1,0 +1,25 @@
+# CFM rule 419 (cfm_waf_detectors.lua detect_body_facts_disguise) on one
+# file part, the condition cfm_body's Part::rank puts first (cfm_body::rule419).
+# Both sides run this file: cfm-edge tests/rule419.rs, CFM
+# scripts/tests/cfm_waf_body_facts_test.lua (a copy; keep them equal).
+#
+# class  ext  mm  hits(comma-separated, - for none)  expect(1|0)  note
+jpeg   php   1  -                    1  DISGUISE: shell.php over JPEG bytes
+php    php   1  -                    1  DISGUISE: PHP bytes declared as an image (~mm)
+gif    phtml 1  -                    1  DISGUISE: another script extension
+png    jpg   1  -                    0  ~mm between images, not a script name
+text   php   0  php_tag              0  a .php of PHP text, nothing disguised
+jpeg   -     0  php_tag              1  POLYGLOT: <?php in a JPEG
+png    -     0  php_tag_pct          1  POLYGLOT: the encoded tag
+gif    -     0  ws_c99               1  POLYGLOT: a webshell's name
+ole    -     0  php_tag              1  POLYGLOT: a document with <?php
+png    -     0  php_short            0  the short tag: chance bytes in compressed data
+png    -     0  php_echo             0  a lone <?= in a binary part
+png    -     0  php_echo,system      1  <?= next to a call
+gif    -     0  php_echo,sg_get      1  <?= next to a superglobal
+pdf    -     0  eval                 0  a call alone (a PDF's own JavaScript)
+pdf    -     0  system,sg_get        1  a call next to a superglobal
+riff   -     0  sg_server            0  a superglobal alone
+zip    -     0  php_tag              0  archives are not read for 419
+bin    -     0  php_tag              0  unnamed bytes are not a binary format for 419
+text   -     0  php_tag,system       0  text is 418's, not 419's

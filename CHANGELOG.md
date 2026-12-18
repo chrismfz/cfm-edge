@@ -9,6 +9,20 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_body_max_uploads <n>;`: the body scanner reads as many files as
+  the host's PHP stores.** The scanner took PHP's default `max_file_uploads`
+  (20) and left every later file unread, as PHP does by default; a host
+  that raised it (earth's ea-php82: 50) stores files the scanner never
+  read, so a shell sent as the 25th file had no markers and no `~mm` in
+  `$cfm_body_facts` and CFM's rule 419 (which blocks) could not see it.
+  The directive (http, server or location; 1 to 1000; default 20) sets the
+  limit; CFM writes it from the host's php.ini files. With more files than
+  fit in the 4 KB line, the files rule 419 blocks on now rank first
+  (`cfm_body::rule419`, against the fixture `tests/fixtures/rule419.txt`
+  that CFM's Lua runs too), so one is always in the line: 127 decoy files
+  with short tokens could otherwise push the shell out. `tests/t/cfm_body.t`
+  23–25, `tests/summary_budget.rs`, `tests/rule419.rs`, the fuzz target's
+  invariants.
 - **A downgrade no longer leaves the edge unable to start over the
   certificate store's `serve=`.** When another cfm-edge replaces this one
   (rpm preun, .deb postrm `upgrade`) and the binary now installed lacks

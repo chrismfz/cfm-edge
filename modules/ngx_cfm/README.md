@@ -165,6 +165,14 @@ and reload; otherwise the upgrade script keeps the running edge (its `-t`
 fails), but the binary on disk refuses the config and the next restart or
 reboot leaves the edge down.
 
+On a host whose PHP reads more than 20 files from one body (php.ini
+`max_file_uploads`, `PHP_INI_SYSTEM`: a php.ini raises it, not `.htaccess`
+or `.user.ini`; CloudLinux's PHP selector can set it per user), add `cfm_body_max_uploads <n>;` (http, server or location, 1 to
+1000, default 20), the largest value the host's PHP allows: the scanner
+then reads as many files as PHP stores, and a shell sent as the 21st file
+is in the facts. A cfm-edge older than the directive refuses it at `-t`,
+so CFM writes it only for an edge that has it.
+
 The canary nodes of the `.rust` build were pinned (`dnf versionlock add
 cfm-edge`): once a normal build with the module is in the repo, remove the
 pin (`dnf versionlock delete cfm-edge`) and update; the file stays.

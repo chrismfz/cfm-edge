@@ -14,7 +14,8 @@
 # the module on. The variable is empty either way, so each process says at
 # info (unseen at a node's warn) whether the module installed anything, and
 # 18, 20 and 21 check that line. 22: a long line drops plain fields, not the
-# parts with evidence (a shell after 100 padding fields stays in it).
+# parts with evidence (a shell after 100 padding fields stays in it). 23-25:
+# cfm_body_max_uploads (a host whose PHP reads more than 20 files).
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -444,3 +445,46 @@ ok
 --- no_error_log
 [error]
 cut=1
+
+
+
+=== TEST 23: cfm_body_max_uploads 50: a shell as the 30th file is read, as the host's PHP reads it
+--- http_config eval: $::HttpConfig
+--- config eval: "cfm_body_max_uploads 50;\n" . $::Config
+--- raw_request eval
+my $b = "";
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g[]\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
+::post("/up", $b)
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=30 [^\]]* F:up:\.php:image\/gif:gif:\d+~mm~av![a-z_+]*php_tag[^\]]* us=\d+\]/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 24: PHP's default (20): the 30th file is not read, here as in PHP
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $b = "";
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g[]\"; filename=\"p$_.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01photo\r\n" for 1 .. 29;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
+::post("/up", $b)
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=30 [^\]]* F:up:\.php:image\/gif:[a-z_]+:0(?:~av)?[ \]]/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 25: cfm_body_max_uploads refuses a value outside 1 to 1000
+--- http_config
+    cfm_body_max_uploads 0;
+--- must_die
+--- error_log
+"cfm_body_max_uploads" directive needs a number from 1 to 1000
