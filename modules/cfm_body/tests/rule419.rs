@@ -29,5 +29,5 @@ fn rule419_matches_the_fixture() {
         );
         n += 1;
     }
-    assert!(n >= 19, "the fixture was read ({n} rows)");
+    assert!(n >= 110, "the whole fixture was read ({n} rows)");
 }

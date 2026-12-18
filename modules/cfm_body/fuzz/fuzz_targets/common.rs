@@ -152,17 +152,34 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     }
 }
 
-/// The class, extension, `~mm` and content markers a part token says, as
-/// CFM's parse_body_facts reads them, run through rule 419.
+/// The class, extension, `~mm` and content markers a part token says, read
+/// step by step as CFM's Lua `parse_bf_part` reads them
+/// (`^([Ff]):([^:]*):([^:]*):([^:]*):([^:]*):(%d+)(.*)$`, then `+`, `~mm`,
+/// `~av` in that order, then `!name:` and the content markers), run through
+/// rule 419. Unreadable is false: a token Lua cannot read blocks nothing.
 pub fn token_rule419(t: &str) -> bool {
-    let t = t.split("!name:").next().unwrap();
     let f: Vec<&str> = t.splitn(6, ':').collect();
-    if f.len() < 6 {
+    if f.len() < 6 || !(f[0] == "F" || f[0] == "f") {
         return false;
     }
-    let ext = f[2].strip_prefix('.');
     let last = f[5];
-    let mm = last.contains("~mm");
-    let hits: Vec<&str> = last.split_once('!').map(|(_, h)| h.split('+').collect()).unwrap_or_default();
+    let digits = last.bytes().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let mut rest = &last[digits..];
+    if let Some(r) = rest.strip_prefix('+') {
+        rest = r;
+    }
+    let mm = rest.starts_with("~mm");
+    if mm {
+        rest = &rest[3..];
+    }
+    if let Some(r) = rest.strip_prefix("~av") {
+        rest = r;
+    }
+    let body = rest.split("!name:").next().unwrap();
+    let hits: Vec<&str> = body.strip_prefix('!').map(|h| h.split('+').filter(|m| !m.is_empty()).collect()).unwrap_or_default();
+    let ext = if f[2] == "-" { None } else { f[2].get(1..) };
     cfm_body::rule419(f[4], ext, mm, &hits)
 }
