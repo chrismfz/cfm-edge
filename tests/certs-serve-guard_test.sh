@@ -115,6 +115,10 @@ printf '%s\n' "$preun" | grep -qxF "if [ -x $G ]; then" || fail "spec: preun doe
 printf '%s\n' "$preun" | grep -qxF '    if [ "$1" -ge 1 ]; then' || fail "spec: preun's \$1 >= 1 branch"
 printf '%s\n' "$preun" | grep -qxF "        $G package || :" || fail "spec: preun's package call"
 printf '%s\n' "$preun" | grep -qxF "        $G remove || :" || fail "spec: preun's remove call"
+# and in that order: package under $1 >= 1, remove under else (swapped, every
+# upgrade would take serve= out)
+order=$(printf '%s\n' "$preun" | grep -nE 'ge 1 \]; then$|^    else$|certs-serve-guard.* (package|remove) \|\| :$' | sed -E 's/^[0-9]+://; s/.*(ge 1).*/ge1/; s/.* (package|remove) .*/\1/; s/^ *else$/else/' | tr '\n' ' ')
+[ "$order" = "ge1 package else remove " ] || fail "spec: preun's branches out of order: $order"
 [ -n "$(section '%postun')" ] || fail "spec: postun section not found (the check below would be vacuous)"
 section '%postun' | grep -q certs-serve-guard && fail "spec: the guard in postun (gone by then on a downgrade)"
 grep -q 'cfm-edge-certs-serve-guard.sh' Makefile || fail "Makefile: the guard is not staged into SOURCES"

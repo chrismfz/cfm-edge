@@ -135,6 +135,7 @@ if command -v rpm >/dev/null 2>&1 && rpm -q cfm-edge >/dev/null 2>&1; then
     check "posttrans runs upgrade-restart.sh" bash -c "rpm -q --scripts cfm-edge | sed -n '/^posttrans/,/^[a-z]* scriptlet/p' | grep -q '$R'"
     check "no restart-on-upgrade in postun" bash -c "! rpm -q --scripts cfm-edge | sed -n '/^postun/,/^[a-z]* scriptlet/p' | grep -qE 'try-restart|restart |mark-restart'"
     check "preun runs this build's certs-serve-guard (a downgrade's serve=)" bash -c "rpm -q --scripts cfm-edge | sed -n '/^preuninstall scriptlet/,/^[a-z]* scriptlet/p' | grep -q '$G package'"
+    check "preun runs it for a removal too, package before remove" bash -c "rpm -q --scripts cfm-edge | sed -n '/^preuninstall scriptlet/,/^[a-z]* scriptlet/p' | grep -oE '$G (package|remove)' | tr '\n' ' ' | grep -qx '$G package $G remove '"
     check "preun's guard path is this rpm's version" bash -c "case '$G' in *-\$(rpm -q --qf '%{VERSION}-%{RELEASE}' cfm-edge).sh) ;; *) exit 1;; esac"
 fi
 # The .deb: the same restart from a dpkg trigger (after the whole dpkg run),

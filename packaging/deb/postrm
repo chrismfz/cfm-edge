@@ -1,7 +1,7 @@
 #!/bin/sh
 # cfm-edge .deb postrm: on an upgrade to another version (a downgrade too),
 # drop a native-certificate `serve=` an older binary cannot read
-# (certs-serve-guard.sh); reload systemd after a removal; on purge, remove the
+# (certs-serve-guard-<version>-<release>.sh); reload systemd after a removal; on purge, remove the
 # /etc files postinst seeded (only those still as we installed them: an edited
 # one stays, as dpkg leaves an edited conffile) and /var/lib/cfm-edge. The
 # logs stay.
