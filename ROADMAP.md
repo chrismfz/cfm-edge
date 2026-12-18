@@ -445,8 +445,9 @@ Done (spec `--without-*`):
     zone keeps the blob, and reads the file again only when it has to:
     the blob is kept, without reading, only when it came from a complete
     file that was published and the (new) path still names that very file
-    (lstat); anything else (a merged blob, a refused file, a file that
-    changed since the last tick, another path) makes the next load replace,
+    (lstat); anything else (a merged blob or one from an incomplete dump,
+    a refused file, a file that changed since the last tick, another path)
+    makes the next load replace,
     as the Lua's new workers seed from the file (`reason=reload`; the same
     content renamed in is still skipped by its hash) (on earth, 2026-12-17, every reload had
     re-parsed 60 MB, ~0.55 s in one worker, 18 reloads a day); a binary
@@ -522,7 +523,8 @@ Done (spec `--without-*`):
     reading too.
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
     - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
-      line, and a reload re-reads only a merged blob or a refused file;
+      line, and a reload re-reads only a merged blob, one from an
+      incomplete dump (2026-12-18) or a refused file;
     - mostly done 2026-12-17: a reload while an OLD worker still ticks
       (until its QUIT) or is mid-load could undo what the master decided for
       the new configuration. The decision now runs at `init_module`, after
@@ -582,9 +584,14 @@ Done (spec `--without-*`):
     matched entry's name as stored (the exact name, or a wildcard's suffix),
     the certificate PEM, and the key PEM only with `opts` bit 1; the
     32-byte answer (`CfmCertsAnswerV1`) holds their lengths, the store's
-    generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags` (bit 1:
-    the current blob came from a merge, where the Lua may legitimately
-    differ). The ABI is versioned by the symbol's name: a change to the
+    generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags`, bits
+    where the Lua may legitimately differ, on any of which it skips (1: the
+    blob came from a merge; 2: from a dump that said `complete: false`, also
+    when it replaced, after a reload or on the first load; 4: an entry of
+    the dump was refused, by the shape check or for an empty name or a
+    missing PEM, which the Lua refuses too: conservative, such a node only
+    skips; 2 and 4 from 2026-12-18, both reviews of CFM's side, no new
+    symbol needed). The ABI is versioned by the symbol's name: a change to the
     struct or the call is `_v2`, and a Lua that resolves `_v1` by name never
     meets another layout. The caller passes the RAW SNI
     (`ssl.server_name()`): the lookup normalises it once, as set_cert does,
@@ -631,7 +638,7 @@ Done (spec `--without-*`):
     returns the whole chain's DER, not the leaf's. A disagreement counts
     only when the native answer is a hit or a miss, its version equals the
     worker's `_worker_version`, the Lua's store is clean, and the native
-    blob is not merged; the whole comparison runs under `pcall` after the
+    answer's `flags` is 0; the whole comparison runs under `pcall` after the
     Lua's own `set_cert` (the hook has none, and an error there fails the
     handshake), from a per-worker buffer (16 KB, grown once on `-4`), with
     `opts` 0 (no key copied), and its log lines are rate-limited and the SNI
@@ -670,7 +677,13 @@ Done (spec `--without-*`):
     mode checked on every node it turns on for (trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
-    2026-12-17).
+    2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
+    the key too (3a compares the certificate only: in Lua the key would be
+    a string nothing wipes), a content digest of the PEMs in the daemon's
+    payload (its version hashes the scan's metadata, and each payload build
+    reads the files again, so around a renewal one version can carry two
+    PEM byte strings, a known benign disagreement), and skip per name, not
+    per worker, after a pair the Lua could not parse.
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**

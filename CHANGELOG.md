@@ -23,6 +23,13 @@ Fixed / Hardened / Security / Removed**.
   `sslcollector.lua` will ask it on a sample of handshakes and log a
   disagreement, still serving from its own store. `smoke.sh` and `%check`
   fail a binary that does not export it.
+- `cfm_certs_lookup_v1`'s `flags` also says when the store's current blob
+  came from a dump that said `complete: false` (bit 2, also when it
+  replaced: after a reload, or on the first load) and when a pair of its
+  dump was refused (bit 4). CFM's Lua skips its comparison on any bit;
+  before, only a merge (bit 1) was said, and a replaced incomplete dump
+  read as comparable (false "native=miss" lines after a reload). A reload
+  now also re-reads a blob from an incomplete dump, as it does a merged one.
 - **`cfm_body`: the marker `b64_php`**, base64 of `<?php` (`PD9waHA`), the
   start of a PHP payload smuggled in base64. CFM's rule 438 looks for it, and
   the body facts did not carry it: on 2026-12-17 the WAF's prefilter

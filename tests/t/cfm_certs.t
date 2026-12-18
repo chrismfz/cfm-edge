@@ -764,7 +764,7 @@ rc=-6 v=0 n=0 c=0 k=0
 
 
 
-=== TEST 27: cfm_certs_lookup_v1 says a merged blob (an incomplete dump merged into what is loaded): the Lua's own store may differ then
+=== TEST 27: cfm_certs_lookup_v1 says a merged blob (an incomplete dump merged into what is loaded: MERGED|INCOMPLETE): the Lua's own store may differ then
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -797,8 +797,59 @@ rc=-6 v=0 n=0 c=0 k=0
         }
     }'
 --- response_body
-a.example rc=1 gen=2 flags=1
-c.example rc=1 gen=2 flags=1
+a.example rc=1 gen=2 flags=3
+c.example rc=1 gen=2 flags=3
 --- timeout: 10
+--- no_error_log
+[error]
+
+
+
+=== TEST 28: cfm_certs_lookup_v1 flags an incomplete dump that REPLACED (the first load: INCOMPLETE without MERGED) and a dump with a refused pair (PARTIAL)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            local function ask(sni)
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                ngx.say(sni, " rc=", rc, " flags=", tonumber(out.flags))
+            end
+            -- the first load, of an incomplete dump: it replaces (nothing to
+            -- merge into), and says INCOMPLETE
+            put([=[{"version":"v1","complete":false,"exact":[' . ::entry("host", "a.example", "A") . '],"wild":[]}]=])
+            ngx.sleep(2.5)
+            ask("a.example")
+            -- a complete dump with a pair the shape check refuses: PARTIAL
+            put([=[{"version":"v2","complete":true,"exact":[' . ::entry("host", "a.example", "A") . ',{"host":"bad.example","cert_pem":"X","key_pem":"Y"}],"wild":[]}]=])
+            ngx.sleep(2.5)
+            ask("a.example")
+            -- a complete, clean dump: nothing
+            put([=[' . $::DUMP . ']=])
+            ngx.sleep(2.5)
+            ask("a.example")
+        }
+    }'
+--- response_body
+a.example rc=1 flags=2
+a.example rc=1 flags=4
+a.example rc=1 flags=0
+--- timeout: 12
 --- no_error_log
 [error]
