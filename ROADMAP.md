@@ -822,7 +822,14 @@ Done (spec `--without-*`):
         fails, and the next cold start would leave the edge down); CFM's
         package deploy removes `serve=on` when the binary lacks the
         symbol, and `edge_health` warns while the drop-in and the binary
-        disagree.
+        disagree. Done 2026-12-18: CFM #2142 (`cfm edge certs serve
+        on|off`, its guard before every edge start and on CFM's deploy,
+        `edge_health` check K), and this package's own step on a
+        downgrade (`certs-serve-guard.sh`, from the rpm's preun and the
+        .deb's postrm `upgrade`, which run after the older package's
+        files are in place and before this one's are removed: measured on
+        EL8/9/10 and Debian 12), so a cfm-edge downgrade is covered
+        whatever CFM's version.
     - **Reading:** `set_cert` times itself on a sample (the monotonic
       clock, µs) per path; the 10-minute summary gives `served_native=`,
       `served_lua=` with every reason (off, version, flags, unclean, miss,

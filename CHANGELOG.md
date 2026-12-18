@@ -9,6 +9,14 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **A downgrade no longer leaves the edge unable to start over the
+  certificate store's `serve=`.** When another cfm-edge replaces this one
+  (rpm preun, .deb postrm `upgrade`) and the binary now installed lacks
+  `cfm_certs_serve_v1`, `/usr/lib/cfm-edge/certs-serve-guard.sh` removes
+  every `serve=` from `/etc/cfm-edge/cfm-certs.conf` (outside comments; the
+  rest of the file stays), so the older binary's config test, its restart
+  and every reload pass and the store goes back to shadow. A newer binary
+  changes nothing. It never fails the transaction.
 - **The certificate store's groundwork for 3b, off by default** (ROADMAP §4,
   3b design reviewed twice):
   - **A faster lookup.** It opens a generation its worker already found

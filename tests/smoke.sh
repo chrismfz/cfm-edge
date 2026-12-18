@@ -115,6 +115,12 @@ echo "== post-upgrade restart"
 R=/usr/lib/cfm-edge/upgrade-restart.sh
 check "upgrade-restart.sh installed, executable" test -x "$R"
 check "upgrade-restart.sh parses as sh" sh -n "$R"
+G=/usr/lib/cfm-edge/certs-serve-guard.sh
+check "certs-serve-guard.sh installed, executable" test -x "$G"
+# With this package's own binary (it exports cfm_certs_serve_v1) the guard
+# keeps serve=; with a binary that lacks it, it removes it.
+check "certs-serve-guard.sh keeps serve= for this binary" bash -c "d=\$(mktemp); printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d sh '$G' package && grep -q 'serve=on' \$d; r=\$?; rm -f \$d; exit \$r"
+check "certs-serve-guard.sh removes serve= for a binary without the symbol" bash -c "d=\$(mktemp); b=\$(mktemp); printf 'nginx' >\$b; printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d CFM_EDGE_BIN=\$b sh '$G' package >/dev/null && ! grep -q 'serve=' \$d; r=\$?; rm -f \$d \$b; exit \$r"
 # CFM_EDGE_PKG (rpm|deb, set by tools/container-build.sh) says which package
 # this run installed: its checks below must then run, or the smoke fails (a
 # test that cannot run must fail). Unset (a host run by hand), each branch
@@ -127,6 +133,7 @@ if command -v rpm >/dev/null 2>&1 && rpm -q cfm-edge >/dev/null 2>&1; then
     ran_pkg="$ran_pkg rpm"
     check "posttrans runs upgrade-restart.sh" bash -c "rpm -q --scripts cfm-edge | sed -n '/^posttrans/,/^[a-z]* scriptlet/p' | grep -q '$R'"
     check "no restart-on-upgrade in postun" bash -c "! rpm -q --scripts cfm-edge | sed -n '/^postun/,/^[a-z]* scriptlet/p' | grep -qE 'try-restart|restart |mark-restart'"
+    check "preun runs certs-serve-guard.sh (a downgrade's serve=)" bash -c "rpm -q --scripts cfm-edge | sed -n '/^preuninstall scriptlet/,/^[a-z]* scriptlet/p' | grep -q '$G package'"
 fi
 # The .deb: the same restart from a dpkg trigger (after the whole dpkg run),
 # never from prerm / postrm, and NO dpkg conffile (CFM rewrites
@@ -136,6 +143,7 @@ if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' cfm-edg
     I=/var/lib/dpkg/info
     check "deb: interest-noawait cfm-edge-upgrade-restart" grep -qx 'interest-noawait cfm-edge-upgrade-restart' "$I/cfm-edge.triggers"
     check "deb: postinst triggered runs upgrade-restart.sh" bash -c "sed -n '/^triggered)/,/;;/p' '$I/cfm-edge.postinst' | grep -q 'upgrade-restart.sh'"
+    check "deb: postrm upgrade runs certs-serve-guard.sh (a downgrade's serve=)" bash -c "sed -n '/^upgrade)/,/;;/p' '$I/cfm-edge.postrm' | grep -q '$G package'"
     check "deb: no restart in prerm / postrm" bash -c "! grep -hE 'try-restart|restart |deb-systemd-invoke' '$I/cfm-edge.prerm' '$I/cfm-edge.postrm'"
     check "deb: no dpkg conffile" bash -c "[ -z \"\$(dpkg-query -W -f='\${Conffiles}' cfm-edge)\" ]"
     check "deb: /etc seeded from the defaults (sums recorded)" bash -c "for f in /etc/cfm-edge/nginx.conf /etc/cfm-edge/mime.types /etc/logrotate.d/cfm-edge; do test -f \$f || exit 1; done; test -s /var/lib/cfm-edge/config-files.sha256"
