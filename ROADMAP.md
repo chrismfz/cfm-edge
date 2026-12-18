@@ -582,9 +582,12 @@ Done (spec `--without-*`):
     matched entry's name as stored (the exact name, or a wildcard's suffix),
     the certificate PEM, and the key PEM only with `opts` bit 1; the
     32-byte answer (`CfmCertsAnswerV1`) holds their lengths, the store's
-    generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags` (bit 1:
-    the current blob came from a merge, where the Lua may legitimately
-    differ). The ABI is versioned by the symbol's name: a change to the
+    generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags`, bits
+    where the Lua may legitimately differ, on any of which it skips (1: the
+    blob came from a merge; 2: from a dump that said `complete: false`, also
+    when it replaced, after a reload or on the first load; 4: a pair of the
+    dump failed the shape check; 2 and 4 from 2026-12-18, both reviews of
+    CFM's side, no new symbol needed). The ABI is versioned by the symbol's name: a change to the
     struct or the call is `_v2`, and a Lua that resolves `_v1` by name never
     meets another layout. The caller passes the RAW SNI
     (`ssl.server_name()`): the lookup normalises it once, as set_cert does,
@@ -670,7 +673,13 @@ Done (spec `--without-*`):
     mode checked on every node it turns on for (trust boundary, above);
     CFM's `edge_health` comparing the served serial with the daemon's
     index (done: check J, `served-cert`, CFM #2129, ok on all 8 nodes
-    2026-12-17).
+    2026-12-17); from the reviews of 3a's CFM side (2026-12-18): compare
+    the key too (3a compares the certificate only: in Lua the key would be
+    a string nothing wipes), a content digest of the PEMs in the daemon's
+    payload (its version hashes the scan's metadata, and each payload build
+    reads the files again, so around a renewal one version can carry two
+    PEM byte strings, a known benign disagreement), and skip per name, not
+    per worker, after a pair the Lua could not parse.
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**

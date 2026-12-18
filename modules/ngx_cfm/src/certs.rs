@@ -188,10 +188,14 @@ struct Header {
     /// workers seed from the file; after a failed check, whose blob must not
     /// be merged)
     reseed: AtomicU32,
-    /// 1: the current blob came from a merge (an incomplete dump merged into
-    /// what was loaded). A reload re-reads only such a blob: a replaced one
-    /// is the file's content alone, which the same file gives again.
-    merged: AtomicU32,
+    /// What the current blob is, LOOKUP_FLAG_* bits (also the lookup's
+    /// `flags`): MERGED, an incomplete dump merged into what was loaded;
+    /// INCOMPLETE, it came from a dump that said `complete: false` (merged
+    /// or replaced); PARTIAL, a pair of its dump was refused (the Lua, which
+    /// parses where this checks a shape, may hold another set). A reload
+    /// re-reads a MERGED or INCOMPLETE blob: only a complete file's content
+    /// is the file's alone, which the same file gives again.
+    flags: AtomicU32,
     /// 1: `tried_id` names the file the current blob was loaded from (or
     /// the same content renamed in); 0: a file refused, or not yet tried. A
     /// reload judges a refused file again (`owner=` or `path=` may have
@@ -230,7 +234,8 @@ fn forget(h: &Header, why: u32) {
 /// What a reload does to a kept zone, in the master. The Lua's new workers
 /// seed from the file as it is now, so the native store must too, unless
 /// what it holds is already exactly that file:
-/// - the blob came from a complete file, that file was published
+/// - the blob came from a complete file (neither MERGED nor INCOMPLETE),
+///   that file was published
 ///   (`tried_loaded`), and the path still names it (lstat, `path` of the
 ///   new configuration): kept, the file not read again. On earth
 ///   (2026-12-17) every reload had re-parsed 60 MB (~0.55 s in one worker,
@@ -244,7 +249,7 @@ fn on_reload(h: &Header, path: &[u8]) {
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
-    let kept = h.merged.load(Ordering::Acquire) == 0
+    let kept = h.flags.load(Ordering::Acquire) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
         && h.tried_loaded.load(Ordering::Acquire) != 0
         && now == Some(read_id(&h.tried_id));
     if !kept {
@@ -252,7 +257,7 @@ fn on_reload(h: &Header, path: &[u8]) {
         h.tried_len.store(0, Ordering::Release);
         h.tried_sum.store(0, Ordering::Release);
         h.tried_loaded.store(0, Ordering::Release);
-        if h.merged.load(Ordering::Acquire) != 0 {
+        if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 {
             // the merged content is not the file's: a same-content skip
             // must not keep it
             h.input_len.store(0, Ordering::Release);
@@ -507,7 +512,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 tried_len: AtomicU64::new(0),
                 tried_sum: AtomicU64::new(0),
                 reseed: AtomicU32::new(RESEED_NONE),
-                merged: AtomicU32::new(0),
+                flags: AtomicU32::new(0),
                 tried_loaded: AtomicU32::new(0),
                 epoch: AtomicU64::new(0),
             },
@@ -1165,10 +1170,19 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     w.publish_fails = 0;
     w.publish_retry_at = 0;
-    // under the data lock with the flip: a lookup reads `merged` with the
+    // under the data lock with the flip: a lookup reads `flags` with the
     // generation, so the two always describe the same blob
-    h.merged
-        .store(u32::from(mode == "merge"), Ordering::Release);
+    let mut flags = 0;
+    if mode == "merge" {
+        flags |= LOOKUP_FLAG_MERGED;
+    }
+    if !complete {
+        flags |= LOOKUP_FLAG_INCOMPLETE;
+    }
+    if st.fail > 0 {
+        flags |= LOOKUP_FLAG_PARTIAL;
+    }
+    h.flags.store(flags, Ordering::Release);
     h.active.store(target as u32, Ordering::Release);
     let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
     unlock_data(w);
@@ -1374,9 +1388,15 @@ pub const LOOKUP_OPT_KEY: c_int = 1;
 pub const LOOKUP_KIND_NONE: u32 = 0;
 pub const LOOKUP_KIND_EXACT: u32 = 1;
 pub const LOOKUP_KIND_WILD: u32 = 2;
-/// `flags` bit: the current blob came from a merge (an incomplete dump
-/// merged into what was loaded), where the Lua may legitimately differ
+/// `flags` bits: the current blob is not a complete dump's whole content,
+/// where the Lua may legitimately differ (a caller skips the comparison on
+/// any bit, so a later bit needs no new symbol): MERGED, an incomplete dump
+/// merged into what was loaded; INCOMPLETE, the dump said `complete: false`
+/// (also when it replaced: after a reload, or on the first load); PARTIAL,
+/// a pair of the dump was refused by the shape check.
 pub const LOOKUP_FLAG_MERGED: u32 = 1;
+pub const LOOKUP_FLAG_INCOMPLETE: u32 = 2;
+pub const LOOKUP_FLAG_PARTIAL: u32 = 4;
 
 /// The store's answer for one SNI, for LuaJIT's FFI (phase 3a, ROADMAP §4:
 /// the Lua asks it next to its own store and logs a disagreement; it serves
@@ -1474,9 +1494,7 @@ unsafe fn lookup_locked(
         return LOOKUP_BAD_BLOB;
     };
     out.generation = h.generation.load(Ordering::Acquire);
-    if h.merged.load(Ordering::Acquire) != 0 {
-        out.flags |= LOOKUP_FLAG_MERGED;
-    }
+    out.flags = h.flags.load(Ordering::Acquire);
     let ver = v.version();
     let hit = v
         .lookup_match(sni)
