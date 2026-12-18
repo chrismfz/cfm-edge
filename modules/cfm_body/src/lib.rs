@@ -245,18 +245,43 @@ impl Part {
     /// 0 (the files rule 419 blocks on) goes first, and one of them is all
     /// the rule needs.
     pub fn token_compact(&self) -> String {
+        let names: Vec<&'static str> = self.hits.iter().map(|h| h.name()).collect();
         let mut hits: Vec<&'static str> = Vec::new();
+        let mut take = |n: &'static str| {
+            if hits.len() < 8 && !hits.contains(&n) {
+                hits.push(n);
+            }
+        };
+        // first what rule 419 decides on (rule419): one context marker that
+        // counts alone (not the short tag; `<?=` only next to a call or a
+        // superglobal), one call, one superglobal. Filled in plain order
+        // (context, calls, superglobals) the eight slots could go to the short
+        // tag and seven calls and drop the superglobal a call+superglobal
+        // POLYGLOT needs (independent review, 2026-12-18).
+        let call = names.iter().any(|n| php_call(n));
+        let sg = names.iter().any(|n| n.starts_with("sg_"));
+        if let Some(n) = names.iter().find(|n| {
+            let echo = matches!(**n, "php_echo" | "php_echo_pct");
+            **n != "php_short" && php_context(n) && (!echo || call || sg)
+        }) {
+            take(n);
+        }
+        if let Some(n) = names.iter().find(|n| php_call(n)) {
+            take(n);
+        }
+        if let Some(n) = names.iter().find(|n| n.starts_with("sg_")) {
+            take(n);
+        }
         for pass in 0..4 {
-            for h in &self.hits {
-                let n = h.name();
-                let take = match pass {
+            for &n in &names {
+                let ok = match pass {
                     0 => php_context(n),
                     1 => php_call(n),
                     2 => n.starts_with("sg_"),
                     _ => !(php_context(n) || php_call(n) || n.starts_with("sg_")),
                 };
-                if take && hits.len() < 8 {
-                    hits.push(n);
+                if ok {
+                    take(n);
                 }
             }
         }
@@ -515,7 +540,8 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
     context || (call && sg)
 }
 
-/// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`).
+/// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`), listed as the Lua
+/// lists them: a new `ws_*` marker counts only once both sides name it.
 fn php_context(n: &str) -> bool {
     matches!(
         n,
@@ -526,7 +552,13 @@ fn php_context(n: &str) -> bool {
             | "php_tag_json"
             | "php_tag_json2"
             | "php_short"
-    ) || n.starts_with("ws_")
+            | "ws_b374k"
+            | "ws_c99"
+            | "ws_r57"
+            | "ws_indoxploit"
+            | "ws_0byt3m1n1"
+            | "ws_weevely"
+    )
 }
 
 /// The calls a shell runs (CFM `BF_PHP_CALLS`).

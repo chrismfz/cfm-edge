@@ -455,3 +455,40 @@ fn rank_0_is_the_part_rule_419_blocks_on() {
     assert_eq!(f.parts[0].rank(), 1, "a file with evidence 419 ignores");
     assert_eq!(f.parts[1].rank(), 0, "the disguised shell");
 }
+
+/// The class, extension, `~mm` and content markers a token says, as CFM's
+/// parse_body_facts reads them, run through rule 419.
+fn token_rule419(t: &str) -> bool {
+    let t = t.split("!name:").next().unwrap();
+    let f: Vec<&str> = t.splitn(6, ':').collect();
+    let ext = f[2].strip_prefix('.');
+    let last = f[5];
+    let mm = last.contains("~mm");
+    let hits: Vec<&str> = last
+        .split_once('!')
+        .map(|(_, h)| h.split('+').collect())
+        .unwrap_or_default();
+    cfm_body::rule419(f[4], ext, mm, &hits)
+}
+
+#[test]
+fn a_compact_token_keeps_what_rule_419_needs() {
+    // independent review, 2026-12-18: a POLYGLOT that qualifies only by a
+    // call next to a superglobal, with the short tag and seven calls: the
+    // compact token took eight markers in order (context, calls, then
+    // superglobals) and lost the $_GET, so the part was in the line and
+    // rule 419 did not block on it
+    let body = b"GIF89a\n<? eval( assert( gzinflate( str_rot13( create_function shell_exec passthru( system( proc_open $_GET['c']\n";
+    let f = scan(
+        MP,
+        &mp_body(&[("up", Some("pic.gif"), Some("image/gif"), &body[..])]),
+    );
+    let p = &f.parts[0];
+    assert_eq!(p.rank(), 0, "rule 419 blocks on it");
+    assert!(token_rule419(&p.token()), "the whole token: {}", p.token());
+    assert!(
+        token_rule419(&p.token_compact()),
+        "the compact token: {}",
+        p.token_compact()
+    );
+}

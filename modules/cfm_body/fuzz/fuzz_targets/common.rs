@@ -118,6 +118,15 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
     let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
+    // every rank-0 token in the line, read back as CFM's parse_body_facts
+    // reads it (class, extension, ~mm, content markers), still satisfies
+    // rule 419: a compact token must not drop what the rule decides on
+    for (p, k) in f.parts.iter().zip(&kept) {
+        if k.is_some() && p.rank() == 0 {
+            let t = if listed.contains(&p.token().as_str()) { p.token() } else { p.token_compact() };
+            assert!(token_rule419(&t), "a rank-0 token rule 419 no longer blocks on: {t:?}");
+        }
+    }
     // a part rule 419 blocks on (rank 0) is in the line whenever there is one
     // and the room holds its compact token: one is all the rule needs
     let r0: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rank() == 0).collect();
@@ -141,4 +150,19 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
         let len = if r <= 1 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
         assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
     }
+}
+
+/// The class, extension, `~mm` and content markers a part token says, as
+/// CFM's parse_body_facts reads them, run through rule 419.
+pub fn token_rule419(t: &str) -> bool {
+    let t = t.split("!name:").next().unwrap();
+    let f: Vec<&str> = t.splitn(6, ':').collect();
+    if f.len() < 6 {
+        return false;
+    }
+    let ext = f[2].strip_prefix('.');
+    let last = f[5];
+    let mm = last.contains("~mm");
+    let hits: Vec<&str> = last.split_once('!').map(|(_, h)| h.split('+').collect()).unwrap_or_default();
+    cfm_body::rule419(f[4], ext, mm, &hits)
 }
