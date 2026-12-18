@@ -445,8 +445,9 @@ Done (spec `--without-*`):
     zone keeps the blob, and reads the file again only when it has to:
     the blob is kept, without reading, only when it came from a complete
     file that was published and the (new) path still names that very file
-    (lstat); anything else (a merged blob, a refused file, a file that
-    changed since the last tick, another path) makes the next load replace,
+    (lstat); anything else (a merged blob or one from an incomplete dump,
+    a refused file, a file that changed since the last tick, another path)
+    makes the next load replace,
     as the Lua's new workers seed from the file (`reason=reload`; the same
     content renamed in is still skipped by its hash) (on earth, 2026-12-17, every reload had
     re-parsed 60 MB, ~0.55 s in one worker, 18 reloads a day); a binary
@@ -522,7 +523,8 @@ Done (spec `--without-*`):
     reading too.
   - **Open from the fourth review (2026-12-16), none blocking phase 1:**
     - done 2026-12-17 (after the canaries): `reason=` on the `loaded`
-      line, and a reload re-reads only a merged blob or a refused file;
+      line, and a reload re-reads only a merged blob, one from an
+      incomplete dump (2026-12-18) or a refused file;
     - mostly done 2026-12-17: a reload while an OLD worker still ticks
       (until its QUIT) or is mid-load could undo what the master decided for
       the new configuration. The decision now runs at `init_module`, after
@@ -585,9 +587,11 @@ Done (spec `--without-*`):
     generation, `kind` (0 none, 1 exact, 2 wildcard) and `flags`, bits
     where the Lua may legitimately differ, on any of which it skips (1: the
     blob came from a merge; 2: from a dump that said `complete: false`, also
-    when it replaced, after a reload or on the first load; 4: a pair of the
-    dump failed the shape check; 2 and 4 from 2026-12-18, both reviews of
-    CFM's side, no new symbol needed). The ABI is versioned by the symbol's name: a change to the
+    when it replaced, after a reload or on the first load; 4: an entry of
+    the dump was refused, by the shape check or for an empty name or a
+    missing PEM, which the Lua refuses too: conservative, such a node only
+    skips; 2 and 4 from 2026-12-18, both reviews of CFM's side, no new
+    symbol needed). The ABI is versioned by the symbol's name: a change to the
     struct or the call is `_v2`, and a Lua that resolves `_v1` by name never
     meets another layout. The caller passes the RAW SNI
     (`ssl.server_name()`): the lookup normalises it once, as set_cert does,
@@ -634,7 +638,7 @@ Done (spec `--without-*`):
     returns the whole chain's DER, not the leaf's. A disagreement counts
     only when the native answer is a hit or a miss, its version equals the
     worker's `_worker_version`, the Lua's store is clean, and the native
-    blob is not merged; the whole comparison runs under `pcall` after the
+    answer's `flags` is 0; the whole comparison runs under `pcall` after the
     Lua's own `set_cert` (the hook has none, and an error there fails the
     handshake), from a per-worker buffer (16 KB, grown once on `-4`), with
     `opts` 0 (no key copied), and its log lines are rate-limited and the SNI
