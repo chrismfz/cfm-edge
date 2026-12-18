@@ -49,7 +49,8 @@ variable is for an access log (shadow) until the facts are trusted.
 
 `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
-`owner=0`: only a root-owned file, as the daemon writes it) loads the cfm
+`owner=0`: only a root-owned file, as the daemon writes it, in a directory
+only root or `owner=` can write) loads the cfm
 daemon's sslcollector snapshot into shared memory with the edge Lua's rules
 (`../cfm_certs`) and checks it from every worker. It serves nothing yet:
 the design, the safety terms and the phases are in ROADMAP.md §4. Without

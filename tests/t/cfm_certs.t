@@ -11,7 +11,8 @@
 #   - a symlink in the file's place is never followed, a FIFO never blocks
 #     a worker;
 #   - a wildcard set_cert never reaches (one label) is no check failure;
-#   - only a file of owner= (root by default) is read, and an incomplete
+#   - only a file of owner= (root by default) is read, from a directory
+#     only root or owner= can write, and an incomplete
 #     dump is merged into what is loaded, as the Lua does;
 #   - a reload keeps a blob loaded from a complete file without reading it
 #     again, and re-reads one that came from a merge (reason=reload);
@@ -853,3 +854,45 @@ a.example rc=1 flags=0
 --- timeout: 12
 --- no_error_log
 [error]
+
+
+
+=== TEST 29: a directory others can write, or not owned by root or owner=, is refused (a renamed-in replay), and the file loads once the operator fixes it (no change to the file)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html"
+            local path = dir .. "/dump.json"
+            -- every step keeps the directory failing until the last: a tick
+            -- may fall between any two calls
+            -- group-writable (the snapshot directory before CFM #2123)
+            assert(fs.chmod(dir, 504) == 0)
+            local f = assert(io.open(path, "w"))
+            f:write([=[' . $::DUMP . ']=])
+            f:close()
+            assert(fs.chmod(path, 420) == 0)
+            ngx.sleep(2.5)
+            -- world-writable (0757)
+            assert(fs.chmod(dir, 495) == 0)
+            ngx.sleep(2.5)
+            -- not owned by root or owner= (chown first: 65534 0757, then 0755)
+            assert(fs.chown(dir, 65534, 0) == 0)
+            assert(fs.chmod(dir, 493) == 0)
+            ngx.sleep(2.5)
+            -- fixed: the file loads, though it never changed
+            assert(fs.chown(dir, 0, 0) == 0)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 12
+--- wait: 3
+--- error_log eval
+[qr/cannot read \S+: its directory has mode 770: writable by others than its owner/,
+ qr/cannot read \S+: its directory has mode 757: writable by others than its owner/,
+ qr/cannot read \S+: its directory is owned by uid 65534, not root or uid 0/,
+ qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1/]

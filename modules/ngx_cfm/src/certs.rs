@@ -41,19 +41,23 @@
 //! up (no zone, no timer), and each process says so at info.
 //!
 //! The file is trusted only as the daemon writes it: a regular file owned by
-//! `owner=` (root by default) and not group- or world-writable. Any other
-//! file there is refused, never followed (a symlink) and never waited on (a
-//! FIFO): the directory was group-writable by the edge's own user before CFM
-//! #2123 (0750 since), and a node whose daemon has not restarted still has it.
+//! `owner=` (root by default) and not group- or world-writable, in a
+//! directory owned by root or `owner=` that only its owner can write. Any
+//! other file there is refused, never followed (a symlink) and never waited
+//! on (a FIFO). The directory was group-writable by the edge's own user
+//! before CFM #2123 (0750 since, at every daemon start): a node whose daemon
+//! has not restarted since loads nothing here until it does.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -64,7 +68,7 @@ use ngx::ffi::{
     ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
     ngx_pagesize, ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
     ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
-    ngx_worker,
+    ngx_worker, openat, O_CLOEXEC, O_DIRECTORY, O_PATH,
 };
 use ngx::ngx_log_error;
 
@@ -847,17 +851,71 @@ enum ReadErr {
 
 /// Opens the file without following a symlink or blocking on a FIFO, and
 /// reads it if it is the file stat saw, a regular file of `owner=` that
-/// only its owner can write, of at most INPUT_MAX bytes.
+/// only its owner can write, of at most INPUT_MAX bytes, in a directory
+/// that only root or `owner=` can write.
+///
+/// The directory is checked on the descriptor the file is then opened from
+/// (`openat`), so it cannot be swapped between the check and the open. Its
+/// mode is what stops a replay: the edge's own user (group `cfm`) could
+/// otherwise rename an older root-owned dump back in, and every check on
+/// the file itself would pass (ROADMAP §4, trust boundary). Only this
+/// directory is checked: the guarantee assumes no directory above it is
+/// writable by the edge's user either (CFM makes `/var/lib/cfm` `0701
+/// root`), or a whole root-owned directory holding an old dump could be
+/// renamed into its place. The directory is opened `O_PATH`, so search
+/// permission on it is enough, as before (no read). A directory
+/// that fails is an I/O error, not a refusal of the file: the fix is a
+/// chmod of the directory, which changes nothing in the file's id, so it
+/// is tried again each tick (an open and an fstat) and said hourly.
 fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
-    let mut f = OpenOptions::new()
+    let raw = w.path.as_os_str().as_bytes();
+    // an absolute path (the directive refuses any other): "/" at least
+    let cut = raw.iter().rposition(|&c| c == b'/').unwrap_or(0);
+    let (dir, name) = (if cut == 0 { &b"/"[..] } else { &raw[..cut] }, &raw[cut + 1..]);
+    if name.is_empty() {
+        return Err(ReadErr::Io("names a directory, not a file".into()));
+    }
+    // the directory itself may be reached through a symlink, as before:
+    // what is checked is the directory the descriptor holds
+    let d = OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(&w.path)
-        .map_err(|e| match e.raw_os_error() {
+        .custom_flags((O_PATH | O_DIRECTORY) as i32)
+        .open(OsStr::from_bytes(dir))
+        .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
+    let dm = d.metadata().map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
+    if dm.uid() != 0 && dm.uid() != w.owner {
+        return Err(ReadErr::Io(format!(
+            "its directory is owned by uid {}, not root or uid {}",
+            dm.uid(),
+            w.owner
+        )));
+    }
+    if dm.mode() & 0o022 != 0 {
+        return Err(ReadErr::Io(format!(
+            "its directory has mode {:o}: writable by others than its owner",
+            dm.mode() & 0o7777
+        )));
+    }
+    let cname = CString::new(name).map_err(|_| ReadErr::Io("a NUL in its name".into()))?;
+    // SAFETY: a valid descriptor and a NUL-terminated name; the descriptor
+    // returned is owned by the File below
+    let fd = unsafe {
+        openat(
+            d.as_raw_fd(),
+            cname.as_ptr(),
+            O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC as i32,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(match e.raw_os_error() {
             Some(ELOOP) => ReadErr::Io("a symlink, not followed".into()),
             Some(ENXIO) => ReadErr::Refused(seen, "a socket".into()),
             _ => ReadErr::Io(e.to_string()),
-        })?;
+        });
+    }
+    // SAFETY: a descriptor openat just returned, owned by nothing else
+    let mut f = unsafe { File::from_raw_fd(fd) };
     let m = f.metadata().map_err(|e| ReadErr::Io(e.to_string()))?;
     let id = file_id(&m);
     if id != seen {
