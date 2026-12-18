@@ -70,7 +70,8 @@ rpm's `%check` fail a binary that does not export it.
 For phase 3b (ROADMAP.md §4) the same lookup takes `opts` bit 2 (copy no PEM:
 the version and the matched name only, for the Lua's object cache), opens a
 generation its worker already found good without the full check
-(`BlobView::open_trusted`, fuzzed against `open`), and the directive takes
+(`BlobView::open_trusted`: the O(1) part of `open`, fuzzed for no panic on
+any bytes and for the index's answers), and the directive takes
 `serve=on` (off when absent): `cfm_certs_serve_v1()` answers 1 in each worker
 of a configuration that says so, 0 otherwise. The switch is read by CFM's Lua;
 an older cfm-edge refuses the parameter, so it goes off before a downgrade.

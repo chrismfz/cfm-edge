@@ -18,9 +18,16 @@
 //! ```
 //!
 //! [`BlobView::open`] checks all of it (every range in bounds, every pair
-//! index in range, each name table strictly sorted) before a lookup may run,
-//! and a lookup still reads only through `get`: a blob that is corrupt in a
-//! way the check missed gives a wrong answer or none, never a crash.
+//! index in range, each name table strictly sorted), and a lookup still
+//! reads only through `get`: a blob that is corrupt in a way the check
+//! missed gives a wrong answer or none, never a crash.
+//! [`BlobView::open_trusted`] is its O(1) part only (header, `total_len`,
+//! the version and the tables' bounds), for a blob a full `open` already
+//! passed (ngx_cfm's lookup on a generation its process found good); `open`
+//! is `open_trusted` plus the per-entry loops, so the two give the same view
+//! by construction, and the fuzz target checks that `open_trusted` never
+//! panics on any bytes and that both answer as the index the blob decodes
+//! to.
 
 use std::collections::HashMap;
 

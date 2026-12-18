@@ -24,14 +24,27 @@ fuzz_target!(|data: &[u8]| {
             }
             let _ = v.lookup(b"a.example");
             let _ = v.pair(usize::MAX);
-            // open_trusted on a blob open passed: the same answers
+            // open_trusted on a blob open passed answers as the index the
+            // blob decodes to (open is open_trusted plus loops, so comparing
+            // the two views would prove nothing)
             let t = BlobView::open_trusted(buf).expect("open passed, open_trusted must");
+            let ix = cfm_certs::Index::from_blob(&v);
             for (_, name, _) in v.names() {
                 let mut s = b"x.".to_vec();
                 s.extend_from_slice(name);
-                assert_eq!(t.lookup_match(name), v.lookup_match(name));
-                assert_eq!(t.lookup_match(&s), v.lookup_match(&s));
-                assert_eq!(t.lookup(&s), v.lookup(&s));
+                for q in [name, &s[..]] {
+                    let want = ix.lookup(q).map(|p| (p.cert_pem.as_bytes(), p.key_pem.as_bytes()));
+                    let got = t.lookup(q);
+                    // from_blob reads the PEMs lossily (UTF-8): compare only
+                    // what is valid UTF-8 on both sides
+                    if let (Some(w), Some(g)) = (want, got) {
+                        if std::str::from_utf8(g.0).is_ok() && std::str::from_utf8(g.1).is_ok() {
+                            assert_eq!(w, g);
+                        }
+                    } else {
+                        assert_eq!(want.is_some(), got.is_some());
+                    }
+                }
             }
         }
         // open_trusted on any bytes: no panic, whatever it answers

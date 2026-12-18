@@ -357,7 +357,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -1305,7 +1305,12 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     w.publish_fails = 0;
     w.publish_retry_at = 0;
     // under the data lock with the flip: a lookup reads `flags` with the
-    // generation, so the two always describe the same blob
+    // generation, so the two describe the same blob, except after a loader
+    // killed between these stores and `active` (the master frees the lock):
+    // the old half is then current with the new blob's flags, under a new
+    // generation. A wrong flag only makes the Lua skip or compare a pair it
+    // need not; one atomic word for flags and `active` is phase 4's
+    // (ROADMAP §4)
     let mut flags = 0;
     if mode == "merge" {
         flags |= LOOKUP_FLAG_MERGED;
@@ -1526,8 +1531,9 @@ pub const LOOKUP_BUSY: c_int = -2;
 pub const LOOKUP_EMPTY: c_int = -3;
 /// the buffer is too small: the lengths say what it needs
 pub const LOOKUP_SHORT: c_int = -4;
-/// the current blob does not open (its checks failed): the next check
-/// rebuilds it
+/// the current blob does not open (its checks failed), or this process found
+/// its generation bad (its `verify` failed: the sum, or a name the blob
+/// answers wrongly, even if it opens): the next load rebuilds it
 pub const LOOKUP_BAD_BLOB: c_int = -5;
 /// a null `out`, a null `sni` / `buf` with a non-zero length, or an unknown
 /// `opts` bit
@@ -1656,7 +1662,7 @@ unsafe fn lookup_locked(
     // without the per-entry loops; one it found bad answers BAD_BLOB; any
     // other gets the full check, which then decides (ROADMAP §4, 3b)
     let generation = h.generation.load(Ordering::Acquire);
-    if generation == w.bad_gen.get() {
+    if generation != 0 && generation == w.bad_gen.get() {
         return LOOKUP_BAD_BLOB;
     }
     let opened = if generation != 0 && generation == w.good_gen.get() {

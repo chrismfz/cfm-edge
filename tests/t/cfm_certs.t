@@ -930,7 +930,7 @@ serve=on: the Lua may serve from it
 
 
 
-=== TEST 31: the 3b switch off (serve=off, as when absent), and without the directive: 0
+=== TEST 31: the 3b switch off (serve=off, as when absent): 0
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=off;
 --- config

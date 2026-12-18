@@ -174,14 +174,15 @@ fn from_blob_and_merge() {
 // damaged one no panic, whatever the per-entry loops would have refused.
 #[test]
 fn open_trusted_answers_as_open_and_never_panics() {
-    let (_, b) = sample();
-    let full = BlobView::open(&b).unwrap();
+    let (ix, b) = sample();
     let trusted = BlobView::open_trusted(&b).unwrap();
+    // the index the blob was written from, not open (which is open_trusted
+    // plus loops: the same view by construction)
     for sni in [&b"a.gr"[..], b"www.a.gr", b"b.gr", b"x.a.gr", b"none.gr", b"", b"A.GR."] {
-        assert_eq!(trusted.lookup_match(sni), full.lookup_match(sni), "{sni:?}");
-        assert_eq!(trusted.lookup(sni), full.lookup(sni), "{sni:?}");
+        let want = ix.lookup(sni).map(|p| (p.cert_pem.as_bytes(), p.key_pem.as_bytes()));
+        assert_eq!(trusted.lookup(sni), want, "{sni:?}");
     }
-    assert_eq!(trusted.version(), full.version());
+    assert_eq!(trusted.version(), ix.version.as_bytes());
     for n in 0..b.len() {
         assert!(BlobView::open_trusted(&b[..n]).is_err(), "truncated at {n}");
     }
@@ -198,11 +199,6 @@ fn open_trusted_answers_as_open_and_never_panics() {
                     }
                 }
                 let _ = v.names().count();
-                if let Ok(f) = BlobView::open(&c) {
-                    for sni in [&b"a.gr"[..], b"x.a.gr", b"b.gr", b"www.a.gr"] {
-                        assert_eq!(v.lookup_match(sni), f.lookup_match(sni));
-                    }
-                }
             }
         }
     }

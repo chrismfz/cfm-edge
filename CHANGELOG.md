@@ -16,8 +16,10 @@ Fixed / Hardened / Security / Removed**.
     and table bounds only, every read still bounds-checked). The first
     lookup of a new generation checks it in full. A generation found bad
     (by that check or by the worker's `verify`, the 10-minute recheck
-    included) answers `-5`. Same symbol, same answers: a new fuzz leg
-    pins `open_trusted` to `open`'s answers.
+    included) answers `-5`. Same symbol, same answers: `open` is
+    `open_trusted` plus the per-entry loops, and a new fuzz leg checks that
+    `open_trusted` never panics on any bytes and answers as the index the
+    blob decodes to.
   - **`opts` bit 2:** copy no PEM, only the version and the matched name
     (an older binary answers `-6`).
   - **`serve=on|off`** on `cfm_certs_shadow`, off when absent;
