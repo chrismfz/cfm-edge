@@ -1308,9 +1308,12 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // generation, so the two describe the same blob, except after a loader
     // killed between these stores and `active` (the master frees the lock):
     // the old half is then current with the new blob's flags, under a new
-    // generation. A wrong flag only makes the Lua skip or compare a pair it
-    // need not; one atomic word for flags and `active` is phase 4's
-    // (ROADMAP §4)
+    // generation when the kill came after the `fetch_add` below, or under its
+    // old, already trusted one when it came before it. Either way only the
+    // flags are wrong, never the blob a generation names: a wrong flag only
+    // makes the Lua skip or compare a pair it need not, and a native serve
+    // still needs the Lua's own version and digests (decision 2). One atomic
+    // word for flags and `active` is phase 4's (ROADMAP §4)
     let mut flags = 0;
     if mode == "merge" {
         flags |= LOOKUP_FLAG_MERGED;
