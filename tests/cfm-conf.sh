@@ -255,7 +255,7 @@ fi
 # reads cfm_certs_serve_v1) and the config includes the store's drop-in.
 if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.lua" \
    && grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
-    mkdir -p -m 0755 "$R/lib/sslcollector"
+    mkdir -p "$R/lib/sslcollector"
     chown 0:0 "$R/lib/sslcollector"; chmod 0755 "$R/lib/sslcollector"
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
         -addext "subjectAltName=DNS:example.com,DNS:*.example.com" \
