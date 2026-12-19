@@ -34,6 +34,12 @@ ExecStart=/usr/sbin/cfm-edge
 ExecStartPost=-+/usr/lib/cfm-edge/upgrade-restart.sh --record-unit
 ExecReload=/usr/sbin/cfm-edge -t -q
 ExecReload=/bin/kill -s HUP $MAINPID
+# QUIT the master and wait until it has drained. systemd's own KillSignal
+# does not wait for a master it did not fork: after a hot upgrade it adopts
+# the new master from the pid file ("Supervising process ... which is not our
+# child"), and a stop then goes straight to SIGKILL, with no drain. "-": a
+# failed wait still leaves the stop to KillSignal below.
+ExecStop=-/usr/lib/cfm-edge/upgrade-restart.sh --stop
 KillSignal=SIGQUIT
 KillMode=mixed
 # SIGQUIT is a graceful stop: nginx closes its listening sockets at once, then

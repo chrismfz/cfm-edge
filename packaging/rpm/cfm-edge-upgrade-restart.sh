@@ -215,6 +215,53 @@ if [ "${1:-}" = --record-unit ]; then
     exit 0
 fi
 
+# --stop: the unit's ExecStop (in the sandbox; $MAINPID is systemd's). QUIT
+# the master and wait until it has exited; TimeoutStopSec bounds the wait.
+# Without it a stop after a hot upgrade kills the edge at once: the new
+# master is adopted from the pid file while the old master is still its
+# parent, so systemd marks it "not our child" (main_pid_alien) and keeps
+# that mark until the next daemon-reload. For an alien main pid systemd
+# sends KillSignal and does not wait (systemd 239 to 257, unit_kill_context;
+# KillMode=mixed signals the cgroup only at the SIGKILL step), so it goes to
+# SIGKILL the same instant and every open request is cut, with no 90 s
+# drain (fleet, 2026-12-19: alien on all 8 nodes for 1.5 h after the hot
+# upgrade, until the cfm package's daemon-reload). With the wait here the
+# master has drained (nginx's master exits after its workers) before
+# systemd's own signals, which then find nothing to kill. A master that is
+# not ours to signal (no MAINPID, or kill fails) is left to systemd.
+# The wait is bounded at STOP_DRAIN_SEC (85 s, wall clock), then TERM
+# (nginx's fast stop): systemd gives ExecStop and its own KillSignal step
+# TimeoutStopSec EACH, so an unbounded wait would let one long-lived
+# connection hold a stop for 180 s instead of the unit's 90 s backstop.
+# A pid is signalled only while it is a cfm-edge (/proc/PID/comm, which
+# nginx's title rewrite leaves alone): an alien master that died unseen
+# leaves a stale $MAINPID, and a pid can be reused (systemd 257 signals
+# through a pidfd; a bare pid here must not bring that risk back). A stop
+# while the last hot upgrade's old master still drains ($PIDF.oldbin) waits
+# for it too, or systemd's SIGKILL would cut its long connections.
+if [ "${1:-}" = --stop ]; then
+    p="${MAINPID:-}"
+    case "$p" in "" | 0 | *[!0-9]*) exit 0 ;; esac
+    PROC="${CFM_EDGE_PROC:-/proc}"
+    NOW="${CFM_EDGE_NOW:-date}"
+    ours() { [ "$(cat "$PROC/$1/comm" 2>/dev/null)" = cfm-edge ] && $KILL -0 "$1" 2>/dev/null; }
+    ours "$p" || exit 0
+    $KILL -QUIT "$p" 2>/dev/null || exit 0
+    end=$(( $($NOW +%s) + ${STOP_DRAIN_SEC:-85} ))
+    while :; do
+        o="$(cat "$PIDF.oldbin" 2>/dev/null)"
+        case "$o" in "" | *[!0-9]*) o="" ;; esac
+        [ -n "$o" ] && ! ours "$o" && o=""
+        ours "$p" || p=""
+        [ -n "$p$o" ] || exit 0
+        if [ "$($NOW +%s)" -ge "$end" ]; then
+            for q in $p $o; do $KILL -TERM "$q" 2>/dev/null; done
+            exit 0
+        fi
+        sleep 1
+    done
+fi
+
 systemctl is-active --quiet "$UNIT" 2>/dev/null || exit 0
 
 if [ -e "$OPTOUT" ]; then
@@ -357,7 +404,10 @@ wait_healthy() {
 #     makes systemd read the pid file again (measured: it does, after every
 #     successful reload), so the reloads CFM sends during the drain reach the
 #     new master. A config written between the USR2 and that point may be
-#     missing from the new master: one more reload then.
+#     missing from the new master: one more reload then. systemd adopts
+#     the new master while the old one is its parent, logs "Supervising
+#     process ... which is not our child" and keeps it alien until the next
+#     daemon-reload; a stop meanwhile drains only thanks to --stop below.
 #   - Rollback before the QUIT: QUIT the new master; nginx gives the old one
 #     its pid file back. After the QUIT there is none: a new edge that does
 #     not serve is restarted out of the path like any other.
