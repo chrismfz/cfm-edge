@@ -62,6 +62,29 @@ for in in $'cfm_certs_shadow /d.json;\n' $'cfm_certs_shadow /d.json; # serve=on 
     [ -s "$tmp/out" ] && fail "no serve=: said $(cat "$tmp/out")"
 done
 
+# blob= (3c step 3) is judged on its own symbol, cfm_certs_blob_v1
+mid=$tmp/mid-cfm-edge
+both=$tmp/both-cfm-edge
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1' >"$mid"
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1 cfm_certs_blob_v1' >"$both"
+in=$'cfm_certs_shadow /d.json serve=on blob=on max=64m; # blob=on\n'
+got=$(run "$mid" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json serve=on max=64m; # blob=on\n' ] ||
+    fail "a binary with serve, without blob: $(printf %q "${got%x}")"
+grep -q 'removed blob=' "$tmp/out" || fail "no WARNING line for blob="
+grep -q 'removed serve=' "$tmp/out" && fail "serve= removed by a binary that reads it"
+got=$(run "$old" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m; # blob=on\n' ] ||
+    fail "a binary with neither: $(printf %q "${got%x}")"
+got=$(run "$both" package "$in"; echo x)
+[ "${got%x}" = "$in" ] || fail "a binary with both changed $(printf %q "${got%x}")"
+got=$(run "$mid" package $'cfm_certs_shadow /d.json\nblob=off;\n'; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json\n;\n' ] || fail "blob= at a line start: $(printf %q "${got%x}")"
+got=$(run "$mid" package $'cfm_certs_shadow /d.jsonxblob=on;\n'; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.jsonxblob=on;\n' ] || fail "blob= inside a token removed"
+got=$(run "$both" remove "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m; # blob=on\n' ] || fail "remove: blob= kept: $(printf %q "${got%x}")"
+
 # remove: serve= goes whatever the binary (none left, or this one)
 for b in "$new" "$tmp/absent"; do
     got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)

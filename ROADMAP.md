@@ -1158,6 +1158,19 @@ Done (spec `--without-*`):
      certs blob on|off`, `edge_health` K): the edge loads from the blob
      the manifest names, the JSON as the fallback. Canary first; once the
      fleet runs it clean, on by default in a later reviewed change.
+     Step 2 read `same` on all 8 nodes on its deploy (2026-12-19 22:00)
+     and on 10 forced version changes on the canaries the same evening
+     (self-signed then AutoSSL on the operator's own sites), blob_ms 3-294
+     against 20-821 ms for the whole load. As built: the manifest and the
+     blob are read through the directory the file's read checked; a bound
+     blob that opens (full check) at the manifest's version and holds a
+     name is published as it is (`blob=used`), the counts and `complete`
+     the manifest's; an incomplete one is merged into the current half
+     (checked first) and the merge checked against its index. No manifest,
+     unbound, no blob line or no name: the file is parsed quietly; any
+     other failure is said at warn (`blob=on: the daemon's blob not
+     used (...)`) and the file parsed and compared. The JSON is still read
+     and hashed, so the load still reads it whole.
 
   Both files are written for good: the blob for the native store, the JSON
   for the Lua (while it is the fallback) and, after phase 4, as the native

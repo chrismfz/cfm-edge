@@ -47,7 +47,7 @@ variable is for an access log (shadow) until the facts are trusted.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -75,6 +75,18 @@ any bytes and for the index's answers), and the directive takes
 `serve=on` (off when absent): `cfm_certs_serve_v1()` answers 1 in each worker
 of a configuration that says so, 0 otherwise. The switch is read by CFM's Lua;
 an older cfm-edge refuses the parameter, so it goes off before a downgrade.
+
+For phase 3c the CFM daemon writes `dump.blob` and `dump.manifest` next to
+`dump.json`. Each load reads the manifest through the directory its read of
+the file checked, and, when it is bound to the file just read (its size and
+sha256, OpenSSL's `SHA256`), the blob it names. Without `blob=on` the blob
+is only compared with the file's own encoding (`blob=same|differs|...` on
+the `loaded` line, step 2). With `blob=on` (step 3; `cfm_certs_blob_v1()`
+is the exported name that says a binary reads it) a bound blob that opens
+at the manifest's version and holds a name is published in place of the
+parse (`blob=used`), merged into what is loaded for an incomplete dump;
+anything else parses the file as before and compares. An older cfm-edge
+refuses the parameter: the package's downgrade guard and CFM's remove it.
 
 ## Build
 

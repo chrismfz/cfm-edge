@@ -46,6 +46,7 @@ check "ngx_cfm compiled in" test "$NGX_CFM" = 1
 # CFM's sslcollector.lua resolves it by name, so the binary must export it.
 check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_lookup_v1"
 check "exports cfm_certs_serve_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_serve_v1"
+check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
 # -v keeps the stock "nginx/X" (CFM's edgeengine.ParseVersionToken reads it);
 # only what clients see says cfm-edge (patches/nginx/0001).
 check "-v still reports nginx/<version>" grep -qE '^nginx version: nginx/[0-9]' "$P/V"
@@ -122,6 +123,7 @@ check "one certs-serve-guard-<version>.sh installed, executable" bash -c "[ \$(l
 # keeps serve=; with a binary that lacks it, it removes it.
 check "certs-serve-guard.sh keeps serve= for this binary" bash -c "d=\$(mktemp); printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d sh '$G' package && grep -q 'serve=on' \$d; r=\$?; rm -f \$d; exit \$r"
 check "certs-serve-guard.sh removes serve= for a binary without the symbol" bash -c "d=\$(mktemp); b=\$(mktemp); printf 'nginx' >\$b; printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d CFM_EDGE_BIN=\$b sh '$G' package >/dev/null && ! grep -q 'serve=' \$d; r=\$?; rm -f \$d \$b; exit \$r"
+check "certs-serve-guard.sh keeps blob= for this binary" bash -c "d=\$(mktemp); printf 'cfm_certs_shadow /x blob=on;\n' >\$d; CFM_CERTS_DROPIN=\$d sh '$G' package && grep -q 'blob=on' \$d; r=\$?; rm -f \$d; exit \$r"
 # CFM_EDGE_PKG (rpm|deb, set by tools/container-build.sh) says which package
 # this run installed: its checks below must then run, or the smoke fails (a
 # test that cannot run must fail). Unset (a host run by hand), each branch

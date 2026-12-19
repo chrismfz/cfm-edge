@@ -372,6 +372,9 @@ nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
 nm -D --defined-only "$bin" | grep -qw cfm_certs_lookup_v1
 # and its switch for 3b (serve=on), asked by the same Lua
 nm -D --defined-only "$bin" | grep -qw cfm_certs_serve_v1
+# and the one that says it reads blob= (3c step 3), looked for by CFM's
+# guards and the package's own
+nm -D --defined-only "$bin" | grep -qw cfm_certs_blob_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
 # ASan in, statically (no libasan to install), and nginx without its pool
