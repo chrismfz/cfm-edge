@@ -54,6 +54,30 @@ pub fn chunks<'a>(body: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
 /// The summary is one log field: printable ASCII and single spaces only, its
 /// head is `enc= bytes= n= closed= past=`, and each part token is
 /// `F|f:name:ext:ct:class:size[flags]` with no `:` inside a field.
+/// The head's tokens: enc, bytes, n, closed, past, and pm=1 after past=1.
+pub fn head_toks(s: &str) -> usize {
+    if s.split(' ').nth(5) == Some("pm=1") {
+        6
+    } else {
+        5
+    }
+}
+
+/// Each marker's `past_` entry in its part's full token says exactly what
+/// the scan recorded: some occurrence ended past the window.
+pub fn check_past(f: &cfm_body::Facts) {
+    for p in &f.parts {
+        let t = p.token();
+        let t = t.split("!name:").next().unwrap();
+        let m: Vec<&str> = t.split_once('!').map(|(_, m)| m.split('+').collect()).unwrap_or_default();
+        for h in &p.hits {
+            let entry = format!("past_{}", h.name());
+            assert_eq!(m.contains(&entry.as_str()), h.past, "{entry} in {t:?}");
+            assert!(!h.past || f.past, "a past marker in a body that is not past: {t:?}");
+        }
+    }
+}
+
 pub fn check_summary(s: &str, bytes: u64) {
     assert!(
         s.bytes().all(|c| (0x21..0x7f).contains(&c) || c == b' '),
@@ -67,9 +91,23 @@ pub fn check_summary(s: &str, bytes: u64) {
         assert!(t.starts_with(&format!("{k}=")), "head {t:?} in {s:?}");
     }
     assert_eq!(toks[1], format!("bytes={bytes}"));
-    for t in &toks[5..] {
+    // pm=1 follows past=1, and only past=1 (2026-12-20)
+    let pm = toks.get(5) == Some(&"pm=1");
+    assert_eq!(pm, toks[4] == "past=1", "pm=1 iff past=1: {s:?}");
+    for t in &toks[head_toks(s)..] {
         // a hit list may hold "!name:<hits>": cut it off first
         let t = t.split("!name:").next().unwrap();
+        // past_<marker> entries: only with pm=1, after every marker, each
+        // naming a marker the part lists
+        if let Some((_, m)) = t.split_once('!') {
+            let m: Vec<&str> = m.split('+').collect();
+            let first = m.iter().position(|n| n.starts_with("past_")).unwrap_or(m.len());
+            assert!(first == m.len() || pm, "past_ without pm=1: {t:?} in {s:?}");
+            for n in &m[first..] {
+                let base = n.strip_prefix("past_").unwrap_or_else(|| panic!("a marker after past_: {t:?}"));
+                assert!(m[..first].contains(&base), "{n} names no listed marker: {t:?}");
+            }
+        }
         let f: Vec<&str> = t.split(':').collect();
         assert_eq!(f.len(), 6, "part token {t:?} in {s:?}");
         assert!(f[0] == "F" || f[0] == "f", "{t:?}");
@@ -94,13 +132,13 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
         assert_eq!(s, full);
         return;
     }
-    let head_len = full.split(' ').take(5).map(|t| t.len() + 1).sum::<usize>() - 1;
+    let head_len = full.split(' ').take(head_toks(&full)).map(|t| t.len() + 1).sum::<usize>() - 1;
     assert!(s.len() <= max.max(head_len + 54), "{} bytes over {max}", s.len());
     let mut toks: Vec<&str> = s.split(' ').collect();
     let hidden: u64 = toks.pop().and_then(|t| t.strip_prefix("hidden=")).unwrap().parse().unwrap();
     let drop: u64 = toks.pop().and_then(|t| t.strip_prefix("drop=")).unwrap().parse().unwrap();
     check_summary(&toks.join(" "), f.bytes);
-    let listed: Vec<&str> = toks[5..].to_vec();
+    let listed: Vec<&str> = toks[head_toks(&s)..].to_vec();
     assert_eq!(listed.len() as u64 + drop, f.parts.len() as u64);
     let mut j = 0;
     let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];

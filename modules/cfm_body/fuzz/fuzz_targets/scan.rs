@@ -40,6 +40,17 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(run(&ct, &bytewise), whole, "byte by byte");
     }
     common::check_summary(&whole.summary(), whole.bytes);
+    common::check_past(&whole);
+    // a small window, so markers end past it in the fuzzer's short bodies:
+    // which marker is past (`past_<marker>`) never depends on the chunking
+    for w in [16u64, 200] {
+        let l = Limits { window: w, ..Limits::default() };
+        let f = run_with(&ct, &[body], l.clone());
+        assert_eq!(run_with(&ct, &common::chunks(body, &cuts), l.clone()), f, "window {w}, cuts {cuts:?}");
+        common::check_past(&f);
+        common::check_summary(&f.summary(), f.bytes);
+        common::check_summary_max(&f, 600);
+    }
     for max in [0, 120, 600, 4096] {
         common::check_summary_max(&whole, max);
     }

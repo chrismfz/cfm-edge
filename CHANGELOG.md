@@ -9,6 +9,16 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_body_facts` says which markers ended past the 32 KB window.** A
+  part's markers are followed by `+past_<marker>` for each with an
+  occurrence beyond it, and the head carries `pm=1` after `past=1`
+  (`modules/cfm_body/README.md`). The body-wide `past=1` alone let CFM's
+  rule 418 count a post whose `<?php` sits in the first 32 KB, which the Lua
+  rules read and pass, as soon as any later marker ended past them
+  (independent review of the 418 promotion, so 418 blocks files only until
+  CFM reads this). An older CFM takes `past_*` for unknown markers and reads
+  the rest as before. `tests/past_markers.rs`, Test::Nginx `cfm_body.t`
+  TEST 10 and 26, and the fuzzer under a 16- and a 200-byte window.
 - **The body scanner reads up to 1000 files of one body
   (`cfm_body_max_uploads <n>;`, default 1000).** It took PHP's default
   `max_file_uploads` (20) and left every later file unread; a host that

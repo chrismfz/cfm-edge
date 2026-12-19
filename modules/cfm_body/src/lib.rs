@@ -117,13 +117,18 @@ pub enum Encoding {
 
 /// One marker in one part: its first end offset in the part's decoded bytes,
 /// the raw body offset of that end (exact for multipart and raw, the escape's
-/// position for urlencoded), and how many times it occurred.
+/// position for urlencoded), how many times it occurred, and whether any
+/// occurrence ended past `Limits::window` in the raw body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: u16,
     pub first_end: u64,
     pub raw_end: u64,
     pub count: u32,
+    /// Some occurrence of this marker in this part ended past the window:
+    /// what the rules that read the first `window` bytes cannot see. The
+    /// summary writes it as `+past_<marker>` after the markers (`pm=1`).
+    pub past: bool,
 }
 
 impl Hit {
@@ -303,6 +308,16 @@ impl Part {
         if !hits.is_empty() {
             s.push('!');
             s.push_str(&hits.join("+"));
+            // which of the kept markers ended past the window: at most three,
+            // in the order kept (what rule 419 decides on first)
+            for n in hits
+                .iter()
+                .filter(|n| self.hits.iter().any(|h| h.past && h.name() == **n))
+                .take(3)
+            {
+                s.push_str("+past_");
+                s.push_str(n);
+            }
         }
         s
     }
@@ -452,9 +467,17 @@ impl Facts {
             Encoding::Urlencoded => "ue",
             Encoding::Raw => "raw",
         };
+        // pm=1: the parts mark the markers that ended past the window
+        // (`+past_<marker>`); a part without one has none past (2026-12-20).
+        // Only on past=1 lines: the others have nothing to mark.
         format!(
-            "enc={} bytes={} n={} closed={} past={}",
-            enc, self.bytes, self.n_parts, self.closed as u8, self.past as u8
+            "enc={} bytes={} n={} closed={} past={}{}",
+            enc,
+            self.bytes,
+            self.n_parts,
+            self.closed as u8,
+            self.past as u8,
+            if self.past { " pm=1" } else { "" }
         )
     }
 }
@@ -480,11 +503,20 @@ fn part_tok(p: &Part) -> String {
         if p.hits.is_empty() {
             String::new()
         } else {
+            // the markers, then `past_<marker>` for each that ended past the
+            // window: an older reader takes those for unknown markers and
+            // reads the rest as before
             format!(
                 "!{}",
                 p.hits
                     .iter()
-                    .map(|h| h.name())
+                    .map(|h| h.name().to_string())
+                    .chain(
+                        p.hits
+                            .iter()
+                            .filter(|h| h.past)
+                            .map(|h| format!("past_{}", h.name()))
+                    )
                     .collect::<Vec<_>>()
                     .join("+")
             )
@@ -854,19 +886,24 @@ impl<'a> Scanner<'a> {
                 }
                 let end = dec_base + i as u64 + 1;
                 let raw_end = raw_base + i as u64 + 1;
-                if raw_end > window {
+                let beyond = raw_end > window;
+                if beyond {
                     past = true;
                 }
                 if let Some(t) = totals.get_mut(id as usize) {
                     *t = t.saturating_add(1);
                 }
                 match hits.iter_mut().find(|h| h.id == id) {
-                    Some(h) => h.count = h.count.saturating_add(1),
+                    Some(h) => {
+                        h.count = h.count.saturating_add(1);
+                        h.past |= beyond;
+                    }
                     None => hits.push(Hit {
                         id,
                         first_end: end,
                         raw_end,
                         count: 1,
+                        past: beyond,
                     }),
                 }
             });
@@ -1365,6 +1402,7 @@ impl Names {
                     first_end: end,
                     raw_end: end,
                     count: 1,
+                    past: false,
                 }),
             }
         });
