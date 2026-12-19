@@ -1130,14 +1130,19 @@ Done (spec `--without-*`):
      the JSON's own read stays, and an incomplete dump's merge). `differs`
      (the bytes, or the manifest's `version`, `complete`, `ok`, `fail`, or
      a blob not at the manifest's version) and `mismatch` (a blob that is
-     not the manifest's while the manifest is unchanged: a writer's bug,
-     not a write in progress, which is `replaced`) are logged at error;
+     not the manifest's and older than its unchanged manifest: a writer's
+     bug, not a write in progress; a blob absent or newer than the
+     manifest is the daemon's next write, blob first, and reads
+     `replaced`) are logged at error;
      `bad` (a trust check, the format, SHA-256 failing) at warn with why.
      A JSON the reader refuses with a bound manifest naming a blob is said
      at error too (`blob=differs`): the one case step 3 must never meet
      unseen. A complete dump is compared with the blob the load publishes
      (no second encode), an incomplete one with its own encoding before
      the merge; the daemon's blob is read only after the JSON is dropped.
+     The step opens the directory again by path for the manifest and the
+     blob (the binding is by content, so step 2 needs no more); step 3
+     reads them through the descriptor the JSON's read checked.
      **On a canary:** `same` on every load; `differs`, `mismatch` or a
      refused JSON with a bound manifest is a failure; a `replaced` or
      `unbound` not followed by `same` at the next load is one too. The

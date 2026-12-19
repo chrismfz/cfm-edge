@@ -1137,7 +1137,7 @@ not compared
 
 
 
-=== TEST 38: 3c step 2: bound, dump.blob not the manifest's, and the manifest unchanged (a blob that stays wrong, not a write in progress): blob=mismatch, at error
+=== TEST 38: 3c step 2: bound, dump.blob not the manifest's and older than it (a blob that stays wrong, not a write in progress): blob=mismatch, at error
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- user_files eval
@@ -1147,7 +1147,7 @@ ok
 --- wait: 2
 --- error_log eval
 [qr/loaded ver=v-blob-parity-1 .* blob=mismatch blob_ms=\d+/,
- qr/\[error\] .*the daemon's blob \(mismatch\): a blob of another size or sha256, and the manifest is unchanged/]
+ qr/\[error\] .*the daemon's blob \(mismatch\): a blob of another size or sha256, older than its unchanged manifest/]
 --- no_error_log
 not compared
 
@@ -1301,4 +1301,78 @@ ok
 [qr/refused \S+dump.json: syntax error/,
  qr/\[error\] .*the daemon's manifest is bound to the refused \S+dump.json and names a blob \(blob=differs\)/]
 --- no_error_log
+loaded ver=
+
+
+
+=== TEST 47: 3c step 2: bound, dump.blob not the manifest's but newer than it (the daemon's next write: blob first): blob=replaced, quietly
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("s.manifest" => ::manifest(blob => $::PBLOB . "x"), "s.blob" => $::PBLOB, "s.json" => $::PJSON)
+--- config eval
+'location = /put {
+        content_by_lua_block {
+            local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
+            local function ren(from, to)
+                assert(fs.chmod(dir .. from, 420) == 0)
+                assert(os.rename(dir .. from, dir .. to))
+            end
+            ren("s.manifest", "dump.manifest")
+            ngx.sleep(0.05)
+            -- a rename sets the blob ctime: newer than the manifest
+            ren("s.blob", "dump.blob")
+            ren("s.json", "dump.json")
+            ngx.say("put")
+        }
+    }'
+--- request
+GET /put
+--- response_body
+put
+--- wait: 2
+--- error_log eval
+qr/loaded ver=v-blob-parity-1 .* blob=replaced blob_ms=\d+/
+--- no_error_log
+[error]
+not compared
+
+
+
+=== TEST 48: 3c step 2: a dump with no usable entry keeps what is loaded, and says its blob word
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+my $zero = '{"version":"v0","complete":true,"exact":[{"host":"","cert_pem":"x","key_pem":"y"}],"wild":[]}';
+::files("dump.json" => $::DUMP,
+        "s.manifest" => ::manifest(json => $zero, version => "v0", ok => 0, fail => 1, noblob => 1), "s.json" => $zero)
+--- config eval
+::ren_loc([["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 2
+--- error_log eval
+[qr/loaded ver=v1 complete=1 mode=replace .* blob=none/,
+ qr/ver=v0 holds no usable entry \(fail=1\): kept what is loaded \(blob=noblob\)/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 49: 3c step 2: a JSON this reader refuses, with a bound manifest that names no blob: only the refusal (nothing step 3 could load)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.manifest" => ::manifest(json => "{", noblob => 1), "dump.json" => "{")
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+qr/refused \S+dump.json: syntax error/
+--- no_error_log
+bound to the refused
 loaded ver=

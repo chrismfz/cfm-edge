@@ -1122,10 +1122,10 @@ fn bind_manifest(w: &Worker, json: &[u8]) -> Bind {
 /// then that it opens at the manifest's version. Otherwise the word for
 /// the `loaded` line and why:
 /// - `noblob`: the daemon made none (past the JSON reader's limits);
-/// - `replaced`: not the manifest's, and the manifest changed meanwhile
-///   (the daemon's next write, which writes the blob first);
-/// - `mismatch`: not the manifest's, and the manifest is the same: a blob
-///   that stays wrong (a writer's bug, a damaged file), said at error;
+/// - `replaced`: not the manifest's, absent, or newer than it: the
+///   daemon's next write (blob first, then manifest, then JSON);
+/// - `mismatch`: not the manifest's and older than its unchanged manifest:
+///   a blob that stays wrong (a writer's bug, a damaged file), at error;
 /// - `differs`: the manifest's bytes, but not a blob at its version;
 /// - `bad`: refused (trust checks) or not checkable.
 fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
@@ -1138,15 +1138,32 @@ fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&
         Err(_) => return Err(("bad", "directory".into())),
     };
     // not the manifest's blob: a write in progress only if the manifest moved
+    // not the manifest's blob. The daemon writes the next blob BEFORE the
+    // next manifest, so a blob newer than the manifest (ctime) is a write
+    // in progress (`replaced`, quiet: the next load reads both); only a
+    // blob older than its unchanged manifest stays wrong (`mismatch`). The
+    // times are a diagnosis here, never a trust decision: no verdict that
+    // reads a time can be `same`.
+    let ctime = |name: &CStr| -> Option<(i64, i64)> {
+        let mut p = w.path.clone();
+        p.set_file_name(OsStr::from_bytes(name.to_bytes()));
+        std::fs::symlink_metadata(&p).ok().map(|m| (m.ctime(), m.ctime_nsec()))
+    };
     let not_its = |what: &str| -> (&'static str, String) {
         match read_at(w, &d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
-            Ok(again) if again == mtext => ("mismatch", format!("{what}, and the manifest is unchanged")),
-            _ => ("replaced", String::new()),
+            Ok(again) if again == mtext => match (ctime(BLOB_NAME), ctime(MANIFEST_NAME)) {
+                (Some(b), Some(m)) if b < m => ("mismatch", format!("{what}, older than its unchanged manifest")),
+                _ => ("replaced", String::new()),
+            },
+            Ok(_) | Err(ReadErr::Absent | ReadErr::Moved) => ("replaced", String::new()),
+            Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => ("bad", format!("manifest, read again: {e}")),
         }
     };
     let b = match read_at(w, &d, BLOB_NAME, None, INPUT_MAX) {
         Ok(b) => b,
-        Err(ReadErr::Absent | ReadErr::Moved) => return Err(not_its("no blob")),
+        // gone: the daemon removes the older blob before a manifest without
+        // one, and writes the next one before the next manifest
+        Err(ReadErr::Absent | ReadErr::Moved) => return Err(("replaced", String::new())),
         Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => return Err(("bad", format!("blob: {e}"))),
     };
     let Some(sum) = sha256(&b) else {
@@ -1184,10 +1201,18 @@ fn manifest_differs(m: &Manifest, st: &cfm_certs::BuildStats, version: &[u8], co
 /// The verdict once the daemon's blob is compared with this JSON's own
 /// encoding (`mine`, before any merge): `same`, or `differs` said at error.
 fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8]>, mut why: Vec<&'static str>) -> &'static str {
-    match mine {
-        Some(b) if b == theirs => {}
-        Some(_) => why.insert(0, "bytes"),
-        None => why.insert(0, "encode"),
+    let Some(mine) = mine else {
+        // this reader's own encoding failed: nothing to say of the daemon's
+        ngx_log_error!(
+            NGX_LOG_WARN,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: this file's own index did not encode",
+            ver
+        );
+        return "bad";
+    };
+    if mine != theirs {
+        why.insert(0, "bytes");
     }
     if why.is_empty() {
         return "same";
