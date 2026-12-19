@@ -898,7 +898,34 @@ Done (spec `--without-*`):
       ~40 µs (virgo) more than "Lua only" at p50. The Lua's share is
       `busy` (a load holding the lock) and `version` (the native store
       takes a new version seconds before the Lua's workers ingest it, an
-      AutoSSL renewal on rigel), both by design. Against a full handshake's
+      AutoSSL renewal on rigel), both by design.
+
+      All 8 nodes serve since 2026-12-19: earth at 12:32; orion, mars,
+      qualityweb and speedhost from 15:12 after a shadow of 20 min to
+      1.5 h each (disagree 0, shadow ok). Read 17:50 the same day, the
+      last ~3 h of 10-minute windows, through a hot upgrade (cfm-edge
+      20261219.151347, CFM 151200) at 17:46 that kept serving:
+
+      | node (CPU) | Lua only (shadow) p50 / p99 | Lua + native p50 / p99 | p99 max | windows |
+      |---|---|---|---|---|
+      | titan | 15 / 27 | 31 / 55 | 76 | 108 |
+      | rigel | 14 / 29 | 32 / 65 | 399 | 102 |
+      | earth | 11 / 81 | 34 / 103 | 388 | 102 |
+      | virgo | 16 / 89 | 58 / 195 | 902 | 100 |
+      | orion (Ryzen 9 5950X) | 6 / 11 | 25 / 57 | 408 | 90 |
+      | mars | 9 / ~56 | 31 / 78 | 519 | 85 |
+      | qualityweb | 11 / ~50 | 42 / 82 | 833 | 84 |
+      | speedhost | 7 / 17 | 24 / 214 | 308 | 77 |
+
+      `disagree` 0, `set_fail` 0, no worker exited on a signal, J and K
+      ok on all eight. The new four's Lua column is their first 20 min
+      to 1.5 h of shadow (one to nine windows), so it is rougher than
+      the canaries'. earth's p99 fell from 564 µs in its first window to
+      103 µs once its cache (~550 pairs per worker) filled. earth's
+      worker RSS after a version change (~610 MB) is the Lua's two 60 MB
+      dumpall ingests (its own gc lines: rss 515-675 MB), not the native
+      cache: phase 4 (no Lua store) and the dump without repetition are
+      what lower it. Against a full handshake's
       CPU (~0.3-0.4 ms, §7) the difference does not show to a visitor.
       Phase 4 must time the WHOLE callback (from its first line: the
       native lookup is then the only one) on these same nodes, next to
