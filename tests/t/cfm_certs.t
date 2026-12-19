@@ -1498,7 +1498,7 @@ ok
 
 
 
-=== TEST 57: 3c step 3: blob=on and a blob whose names do not answer as its tables say (a sorted table out of order): never published, parsed instead
+=== TEST 57: 3c step 3: blob=on and a blob whose name table is out of order (it does not open): never published, parsed instead
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
 --- user_files eval

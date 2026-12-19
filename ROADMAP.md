@@ -1172,18 +1172,22 @@ Done (spec `--without-*`):
      as its own tables say, `self_check` before it is published) are said
      at warn (`blob=on: the daemon's blob not used (...)`) and the file
      parsed and compared. Only a load for a new file (`reason=file`) takes
-     the blob: a reload's reseed and a failed check's parse the file and
-     compare, so every reload still gives a `blob=same` under `blob=on`,
-     and a blob the workers' check found bad is never published twice
-     (independent review, 2026-12-19). The counts, `complete` and the
-     PARTIAL flag of a blob load are the manifest's, which those reload
-     compares check. The JSON is still read and hashed, so the load still
-     reads it whole. `blob on` takes effect at the next change of
-     dump.json: a reload keeps the loaded store. On a `blob=on` node the
-     edge no longer compares on a `blob=used` load, so after a CFM
-     upgrade the canary also reads the Lua's 3b summary (`why=` version,
-     disagree, miss): a writer regression would show there first, and at
-     the next reload's `blob=` (adversarial review, 2026-12-19).
+     the blob: a reseed (a reload over a merged store, a failed check)
+     parses the file and compares, so a blob the workers' check found bad
+     is never published twice (independent review, 2026-12-19). Before it
+     is published the blob passes the workers' own check (every name
+     answers as its tables say, `probe_bad`, no copy). A reload over a
+     store loaded from a complete dump keeps it and compares nothing; so
+     on a `blob=on` node the edge compares only when it parses (a
+     fallback, a reseed), and the evidence that the daemon's blob is the
+     parse's comes from step 2 (before `blob=on`) and from `blob off`,
+     which turns the compare back on at once. The counts, `complete` and
+     the PARTIAL flag of a blob load are the manifest's. The JSON is still
+     read and hashed, so the load still reads it whole. `blob on` takes
+     effect at the next change of dump.json: a reload keeps the loaded
+     store. After a CFM upgrade the canary also reads the Lua's 3b summary
+     (`why=` version, disagree, miss): a writer regression would show
+     there first (adversarial review, 2026-12-19).
 
   Both files are written for good: the blob for the native store, the JSON
   for the Lua (while it is the fallback) and, after phase 4, as the native

@@ -1241,6 +1241,38 @@ fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8
     "differs"
 }
 
+/// The names of a blob that do not answer as its tables say, each asked as
+/// set_cert would ask for it: an exact name as itself, a wildcard through a
+/// host under it. A name set_cert can never reach (a wildcard of one label,
+/// a name normalisation changes, over SNI_MAX) is not asked. `verify`'s
+/// check of the current half, and `from_blob`'s of the daemon's blob before
+/// it is published: the same check, so a published blob never fails it.
+/// No copy: lookups on the view only.
+fn probe_bad(v: &BlobView<'_>) -> usize {
+    let mut bad = 0usize;
+    let mut probe = Vec::new();
+    for (wild, name, pair) in v.names() {
+        probe.clear();
+        if wild {
+            probe.extend_from_slice(b"cfm-certs-probe.");
+        }
+        probe.extend_from_slice(name);
+        if probe.len() > cfm_certs::SNI_MAX
+            || cfm_certs::normalize_name(&probe) != probe
+            || (wild && !name.contains(&b'.'))
+        {
+            continue;
+        }
+        let got = v.lookup_id(&probe);
+        // a wildcard probe may meet an exact entry of that very name; only
+        // a miss is wrong there
+        if (!wild && got != Some(pair)) || (wild && got.is_none()) {
+            bad += 1;
+        }
+    }
+    bad
+}
+
 /// What a load publishes, from the parse or from the daemon's blob.
 struct Built {
     blob: Vec<u8>,
@@ -1308,15 +1340,12 @@ fn from_blob(
         fallback("it is over max=");
         return None;
     }
-    // every name answers as the blob's own tables say (the check `verify`
-    // makes, and the JSON path's self_check of its own encoding): a blob
-    // that opens but answers wrong is never published
-    let own = Index::from_blob(&v);
-    if cfm_certs::self_check(&own, &theirs) != Ok(0) {
-        fallback("it does not answer as its own index");
+    // every name answers as the blob's own tables say: the workers' own
+    // check (`verify`), so a blob that would fail it is never published
+    if probe_bad(&v) != 0 {
+        fallback("a name does not answer as its tables say");
         return None;
     }
-    drop(own);
     let st = cfm_certs::BuildStats {
         ok: m.ok as usize,
         fail: m.fail as usize,
@@ -1881,32 +1910,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         match BlobView::open(b) {
             Err(e) => (false, sum_ok, format!("open: {e:?}")),
             Ok(v) => {
-                let mut bad = 0usize;
-                let mut probe = Vec::new();
-                for (wild, name, pair) in v.names() {
-                    // each name asked as set_cert would ask for it: an exact
-                    // name as itself, a wildcard through a host under it. A
-                    // name set_cert can never reach (a wildcard of one
-                    // label, a name normalisation changes, over SNI_MAX) is
-                    // not asked.
-                    probe.clear();
-                    if wild {
-                        probe.extend_from_slice(b"cfm-certs-probe.");
-                    }
-                    probe.extend_from_slice(name);
-                    if probe.len() > cfm_certs::SNI_MAX
-                        || cfm_certs::normalize_name(&probe) != probe
-                        || (wild && !name.contains(&b'.'))
-                    {
-                        continue;
-                    }
-                    let got = v.lookup_id(&probe);
-                    // a wildcard probe may meet an exact entry of that very
-                    // name; only a miss is wrong there
-                    if (!wild && got != Some(pair)) || (wild && got.is_none()) {
-                        bad += 1;
-                    }
-                }
+                let bad = probe_bad(&v);
                 (
                     bad == 0,
                     sum_ok,
