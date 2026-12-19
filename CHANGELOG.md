@@ -445,7 +445,10 @@ Fixed / Hardened / Security / Removed**.
   which QUITs `$MAINPID` and waits until it has exited, at most 85 s, then
   sends TERM (nginx's fast stop): systemd times ExecStop and its own
   KillSignal step separately, so an unbounded wait would let one long
-  connection hold a stop for 180 s instead of 90. The unit changes, so the first upgrade to this package
+  connection hold a stop for 180 s instead of 90. It signals a pid only
+  while `/proc/PID/comm` is `cfm-edge` (a stale `$MAINPID` or a reused pid
+  is left alone), and waits for the last hot upgrade's old master too while
+  it still drains (`cfm-edge.pid.oldbin`). The unit changes, so the first upgrade to this package
   takes the out-of-path restart instead of the hot upgrade.
 - **`upgrade-restart.sh` no longer leaves failed transient units behind.**
   Its sandboxed checks (`systemd-run --wait`: the property probes, the
