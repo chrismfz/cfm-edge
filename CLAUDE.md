@@ -122,6 +122,10 @@ a canary**.
   sandbox. A changed unit, a missing record, or any failed step takes the
   out-of-path restart. A new property in the unit therefore reaches a
   running edge only through that restart, which the changed digest forces.
+  systemd marks the adopted new master "not our child" until its next
+  daemon-reload and then SIGKILLs on stop without waiting, so the unit's
+  `ExecStop` (`upgrade-restart.sh --stop`) QUITs the master and waits for
+  its drain itself; keep it.
   `tests/upgrade-restart_test.sh` (`make lint`) pins every branch; keep it
   passing when the script changes. `/etc/cfm-edge/no-upgrade-restart` opts a
   node out of both; `/etc/cfm-edge/no-hot-upgrade` out of the hot upgrade

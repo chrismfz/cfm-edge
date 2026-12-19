@@ -215,6 +215,39 @@ if [ "${1:-}" = --record-unit ]; then
     exit 0
 fi
 
+# --stop: the unit's ExecStop (in the sandbox; $MAINPID is systemd's). QUIT
+# the master and wait until it has exited; TimeoutStopSec bounds the wait.
+# Without it a stop after a hot upgrade kills the edge at once: the new
+# master is adopted from the pid file while the old master is still its
+# parent, so systemd marks it "not our child" (main_pid_alien) and keeps
+# that mark until the next daemon-reload. For an alien main pid systemd
+# sends KillSignal and does not wait (systemd 239 to 257, unit_kill_context;
+# KillMode=mixed signals the cgroup only at the SIGKILL step), so it goes to
+# SIGKILL the same instant and every open request is cut, with no 90 s
+# drain (fleet, 2026-12-19: alien on all 8 nodes for 1.5 h after the hot
+# upgrade, until the cfm package's daemon-reload). With the wait here the
+# master has drained (nginx's master exits after its workers) before
+# systemd's own signals, which then find nothing to kill. A master that is
+# not ours to signal (no MAINPID, or kill fails) is left to systemd.
+# The wait is bounded at STOP_DRAIN_SEC (85 s), then TERM (nginx's fast
+# stop): systemd gives ExecStop and its own KillSignal step TimeoutStopSec
+# EACH, so an unbounded wait here would let one long-lived connection hold
+# a stop for 180 s instead of the unit's 90 s backstop.
+if [ "${1:-}" = --stop ]; then
+    p="${MAINPID:-}"
+    case "$p" in "" | 0 | *[!0-9]*) exit 0 ;; esac
+    $KILL -QUIT "$p" 2>/dev/null || exit 0
+    t=0
+    while $KILL -0 "$p" 2>/dev/null; do
+        if [ "$t" -ge "${STOP_DRAIN_SEC:-85}" ]; then
+            $KILL -TERM "$p" 2>/dev/null
+            exit 0
+        fi
+        sleep 1; t=$((t + 1))
+    done
+    exit 0
+fi
+
 systemctl is-active --quiet "$UNIT" 2>/dev/null || exit 0
 
 if [ -e "$OPTOUT" ]; then
@@ -357,7 +390,10 @@ wait_healthy() {
 #     makes systemd read the pid file again (measured: it does, after every
 #     successful reload), so the reloads CFM sends during the drain reach the
 #     new master. A config written between the USR2 and that point may be
-#     missing from the new master: one more reload then.
+#     missing from the new master: one more reload then. systemd adopts
+#     the new master while the old one is its parent, logs "Supervising
+#     process ... which is not our child" and keeps it alien until the next
+#     daemon-reload; a stop meanwhile drains only thanks to --stop below.
 #   - Rollback before the QUIT: QUIT the new master; nginx gives the old one
 #     its pid file back. After the QUIT there is none: a new edge that does
 #     not serve is restarted out of the path like any other.

@@ -600,6 +600,52 @@ rp=$!; sleep 8; if kill -0 "$rp" 2>/dev/null; then kill "$rp"; echo "FAIL: a FIF
 script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 &
 rp=$!; sleep 3; if kill -0 "$rp" 2>/dev/null; then kill "$rp"; echo "FAIL: a FIFO as the pid file hung --record-unit"; exit 1; fi
 
+# --stop (the unit's ExecStop): QUIT $MAINPID and wait until it has exited,
+# whether or not systemd forked it (after a hot upgrade it did not, and
+# systemd's own stop would SIGKILL at once).
+grep -qx 'ExecStop=-/usr/lib/cfm-edge/upgrade-restart.sh --stop' packaging/rpm/cfm-edge.service \
+  || { echo "FAIL: cfm-edge.service does not wait for the master's drain on stop (ExecStop=-... --stop)"; exit 1; }
+cat >"$W/bin/stopkill" <<'EOF'
+#!/bin/sh
+# kill -0 PID: alive while $S/drain.PID counts down (one tick per probe).
+S="$STUB_STATE"; echo "kill $*" >>"$S/calls"
+case "$1" in
+  -QUIT) [ -e "$S/alive.$2" ] || exit 1; exit 0 ;;
+  -0) [ -e "$S/alive.$2" ] || exit 1
+      c="$(cat "$S/drain.$2" 2>/dev/null || echo 0)"
+      if [ "$c" -le 0 ]; then rm -f "$S/alive.$2"; exit 1; fi
+      echo $((c - 1)) >"$S/drain.$2"; exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$W/bin/stopkill"
+stop_run() { # stop_run NAME MAINPID [drain ticks]
+  CURRENT="$1"; n=$((n + 1)); S="$W/s$n"; mkdir -p "$S"; : >"$S/calls"
+  : >"$S/alive.2002"; echo "${3:-0}" >"$S/drain.2002"
+  set +e
+  OUT="$(env -i PATH="$W/bin:/usr/bin:/bin" STUB_STATE="$S" CFM_EDGE_KILL="$W/bin/stopkill" ${2:+MAINPID="$2"} ${4:+STOP_DRAIN_SEC="$4"} \
+    timeout 20 sh "$SCRIPT" --stop 2>&1)"; RC=$?
+  set -e
+  CALLS="$(cat "$S/calls")"
+  [ "$RC" = 0 ] || fail "$CURRENT: exit $RC (want 0)"
+}
+stop_run "stop: QUIT the master, wait for its drain" 2002 3
+has "kill -QUIT 2002"; [ "$(grep -c '^kill -0 2002' <<<"$CALLS")" = 4 ] || fail "$CURRENT: did not wait for the master to exit"
+[ "$(grep -c '^sleep' <<<"$CALLS")" = 3 ] || fail "$CURRENT: want 3 sleeps while it drains"
+[ ! -e "$S/alive.2002" ] || fail "$CURRENT: returned while the master still ran"
+hasnt "systemctl"
+stop_run "stop: no MAINPID, nothing signalled" ""
+hasnt "kill"
+stop_run "stop: a MAINPID that is not a number, nothing signalled" "2002 1"
+hasnt "kill"
+stop_run "stop: a master already gone, no wait" 3003
+has "kill -QUIT 3003"; hasnt "kill -0"; hasnt "sleep"
+stop_run "stop: a drain past the bound, TERM (fast stop)" 2002 50 2
+has "kill -QUIT 2002"; has "kill -TERM 2002"
+[ "$(grep -c '^sleep' <<<"$CALLS")" = 2 ] || fail "$CURRENT: want 2 sleeps before the TERM"
+stop_run "stop: a drain within the bound, no TERM" 2002 1 2
+hasnt "kill -TERM"
+
 # --record-unit: nothing without the pid dir; the digest of an empty answer is never written.
 n=$((n + 1)); S="$W/s$n"; mkdir -p "$S"; : >"$S/calls"; echo active >"$S/unit"
 script_env "$W/bin/cfm" 600 --record-unit >/dev/null 2>&1 || :

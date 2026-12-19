@@ -433,6 +433,20 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **A stop or restart after a hot upgrade drains again instead of killing the
+  edge.** After the USR2 + QUIT, systemd adopts the new master from the pid
+  file while the old master is still its parent ("Supervising process ...
+  which is not our child"), and keeps it marked alien until the next
+  daemon-reload. For an alien main process systemd does not wait after
+  `KillSignal`: `systemctl stop` / `restart` went straight to SIGKILL, cutting
+  every open request with no 90 s drain (on all 8 nodes from the
+  2026-12-19 17:46 upgrade until the cfm package's daemon-reload at 19:21).
+  The unit now has `ExecStop=-/usr/lib/cfm-edge/upgrade-restart.sh --stop`,
+  which QUITs `$MAINPID` and waits until it has exited, at most 85 s, then
+  sends TERM (nginx's fast stop): systemd times ExecStop and its own
+  KillSignal step separately, so an unbounded wait would let one long
+  connection hold a stop for 180 s instead of 90. The unit changes, so the first upgrade to this package
+  takes the out-of-path restart instead of the hot upgrade.
 - **`upgrade-restart.sh` no longer leaves failed transient units behind.**
   Its sandboxed checks (`systemd-run --wait`: the property probes, the
   `-t`, the `/run` read-only probe) now pass `--collect`. The read-only
