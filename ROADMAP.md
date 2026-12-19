@@ -1167,10 +1167,23 @@ Done (spec `--without-*`):
      name is published as it is (`blob=used`), the counts and `complete`
      the manifest's; an incomplete one is merged into the current half
      (checked first) and the merge checked against its index. No manifest,
-     unbound, no blob line or no name: the file is parsed quietly; any
-     other failure is said at warn (`blob=on: the daemon's blob not
-     used (...)`) and the file parsed and compared. The JSON is still read
-     and hashed, so the load still reads it whole.
+     no name: the file is parsed; no manifest, no blob line and any
+     failure (also a blob over `max=`, and one whose names do not answer
+     as its own tables say, `self_check` before it is published) are said
+     at warn (`blob=on: the daemon's blob not used (...)`) and the file
+     parsed and compared. Only a load for a new file (`reason=file`) takes
+     the blob: a reload's reseed and a failed check's parse the file and
+     compare, so every reload still gives a `blob=same` under `blob=on`,
+     and a blob the workers' check found bad is never published twice
+     (independent review, 2026-12-19). The counts, `complete` and the
+     PARTIAL flag of a blob load are the manifest's, which those reload
+     compares check. The JSON is still read and hashed, so the load still
+     reads it whole. `blob on` takes effect at the next change of
+     dump.json: a reload keeps the loaded store. On a `blob=on` node the
+     edge no longer compares on a `blob=used` load, so after a CFM
+     upgrade the canary also reads the Lua's 3b summary (`why=` version,
+     disagree, miss): a writer regression would show there first, and at
+     the next reload's `blob=` (adversarial review, 2026-12-19).
 
   Both files are written for good: the blob for the native store, the JSON
   for the Lua (while it is the fallback) and, after phase 4, as the native

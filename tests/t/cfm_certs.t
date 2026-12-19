@@ -1401,7 +1401,7 @@ not compared
 
 
 
-=== TEST 51: 3c step 3: blob=on without a manifest (an older CFM): the file is parsed as before, quietly
+=== TEST 51: 3c step 3: blob=on without a manifest (an older CFM): the file is parsed as before, and said
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
 --- user_files eval
@@ -1410,7 +1410,8 @@ not compared
 ok
 --- wait: 2
 --- error_log eval
-qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=none blob_ms=\d+/
+[qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=none blob_ms=\d+/,
+ qr/\[warn\] .*blob=on, but no dump.manifest next to \S+dump.json \(a CFM without the writer\): the file is parsed/]
 --- no_error_log
 [error]
 not used
@@ -1478,3 +1479,87 @@ not used
 --- must_die
 --- error_log
 "cfm_certs_shadow" directive has an unknown parameter
+
+
+
+=== TEST 56: 3c step 3: blob=on and a manifest with no blob (past the reader's limits): parsed, said at warn
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.manifest" => ::manifest(noblob => 1), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/blob=on: the daemon's blob not used \(the daemon made no blob for this file\): the file is parsed/,
+ qr/loaded ver=v-blob-parity-1 .* blob=noblob blob_ms=\d+/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 57: 3c step 3: blob=on and a blob whose names do not answer as its tables say (a sorted table out of order): never published, parsed instead
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+# swap two exact names' bytes of equal length so the table is out of order
+# but every range stays in bounds (open checks the sort: if it refuses, the
+# case is "does not open"; either way the blob must not be used)
+my $b = $::PBLOB;
+$b =~ s/ec\.test/xc.test/ or die "no ec.test";
+::files("dump.blob" => $b, "dump.manifest" => ::manifest(blob => $b), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/blob=on: the daemon's blob not used \(/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=differs blob_ms=\d+/]
+--- no_error_log
+blob=used
+
+
+
+=== TEST 58: 3c step 3: in a merge, the daemon's blob wins a name both hold, as the parse's merge does (pairs=9: the older pair is gone)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+my $old = '{"version":"v0","complete":true,"exact":[' . ::entry("host", "example.com", "OLDPAIR") . '],"wild":[]}';
+my $inc = $::PJSON =~ s/"complete": true/"complete": false/r;
+::files("dump.json" => $old,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(json => $inc, complete => 0), "s.json" => $inc)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v0 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1 /,
+ qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=13 wild=3 ok=19 fail=6 pairs=9 .* blob=used/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 59: 3c step 3: the same merge with blob off (the parse) publishes the same zone
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+my $old = '{"version":"v0","complete":true,"exact":[' . ::entry("host", "example.com", "OLDPAIR") . '],"wild":[]}';
+my $inc = $::PJSON =~ s/"complete": true/"complete": false/r;
+::files("dump.json" => $old,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(json => $inc, complete => 0), "s.json" => $inc)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=13 wild=3 ok=19 fail=6 pairs=9 .* blob=same/
+--- no_error_log
+[error]

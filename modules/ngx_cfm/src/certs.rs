@@ -1115,7 +1115,9 @@ enum Bind {
 
 /// Reads the manifest and binds it to `json` (its size and sha256), with the
 /// same trust checks as the JSON. Before the parse (it needs the JSON's
-/// bytes); the blob is read after it, once the JSON is dropped.
+/// bytes). For the compare the blob is read after the parse, once the JSON
+/// is dropped; with `blob=on` (`from_blob`) it is read while the JSON's
+/// bytes are still held (the parse it replaces would hold them too).
 fn bind_manifest(w: &Worker, d: &File, json: &[u8]) -> Bind {
     let mb = match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
         Ok(b) => b,
@@ -1280,10 +1282,15 @@ fn from_blob(
             why
         );
     };
-    // no blob made (past the reader's limits): the JSON, quietly
-    m.blob?;
+    if m.blob.is_none() {
+        fallback("the daemon made no blob for this file");
+        return None;
+    }
     let theirs = match read_bound_blob(w, dir, m, mtext) {
         Ok(b) => b,
+        // the daemon's next write began (blob first): a normal race, as
+        // quiet as in the compare; the next load reads both
+        Err(("replaced", _)) => return None,
         Err((word, why)) => {
             fallback(&if why.is_empty() { word.to_string() } else { format!("{word}: {why}") });
             return None;
@@ -1297,6 +1304,19 @@ fn from_blob(
         // the JSON path keeps what is loaded on a dump with no usable entry
         return None;
     }
+    if theirs.len() > w.max {
+        fallback("it is over max=");
+        return None;
+    }
+    // every name answers as the blob's own tables say (the check `verify`
+    // makes, and the JSON path's self_check of its own encoding): a blob
+    // that opens but answers wrong is never published
+    let own = Index::from_blob(&v);
+    if cfm_certs::self_check(&own, &theirs) != Ok(0) {
+        fallback("it does not answer as its own index");
+        return None;
+    }
+    drop(own);
     let st = cfm_certs::BuildStats {
         ok: m.ok as usize,
         fail: m.fail as usize,
@@ -1459,14 +1479,26 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // phase 3c step 3: with `blob=on`, a blob bound to this file replaces
     // the parse; anything else (no manifest, unbound, a check that fails,
     // no usable entry) parses the JSON as before, which then compares
-    let from = if w.blob_on
-        && let Bind::Bound(m, mtext) = &bind
-    {
+    // Only a load for a new file (reason=file) takes it: a reload's or a
+    // failed check's reseed parses the file, so each reload compares the
+    // daemon's blob again under blob=on too, and a blob a worker's check
+    // found bad is never published twice in a row.
+    let from = if !w.blob_on || reseed {
+        None
+    } else if let Bind::Bound(m, mtext) = &bind {
         let t3 = Instant::now();
         let r = from_blob(w, h, log, &dir, m, mtext, active, reseed);
         side_ms += t3.elapsed().as_millis();
         r
     } else {
+        if matches!(bind, Bind::None) {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: blob=on, but no dump.manifest next to {} (a CFM without the writer): the file is parsed",
+                w.shown
+            );
+        }
         None
     };
     let built = match from {
