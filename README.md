@@ -59,6 +59,11 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   carries TCP but not TLS shows its client leg as the gap.
 - `patches/nginx/0004`: `$cfm_tcpfp`, the client's SYN as JA4T, TTL and
   DF / ECN flags (TCP_SAVE_SYN), the operating system's own stack.
+- `patches/nginx/0007`: `$cfm_hdr_names`, the request's header names in
+  arrival order, lower-cased (at most 100, joined by `:`). CFM's header-order
+  reading gets the same names today through lua-nginx-module's internal FFI,
+  which is not a public API: CFM compares the two in shadow first, then moves
+  to the variable. CFM's Lua keeps the hash and the names it skips.
 - `patches/lua-resty-maxminddb/0001`: upstream loads `libmaxminddb.so`,
   which only the -devel package ships. CFM solved that on 2026-04-15 by
   making its own package require `libmaxminddb-devel`. cfm-edge loads the

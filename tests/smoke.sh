@@ -328,6 +328,7 @@ $RUSTCONF
         location = /h2fp { return 200 "h2fp=[\$cfm_h2fp]\n"; }
         location = /tlsrtt { return 200 "rtt=[\$cfm_tls_rtt]\n"; }
         location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
+        location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
         location / { return 200 "proto=\$server_protocol\n"; }
     }
 }
@@ -391,6 +392,12 @@ check "\$cfm_tcpfp on HTTP/1.1" bash -c \
     "curl -fsS http://127.0.0.1:9099/tcpfp | grep -qE '^tcpfp=\\[[0-9]+_[0-9]+(-[0-9]+)+_[0-9]+_[0-9]+\\|[0-9]+\\|[de-]+\\]\$'"
 check "\$cfm_tcpfp on HTTP/2" bash -c \
     "curl -fsSk --http2 https://127.0.0.1:9443/tcpfp | grep -qE '^tcpfp=\\[[0-9]+_[0-9]+(-[0-9]+)+_[0-9]+_[0-9]+\\|[0-9]+\\|[de-]+\\]\$'"
+# \$cfm_hdr_names (patches/nginx/0007): the header names in arrival order,
+# lower-cased, joined by ":"; CFM's header-order reading moves onto it.
+check "\$cfm_hdr_names on HTTP/1.1" bash -c \
+    "curl -fsS http://127.0.0.1:9099/hdrnames -H 'X-Smoke-A: 1' -H 'X-SMOKE-B: 2' | grep -qx 'names=\\[host:user-agent:accept:x-smoke-a:x-smoke-b\\]'"
+check "\$cfm_hdr_names on HTTP/2" bash -c \
+    "curl -fsSk --http2 https://127.0.0.1:9443/hdrnames -H 'X-Smoke-A: 1' | grep -qE '^names=\\[user-agent:accept:x-smoke-a:host\\]\$'"
 check "ssl_certificate_by_lua swaps the cert by SNI" bash -c \
     "curl -sSkv --resolve lua.test:9443:127.0.0.1 https://lua.test:9443/ 2>&1 | grep -q 'CN=lua.test'"
 check "default cert without that SNI" bash -c \

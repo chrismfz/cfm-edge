@@ -89,6 +89,7 @@ Patch3:         nginx-0003-tls-handshake-rtt-variable.patch
 Patch4:         nginx-0004-tcp-syn-fingerprint-variable.patch
 Patch5:         nginx-0005-no-pool.patch
 Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
+Patch7:         nginx-0007-header-names-variable.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
@@ -157,6 +158,7 @@ pushd nginx-%{nginx_version}
 %patch -P 3 -p1
 %patch -P 4 -p1
 %patch -P 6 -p1
+%patch -P 7 -p1
 %if %{with asan}
 %patch -P 5 -p1
 %endif
