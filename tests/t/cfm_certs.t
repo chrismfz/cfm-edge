@@ -56,6 +56,7 @@ our $FS = q{
                 int chmod(const char *path, unsigned int mode);
                 int chown(const char *path, unsigned int owner, unsigned int group);
                 int kill(int pid, int sig);
+                int symlink(const char *target, const char *linkpath);
             ]]
             -- reload: SIGHUP to the master, whose pid nginx wrote
             local function reload()
@@ -64,7 +65,7 @@ our $FS = q{
                 f:close()
                 assert(ffi.C.kill(pid, 1) == 0)
             end
-            return { chmod = ffi.C.chmod, chown = ffi.C.chown, reload = reload }
+            return { chmod = ffi.C.chmod, chown = ffi.C.chown, symlink = ffi.C.symlink, reload = reload }
         end
     }
 };
@@ -1269,7 +1270,8 @@ ok
 'location = /put {
         content_by_lua_block {
             local dir = ngx.config.prefix() .. "html/"
-            assert(os.execute("ln -s real.blob " .. dir .. "dump.blob") == 0)
+            local fs = require("cfm_test_fs")
+            assert(fs.symlink("real.blob", dir .. "dump.blob") == 0)
             assert(os.rename(dir .. "s.json", dir .. "dump.json"))
             ngx.say("put")
         }
