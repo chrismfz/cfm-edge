@@ -284,6 +284,7 @@ $RUSTCONF
         }
         location = /hello { return 200 "hello\n"; }
         location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
+        location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
         location = /hello_types { content_by_lua_block { ngx.say(ngx.shared.smoke:get("hello_types")) } }
         location = /e404  { return 404; }
         location = /tokens { server_tokens on; return 404; }
