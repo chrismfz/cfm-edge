@@ -1050,10 +1050,16 @@ Done (spec `--without-*`):
     leaves a manifest naming a file that is not `dump.json`: not bound,
     harmless. Same owner and mode as the dump (0640, root and CFM's group,
     `commitSnapshotTmp`). Skip-if-unchanged also requires the manifest to
-    be bound to the current `dump.json` and the blob to be there at its
-    size; otherwise one full write makes them (the first write after the
-    daemon's upgrade). A blob Go could not make (a limit) is written as a
-    manifest without a `blob` line, so the edge reads the JSON.
+    be bound to the current `dump.json` (its device, inode, size and
+    version) and the blob to be there with its size and sha256; otherwise
+    one full write makes them (the first write after the daemon's
+    upgrade). A blob Go could not make (a limit) is written as a manifest
+    without a `blob` line, so the edge reads the JSON, and the older blob
+    is removed (keys of pairs that may be gone). A blob Go could not
+    WRITE (ENOSPC, a blocked path) leaves no manifest and no blob, so the
+    next Refresh tries again: while the failure lasts each Refresh
+    rebuilds the snapshot (every 15 min or on a change), a trade-off kept
+    on purpose and logged each time.
   - **The edge**, when `dump.json` changed: reads it as today (the same
     fd `read_file` checked), then the manifest (opened after it, through
     the same checks: the checked directory descriptor, O_NOFOLLOW, a
