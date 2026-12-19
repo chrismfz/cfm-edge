@@ -9,6 +9,22 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_hdr_names`: the request's header names in arrival order**
+  (`patches/nginx/0007`). Lower-cased and joined by `:`, at most 100: the
+  list CFM's `log-cfm.lua` reads today through lua-nginx-module's internal
+  FFI (`ngx_http_lua_ffi_req_get_headers`) for its header-order reading,
+  because `ngx.req.raw_header()` refuses HTTP/2. That FFI is not a public
+  API, and a lua-nginx-module bump could turn the reading off silently. The
+  variable gives the same list from nginx itself; what CFM does with it (the
+  names it skips, the hash) stays in its Lua, which compares the two in
+  shadow first. It decides nothing, is computed only when read and never
+  cached. `:` and not `,`: nginx never keeps a `:` in a name, while a `,`
+  can stay in one under `ignore_invalid_headers off` (independent review).
+  `tests/t/hdr_names.t` compares it with the FFI over HTTP/1.1, HTTP/1.0,
+  HTTP/2, the cap and a header Lua adds after a first read. On HTTP/3 the
+  FFI puts a `host` first (from `:authority`); the variable has `host`
+  only where the client sent a Host header, where it sent it. An older CFM
+  never reads it.
 - **`$cfm_body_facts` says which markers ended past the 32 KB window.** A
   part's markers are followed by `+past_<marker>` for each with an
   occurrence beyond it, and the head carries `pm=1` after `past=1`
