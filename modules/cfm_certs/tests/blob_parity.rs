@@ -51,3 +51,20 @@ fn encoder_writes_the_golden_bytes() {
     // to a later entry)
     assert_eq!(v.n_pairs(), 9);
 }
+
+/// The manifest CFM's writer makes for the golden dump (its device, inode
+/// and time fixed): this reader takes it, with the counts the dump gives.
+/// CFM's test writes the same text from the same files.
+#[test]
+fn reads_the_golden_manifest() {
+    let text = include_bytes!("fixtures/blob_parity.manifest");
+    let m = cfm_certs::parse_manifest(text).expect("the golden manifest parses");
+    let (_, _, st, _) = load(JSON, Limits::default()).unwrap();
+    let golden = std::fs::read(GOLDEN).unwrap();
+    assert_eq!(m.version, b"v-blob-parity-1");
+    assert!(m.complete);
+    assert_eq!((m.ok, m.fail), (st.ok as u64, st.fail as u64));
+    assert_eq!((m.json_dev, m.json_ino, m.made), (2049, 131, 1766170000));
+    assert_eq!(m.json_size, JSON.len() as u64);
+    assert_eq!(m.blob.map(|(s, _)| s), Some(golden.len() as u64));
+}

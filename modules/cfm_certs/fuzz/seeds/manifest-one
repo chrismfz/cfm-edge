@@ -1,0 +1,8 @@
+cfm-certs-manifest 1
+version v1
+complete 1
+ok 2
+fail 0
+json 3 4 5 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+blob 6 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+made 7

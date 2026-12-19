@@ -305,8 +305,8 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, certs-serve-gu
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh
 
-fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump reader and shm blob; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_certs/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-dump blob}" tools/fuzz-body.sh
+fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump reader, shm blob and manifest; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_certs/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-dump blob manifest}" tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist

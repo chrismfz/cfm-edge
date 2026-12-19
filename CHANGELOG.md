@@ -9,6 +9,18 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow` compares the cfm daemon's certificate blob with its
+  own reading of the JSON (phase 3c, step 2; ROADMAP §4).** When the daemon
+  writes `dump.blob` and `dump.manifest` next to `dump.json` (CFM's
+  sslcollector, from 2026-12-19), each load also reads the manifest; if it is
+  bound to this `dump.json` (its size and sha256), it reads the blob it
+  names, with the same trust checks as the JSON, and compares it byte for
+  byte with this JSON's own encoding, before any merge. The `loaded` line
+  says `blob=same|differs|mismatch|unbound|replaced|noblob|none|bad` and
+  `blob_ms=` (what loading from the blob would cost instead of the parse,
+  a lower bound); a difference is logged at error with what differs. Nothing is loaded from
+  the blob yet; with no manifest (an older CFM) it is `blob=none` and
+  nothing else changes. SHA-256 is OpenSSL's, already in the binary.
 - **`$cfm_hdr_names`: the request's header names in arrival order**
   (`patches/nginx/0007`). Lower-cased and joined by `:`, at most 100: the
   list CFM's `log-cfm.lua` reads today through lua-nginx-module's internal

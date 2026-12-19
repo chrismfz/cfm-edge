@@ -37,6 +37,13 @@
 //!   loader takes it holding the claim (claim, then data: one order only),
 //!   and retries a busy one briefly: only such a reader holds it otherwise.
 //!
+//! Phase 3c, step 2: when the daemon also writes `dump.blob` and
+//! `dump.manifest` next to the file (CFM's sslcollector), each load reads
+//! the manifest and, if it is bound to the file it just read (its size and
+//! sha256), the blob it names, with the same trust checks, and compares it
+//! with this file's own encoding (`blob=` on the `loaded` line). Nothing is
+//! loaded from the blob yet.
+//!
 //! Nothing here runs outside the timer. Without the directive nothing is set
 //! up (no zone, no timer), and each process says so at info.
 //!
@@ -53,7 +60,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -62,7 +69,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cfm_certs::{BlobView, Index};
+use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
@@ -108,6 +115,7 @@ const O_NOFOLLOW: i32 = 0o100000;
 const O_NONBLOCK: i32 = 0o4000;
 const ELOOP: i32 = 40;
 const ENXIO: i32 = 6;
+const ENOENT: i32 = 2;
 const MADV_DONTDUMP: i32 = 16;
 
 /// `cfm_certs_shadow`'s configuration, in the http block's main conf.
@@ -921,6 +929,9 @@ enum ReadErr {
     Refused([u64; ID_LEN], String),
     Io(String),
     Moved,
+    /// no such file (ENOENT): for the configured file an I/O error like any
+    /// other; for the manifest, "no manifest"
+    Absent,
 }
 
 /// Opens the file without following a symlink or blocking on a FIFO, and
@@ -942,6 +953,14 @@ enum ReadErr {
 /// chmod of the directory, which changes nothing in the file's id, so it
 /// is tried again each tick (an open and an fstat) and said hourly.
 fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
+    let (d, name) = open_dir(w)?;
+    let cname = CString::new(name).map_err(|_| ReadErr::Io("a NUL in its name".into()))?;
+    read_at(w, &d, &cname, Some(seen), INPUT_MAX)
+}
+
+/// The configured file's directory, opened `O_PATH` and checked (owner root
+/// or `owner=`, writable by its owner only), and the file's name in it.
+fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
     let raw = w.path.as_os_str().as_bytes();
     // an absolute path (the directive refuses any other): "/" at least
     let cut = raw.iter().rposition(|&c| c == b'/').unwrap_or(0);
@@ -970,7 +989,20 @@ fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
             dm.mode() & 0o7777
         )));
     }
-    let cname = CString::new(name).map_err(|_| ReadErr::Io("a NUL in its name".into()))?;
+    Ok((d, name.to_vec()))
+}
+
+/// Opens `name` in the checked directory `d` without following a symlink
+/// or blocking on a FIFO, and reads it if it is a regular file of `owner=`
+/// that only its owner can write, of at most `max` bytes, and (with `seen`)
+/// the file stat saw.
+fn read_at(
+    w: &Worker,
+    d: &File,
+    cname: &CStr,
+    seen: Option<[u64; ID_LEN]>,
+    max: u64,
+) -> Result<Vec<u8>, ReadErr> {
     // SAFETY: a valid descriptor and a NUL-terminated name; the descriptor
     // returned is owned by the File below
     let fd = unsafe {
@@ -984,7 +1016,8 @@ fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
         let e = std::io::Error::last_os_error();
         return Err(match e.raw_os_error() {
             Some(ELOOP) => ReadErr::Io("a symlink, not followed".into()),
-            Some(ENXIO) => ReadErr::Refused(seen, "a socket".into()),
+            Some(ENOENT) => ReadErr::Absent,
+            Some(ENXIO) => ReadErr::Refused(seen.unwrap_or_default(), "a socket".into()),
             _ => ReadErr::Io(e.to_string()),
         });
     }
@@ -992,7 +1025,7 @@ fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
     let mut f = unsafe { File::from_raw_fd(fd) };
     let m = f.metadata().map_err(|e| ReadErr::Io(e.to_string()))?;
     let id = file_id(&m);
-    if id != seen {
+    if seen.is_some_and(|s| s != id) {
         return Err(ReadErr::Moved);
     }
     if !m.is_file() {
@@ -1009,24 +1042,164 @@ fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
             ),
         ));
     }
-    if m.len() > INPUT_MAX {
-        return Err(ReadErr::Refused(
-            id,
-            format!("{} bytes, over {}", m.len(), INPUT_MAX),
-        ));
+    if m.len() > max {
+        return Err(ReadErr::Refused(id, format!("{} bytes, over {}", m.len(), max)));
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);
     (&mut f)
-        .take(INPUT_MAX + 1)
+        .take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| ReadErr::Io(e.to_string()))?;
-    if bytes.len() as u64 > INPUT_MAX {
-        return Err(ReadErr::Refused(
-            id,
-            format!("grew past {} bytes while read", INPUT_MAX),
-        ));
+    if bytes.len() as u64 > max {
+        return Err(ReadErr::Refused(id, format!("grew past {} bytes while read", max)));
     }
     Ok(bytes)
+}
+
+unsafe extern "C" {
+    /// OpenSSL's one-shot SHA-256, from the static libcrypto nginx links
+    /// (not deprecated in 3.x). It can fail (a provider fetch, an
+    /// allocation): NULL then.
+    fn SHA256(d: *const u8, n: usize, md: *mut u8) -> *mut u8;
+}
+
+fn sha256(b: &[u8]) -> Option<[u8; 32]> {
+    let mut md = [0u8; 32];
+    // SAFETY: `b` is readable for its length and `md` holds the 32 bytes
+    // SHA256 writes
+    let r = unsafe { SHA256(b.as_ptr(), b.len(), md.as_mut_ptr()) };
+    (!r.is_null()).then_some(md)
+}
+
+/// The daemon's blob and manifest (CFM's sslcollector, phase 3c), at fixed
+/// names next to the configured file; never a name from the manifest.
+const MANIFEST_NAME: &CStr = c"dump.manifest";
+const BLOB_NAME: &CStr = c"dump.blob";
+
+/// The manifest as found for one JSON read (phase 3c, step 2: the blob is
+/// compared, never loaded).
+enum Bind {
+    /// no manifest: an older daemon
+    None,
+    /// refused (its trust checks, not in its format) or not checkable, why
+    Bad(String),
+    /// it names another JSON (size or sha256): written for a newer JSON
+    /// meanwhile, or left by an older daemon
+    Unbound,
+    /// bound to this JSON; with the manifest's bytes, to tell a write in
+    /// progress from a blob that stays wrong
+    Bound(Manifest, Vec<u8>),
+}
+
+/// Reads the manifest and binds it to `json` (its size and sha256), with the
+/// same trust checks as the JSON. Before the parse (it needs the JSON's
+/// bytes); the blob is read after it, once the JSON is dropped.
+fn bind_manifest(w: &Worker, json: &[u8]) -> Bind {
+    let d = match open_dir(w) {
+        Ok((d, _)) => d,
+        Err(ReadErr::Io(e)) => return Bind::Bad(format!("directory: {e}")),
+        Err(_) => return Bind::Bad("directory".into()),
+    };
+    let mb = match read_at(w, &d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+        Ok(b) => b,
+        Err(ReadErr::Absent) => return Bind::None,
+        Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => return Bind::Bad(format!("manifest: {e}")),
+        Err(ReadErr::Moved) => return Bind::Bad("manifest: moved".into()),
+    };
+    let Some(m) = parse_manifest(&mb) else {
+        return Bind::Bad("manifest: not in its format".into());
+    };
+    let Some(sum) = sha256(json) else {
+        return Bind::Bad("SHA-256 failed".into());
+    };
+    if m.json_size != json.len() as u64 || m.json_sha256 != sum {
+        return Bind::Unbound;
+    }
+    Bind::Bound(m, mb)
+}
+
+/// The blob a bound manifest names, read and checked: its size and sha256,
+/// then that it opens at the manifest's version. Otherwise the word for
+/// the `loaded` line and why:
+/// - `noblob`: the daemon made none (past the JSON reader's limits);
+/// - `replaced`: not the manifest's, and the manifest changed meanwhile
+///   (the daemon's next write, which writes the blob first);
+/// - `mismatch`: not the manifest's, and the manifest is the same: a blob
+///   that stays wrong (a writer's bug, a damaged file), said at error;
+/// - `differs`: the manifest's bytes, but not a blob at its version;
+/// - `bad`: refused (trust checks) or not checkable.
+fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
+    let Some((bsize, bsum)) = m.blob else {
+        return Err(("noblob", String::new()));
+    };
+    let d = match open_dir(w) {
+        Ok((d, _)) => d,
+        Err(ReadErr::Io(e)) => return Err(("bad", format!("directory: {e}"))),
+        Err(_) => return Err(("bad", "directory".into())),
+    };
+    // not the manifest's blob: a write in progress only if the manifest moved
+    let not_its = |what: &str| -> (&'static str, String) {
+        match read_at(w, &d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+            Ok(again) if again == mtext => ("mismatch", format!("{what}, and the manifest is unchanged")),
+            _ => ("replaced", String::new()),
+        }
+    };
+    let b = match read_at(w, &d, BLOB_NAME, None, INPUT_MAX) {
+        Ok(b) => b,
+        Err(ReadErr::Absent | ReadErr::Moved) => return Err(not_its("no blob")),
+        Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => return Err(("bad", format!("blob: {e}"))),
+    };
+    let Some(sum) = sha256(&b) else {
+        return Err(("bad", "SHA-256 failed".into()));
+    };
+    if b.len() as u64 != bsize || sum != bsum {
+        return Err(not_its("a blob of another size or sha256"));
+    }
+    match BlobView::open(&b) {
+        Ok(v) if v.version() == m.version.as_slice() => Ok(b),
+        Ok(_) => Err(("differs", "the blob is not at the manifest's version".into())),
+        Err(e) => Err(("differs", format!("the manifest's blob does not open ({e:?})"))),
+    }
+}
+
+/// What in the manifest differs from this read: its version, `complete`,
+/// `ok` and `fail` (the bytes are compared apart).
+fn manifest_differs(m: &Manifest, st: &cfm_certs::BuildStats, version: &[u8], complete: bool) -> Vec<&'static str> {
+    let mut why = Vec::new();
+    if m.version.as_slice() != version {
+        why.push("version");
+    }
+    if m.complete != complete {
+        why.push("complete");
+    }
+    if m.ok != st.ok as u64 {
+        why.push("ok");
+    }
+    if m.fail != st.fail as u64 {
+        why.push("fail");
+    }
+    why
+}
+
+/// The verdict once the daemon's blob is compared with this JSON's own
+/// encoding (`mine`, before any merge): `same`, or `differs` said at error.
+fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8]>, mut why: Vec<&'static str>) -> &'static str {
+    match mine {
+        Some(b) if b == theirs => {}
+        Some(_) => why.insert(0, "bytes"),
+        None => why.insert(0, "encode"),
+    }
+    if why.is_empty() {
+        return "same";
+    }
+    ngx_log_error!(
+        NGX_LOG_ERR,
+        log,
+        "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob differs from this file's: {}",
+        ver,
+        why.join(",")
+    );
+    "differs"
 }
 
 /// Reads, checks and publishes one file. Under the claim; the data lock only
@@ -1039,6 +1212,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             b
         }
         Err(ReadErr::Moved) => return,
+        // gone between the stat and the open: a rename in progress
+        Err(ReadErr::Absent) => return,
         Err(ReadErr::Refused(_, _)) if stale(w, h) => return,
         Err(ReadErr::Refused(id, e)) => {
             w.wrote = true;
@@ -1119,6 +1294,14 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     h.tried_len.store(input_len, Ordering::Release);
     h.tried_sum.store(input_sum, Ordering::Release);
+    // phase 3c step 2: the daemon's manifest bound to this JSON (its sha256
+    // needs the bytes), its blob read after the parse and compared, never
+    // loaded. `blob_ms`: the manifest, the JSON's sha256, the blob's read,
+    // sha256 and open: the part of step 3 that replaces the parse (a lower
+    // bound: the JSON's read stays, and an incomplete dump's merge)
+    let side_t = Instant::now();
+    let bind = bind_manifest(w, &bytes);
+    let mut side_ms = side_t.elapsed().as_millis();
     let dump = match cfm_certs::parse_dump(&bytes, cfm_certs::Limits::default()) {
         Ok(d) => d,
         Err(e) => {
@@ -1129,21 +1312,91 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 w.shown,
                 e
             );
+            // the case step 3 must never meet unseen: a blob from the
+            // daemon for a JSON this reader refuses
+            if let Bind::Bound(m, _) = &bind
+                && m.blob.is_some()
+            {
+                ngx_log_error!(
+                    NGX_LOG_ERR,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: the daemon's manifest is bound to the refused {} and names a blob (blob=differs)",
+                    w.shown
+                );
+            }
             return;
         }
     };
     drop(bytes);
     let complete = dump.complete;
     let ver = safe(dump.version.as_bytes());
+    let dump_version = dump.version.as_bytes().to_vec();
     let (new, st) = Index::build_owned(dump);
+    // the verdict, or the daemon's blob still to compare once this JSON's
+    // own encoding exists (a complete dump: the blob published below, not
+    // a second encode; otherwise now, before any merge)
+    let mut pending: Option<(Vec<u8>, Vec<&'static str>)> = None;
+    let mut side_word: &'static str = match bind {
+        Bind::None => "none",
+        Bind::Unbound => "unbound",
+        Bind::Bad(e) => {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
+                ver,
+                e
+            );
+            "bad"
+        }
+        Bind::Bound(m, mtext) => {
+            let t2 = Instant::now();
+            let r = read_bound_blob(w, &m, &mtext);
+            side_ms += t2.elapsed().as_millis();
+            match r {
+                Ok(b) => {
+                    pending = Some((b, manifest_differs(&m, &st, &dump_version, complete)));
+                    "pending"
+                }
+                Err((word, why)) => {
+                    if word == "bad" {
+                        ngx_log_error!(
+                            NGX_LOG_WARN,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
+                            ver,
+                            why
+                        );
+                    } else if !why.is_empty() {
+                        ngx_log_error!(
+                            NGX_LOG_ERR,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob ({}): {}",
+                            ver,
+                            word,
+                            why
+                        );
+                    }
+                    word
+                }
+            }
+        }
+    };
+    if (!complete || (st.ok == 0 && active != NONE))
+        && let Some((theirs, why)) = pending.take()
+    {
+        let mine = cfm_certs::encode(&new).ok();
+        side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+    }
     if st.ok == 0 && active != NONE {
         // the Lua changes nothing when no entry is stored (mode=none)
         ngx_log_error!(
             NGX_LOG_WARN,
             log,
-            "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (fail={}): kept what is loaded",
+            "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (fail={}): kept what is loaded (blob={})",
             ver,
-            st.fail
+            st.fail,
+            side_word
         );
         return;
     }
@@ -1185,7 +1438,13 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     } else {
         (new, "replace")
     };
-    let blob = match cfm_certs::encode(&ix) {
+    let blob = cfm_certs::encode(&ix);
+    // a complete dump replaces: `ix` is this JSON's own index, and its
+    // encoding the one the daemon's blob must equal
+    if let Some((theirs, why)) = pending.take() {
+        side_word = blob_verdict(log, &ver, &theirs, blob.as_ref().ok().map(|b| b.as_slice()), why);
+    }
+    let blob = match blob {
         Ok(b) => b,
         Err(e) => {
             ngx_log_error!(
@@ -1358,7 +1617,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     ngx_log_error!(
         NGX_LOG_WARN,
         log,
-        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={}",
+        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={} blob={} blob_ms={}",
         ver,
         u8::from(complete),
         mode,
@@ -1370,7 +1629,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         blob.len(),
         generation,
         t.elapsed().as_millis(),
-        reason
+        reason,
+        side_word,
+        side_ms
     );
 }
 
