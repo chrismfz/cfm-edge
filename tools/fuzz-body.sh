@@ -10,7 +10,7 @@
 #   FUZZ_JOBS     parallel workers per target (default: nproc, at most 8)
 #   FUZZ_TARGETS  default "scan ffi"
 #   FUZZ_DIR      another crate's fuzz/ (make fuzz-certs: modules/cfm_certs/fuzz,
-#                 FUZZ_TARGETS="dump blob"); the same toolchain and flags
+#                 FUZZ_TARGETS="dump blob manifest"); the same toolchain and flags
 #
 # The corpus grows under build/fuzz/corpus (kept between runs, seeded from
 # fuzz/seeds); every input in fuzz/regressions runs first. A crash leaves its

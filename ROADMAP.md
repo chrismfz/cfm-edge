@@ -1109,7 +1109,8 @@ Done (spec `--without-*`):
   for an inode binding only with a check that closes inode reuse.
 
   **Steps, each its own PR with its two reviews:**
-  1. **The format, pinned on both sides.** cfm-edge: a golden fixture
+  1. **The format, pinned on both sides** (done 2026-12-19: cfm-edge
+     #86, CFM #2156). cfm-edge: a golden fixture
      (`modules/cfm_certs/tests/fixtures/blob_parity.json` and the `.blob`
      `encode` writes for it, every rule above in it), and a test that the
      encoder still writes those bytes. CFM: the Go writer (`dump.blob`,
@@ -1122,9 +1123,36 @@ Done (spec `--without-*`):
      manifest names against `encode(Index::build(json))`, the JSON's own
      index before any merge (not the zone's blob, which is merged for an
      incomplete dump), and the manifest's `ok`, `fail`, `complete` and
-     JSON sha256 against what it read (`blob=same|differs|unbound|none`
-     on the `loaded` line). It reads
-     nothing new into the store; canaries first, then the fleet.
+     JSON sha256 against what it read. The `loaded` line says
+     `blob=same|differs|mismatch|unbound|replaced|noblob|none|bad` and
+     `blob_ms=` (the manifest, the JSON's sha256, the blob's read, sha256
+     and open: the part of step 3 that replaces the parse, a lower bound;
+     the JSON's own read stays, and an incomplete dump's merge). `differs`
+     (the bytes, or the manifest's `version`, `complete`, `ok`, `fail`, or
+     a blob not at the manifest's version) and `mismatch` (a blob that is
+     not the manifest's and older than its unchanged manifest: a writer's
+     bug, not a write in progress; a blob absent or newer than the
+     manifest is the daemon's next write, blob first, and reads
+     `replaced`) are logged at error;
+     `bad` (a trust check, the format, SHA-256 failing) at warn with why.
+     A JSON the reader refuses with a bound manifest naming a blob is said
+     at error too (`blob=differs`): the one case step 3 must never meet
+     unseen. A complete dump is compared with the blob the load publishes
+     (no second encode), an incomplete one with its own encoding before
+     the merge; the daemon's blob is read only after the JSON is dropped.
+     The step opens the directory again by path for the manifest and the
+     blob (the binding is by content, so step 2 needs no more); step 3
+     reads them through the descriptor the JSON's read checked.
+     **On a canary:** `same` on every load; `differs`, `mismatch` or a
+     refused JSON with a bound manifest is a failure; a `replaced` or
+     `unbound` not followed by `same` at the next load is one too. The
+     same-content skip comes first, so after the daemon's upgrade (whose
+     first write keeps the JSON's content) a verdict needs a certificate
+     change or an edge restart. The manifest's format is pinned by
+     a golden manifest both sides test (`blob_parity.manifest`) and the
+     `manifest` fuzz target. SHA-256 is OpenSSL's one-shot `SHA256`, from
+     the static libcrypto already in the binary. It reads nothing new
+     into the store; canaries first, then the fleet.
   3. **Use, behind a switch.** `blob=on` in the drop-in (its own exported
      symbol, the CFM guard and package guard as for `serve=`, `cfm edge
      certs blob on|off`, `edge_health` K): the edge loads from the blob
