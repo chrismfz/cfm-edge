@@ -504,6 +504,6 @@ my $b = "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php echo 1
 --- response_body
 ok
 --- error_log eval
-[qr/facts=\[enc=mp bytes=\d+ n=1 closed=1 past=1 pm=1 f:t:-:-:text:\d+!php_tag\+system\+past_system us=\d+\]/]
+[qr/facts=\[enc=mp bytes=\d+ n=1 closed=1 past=1 pm=1 f:t:-:-:php:\d+~av!php_tag\+system\+past_system us=\d+\]/]
 --- no_error_log
 [error]
