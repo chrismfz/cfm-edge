@@ -9,6 +9,18 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow ... blob=on;` loads the cfm daemon's certificate
+  blob in place of parsing the JSON (phase 3c, step 3; ROADMAP §4).** Off
+  unless set. A blob bound to the file just read (the manifest's size and
+  sha256), read through the same checked directory, that opens at the
+  manifest's version and holds a name is published as it is (`blob=used` on
+  the `loaded` line), or merged into what is loaded for an incomplete dump.
+  No manifest, an unbound one, or any failed check parses the file as
+  before (and compares, step 2), the reason logged at warn. The exported
+  `cfm_certs_blob_v1` says a binary reads `blob=`; the package's downgrade
+  guard (`certs-serve-guard-<V>-<R>.sh`) now removes a `blob=` an older
+  binary cannot read, judged apart from `serve=`. `%check` and `smoke.sh`
+  require the symbol.
 - **`cfm_certs_shadow` compares the cfm daemon's certificate blob with its
   own reading of the JSON (phase 3c, step 2; ROADMAP §4).** When the daemon
   writes `dump.blob` and `dump.manifest` next to `dump.json` (CFM's

@@ -22,6 +22,8 @@
 #     without the PEMs (opts 2, 3b) it copies the version and name only;
 #     a generation the process found good answers as the full check;
 #   - cfm_certs_serve_v1 says the 3b switch (serve=on in the drop-in).
+#   - 3c step 3: blob=on loads the bound blob in place of the parse (a
+#     merge for an incomplete dump), and parses the file for anything else;
 #   - 3c step 2: the daemon's blob and manifest are compared, never loaded:
 #     blob=same for the golden fixture, none without a manifest, unbound /
 #     replaced / noblob / differs / bad for each way they can disagree.
@@ -1376,3 +1378,188 @@ qr/refused \S+dump.json: syntax error/
 --- no_error_log
 bound to the refused
 loaded ver=
+
+
+
+=== TEST 50: 3c step 3: blob=on loads the daemon's bound blob in place of the parse, and every worker's check passes on it
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.blob" => $::PBLOB, "dump.manifest" => ::manifest(), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 3
+--- error_log eval
+[qr/watching \S+ every 1000ms \(shadow: serves nothing; blob=on: loads take the daemon's bound blob\)/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 ok=19 fail=6 pairs=9 bytes=\d+ gen=1 ms=\d+ reason=file blob=used blob_ms=\d+/,
+ qr/worker 0 checked gen=1 ver=v-blob-parity-1 exact=13 wild=3 pairs=9 bad=0/,
+ qr/worker 1 checked gen=1 ver=v-blob-parity-1 exact=13 wild=3 pairs=9 bad=0/]
+--- no_error_log
+[error]
+not used
+not compared
+
+
+
+=== TEST 51: 3c step 3: blob=on without a manifest (an older CFM): the file is parsed as before, and said
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=none blob_ms=\d+/,
+ qr/\[warn\] .*blob=on, but no dump.manifest next to \S+dump.json \(a CFM without the writer\): the file is parsed/]
+--- no_error_log
+[error]
+not used
+
+
+
+=== TEST 52: 3c step 3: blob=on with a manifest bound to another file: parsed, quietly (the compare says unbound)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.blob" => $::PBLOB, "dump.manifest" => ::manifest(json => $::PJSON . " "), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+qr/loaded ver=v-blob-parity-1 .* blob=unbound blob_ms=\d+/
+--- no_error_log
+[error]
+not used
+
+
+
+=== TEST 53: 3c step 3: blob=on and a blob that is not the manifest's: not used, said; the file is parsed and the compare says mismatch
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.blob" => $::PBLOB, "dump.manifest" => ::manifest(blob => $::PBLOB . "x"), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/\[warn\] .*ver=v-blob-parity-1 blob=on: the daemon's blob not used \(mismatch: a blob of another size or sha256, older than its unchanged manifest\): the file is parsed/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=mismatch blob_ms=\d+/]
+
+
+
+=== TEST 54: 3c step 3: blob=on and an incomplete dump: the daemon's blob merged into what is loaded, as the parse would
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+my $inc = $::PJSON =~ s/"complete": true/"complete": false/r;
+::files("dump.json" => $::DUMP,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(json => $inc, complete => 0), "s.json" => $inc)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v1 complete=1 mode=replace .* blob=none/,
+ qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=15 wild=4 ok=19 fail=6 .* blob=used blob_ms=\d+/,
+ qr/checked gen=2 ver=v-blob-parity-1 exact=15 wild=4 pairs=\d+ bad=0/]
+--- no_error_log
+[error]
+not used
+
+
+
+=== TEST 55: 3c step 3: the directive refuses a blob= it does not know
+--- http_config
+    cfm_certs_shadow /x/dump.json blob=yes;
+--- must_die
+--- error_log
+"cfm_certs_shadow" directive has an unknown parameter
+
+
+
+=== TEST 56: 3c step 3: blob=on and a manifest with no blob (past the reader's limits): parsed, said at warn
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.manifest" => ::manifest(noblob => 1), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/blob=on: the daemon's blob not used \(the daemon made no blob for this file\): the file is parsed/,
+ qr/loaded ver=v-blob-parity-1 .* blob=noblob blob_ms=\d+/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 57: 3c step 3: blob=on and a blob whose name table is out of order (it does not open): never published, parsed instead
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+# swap two exact names' bytes of equal length so the table is out of order
+# but every range stays in bounds (open checks the sort: if it refuses, the
+# case is "does not open"; either way the blob must not be used)
+my $b = $::PBLOB;
+$b =~ s/ec\.test/xc.test/ or die "no ec.test";
+::files("dump.blob" => $b, "dump.manifest" => ::manifest(blob => $b), "dump.json" => $::PJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/blob=on: the daemon's blob not used \(/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 .* blob=differs blob_ms=\d+/]
+--- no_error_log
+blob=used
+
+
+
+=== TEST 58: 3c step 3: in a merge, the daemon's blob wins a name both hold, as the parse's merge does (pairs=9: the older pair is gone)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+my $old = '{"version":"v0","complete":true,"exact":[' . ::entry("host", "example.com", "OLDPAIR") . '],"wild":[]}';
+my $inc = $::PJSON =~ s/"complete": true/"complete": false/r;
+::files("dump.json" => $old,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(json => $inc, complete => 0), "s.json" => $inc)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v0 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1 /,
+ qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=13 wild=3 ok=19 fail=6 pairs=9 .* blob=used/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 59: 3c step 3: the same merge with blob off (the parse) publishes the same zone
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+my $old = '{"version":"v0","complete":true,"exact":[' . ::entry("host", "example.com", "OLDPAIR") . '],"wild":[]}';
+my $inc = $::PJSON =~ s/"complete": true/"complete": false/r;
+::files("dump.json" => $old,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(json => $inc, complete => 0), "s.json" => $inc)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=13 wild=3 ok=19 fail=6 pairs=9 .* blob=same/
+--- no_error_log
+[error]

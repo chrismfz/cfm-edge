@@ -138,6 +138,10 @@ pub struct MainConf {
     /// `serve=on`: 3b, the native store may serve (ROADMAP §4); the Lua asks
     /// `cfm_certs_serve_v1`. Off when absent.
     pub serve: bool,
+    /// `blob=on`: 3c step 3, a load takes the daemon's blob bound to the
+    /// file in place of the parse (`cfm_certs_blob_v1` says the binary
+    /// reads it). Off when absent.
+    pub blob: bool,
 }
 
 impl Default for MainConf {
@@ -155,6 +159,7 @@ impl Default for MainConf {
             epoch: 0,
             reused: ptr::null(),
             serve: false,
+            blob: false,
         }
     }
 }
@@ -365,7 +370,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -389,6 +394,7 @@ pub unsafe extern "C" fn directive(
         let mut interval = INTERVAL_DEFAULT;
         let mut owner: u32 = 0;
         let mut serve = false;
+        let mut blob = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -426,6 +432,10 @@ pub unsafe extern "C" fn directive(
                 serve = true;
             } else if s == b"serve=off" {
                 serve = false;
+            } else if s == b"blob=on" {
+                blob = true;
+            } else if s == b"blob=off" {
+                blob = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -475,6 +485,7 @@ pub unsafe extern "C" fn directive(
         mcf.interval = interval;
         mcf.owner = owner;
         mcf.serve = serve;
+        mcf.blob = blob;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -621,6 +632,9 @@ struct Worker {
     bad_gen: Cell<u64>,
     /// `serve=on` in this worker's configuration (`cfm_certs_serve_v1`)
     serve: bool,
+    /// `blob=on` in this worker's configuration: loads take the daemon's
+    /// bound blob in place of the parse (phase 3c step 3)
+    blob_on: bool,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
     /// and needs not be: it clears more than the reload's decision does, so
@@ -703,6 +717,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             good_gen: Cell::new(0),
             bad_gen: Cell::new(0),
             serve: mcf.serve,
+            blob_on: mcf.blob,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -719,13 +734,18 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({})",
+            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({}{})",
             (*w).shown,
             (*w).interval,
             if (*w).serve {
                 "serve=on: the Lua may serve from it"
             } else {
                 "shadow: serves nothing"
+            },
+            if (*w).blob_on {
+                "; blob=on: loads take the daemon's bound blob"
+            } else {
+                ""
             }
         );
     }
@@ -952,10 +972,12 @@ enum ReadErr {
 /// that fails is an I/O error, not a refusal of the file: the fix is a
 /// chmod of the directory, which changes nothing in the file's id, so it
 /// is tried again each tick (an open and an fstat) and said hourly.
-fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<Vec<u8>, ReadErr> {
+fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<(Vec<u8>, File), ReadErr> {
     let (d, name) = open_dir(w)?;
     let cname = CString::new(name).map_err(|_| ReadErr::Io("a NUL in its name".into()))?;
-    read_at(w, &d, &cname, Some(seen), INPUT_MAX)
+    // the checked directory goes back with the bytes: the manifest and the
+    // blob are read through it (phase 3c), never through the path again
+    read_at(w, &d, &cname, Some(seen), INPUT_MAX).map(|b| (b, d))
 }
 
 /// The configured file's directory, opened `O_PATH` and checked (owner root
@@ -1093,14 +1115,11 @@ enum Bind {
 
 /// Reads the manifest and binds it to `json` (its size and sha256), with the
 /// same trust checks as the JSON. Before the parse (it needs the JSON's
-/// bytes); the blob is read after it, once the JSON is dropped.
-fn bind_manifest(w: &Worker, json: &[u8]) -> Bind {
-    let d = match open_dir(w) {
-        Ok((d, _)) => d,
-        Err(ReadErr::Io(e)) => return Bind::Bad(format!("directory: {e}")),
-        Err(_) => return Bind::Bad("directory".into()),
-    };
-    let mb = match read_at(w, &d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+/// bytes). For the compare the blob is read after the parse, once the JSON
+/// is dropped; with `blob=on` (`from_blob`) it is read while the JSON's
+/// bytes are still held (the parse it replaces would hold them too).
+fn bind_manifest(w: &Worker, d: &File, json: &[u8]) -> Bind {
+    let mb = match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
         Ok(b) => b,
         Err(ReadErr::Absent) => return Bind::None,
         Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => return Bind::Bad(format!("manifest: {e}")),
@@ -1128,14 +1147,9 @@ fn bind_manifest(w: &Worker, json: &[u8]) -> Bind {
 ///   a blob that stays wrong (a writer's bug, a damaged file), at error;
 /// - `differs`: the manifest's bytes, but not a blob at its version;
 /// - `bad`: refused (trust checks) or not checkable.
-fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
     let Some((bsize, bsum)) = m.blob else {
         return Err(("noblob", String::new()));
-    };
-    let d = match open_dir(w) {
-        Ok((d, _)) => d,
-        Err(ReadErr::Io(e)) => return Err(("bad", format!("directory: {e}"))),
-        Err(_) => return Err(("bad", "directory".into())),
     };
     // not the manifest's blob: a write in progress only if the manifest moved
     // not the manifest's blob. The daemon writes the next blob BEFORE the
@@ -1150,7 +1164,7 @@ fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&
         std::fs::symlink_metadata(&p).ok().map(|m| (m.ctime(), m.ctime_nsec()))
     };
     let not_its = |what: &str| -> (&'static str, String) {
-        match read_at(w, &d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+        match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
             Ok(again) if again == mtext => match (ctime(BLOB_NAME), ctime(MANIFEST_NAME)) {
                 (Some(b), Some(m)) if b < m => ("mismatch", format!("{what}, older than its unchanged manifest")),
                 _ => ("replaced", String::new()),
@@ -1159,7 +1173,7 @@ fn read_bound_blob(w: &Worker, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&
             Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => ("bad", format!("manifest, read again: {e}")),
         }
     };
-    let b = match read_at(w, &d, BLOB_NAME, None, INPUT_MAX) {
+    let b = match read_at(w, d, BLOB_NAME, None, INPUT_MAX) {
         Ok(b) => b,
         // gone: the daemon removes the older blob before a manifest without
         // one, and writes the next one before the next manifest
@@ -1227,14 +1241,171 @@ fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8
     "differs"
 }
 
+/// The names of a blob that do not answer as its tables say, each asked as
+/// set_cert would ask for it: an exact name as itself, a wildcard through a
+/// host under it. A name set_cert can never reach (a wildcard of one label,
+/// a name normalisation changes, over SNI_MAX) is not asked. `verify`'s
+/// check of the current half, and `from_blob`'s of the daemon's blob before
+/// it is published: the same check, so a published blob never fails it.
+/// No copy: lookups on the view only.
+fn probe_bad(v: &BlobView<'_>) -> usize {
+    let mut bad = 0usize;
+    let mut probe = Vec::new();
+    for (wild, name, pair) in v.names() {
+        probe.clear();
+        if wild {
+            probe.extend_from_slice(b"cfm-certs-probe.");
+        }
+        probe.extend_from_slice(name);
+        if probe.len() > cfm_certs::SNI_MAX
+            || cfm_certs::normalize_name(&probe) != probe
+            || (wild && !name.contains(&b'.'))
+        {
+            continue;
+        }
+        let got = v.lookup_id(&probe);
+        // a wildcard probe may meet an exact entry of that very name; only
+        // a miss is wrong there
+        if (!wild && got != Some(pair)) || (wild && got.is_none()) {
+            bad += 1;
+        }
+    }
+    bad
+}
+
+/// What a load publishes, from the parse or from the daemon's blob.
+struct Built {
+    blob: Vec<u8>,
+    exact: usize,
+    wild: usize,
+    st: cfm_certs::BuildStats,
+    complete: bool,
+    ver: String,
+    mode: &'static str,
+    /// the `blob=` word: the compare's verdict, or `used` when it is loaded
+    side_word: &'static str,
+}
+
+/// Phase 3c step 3 (`blob=on`): the load from the daemon's blob bound to
+/// the file just read. It must open (`BlobView::open`, every range
+/// checked), be the manifest's (size, sha256) at its version, and hold a
+/// name; a complete dump publishes it as it is, an incomplete one is merged
+/// into what is loaded as the JSON path does, and checked again. `None`
+/// for anything else, said once: the JSON is then parsed as before (and
+/// compared).
+#[allow(clippy::too_many_arguments)]
+fn from_blob(
+    w: &Worker,
+    h: &Header,
+    log: *mut ngx_log_t,
+    dir: &File,
+    m: &Manifest,
+    mtext: &[u8],
+    active: u32,
+    reseed: bool,
+) -> Option<Built> {
+    let ver = safe(&m.version);
+    let fallback = |why: &str| {
+        ngx_log_error!(
+            NGX_LOG_WARN,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} blob=on: the daemon's blob not used ({}): the file is parsed",
+            ver,
+            why
+        );
+    };
+    if m.blob.is_none() {
+        fallback("the daemon made no blob for this file");
+        return None;
+    }
+    let theirs = match read_bound_blob(w, dir, m, mtext) {
+        Ok(b) => b,
+        // the daemon's next write began (blob first): a normal race, as
+        // quiet as in the compare; the next load reads both
+        Err(("replaced", _)) => return None,
+        Err((word, why)) => {
+            fallback(&if why.is_empty() { word.to_string() } else { format!("{word}: {why}") });
+            return None;
+        }
+    };
+    let Ok(v) = BlobView::open(&theirs) else {
+        fallback("it does not open");
+        return None;
+    };
+    if v.n_exact() + v.n_wild() == 0 {
+        // the JSON path keeps what is loaded on a dump with no usable entry
+        return None;
+    }
+    if theirs.len() > w.max {
+        fallback("it is over max=");
+        return None;
+    }
+    // every name answers as the blob's own tables say: the workers' own
+    // check (`verify`), so a blob that would fail it is never published
+    if probe_bad(&v) != 0 {
+        fallback("a name does not answer as its tables say");
+        return None;
+    }
+    let st = cfm_certs::BuildStats {
+        ok: m.ok as usize,
+        fail: m.fail as usize,
+    };
+    if !m.complete && active <= 1 && !reseed {
+        let a = active as usize;
+        let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+        // SAFETY: the current half of this process's own mapping; only the
+        // claim holder writes a half, and this process holds the claim
+        let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+        if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
+            fallback("complete=0 and the current blob fails its check");
+            return None;
+        }
+        let Ok(cv) = BlobView::open(cur) else {
+            fallback("complete=0 and the current blob does not open");
+            return None;
+        };
+        let mut ix = Index::from_blob(&cv);
+        ix.merge(Index::from_blob(&v));
+        let Ok(blob) = cfm_certs::encode(&ix) else {
+            fallback("the merge does not encode");
+            return None;
+        };
+        if cfm_certs::self_check(&ix, &blob) != Ok(0) {
+            fallback("the merge does not answer as its index");
+            return None;
+        }
+        return Some(Built {
+            exact: ix.exact.len(),
+            wild: ix.wild.len(),
+            blob,
+            st,
+            complete: false,
+            ver,
+            mode: "merge",
+            side_word: "used",
+        });
+    }
+    let (exact, wild) = (v.n_exact(), v.n_wild());
+    Some(Built {
+        exact,
+        wild,
+        blob: theirs,
+        st,
+        complete: m.complete,
+        ver,
+        mode: "replace",
+        side_word: "used",
+    })
+}
+
 /// Reads, checks and publishes one file. Under the claim; the data lock only
 /// to make the new half current. `seen` is the file as stat saw it.
 fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let t = Instant::now();
-    let bytes = match read_file(w, seen) {
-        Ok(b) => {
+    let (bytes, dir) = match read_file(w, seen) {
+        Ok(bd) => {
             w.read_err = None;
-            b
+            bd
         }
         Err(ReadErr::Moved) => return,
         // gone between the stat and the open: a rename in progress
@@ -1325,111 +1496,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // sha256 and open: the part of step 3 that replaces the parse (a lower
     // bound: the JSON's read stays, and an incomplete dump's merge)
     let side_t = Instant::now();
-    let bind = bind_manifest(w, &bytes);
+    let bind = bind_manifest(w, &dir, &bytes);
     let mut side_ms = side_t.elapsed().as_millis();
-    let dump = match cfm_certs::parse_dump(&bytes, cfm_certs::Limits::default()) {
-        Ok(d) => d,
-        Err(e) => {
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: refused {}: {} (kept what is loaded)",
-                w.shown,
-                e
-            );
-            // the case step 3 must never meet unseen: a blob from the
-            // daemon for a JSON this reader refuses
-            if let Bind::Bound(m, _) = &bind
-                && m.blob.is_some()
-            {
-                ngx_log_error!(
-                    NGX_LOG_ERR,
-                    log,
-                    "ngx_cfm: cfm_certs_shadow: the daemon's manifest is bound to the refused {} and names a blob (blob=differs)",
-                    w.shown
-                );
-            }
-            return;
-        }
-    };
-    drop(bytes);
-    let complete = dump.complete;
-    let ver = safe(dump.version.as_bytes());
-    let dump_version = dump.version.as_bytes().to_vec();
-    let (new, st) = Index::build_owned(dump);
-    // the verdict, or the daemon's blob still to compare once this JSON's
-    // own encoding exists (a complete dump: the blob published below, not
-    // a second encode; otherwise now, before any merge)
-    let mut pending: Option<(Vec<u8>, Vec<&'static str>)> = None;
-    let mut side_word: &'static str = match bind {
-        Bind::None => "none",
-        Bind::Unbound => "unbound",
-        Bind::Bad(e) => {
-            ngx_log_error!(
-                NGX_LOG_WARN,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
-                ver,
-                e
-            );
-            "bad"
-        }
-        Bind::Bound(m, mtext) => {
-            let t2 = Instant::now();
-            let r = read_bound_blob(w, &m, &mtext);
-            side_ms += t2.elapsed().as_millis();
-            match r {
-                Ok(b) => {
-                    pending = Some((b, manifest_differs(&m, &st, &dump_version, complete)));
-                    "pending"
-                }
-                Err((word, why)) => {
-                    if word == "bad" {
-                        ngx_log_error!(
-                            NGX_LOG_WARN,
-                            log,
-                            "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
-                            ver,
-                            why
-                        );
-                    } else if !why.is_empty() {
-                        ngx_log_error!(
-                            NGX_LOG_ERR,
-                            log,
-                            "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob ({}): {}",
-                            ver,
-                            word,
-                            why
-                        );
-                    }
-                    word
-                }
-            }
-        }
-    };
-    if (!complete || (st.ok == 0 && active != NONE))
-        && let Some((theirs, why)) = pending.take()
-    {
-        let mine = cfm_certs::encode(&new).ok();
-        side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
-    }
-    if st.ok == 0 && active != NONE {
-        // the Lua changes nothing when no entry is stored (mode=none)
-        ngx_log_error!(
-            NGX_LOG_WARN,
-            log,
-            "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (fail={}): kept what is loaded (blob={})",
-            ver,
-            st.fail,
-            side_word
-        );
-        return;
-    }
-    // an incomplete dump is merged into what is loaded, as the Lua's
-    // merge_incomplete does: a name it lacks keeps its pair. Not after a
-    // reload or a failed check (`reseed`), and only from a half that is
-    // what the loader wrote: a damaged one would be carried into a blob
-    // with a fresh checksum. Otherwise the dump replaces.
     let reseed_why = h.reseed.load(Ordering::Acquire);
     let reseed = reseed_why != RESEED_NONE;
     let reason = match reseed_why {
@@ -1437,74 +1505,230 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         RESEED_CHECK => "check",
         _ => "file",
     };
-    let (ix, mode) = if !complete && active <= 1 && !reseed {
-        let a = active as usize;
-        let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
-        // SAFETY: the current half of this process's own mapping; only the
-        // claim holder writes a half, and this process holds the claim
-        let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-        let trusted = fnv64(cur) == h.sum[a].load(Ordering::Acquire);
-        match BlobView::open(cur) {
-            Ok(v) if trusted => {
-                let mut ix = Index::from_blob(&v);
-                ix.merge(new);
-                (ix, "merge")
-            }
-            _ => {
-                ngx_log_error!(
-                    NGX_LOG_ERR,
-                    log,
-                    "ngx_cfm: cfm_certs_shadow: ver={} complete=0: the current blob fails its check, replaced instead of merged",
-                    ver
-                );
-                (new, "replace")
-            }
-        }
+    // phase 3c step 3: with `blob=on`, a blob bound to this file replaces
+    // the parse; anything else (no manifest, unbound, a check that fails,
+    // no usable entry) parses the JSON as before, which then compares
+    // Only a load for a new file (reason=file) takes it: a reload's or a
+    // failed check's reseed parses the file, so each reload compares the
+    // daemon's blob again under blob=on too, and a blob a worker's check
+    // found bad is never published twice in a row.
+    let from = if !w.blob_on || reseed {
+        None
+    } else if let Bind::Bound(m, mtext) = &bind {
+        let t3 = Instant::now();
+        let r = from_blob(w, h, log, &dir, m, mtext, active, reseed);
+        side_ms += t3.elapsed().as_millis();
+        r
     } else {
-        (new, "replace")
+        if matches!(bind, Bind::None) {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: blob=on, but no dump.manifest next to {} (a CFM without the writer): the file is parsed",
+                w.shown
+            );
+        }
+        None
     };
-    let blob = cfm_certs::encode(&ix);
-    // a complete dump replaces: `ix` is this JSON's own index, and its
-    // encoding the one the daemon's blob must equal
-    if let Some((theirs, why)) = pending.take() {
-        side_word = blob_verdict(log, &ver, &theirs, blob.as_ref().ok().map(|b| b.as_slice()), why);
-    }
-    let blob = match blob {
-        Ok(b) => b,
-        Err(e) => {
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} refused: {:?}",
+    let built = match from {
+        Some(b) => {
+            drop(bytes);
+            b
+        }
+        None => {
+            let dump = match cfm_certs::parse_dump(&bytes, cfm_certs::Limits::default()) {
+                Ok(d) => d,
+                Err(e) => {
+                    ngx_log_error!(
+                        NGX_LOG_ERR,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: refused {}: {} (kept what is loaded)",
+                        w.shown,
+                        e
+                    );
+                    // the case step 3 must never meet unseen: a blob from the
+                    // daemon for a JSON this reader refuses
+                    if let Bind::Bound(m, _) = &bind
+                        && m.blob.is_some()
+                    {
+                        ngx_log_error!(
+                            NGX_LOG_ERR,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: the daemon's manifest is bound to the refused {} and names a blob (blob=differs)",
+                            w.shown
+                        );
+                    }
+                    return;
+                }
+            };
+            drop(bytes);
+            let complete = dump.complete;
+            let ver = safe(dump.version.as_bytes());
+            let dump_version = dump.version.as_bytes().to_vec();
+            let (new, st) = Index::build_owned(dump);
+            // the verdict, or the daemon's blob still to compare once this JSON's
+            // own encoding exists (a complete dump: the blob published below, not
+            // a second encode; otherwise now, before any merge)
+            let mut pending: Option<(Vec<u8>, Vec<&'static str>)> = None;
+            let mut side_word: &'static str = match bind {
+                Bind::None => "none",
+                Bind::Unbound => "unbound",
+                Bind::Bad(e) => {
+                    ngx_log_error!(
+                        NGX_LOG_WARN,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
+                        ver,
+                        e
+                    );
+                    "bad"
+                }
+                Bind::Bound(m, mtext) => {
+                    let t2 = Instant::now();
+                    let r = read_bound_blob(w, &dir, &m, &mtext);
+                    side_ms += t2.elapsed().as_millis();
+                    match r {
+                        Ok(b) => {
+                            pending = Some((b, manifest_differs(&m, &st, &dump_version, complete)));
+                            "pending"
+                        }
+                        Err((word, why)) => {
+                            if word == "bad" {
+                                ngx_log_error!(
+                                    NGX_LOG_WARN,
+                                    log,
+                                    "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob not compared: {}",
+                                    ver,
+                                    why
+                                );
+                            } else if !why.is_empty() {
+                                ngx_log_error!(
+                                    NGX_LOG_ERR,
+                                    log,
+                                    "ngx_cfm: cfm_certs_shadow: ver={} the daemon's blob ({}): {}",
+                                    ver,
+                                    word,
+                                    why
+                                );
+                            }
+                            word
+                        }
+                    }
+                }
+            };
+            if (!complete || (st.ok == 0 && active != NONE))
+                && let Some((theirs, why)) = pending.take()
+            {
+                let mine = cfm_certs::encode(&new).ok();
+                side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+            }
+            if st.ok == 0 && active != NONE {
+                // the Lua changes nothing when no entry is stored (mode=none)
+                ngx_log_error!(
+                    NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (fail={}): kept what is loaded (blob={})",
+                    ver,
+                    st.fail,
+                    side_word
+                );
+                return;
+            }
+            // an incomplete dump is merged into what is loaded, as the Lua's
+            // merge_incomplete does: a name it lacks keeps its pair. Not after a
+            // reload or a failed check (`reseed`), and only from a half that is
+            // what the loader wrote: a damaged one would be carried into a blob
+            // with a fresh checksum. Otherwise the dump replaces.
+            let (ix, mode) = if !complete && active <= 1 && !reseed {
+                let a = active as usize;
+                let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+                // SAFETY: the current half of this process's own mapping; only the
+                // claim holder writes a half, and this process holds the claim
+                let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+                let trusted = fnv64(cur) == h.sum[a].load(Ordering::Acquire);
+                match BlobView::open(cur) {
+                    Ok(v) if trusted => {
+                        let mut ix = Index::from_blob(&v);
+                        ix.merge(new);
+                        (ix, "merge")
+                    }
+                    _ => {
+                        ngx_log_error!(
+                            NGX_LOG_ERR,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: ver={} complete=0: the current blob fails its check, replaced instead of merged",
+                            ver
+                        );
+                        (new, "replace")
+                    }
+                }
+            } else {
+                (new, "replace")
+            };
+            let blob = cfm_certs::encode(&ix);
+            // a complete dump replaces: `ix` is this JSON's own index, and its
+            // encoding the one the daemon's blob must equal
+            if let Some((theirs, why)) = pending.take() {
+                side_word = blob_verdict(log, &ver, &theirs, blob.as_ref().ok().map(|b| b.as_slice()), why);
+            }
+            let blob = match blob {
+                Ok(b) => b,
+                Err(e) => {
+                    ngx_log_error!(
+                        NGX_LOG_ERR,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} refused: {:?}",
+                        ver,
+                        e
+                    );
+                    return;
+                }
+            };
+            match cfm_certs::self_check(&ix, &blob) {
+                Ok(0) => {}
+                Ok(bad) => {
+                    ngx_log_error!(
+                        NGX_LOG_ERR,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not answer as the index ({} mismatches)",
+                        ver,
+                        bad
+                    );
+                    return;
+                }
+                Err(e) => {
+                    ngx_log_error!(
+                        NGX_LOG_ERR,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not open ({:?})",
+                        ver,
+                        e
+                    );
+                    return;
+                }
+            }
+            Built {
+                exact: ix.exact.len(),
+                wild: ix.wild.len(),
+                blob,
+                st,
+                complete,
                 ver,
-                e
-            );
-            return;
+                mode,
+                side_word,
+            }
         }
     };
-    match cfm_certs::self_check(&ix, &blob) {
-        Ok(0) => {}
-        Ok(bad) => {
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not answer as the index ({} mismatches)",
-                ver,
-                bad
-            );
-            return;
-        }
-        Err(e) => {
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} refused: the blob does not open ({:?})",
-                ver,
-                e
-            );
-            return;
-        }
-    }
+    let Built {
+        exact: n_exact,
+        wild: n_wild,
+        blob,
+        st,
+        complete,
+        ver,
+        mode,
+        side_word,
+    } = built;
     if blob.len() > w.max {
         ngx_log_error!(
             NGX_LOG_ERR,
@@ -1646,8 +1870,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         ver,
         u8::from(complete),
         mode,
-        ix.exact.len(),
-        ix.wild.len(),
+        n_exact,
+        n_wild,
         st.ok,
         st.fail,
         BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
@@ -1686,32 +1910,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         match BlobView::open(b) {
             Err(e) => (false, sum_ok, format!("open: {e:?}")),
             Ok(v) => {
-                let mut bad = 0usize;
-                let mut probe = Vec::new();
-                for (wild, name, pair) in v.names() {
-                    // each name asked as set_cert would ask for it: an exact
-                    // name as itself, a wildcard through a host under it. A
-                    // name set_cert can never reach (a wildcard of one
-                    // label, a name normalisation changes, over SNI_MAX) is
-                    // not asked.
-                    probe.clear();
-                    if wild {
-                        probe.extend_from_slice(b"cfm-certs-probe.");
-                    }
-                    probe.extend_from_slice(name);
-                    if probe.len() > cfm_certs::SNI_MAX
-                        || cfm_certs::normalize_name(&probe) != probe
-                        || (wild && !name.contains(&b'.'))
-                    {
-                        continue;
-                    }
-                    let got = v.lookup_id(&probe);
-                    // a wildcard probe may meet an exact entry of that very
-                    // name; only a miss is wrong there
-                    if (!wild && got != Some(pair)) || (wild && got.is_none()) {
-                        bad += 1;
-                    }
-                }
+                let bad = probe_bad(&v);
                 (
                     bad == 0,
                     sum_ok,
@@ -2019,6 +2218,25 @@ unsafe fn lookup_locked(
     } else {
         LOOKUP_MISS
     }
+}
+
+/// Says that this binary reads `blob=` (phase 3c step 3, ROADMAP §4): CFM's
+/// `cfm edge certs blob on`, its guard before every edge start and the
+/// package's downgrade guard look for this exported name, as for
+/// `cfm_certs_serve_v1`. Returns whether this worker's configuration says
+/// `blob=on` (0 outside a worker or before init_process).
+///
+/// # Safety
+/// To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_blob_v1() -> c_int {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return 0;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    c_int::from(unsafe { (*w).blob_on })
 }
 
 /// Whether this worker's configuration says `serve=on` (3b, ROADMAP §4): 1
