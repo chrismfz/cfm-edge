@@ -881,8 +881,24 @@ Done (spec `--without-*`):
 
       The first windows after `serve=on` carry the cache's fills (on
       virgo ~150 parses in ~770 handshakes per worker): titan's second
-      window already read p99 56-87 µs on 4 of its 6 workers. The steady
-      state is read again the morning after. Against a full handshake's
+      window already read p99 56-87 µs on 4 of its 6 workers.
+
+      Steady state, read 2026-12-19 11:50 after ~15 h of `serve=on` (all
+      windows since the switch; the cfm-edge 20261218.230349 and CFM
+      234831 upgrade at ~01:50 restarted the workers and kept serving):
+
+      | node | windows | p50 / p99 (median) | p99 max | native per worker | Lua's share | worker RSS |
+      |---|---|---|---|---|---|---|
+      | titan | 516 | 30 / 56 | 411 | ~148,700 | 0.07% (busy, version) | 358-453 MB |
+      | rigel | 504 | 29 / 60 | 432 | ~86,700 | 0.1-0.3% (mostly version) | 322-375 MB |
+      | virgo | 489 | 59 / 244 | 1407 | ~40,200 | 0.04% | 314-400 MB |
+
+      `disagree` 0, `set_fail` 0, no worker exited on a signal, J and K
+      ok on all three. "Lua + native" costs ~15 µs (titan, rigel) to
+      ~40 µs (virgo) more than "Lua only" at p50. The Lua's share is
+      `busy` (a load holding the lock) and `version` (the native store
+      takes a new version seconds before the Lua's workers ingest it, an
+      AutoSSL renewal on rigel), both by design. Against a full handshake's
       CPU (~0.3-0.4 ms, §7) the difference does not show to a visitor.
       Phase 4 must time the WHOLE callback (from its first line: the
       native lookup is then the only one) on these same nodes, next to
