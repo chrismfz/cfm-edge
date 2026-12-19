@@ -1,0 +1,53 @@
+//! The blob CFM's Go writes (phase 3c, ROADMAP §4) must be the blob this
+//! crate writes from the same dump, byte for byte. `fixtures/blob_parity.json`
+//! holds every rule the Go writer has to reproduce (normalised names, the
+//! last entry winning, the shape check, shared pairs, escapes, U+FFFD, empty
+//! names) and `fixtures/blob_parity.blob` is what `encode` writes for it.
+//! CFM keeps a verbatim copy of both and checks its writer against them; a
+//! change to the encoder that changes these bytes is a change of the format
+//! Go writes, so it fails here first.
+//!
+//! Regenerate (only for a deliberate format change, together with CFM's
+//! copy): `CFM_CERTS_UPDATE_GOLDEN=1 cargo test --test blob_parity`.
+
+use cfm_certs::{load, self_check, BlobView, Limits};
+
+const JSON: &[u8] = include_bytes!("fixtures/blob_parity.json");
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/blob_parity.blob");
+
+#[test]
+fn encoder_writes_the_golden_bytes() {
+    let (d, ix, st, blob) = load(JSON, Limits::default()).expect("fixture loads");
+    if std::env::var_os("CFM_CERTS_UPDATE_GOLDEN").is_some() {
+        std::fs::write(GOLDEN, &blob).unwrap();
+    }
+    let golden = std::fs::read(GOLDEN).expect("golden blob");
+    assert_eq!(blob, golden, "encode no longer writes the golden blob");
+
+    // what the fixture is meant to hold, so an edit of it cannot silently
+    // drop a rule
+    assert!(d.complete);
+    assert_eq!(d.version, "v-blob-parity-1");
+    assert_eq!((st.ok, st.fail), (19, 6));
+    assert_eq!(ix.exact.len(), 13);
+    assert_eq!(ix.wild.len(), 3);
+    assert_eq!(self_check(&ix, &golden), Ok(0));
+    let v = BlobView::open(&golden).unwrap();
+    let pem = |s: &[u8]| v.lookup(s).map(|(c, _)| String::from_utf8_lossy(c).into_owned());
+    let tag = |s: &[u8]| pem(s).map(|c| c.lines().nth(1).unwrap_or("").to_string());
+    assert_eq!(tag(b"dup.test").as_deref(), Some("E"));
+    assert_eq!(tag(b"mixed.case.gr").as_deref(), Some("B"));
+    assert_eq!(tag(b"spaced.gr").as_deref(), Some("C"));
+    assert_eq!(tag("ÜNÏ.gr".as_bytes()).as_deref(), Some("C"));
+    assert_eq!(tag(b"x.example.com").as_deref(), Some("A"));
+    assert_eq!(tag(b"az.zone.test").as_deref(), Some("A"));
+    assert_eq!(tag(b"vt.test").as_deref(), Some("A"));
+    assert_eq!(tag(b"a.shop.example.com").as_deref(), Some("S"));
+    assert_eq!(tag(b"nocert.test"), None);
+    assert_eq!(tag(b"nokey.test"), None);
+    assert_eq!(tag(b"emptykey.test"), None);
+    assert!(pem(b"esc.test").unwrap().contains("esc \"q\" \\b / é \u{fffd}\u{fffd} tab\there"));
+    // the pairs are stored once: A, B, C, E, R, EC, ESC, W, S (D and W2 lost
+    // to a later entry)
+    assert_eq!(v.n_pairs(), 9);
+}

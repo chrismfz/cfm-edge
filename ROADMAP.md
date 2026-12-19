@@ -484,7 +484,8 @@ Done (spec `--without-*`):
        worker);
     2. the loader refuses a file over 256 MiB (`INPUT_MAX`, before the JSON
        reader's own 512 MiB), ~32 thousand names at earth's ~8 KB a name.
-    The blob from the daemon (below) removes both.
+    The blob from the daemon (below) removes the first (the parse); the
+    second goes with the edge's JSON read (phase 4).
   - Known differences, by design: the shadow checks a PEM's shape, not its
     parse (the Lua parses with OpenSSL; 3b turns each pair into
     certificate objects, a pair that does not parse falling back to the
@@ -976,48 +977,158 @@ Done (spec `--without-*`):
   - **Rollback at every step:** the switch off (3b), or the drop-in off
     (3a); the Lua's store is never emptied while it is the fallback.
   **Phase 3c (the daemon writes the blob), after 3b, before phase 4**
-  (order agreed 2026-12-17; #64 called it 3b). CFM's Go writes the blob
-  layout next to `dump.json`; the edge checks it (`BlobView::open`,
-  milliseconds even for 96 MB) and copies it, with no JSON parser in nginx.
-  This is the step that pays: the load leaves the worker (earth,
-  2026-12-17: 418–547 ms per load, ~3 loads a day since a reload no longer
-  re-reads) and the JSON's size limit stops mattering. Not earlier, on
-  purpose: through phases 2 and 3 the native store reads the SAME JSON as
-  the Lua, so the canary measures the native store's parity with the Lua,
-  not a second encoder; a blob from Go would move that question to the Go
-  writer. It ties the format between Go and Rust, so it needs a parity test
-  (the same index written by both, byte for byte, and the lookup fixture
-  run on both), and a Go blob is compared on a canary against the edge's
-  own encoding of the JSON before the edge reads it. The blob layout is
-  `CFMCERT1` today (the zone's header is `CFMCERT5`, which Go never
-  writes); if Go needs fields the layout lacks, that is a new layout
-  (`CFMCERT2`), read next to the old one during the change.
+  (order agreed 2026-12-17; #64 called it 3b; plan agreed 2026-12-19).
+  CFM's Go writes the blob layout next to `dump.json`; the edge checks it
+  (`BlobView::open`, milliseconds even for 96 MB) and copies it, with no
+  JSON parser in nginx. This is the step that pays: the parse leaves the
+  worker (earth, 2026-12-17: 418–547 ms per load, ~3 loads a day since a
+  reload no longer re-reads); the worker still reads and hashes the JSON
+  to bind the manifest (~0.1-0.2 s on earth) until phase 4 decides
+  otherwise. Not
+  earlier, on purpose: through phases 2 and 3 the native store reads the
+  SAME JSON as the Lua, so the canary measures the native store's parity
+  with the Lua, not a second encoder; a blob from Go moves that question to
+  the Go writer, which is why 3c compares before it trusts.
 
-  Both files are written for good: the blob for the native store, the JSON
-  for the Lua (while it is the fallback) and, after phase 4, as the native
-  store's own fallback. **Which file the edge reads is decided by a
-  manifest, never by times or by guessing:**
-  - the daemon writes `dump.manifest` LAST, by rename, after both files
-    are in place: the version, a sequence number that only grows, the time
-    it was made, and for each file its name, size and sha256;
-  - the edge reads the manifest each tick (a few hundred bytes, with the
-    same owner, mode, O_NOFOLLOW and identity checks as the dump) and acts
-    only when the sequence number changed;
-  - then it reads the blob and loads it only if its size and sha256 match
-    the manifest and its header carries the manifest's version; otherwise
-    the JSON, under the same match; if neither matches (the daemon is
-    between two writes, or a file is damaged), it keeps what is loaded and
-    tries again at the next tick;
-  - so the two files can never come from two versions, a half-written or
-    older file is never read, and a file renamed in from an older dump no
-    longer matches the manifest (a manifest signed by the daemon later
-    would stop even root's replay). The sha256 of an 8 MB blob is ~20 ms,
-    against ~0.5 s for parsing the JSON.
+  **The blob Go writes is the blob the edge would write from the same
+  JSON, byte for byte:** `encode(Index::build(parse_dump(dump.json)))`.
+  The layout stays `CFMCERT1` (the zone's header is `CFMCERT5`, which Go
+  never writes); if Go ever needs fields the layout lacks, that is a new
+  layout (`CFMCERT2`), read next to the old one during the change. So Go
+  reproduces, from the entries it streams into the JSON and in the JSON's
+  order (sorted raw keys, exact then wild):
+  - the strings as the JSON carries them (`writeJSONString` turns each
+    invalid UTF-8 byte into U+FFFD; the blob holds the same bytes, and
+    every rule below runs on them);
+  - `normalize_name` on bytes: the six C-locale whitespace bytes trimmed
+    at both ends, ASCII A-Z lowered and nothing else (not Go's Unicode
+    `TrimSpace` / `ToLower`), ONE trailing dot removed; two raw keys can
+    normalise to one name (`x`, `x.`);
+  - per entry, in order: an empty normalised name or a pair failing
+    `pem_shape_ok` (a `-----BEGIN CERTIFICATE-----` in the certificate, a
+    `-----BEGIN ` and a `PRIVATE KEY-----` in the key) is skipped and
+    counted as `fail`; otherwise it replaces the name's earlier pair and
+    counts as `ok`. So a later failing entry never removes an earlier good
+    one. Exact and wild are two maps;
+  - ONE pair table for both: pairs deduplicated by their bytes, ids given
+    in the order of the sorted exact names, then the sorted wild names
+    (a pair used by both has one id); the data area holds the version,
+    the names, then each pair's certificate and key;
+  - the JSON reader's limits exactly: no string over 1 MiB once decoded
+    (U+FFFD included; exactly 1 MiB passes), every string counted (a
+    fingerprint, a skipped entry's name), and no more than a million
+    entries counting every array element, skipped ones too. Past one the
+    edge refuses the JSON, so Go writes no blob (no real pair comes near
+    them). Not the file's size limit (`INPUT_MAX`, 256 MiB): the edge
+    still reads the JSON to bind the manifest, so through 3c a JSON over
+    it loads nothing either way (the blob goes through the same cap);
+    lifting it is phase 4's, with the edge's JSON read.
+
+  Go holds the blob whole while it writes it: the names come before the
+  pairs' data, and the blob is deduplicated (earth's ~1050 pairs are
+  ~8-10 MB, against its 60 MB JSON); the PEM strings are the ones
+  `pemByFiles` already holds, not copies.
+
+  **When the edge may read the blob is decided by a manifest bound to one
+  `dump.json`'s content, never by times or by guessing.** What triggers a load stays
+  what it is today: `dump.json`'s identity changed (the loader's
+  `tried_id`, the reload's re-read, the stale-claim handling, all keyed on
+  the configured path, unchanged). `dump.manifest` only says which blob
+  goes with THAT `dump.json`. A few lines of text (no JSON parser): a
+  format line; `version`, `complete`, `ok` and `fail` (the counts the
+  edge's `loaded` line prints, which a blob cannot carry); `json` with the
+  dump's device, inode (both the raw `st_dev` / `st_ino`), size and
+  sha256; `blob` with its size and sha256; the time it was made (log only). The file names are fixed
+  (`dump.blob`, `dump.manifest` next to the configured path), never read
+  from the manifest.
+  - **The daemon** writes all three only when it commits a new
+    `dump.json`, under the JSON's own guards (no empty write, the
+    regression guard): the blob renamed in first, then the manifest, which
+    names the JSON's temp file (a rename keeps its device and inode), then
+    the JSON; a directory fsync after the last rename. So when the edge
+    sees the new JSON, its manifest is already there. A crash in between
+    leaves a manifest naming a file that is not `dump.json`: not bound,
+    harmless. Same owner and mode as the dump (0640, root and CFM's group,
+    `commitSnapshotTmp`). Skip-if-unchanged also requires the manifest to
+    be bound to the current `dump.json` and the blob to be there at its
+    size; otherwise one full write makes them (the first write after the
+    daemon's upgrade). A blob Go could not make (a limit) is written as a
+    manifest without a `blob` line, so the edge reads the JSON.
+  - **The edge**, when `dump.json` changed: reads it as today (the same
+    fd `read_file` checked), then the manifest (opened after it, through
+    the same checks: the checked directory descriptor, O_NOFOLLOW, a
+    regular file of `owner=`, not group- or world-writable). It is bound
+    only if `dump.json`'s size and sha256 are the manifest's `json` ones.
+    The device and inode are NOT enough for the edge (review,
+    2026-12-19): ext4 reuses a freed inode, and a downgraded daemon's or
+    a crash's next file of the same size could then pass. They are the
+    daemon's own cheap check (skip-if-unchanged, below), where a wrong
+    "bound" only costs the edge a JSON parse. The sha256 of earth's 60 MB
+    is ~0.1-0.2 s, which the load already reads; the parse it saves is
+    ~0.5 s and the JSON's index and blob building with it. Not bound, missing,
+    unreadable or without a `blob` line: the JSON, exactly as today. So an
+    older daemon (a downgrade) that keeps writing `dump.json` under a
+    manifest it does not know about only ever leaves an unbound manifest.
+  - Bound: the edge reads `dump.blob` through the same checks and takes it
+    only if its size and sha256 match the manifest, it opens
+    (`BlobView::open`, every range checked), its header carries the
+    manifest's version, it fits `max=`, and `ok` is not 0 (the JSON path
+    keeps what is loaded on a dump with no usable entry; the blob path
+    does the same, counting the blob's own names, not the manifest's
+    `ok`). Any other outcome: the JSON, as today, said once in the log; a
+    blob whose sha256 changed since the manifest was read is logged as
+    "replaced meanwhile" (the daemon writes the next blob first), not as a
+    mismatch. Never a loop: the trigger is still the JSON's identity, and
+    its tried-content memo still applies.
+  - The same-content and tried-content skips key on the source and its
+    sha256 (the blob's from the manifest, the JSON's as today): a source
+    that changes between two loads is a new content, never a silent skip.
+  - An incomplete dump (`complete 0`) is merged into what is loaded, as
+    today, whichever file it came from; a reload re-reads it the same way.
+  - The Lua is not touched: it reads the JSON as always.
+  - The hourly re-stamp of an unchanged `dump.json` changes its time,
+    not its content: the edge reads and hashes it, the manifest is still
+    bound, and the same-content skip (on the blob's sha256) ends it.
+  - The sha256 of a 10 MB blob is ~25 ms, against ~0.5 s for parsing the
+    JSON. A manifest signed by the daemon would later stop even root's
+    replay; not part of 3c.
 
   Timestamps were considered and rejected: a file's mtime does not say it
   is complete, two files can share a second, and the JSON's `generated_at`
   is a string with a local offset (a DST change breaks a comparison) that
-  sits inside the JSON.
+  sits inside the JSON. A sequence number was considered and rejected
+  (review, 2026-12-19): a downgraded daemon leaves the last one in place
+  and the edge would never load again; the binding to the JSON's content
+  cannot outlive the JSON it names. Phase 4 may drop the edge's JSON read
+  for an inode binding only with a check that closes inode reuse.
+
+  **Steps, each its own PR with its two reviews:**
+  1. **The format, pinned on both sides.** cfm-edge: a golden fixture
+     (`modules/cfm_certs/tests/fixtures/blob_parity.json` and the `.blob`
+     `encode` writes for it, every rule above in it), and a test that the
+     encoder still writes those bytes. CFM: the Go writer (`dump.blob`,
+     `dump.manifest`), its test against a verbatim copy of the fixture
+     (byte for byte), the lookup fixture (`lookup.txt`) run on Go's blob
+     by a test-only Go reader, and unit tests for the U+FFFD and limit
+     rules. The edge reads neither file yet.
+  2. **Compare (shadow), automatic.** Where a manifest is present, the
+     edge loads from the JSON as today and also checks the blob the
+     manifest names against `encode(Index::build(json))`, the JSON's own
+     index before any merge (not the zone's blob, which is merged for an
+     incomplete dump), and the manifest's `ok`, `fail`, `complete` and
+     JSON sha256 against what it read (`blob=same|differs|unbound|none`
+     on the `loaded` line). It reads
+     nothing new into the store; canaries first, then the fleet.
+  3. **Use, behind a switch.** `blob=on` in the drop-in (its own exported
+     symbol, the CFM guard and package guard as for `serve=`, `cfm edge
+     certs blob on|off`, `edge_health` K): the edge loads from the blob
+     the manifest names, the JSON as the fallback. Canary first; once the
+     fleet runs it clean, on by default in a later reviewed change.
+
+  Both files are written for good: the blob for the native store, the JSON
+  for the Lua (while it is the fallback) and, after phase 4, as the native
+  store's own fallback. **Rollback at every step:** step 1 adds files
+  nobody reads; step 2 only logs; step 3's switch off loads the JSON.
   **Phase 4: the native store is the callback.** `ngx_cfm` installs its
   own certificate callback and `ssl_certificate_by_lua` goes from CFM's
   config; nginx's default certificate is the last resort, as today
