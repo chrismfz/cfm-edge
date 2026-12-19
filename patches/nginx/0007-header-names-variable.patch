@@ -21,9 +21,10 @@ and HTTP/3 refuse it), while a "," can stay in one under
 
 What CFM does with the list (the names it skips, the 99 it keeps, the
 hash) stays in its Lua: this patch reads, it decides nothing. One
-difference from the FFI, on HTTP/3 only: whenever an HTTP/3 request has
-a host (from :authority or a Host header), the FFI hands "host" first
-and drops it from its place in the list; this list keeps nginx's order.
+difference from the FFI, on HTTP/3 only (read from the source, not
+tested): the FFI puts a "host" first (from :authority or a Host header),
+while this list has "host" only where the client sent a Host header, at
+its arrival position (:authority adds no element to the list).
 log-cfm.lua skips "host", so its reading is the same unless one of the
 names it skips stands among the first 100.
 

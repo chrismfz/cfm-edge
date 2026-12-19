@@ -22,7 +22,8 @@ Fixed / Hardened / Security / Removed**.
   can stay in one under `ignore_invalid_headers off` (independent review).
   `tests/t/hdr_names.t` compares it with the FFI over HTTP/1.1, HTTP/1.0,
   HTTP/2, the cap and a header Lua adds after a first read. On HTTP/3 the
-  FFI hands `host` first; the variable keeps nginx's order. An older CFM
+  FFI puts a `host` first (from `:authority`); the variable has `host`
+  only where the client sent a Host header, where it sent it. An older CFM
   never reads it.
 - **`$cfm_body_facts` says which markers ended past the 32 KB window.** A
   part's markers are followed by `+past_<marker>` for each with an
