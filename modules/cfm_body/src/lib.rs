@@ -117,13 +117,18 @@ pub enum Encoding {
 
 /// One marker in one part: its first end offset in the part's decoded bytes,
 /// the raw body offset of that end (exact for multipart and raw, the escape's
-/// position for urlencoded), and how many times it occurred.
+/// position for urlencoded), how many times it occurred, and whether any
+/// occurrence ended past `Limits::window` in the raw body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: u16,
     pub first_end: u64,
     pub raw_end: u64,
     pub count: u32,
+    /// Some occurrence of this marker in this part ended past the window:
+    /// what the rules that read the first `window` bytes cannot see. The
+    /// summary writes it as `+past_<marker>` after the markers (`pm=1`).
+    pub past: bool,
 }
 
 impl Hit {
@@ -241,10 +246,10 @@ impl Part {
     /// ones do not fit:
     /// the name cut to 16 bytes, no declared type (the rules read `~mm`,
     /// not the type), no name markers, and at most 8 content markers, PHP
-    /// context first, then calls, then superglobals. Bounded (~190 bytes),
-    /// so the 20 files of PHP's default always fit in 4 KB; with more, rank
-    /// 0 (the files rule 419 blocks on) goes first, and one of them is all
-    /// the rule needs.
+    /// context first, then calls, then superglobals, and at most three
+    /// `past_` entries for the markers kept. Bounded (~250 bytes); with more
+    /// files than fit in 4 KB, rank 0 (the files rule 419 blocks on) goes
+    /// first, and one of them is all the rule needs.
     pub fn token_compact(&self) -> String {
         let names: Vec<&'static str> = self.hits.iter().map(|h| h.name()).collect();
         let mut hits: Vec<&'static str> = Vec::new();
@@ -261,16 +266,27 @@ impl Part {
         // POLYGLOT needs (independent review, 2026-12-18).
         let call = names.iter().any(|n| php_call(n));
         let sg = names.iter().any(|n| n.starts_with("sg_"));
-        if let Some(n) = names.iter().find(|n| {
-            let echo = matches!(**n, "php_echo" | "php_echo_pct");
-            **n != "php_short" && php_context(n) && (!echo || call || sg)
+        // of each kind, one that ended past the window first: a part whose
+        // `<?php` comes after 32 KB of webshell names must keep its
+        // `past_php_tag` (independent review, 2026-12-20)
+        let past = |n: &str| self.hits.iter().any(|h| h.past && h.name() == n);
+        let pick = |ok: &dyn Fn(&str) -> bool| -> Option<&'static str> {
+            names
+                .iter()
+                .find(|n| ok(n) && past(n))
+                .or_else(|| names.iter().find(|n| ok(n)))
+                .copied()
+        };
+        if let Some(n) = pick(&|n: &str| {
+            let echo = matches!(n, "php_echo" | "php_echo_pct");
+            n != "php_short" && php_context(n) && (!echo || call || sg)
         }) {
             take(n);
         }
-        if let Some(n) = names.iter().find(|n| php_call(n)) {
+        if let Some(n) = pick(&|n: &str| php_call(n)) {
             take(n);
         }
-        if let Some(n) = names.iter().find(|n| n.starts_with("sg_")) {
+        if let Some(n) = pick(&|n: &str| n.starts_with("sg_")) {
             take(n);
         }
         for pass in 0..4 {
@@ -303,6 +319,16 @@ impl Part {
         if !hits.is_empty() {
             s.push('!');
             s.push_str(&hits.join("+"));
+            // which of the kept markers ended past the window: at most three,
+            // in the order kept (what rule 419 decides on first)
+            for n in hits
+                .iter()
+                .filter(|n| self.hits.iter().any(|h| h.past && h.name() == **n))
+                .take(3)
+            {
+                s.push_str("+past_");
+                s.push_str(n);
+            }
         }
         s
     }
@@ -452,9 +478,17 @@ impl Facts {
             Encoding::Urlencoded => "ue",
             Encoding::Raw => "raw",
         };
+        // pm=1: the parts mark the markers that ended past the window
+        // (`+past_<marker>`); a part without one has none past (2026-12-20).
+        // Only on past=1 lines: the others have nothing to mark.
         format!(
-            "enc={} bytes={} n={} closed={} past={}",
-            enc, self.bytes, self.n_parts, self.closed as u8, self.past as u8
+            "enc={} bytes={} n={} closed={} past={}{}",
+            enc,
+            self.bytes,
+            self.n_parts,
+            self.closed as u8,
+            self.past as u8,
+            if self.past { " pm=1" } else { "" }
         )
     }
 }
@@ -480,11 +514,20 @@ fn part_tok(p: &Part) -> String {
         if p.hits.is_empty() {
             String::new()
         } else {
+            // the markers, then `past_<marker>` for each that ended past the
+            // window: an older reader takes those for unknown markers and
+            // reads the rest as before
             format!(
                 "!{}",
                 p.hits
                     .iter()
-                    .map(|h| h.name())
+                    .map(|h| h.name().to_string())
+                    .chain(
+                        p.hits
+                            .iter()
+                            .filter(|h| h.past)
+                            .map(|h| format!("past_{}", h.name()))
+                    )
                     .collect::<Vec<_>>()
                     .join("+")
             )
@@ -543,7 +586,7 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
 
 /// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`), listed as the Lua
 /// lists them: a new `ws_*` marker counts only once both sides name it.
-fn php_context(n: &str) -> bool {
+pub fn php_context(n: &str) -> bool {
     matches!(
         n,
         "php_tag"
@@ -563,7 +606,7 @@ fn php_context(n: &str) -> bool {
 }
 
 /// The calls a shell runs (CFM `BF_PHP_CALLS`).
-fn php_call(n: &str) -> bool {
+pub fn php_call(n: &str) -> bool {
     matches!(
         n,
         "eval"
@@ -854,19 +897,24 @@ impl<'a> Scanner<'a> {
                 }
                 let end = dec_base + i as u64 + 1;
                 let raw_end = raw_base + i as u64 + 1;
-                if raw_end > window {
+                let beyond = raw_end > window;
+                if beyond {
                     past = true;
                 }
                 if let Some(t) = totals.get_mut(id as usize) {
                     *t = t.saturating_add(1);
                 }
                 match hits.iter_mut().find(|h| h.id == id) {
-                    Some(h) => h.count = h.count.saturating_add(1),
+                    Some(h) => {
+                        h.count = h.count.saturating_add(1);
+                        h.past |= beyond;
+                    }
                     None => hits.push(Hit {
                         id,
                         first_end: end,
                         raw_end,
                         count: 1,
+                        past: beyond,
                     }),
                 }
             });
@@ -1365,6 +1413,7 @@ impl Names {
                     first_end: end,
                     raw_end: end,
                     count: 1,
+                    past: false,
                 }),
             }
         });

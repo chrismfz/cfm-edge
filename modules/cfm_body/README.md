@@ -30,8 +30,24 @@ reports:
   statement such as `echo` / `eval` / `include`; never `<?php`, `<?=` or
   `<?xml`). A shell with no function name (`$f = $_GET[1]; $f($_POST[2]);`)
   or opened with `<?` was otherwise unseen. Each marker gets its first offset,
-  its raw offset and a count, and is flagged "past" when it ends beyond the
-  32 KB window;
+  its raw offset and a count, and is flagged "past" when any occurrence of it
+  ends beyond the 32 KB window. The line says which: `+past_<marker>` after
+  the part's markers (`!php_tag+system+past_system`: the tag within the
+  first 32 KB, a `system(` beyond), and `pm=1` after `past=1` in the head,
+  so a part with no `past_` entry has nothing past (2026-12-20). The
+  body-wide `past=1` alone let CFM's rule 418 block a post whose `<?php` the
+  Lua rules had read and passed, once any later marker ended past 32 KB.
+  What it does not say: whether an EARLIER occurrence of the same marker was
+  within the window. A long article with one `<?php` code block in its first
+  32 KB and another after them gets `past_php_tag` (the late block is still
+  invisible to the Lua rules), so a reader must not take `past_` for "no
+  such marker before the window". A name marker (`!name:`) is never marked.
+  A `past_` entry speaks for the listed parts only: with `drop=` or
+  `hidden=` on the line, a part left out may hold one, so `past=1` with no
+  `past_` on the kept parts is unknown, not clean. A reader older than this
+  takes `past_*` for unknown markers and reads the rest as before; a compact
+  token keeps at most three, for the markers it kept, and keeps a past one
+  of each kind (PHP context, call, superglobal) before an earlier one;
 - **names**: a part's field name, filename and Content-Type, and an
   urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
   the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.
@@ -164,8 +180,12 @@ or any bytes), up to seven cut points and the body:
 
 - **`scan`**: never a panic; every byte counted; the same facts for the
   whole body, for the cut chunks and, up to 512 bytes, byte by byte; and the
-  summary line is one log field: printable ASCII, the five head keys, and
-  each part as `F|f:name:ext:ct:class:size…` with no `:` inside a field. The
+  summary line is one log field: printable ASCII, the five head keys (and
+  `pm=1` after `past=1`, only there), and each part as
+  `F|f:name:ext:ct:class:size…` with no `:` inside a field. Each `past_`
+  entry follows every marker, names one the part lists, and matches the scan
+  (`Hit::past`), also under a 16- and a 200-byte window, where short bodies
+  reach past it, whatever the chunking. The
   line within a budget (`summary_max`, 0 / 120 / 600 / 4096 bytes): whole
   part tokens (a compact one at rank 0 only) in body order, `drop=` and
   `hidden=` that add up, and no part with evidence dropped while it would
