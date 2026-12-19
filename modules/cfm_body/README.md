@@ -36,10 +36,18 @@ reports:
   first 32 KB, a `system(` beyond), and `pm=1` after `past=1` in the head,
   so a part with no `past_` entry has nothing past (2026-12-20). The
   body-wide `past=1` alone let CFM's rule 418 block a post whose `<?php` the
-  Lua rules had read and passed, once any later marker ended past 32 KB. A
-  reader older than this takes `past_*` for unknown markers and reads the
-  rest as before; a compact token keeps at most three, for the markers it
-  kept;
+  Lua rules had read and passed, once any later marker ended past 32 KB.
+  What it does not say: whether an EARLIER occurrence of the same marker was
+  within the window. A long article with one `<?php` code block in its first
+  32 KB and another after them gets `past_php_tag` (the late block is still
+  invisible to the Lua rules), so a reader must not take `past_` for "no
+  such marker before the window". A name marker (`!name:`) is never marked.
+  A `past_` entry speaks for the listed parts only: with `drop=` or
+  `hidden=` on the line, a part left out may hold one, so `past=1` with no
+  `past_` on the kept parts is unknown, not clean. A reader older than this
+  takes `past_*` for unknown markers and reads the rest as before; a compact
+  token keeps at most three, for the markers it kept, and keeps a past one
+  of each kind (PHP context, call, superglobal) before an earlier one;
 - **names**: a part's field name, filename and Content-Type, and an
   urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
   the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.

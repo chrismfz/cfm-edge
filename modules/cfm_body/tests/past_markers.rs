@@ -105,7 +105,7 @@ fn past_entries_follow_every_marker() {
 }
 
 #[test]
-fn a_compact_token_keeps_at_most_three_past_entries() {
+fn a_compact_token_keeps_three_past_entries_for_kept_markers() {
     let pad = vec![b'a'; WIN + 10];
     let shell = b"GIF89a <?php eval( assert( gzinflate( str_rot13( shell_exec( passthru( system( proc_open( $_GET['c'] $_POST['d'] ?>";
     let body = mp_body(&[
@@ -113,20 +113,53 @@ fn a_compact_token_keeps_at_most_three_past_entries() {
         ("up", Some("x.gif"), Some("image/gif"), shell),
     ]);
     let f = scan(MP, &body);
-    let p = f.parts.iter().find(|p| p.file).expect("the file part");
+    let t = f
+        .parts
+        .iter()
+        .find(|p| p.file)
+        .expect("the file part")
+        .token_compact();
+    let m = marks(&t);
+    let (past, kept): (Vec<&str>, Vec<&str>) = m.iter().partition(|n| n.starts_with("past_"));
+    // every marker is past here: three entries, for the first three kept
+    assert_eq!(past.len(), 3, "{t}");
+    assert!(kept.len() <= 8, "{t}");
+    for (p, k) in past.iter().zip(&kept) {
+        assert_eq!(&p["past_".len()..], *k, "{t}");
+    }
+}
+
+#[test]
+fn a_compact_token_keeps_the_late_tag_after_early_webshell_names() {
+    // independent review: six webshell names early (the Lua reads them and
+    // does not block), then the shell past 32 KB; the compact token must say
+    // the PHP context past the window is the tag
+    let mut file = b"b374k c99shell r57shell indoxploit 0byt3m1n1 weevely ".to_vec();
+    file.extend(std::iter::repeat_n(b'a', WIN + 10));
+    file.extend_from_slice(b"<?php system($_GET['c']); ?>");
+    let body = mp_body(&[("up", Some("notes.txt"), Some("text/plain"), &file)]);
+    let f = scan(MP, &body);
+    let p = f.parts.iter().find(|p| p.file).unwrap();
+    let full = p.token();
+    assert!(marks(&full).contains(&"past_php_tag"), "{full}");
     let t = p.token_compact();
     let m = marks(&t);
-    let pasts = m.iter().filter(|n| n.starts_with("past_")).count();
-    assert!(pasts >= 1 && pasts <= 3, "{t}");
-    assert_eq!(
-        m.iter().filter(|n| !n.starts_with("past_")).count().min(8),
-        m.len() - pasts,
-        "{t}"
-    );
-    for n in m.iter().filter(|n| n.starts_with("past_")) {
-        assert!(
-            m.contains(&&n["past_".len()..]),
-            "{n} names a kept marker: {t}"
+    assert!(m.contains(&"php_tag") && m.contains(&"past_php_tag"), "{t}");
+}
+
+#[test]
+fn the_window_boundary_is_exact() {
+    // `<?php` ending at raw byte WIN is within; at WIN + 1 it is past
+    for (end, want) in [(WIN, false), (WIN + 1, true)] {
+        let pre = "x=";
+        let body = format!("{pre}{}<?php", "a".repeat(end - pre.len() - 5));
+        assert_eq!(body.len(), end);
+        let line = scan(UE, body.as_bytes()).summary();
+        assert_eq!(
+            marks(tok(&line, "f:x:")).contains(&"past_php_tag"),
+            want,
+            "end {end}: {line}"
         );
+        assert_eq!(line.contains(" pm=1 "), want, "{line}");
     }
 }

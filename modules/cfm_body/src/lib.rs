@@ -246,10 +246,10 @@ impl Part {
     /// ones do not fit:
     /// the name cut to 16 bytes, no declared type (the rules read `~mm`,
     /// not the type), no name markers, and at most 8 content markers, PHP
-    /// context first, then calls, then superglobals. Bounded (~190 bytes),
-    /// so the 20 files of PHP's default always fit in 4 KB; with more, rank
-    /// 0 (the files rule 419 blocks on) goes first, and one of them is all
-    /// the rule needs.
+    /// context first, then calls, then superglobals, and at most three
+    /// `past_` entries for the markers kept. Bounded (~250 bytes); with more
+    /// files than fit in 4 KB, rank 0 (the files rule 419 blocks on) goes
+    /// first, and one of them is all the rule needs.
     pub fn token_compact(&self) -> String {
         let names: Vec<&'static str> = self.hits.iter().map(|h| h.name()).collect();
         let mut hits: Vec<&'static str> = Vec::new();
@@ -266,16 +266,27 @@ impl Part {
         // POLYGLOT needs (independent review, 2026-12-18).
         let call = names.iter().any(|n| php_call(n));
         let sg = names.iter().any(|n| n.starts_with("sg_"));
-        if let Some(n) = names.iter().find(|n| {
-            let echo = matches!(**n, "php_echo" | "php_echo_pct");
-            **n != "php_short" && php_context(n) && (!echo || call || sg)
+        // of each kind, one that ended past the window first: a part whose
+        // `<?php` comes after 32 KB of webshell names must keep its
+        // `past_php_tag` (independent review, 2026-12-20)
+        let past = |n: &str| self.hits.iter().any(|h| h.past && h.name() == n);
+        let pick = |ok: &dyn Fn(&str) -> bool| -> Option<&'static str> {
+            names
+                .iter()
+                .find(|n| ok(n) && past(n))
+                .or_else(|| names.iter().find(|n| ok(n)))
+                .copied()
+        };
+        if let Some(n) = pick(&|n: &str| {
+            let echo = matches!(n, "php_echo" | "php_echo_pct");
+            n != "php_short" && php_context(n) && (!echo || call || sg)
         }) {
             take(n);
         }
-        if let Some(n) = names.iter().find(|n| php_call(n)) {
+        if let Some(n) = pick(&|n: &str| php_call(n)) {
             take(n);
         }
-        if let Some(n) = names.iter().find(|n| n.starts_with("sg_")) {
+        if let Some(n) = pick(&|n: &str| n.starts_with("sg_")) {
             take(n);
         }
         for pass in 0..4 {
@@ -575,7 +586,7 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
 
 /// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`), listed as the Lua
 /// lists them: a new `ws_*` marker counts only once both sides name it.
-fn php_context(n: &str) -> bool {
+pub fn php_context(n: &str) -> bool {
     matches!(
         n,
         "php_tag"
@@ -595,7 +606,7 @@ fn php_context(n: &str) -> bool {
 }
 
 /// The calls a shell runs (CFM `BF_PHP_CALLS`).
-fn php_call(n: &str) -> bool {
+pub fn php_call(n: &str) -> bool {
     matches!(
         n,
         "eval"

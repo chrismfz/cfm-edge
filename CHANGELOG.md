@@ -16,9 +16,16 @@ Fixed / Hardened / Security / Removed**.
   rule 418 count a post whose `<?php` sits in the first 32 KB, which the Lua
   rules read and pass, as soon as any later marker ended past them
   (independent review of the 418 promotion, so 418 blocks files only until
-  CFM reads this). An older CFM takes `past_*` for unknown markers and reads
-  the rest as before. `tests/past_markers.rs`, Test::Nginx `cfm_body.t`
-  TEST 10 and 26, and the fuzzer under a 16- and a 200-byte window.
+  CFM reads this). `past_` means some occurrence ended past the window, not
+  that none came before (a second `<?php` block late in an article is
+  marked), and it speaks for the listed parts only (`drop=` / `hidden=`
+  mean unknown). An older CFM takes `past_*` for unknown markers and reads
+  the rest as before. A compact token keeps a past marker of each kind
+  first, so 32 KB of webshell names cannot take the slot of a late `<?php`
+  (second independent review). `tests/past_markers.rs`, Test::Nginx
+  `cfm_body.t` TEST 10 and 26, and the fuzzer under a 16- and a 200-byte
+  window, which also checks the compact token keeps a past PHP-context
+  marker.
 - **The body scanner reads up to 1000 files of one body
   (`cfm_body_max_uploads <n>;`, default 1000).** It took PHP's default
   `max_file_uploads` (20) and left every later file unread; a host that

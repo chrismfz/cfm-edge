@@ -75,6 +75,25 @@ pub fn check_past(f: &cfm_body::Facts) {
             assert_eq!(m.contains(&entry.as_str()), h.past, "{entry} in {t:?}");
             assert!(!h.past || f.past, "a past marker in a body that is not past: {t:?}");
         }
+        // the compact token keeps a past PHP-context marker when the part
+        // has one the rules count (review 2026-12-20: early webshell names
+        // took the slot of a late <?php)
+        let names: Vec<&str> = p.hits.iter().map(|h| h.name()).collect();
+        let call = names.iter().any(|n| cfm_body::php_call(n));
+        let sg = names.iter().any(|n| n.starts_with("sg_"));
+        let counts = |n: &str| {
+            let echo = matches!(n, "php_echo" | "php_echo_pct");
+            n != "php_short" && cfm_body::php_context(n) && (!echo || call || sg)
+        };
+        if p.hits.iter().any(|h| h.past && counts(h.name())) {
+            let c = p.token_compact();
+            let m: Vec<&str> = c.split_once('!').map(|(_, m)| m.split('+').collect()).unwrap_or_default();
+            assert!(
+                m.iter().any(|n| n.strip_prefix("past_").is_some_and(counts)),
+                "compact {c:?} lost the past context marker of {:?}",
+                p.token()
+            );
+        }
     }
 }
 
