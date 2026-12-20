@@ -99,6 +99,16 @@ const DATA_LOCK_WAIT_MS: u128 = 100;
 const RECHECK_SECS: u64 = 600;
 /// A missing or unreadable file is logged again at most this often.
 const STAT_LOG_SECS: u64 = 3600;
+/// The shrink guard (the Lua's `merge_shrink`, `sslcollector.lua`): a
+/// complete dump with fewer than two thirds of the names of the last one
+/// taken is merged into what is loaded, not replacing it, for
+/// `shrink_hold=` after the shrink was first seen (default and bounds, in
+/// seconds), and taken once it lasts that long. Under SHRINK_GUARD_MIN
+/// names there is no guard.
+const SHRINK_GUARD_MIN: u64 = 3;
+const SHRINK_HOLD_DEFAULT: u64 = 3600;
+const SHRINK_HOLD_MIN: u64 = 1;
+const SHRINK_HOLD_MAX: u64 = 86_400;
 /// The largest file the reader takes (~4 times earth's 60 MB on
 /// 2026-12-16; a load holds about 2 copies of it at its peak).
 const INPUT_MAX: u64 = 256 << 20;
@@ -142,6 +152,9 @@ pub struct MainConf {
     /// file in place of the parse (`cfm_certs_blob_v1` says the binary
     /// reads it). Off when absent.
     pub blob: bool,
+    /// `shrink_hold=`: how long a shrunk complete dump is merged before it
+    /// is taken (seconds; SHRINK_HOLD_DEFAULT when absent)
+    pub shrink_hold: u64,
 }
 
 impl Default for MainConf {
@@ -160,6 +173,7 @@ impl Default for MainConf {
             reused: ptr::null(),
             serve: false,
             blob: false,
+            shrink_hold: SHRINK_HOLD_DEFAULT,
         }
     }
 }
@@ -167,7 +181,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5435; // "CFMCERT5": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5436; // "CFMCERT6": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -234,6 +248,16 @@ struct Header {
     /// its QUIT arrives) no longer writes anything here: it would undo what
     /// the master decided for the new configuration.
     epoch: AtomicU64,
+    /// The shrink guard's state (SHRINK_GUARD_MIN): the names (exact +
+    /// wild) of the last complete dump that replaced the store, 0 before
+    /// the first; and when the shrink now held was first seen (monotonic
+    /// seconds, at least 1; 0: none). Kept with the zone, so a reload does
+    /// not end a hold.
+    taken_n: AtomicU64,
+    shrink_since: AtomicU64,
+    /// 1: the current half was published by the shrink guard
+    /// (`merge_shrink`), so the hold's end reads its file again
+    shrink_merged: AtomicU32,
 }
 
 const ID_LEN: usize = 7;
@@ -294,7 +318,12 @@ fn reload_reseed(h: &Header) {
         h.input_len.store(0, Ordering::Release);
         h.input_sum.store(0, Ordering::Release);
     }
-    h.reseed.store(RESEED_RELOAD, Ordering::Release);
+    // a failed check's reseed stands: its load must not merge from the half
+    // that failed (the shrink guard and an incomplete file during a hold
+    // merge on a reload's)
+    if h.reseed.load(Ordering::Acquire) != RESEED_CHECK {
+        h.reseed.store(RESEED_RELOAD, Ordering::Release);
+    }
 }
 
 /// The fence after a worker's writes to the header (ROADMAP §4, the publish
@@ -370,7 +399,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -395,6 +424,7 @@ pub unsafe extern "C" fn directive(
         let mut owner: u32 = 0;
         let mut serve = false;
         let mut blob = false;
+        let mut shrink_hold = SHRINK_HOLD_DEFAULT;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -428,6 +458,20 @@ pub unsafe extern "C" fn directive(
                         return c"has an invalid owner= (a numeric uid)".as_ptr() as *mut c_char;
                     }
                 }
+            } else if let Some(rest) = s.strip_prefix(b"shrink_hold=") {
+                let mut x = ngx_str_t {
+                    len: rest.len(),
+                    data: rest.as_ptr() as *mut u8,
+                };
+                // seconds
+                let secs = ngx_parse_time(&mut x, 1);
+                if secs < 0
+                    || (secs as u64) < SHRINK_HOLD_MIN
+                    || (secs as u64) > SHRINK_HOLD_MAX
+                {
+                    return c"has an invalid shrink_hold= (1s to 1d)".as_ptr() as *mut c_char;
+                }
+                shrink_hold = secs as u64;
             } else if s == b"serve=on" {
                 serve = true;
             } else if s == b"serve=off" {
@@ -486,6 +530,7 @@ pub unsafe extern "C" fn directive(
         mcf.owner = owner;
         mcf.serve = serve;
         mcf.blob = blob;
+        mcf.shrink_hold = shrink_hold;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -584,6 +629,9 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 flags: AtomicU32::new(0),
                 tried_loaded: AtomicU32::new(0),
                 epoch: AtomicU64::new(0),
+                taken_n: AtomicU64::new(0),
+                shrink_since: AtomicU64::new(0),
+                shrink_merged: AtomicU32::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -635,6 +683,8 @@ struct Worker {
     /// `blob=on` in this worker's configuration: loads take the daemon's
     /// bound blob in place of the parse (phase 3c step 3)
     blob_on: bool,
+    /// `shrink_hold=` in this worker's configuration, seconds
+    shrink_hold: u64,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
     /// and needs not be: it clears more than the reload's decision does, so
@@ -718,6 +768,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             bad_gen: Cell::new(0),
             serve: mcf.serve,
             blob_on: mcf.blob,
+            shrink_hold: mcf.shrink_hold,
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -896,6 +947,22 @@ fn unlock_data(w: &Worker) {
 
 fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     let now = mono_secs();
+    if hold_ended(w, h, now) && try_claim(w, log) {
+        // another worker may have done it meanwhile
+        if hold_ended(w, h, now) && !stale(w, h) {
+            reread_held(h);
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: the shrink has lasted {}s (shrink_hold={}s): {} is read again, to be taken",
+                now.saturating_sub(h.shrink_since.load(Ordering::Acquire)),
+                w.shrink_hold,
+                w.shown
+            );
+            settle(w, h, log);
+        }
+        unclaim(w);
+    }
     // lstat: a symlink is a change like any other, and is refused at open
     match std::fs::symlink_metadata(&w.path) {
         Err(e) => {
@@ -938,6 +1005,32 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         verify(w, h, log);
         unclaim(w);
     }
+}
+
+/// Whether the store was merged by the shrink guard from the file it last
+/// loaded and that shrink has now lasted `shrink_hold=`: the file is then
+/// read again (`reread_held`), and its load takes the dump. Nothing reads
+/// the file again otherwise, since it does not change; the Lua takes a
+/// lasting shrink at its hourly forced `/dumpall`.
+fn hold_ended(w: &Worker, h: &Header, now: u64) -> bool {
+    let since = h.shrink_since.load(Ordering::Acquire);
+    since != 0
+        && now.saturating_sub(since) >= w.shrink_hold
+        && h.shrink_merged.load(Ordering::Acquire) != 0
+        && h.tried_loaded.load(Ordering::Acquire) != 0
+        && now >= w.publish_retry_at
+}
+
+/// The file is judged again at the next tick: its id and its content hash
+/// are forgotten (so the same content loads again), not the content tried
+/// (a content that was refused stays refused) nor the reason (a load for a
+/// file, which takes the daemon's blob under `blob=on`). `tried_loaded` goes
+/// to 0, so `hold_ended` answers no until a load publishes again.
+fn reread_held(h: &Header) {
+    write_id(&h.tried_id, [0; ID_LEN]);
+    h.input_len.store(0, Ordering::Release);
+    h.input_sum.store(0, Ordering::Release);
+    h.tried_loaded.store(0, Ordering::Release);
 }
 
 /// Why a file was not read. `Refused`: the file itself (marked tried with
@@ -1273,6 +1366,115 @@ fn probe_bad(v: &BlobView<'_>) -> usize {
     bad
 }
 
+/// Whether `now` names are a shrink against the last `prev` taken: under
+/// two thirds, with at least SHRINK_GUARD_MIN before (the Lua's rule).
+fn shrunk(prev: u64, now: u64) -> bool {
+    prev >= SHRINK_GUARD_MIN && now.saturating_mul(3) < prev.saturating_mul(2)
+}
+
+/// The names (exact + wild) of the current half, 0 when there is none or it
+/// does not open. Under the claim.
+fn current_names(w: &Worker, h: &Header, active: u32) -> u64 {
+    if active > 1 {
+        return 0;
+    }
+    let a = active as usize;
+    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: the current half of this process's own mapping; only the claim
+    // holder writes a half, and this process holds the claim
+    let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+    BlobView::open(cur).map_or(0, |v| (v.n_exact() + v.n_wild()) as u64)
+}
+
+/// The shrink guard (the Lua's `merge_shrink`, ROADMAP §4, a phase 4
+/// prerequisite): whether a COMPLETE dump of `names` names is merged into
+/// what is loaded instead of replacing it, because it holds under two
+/// thirds of the last one taken and that shrink is younger than
+/// `shrink_hold=`. A scan that lost a mount must not strip the edge; a
+/// shrink that lasts (accounts moved away) is taken after the hold. The
+/// baseline is the last complete dump that replaced (`taken_n`), not the
+/// store (a merge never shrinks it, so every later dump would merge again);
+/// with none yet, the current store stands in, as in the Lua. The hold's
+/// start is kept with the zone, so a reload neither ends nor restarts it.
+/// Not after a failed check (`RESEED_CHECK`): the current half is not
+/// trusted to merge into, so the dump replaces. Under the claim; writes the
+/// hold's start (a header write: the load's `settle` covers it).
+fn shrink_held(
+    w: &Worker,
+    h: &Header,
+    log: *mut ngx_log_t,
+    ver: &str,
+    names: usize,
+    active: u32,
+    reseed_why: u32,
+) -> bool {
+    if reseed_why == RESEED_CHECK || active > 1 {
+        return false;
+    }
+    let mut prev = h.taken_n.load(Ordering::Acquire);
+    if prev == 0 {
+        prev = current_names(w, h, active);
+    }
+    if !shrunk(prev, names as u64) {
+        if !stale(w, h) {
+            h.shrink_since.store(0, Ordering::Release);
+        }
+        return false;
+    }
+    let now = mono_secs().max(1);
+    let mut since = h.shrink_since.load(Ordering::Acquire);
+    if since == 0 || since > now {
+        since = now;
+        if !stale(w, h) {
+            h.shrink_since.store(since, Ordering::Release);
+        }
+    }
+    let held = now - since;
+    if held < w.shrink_hold {
+        ngx_log_error!(
+            NGX_LOG_WARN,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} holds {} names, the last taken {}: merged, not replaced (held {}s; taken if it lasts {}s)",
+            ver,
+            names,
+            prev,
+            held,
+            w.shrink_hold
+        );
+        true
+    } else {
+        ngx_log_error!(
+            NGX_LOG_WARN,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} holds {} names, the last taken {}: the shrink has lasted {}s (shrink_hold={}s): taken",
+            ver,
+            names,
+            prev,
+            held,
+            w.shrink_hold
+        );
+        false
+    }
+}
+
+/// An INCOMPLETE dump of `names` names (merged, never guarded) ends a hold
+/// when it is not a shrink itself, as the Lua resets its timer on any
+/// payload that is not one: a mount that comes back between two losses
+/// must not leave the first loss's clock running, or the second would be
+/// taken at once (adversarial review, 2026-12-20). Under the claim.
+fn shrink_seen_incomplete(w: &Worker, h: &Header, names: usize, active: u32) {
+    if active > 1 || h.shrink_since.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut prev = h.taken_n.load(Ordering::Acquire);
+    if prev == 0 {
+        prev = current_names(w, h, active);
+    }
+    if !shrunk(prev, names as u64) && !stale(w, h) {
+        h.shrink_since.store(0, Ordering::Release);
+    }
+}
+
 /// What a load publishes, from the parse or from the daemon's blob.
 struct Built {
     blob: Vec<u8>,
@@ -1350,18 +1552,26 @@ fn from_blob(
         ok: m.ok as usize,
         fail: m.fail as usize,
     };
-    if !m.complete && active <= 1 && !reseed {
+    // a complete dump that shrank is merged like an incomplete one (the
+    // shrink guard); `reseed` is false here (only a load for a new file
+    // takes the blob)
+    let names = v.n_exact() + v.n_wild();
+    if !m.complete {
+        shrink_seen_incomplete(w, h, names, active);
+    }
+    let hold = m.complete && !reseed && shrink_held(w, h, log, &ver, names, active, RESEED_NONE);
+    if (!m.complete || hold) && active <= 1 && !reseed {
         let a = active as usize;
         let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
         // SAFETY: the current half of this process's own mapping; only the
         // claim holder writes a half, and this process holds the claim
         let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
         if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
-            fallback("complete=0 and the current blob fails its check");
+            fallback("a merge, and the current blob fails its check");
             return None;
         }
         let Ok(cv) = BlobView::open(cur) else {
-            fallback("complete=0 and the current blob does not open");
+            fallback("a merge, and the current blob does not open");
             return None;
         };
         let mut ix = Index::from_blob(&cv);
@@ -1379,9 +1589,9 @@ fn from_blob(
             wild: ix.wild.len(),
             blob,
             st,
-            complete: false,
+            complete: m.complete,
             ver,
-            mode: "merge",
+            mode: if hold { "merge_shrink" } else { "merge" },
             side_word: "used",
         });
     }
@@ -1634,12 +1844,34 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 );
                 return;
             }
+            if !complete {
+                shrink_seen_incomplete(w, h, new.exact.len() + new.wild.len(), active);
+            }
+            // during a hold, a reload's reseed merges an incomplete dump too:
+            // the merged store holds names the file lacks, and a reload must
+            // not drop them (independent review, 2026-12-20). An incomplete
+            // file that is not a shrink has ended the hold just above
+            // (`shrink_seen_incomplete`), and then replaces as without one,
+            // as the Lua's new workers seed from the file; under 3b a merged
+            // store is not clean, so the Lua serves its own then.
+            let held_reload = reseed_why == RESEED_RELOAD
+                && h.shrink_since.load(Ordering::Acquire) != 0
+                && h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0;
+            // a complete dump that shrank is merged (the shrink guard), after
+            // a reload too: the hold is kept with the zone
+            let hold = complete
+                && shrink_held(w, h, log, &ver, new.exact.len() + new.wild.len(), active, reseed_why);
+            // the daemon's blob is this dump's alone: compared before the merge
+            if hold && let Some((theirs, why)) = pending.take() {
+                let mine = cfm_certs::encode(&new).ok();
+                side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+            }
             // an incomplete dump is merged into what is loaded, as the Lua's
             // merge_incomplete does: a name it lacks keeps its pair. Not after a
             // reload or a failed check (`reseed`), and only from a half that is
             // what the loader wrote: a damaged one would be carried into a blob
             // with a fresh checksum. Otherwise the dump replaces.
-            let (ix, mode) = if !complete && active <= 1 && !reseed {
+            let (ix, mode) = if (!complete && active <= 1 && (!reseed || held_reload)) || hold {
                 let a = active as usize;
                 let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
                 // SAFETY: the current half of this process's own mapping; only the
@@ -1650,14 +1882,15 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                     Ok(v) if trusted => {
                         let mut ix = Index::from_blob(&v);
                         ix.merge(new);
-                        (ix, "merge")
+                        (ix, if hold { "merge_shrink" } else { "merge" })
                     }
                     _ => {
                         ngx_log_error!(
                             NGX_LOG_ERR,
                             log,
-                            "ngx_cfm: cfm_certs_shadow: ver={} complete=0: the current blob fails its check, replaced instead of merged",
-                            ver
+                            "ngx_cfm: cfm_certs_shadow: ver={} complete={}: the current blob fails its check, replaced instead of merged",
+                            ver,
+                            u8::from(complete)
                         );
                         (new, "replace")
                     }
@@ -1823,7 +2056,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // still needs the Lua's own version and digests (decision 2). One atomic
     // word for flags and `active` is phase 4's (ROADMAP §4)
     let mut flags = 0;
-    if mode == "merge" {
+    // merge and merge_shrink: the content is not the file's alone
+    if mode != "replace" {
         flags |= LOOKUP_FLAG_MERGED;
     }
     if !complete {
@@ -1850,6 +2084,20 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.tried_sum.store(0, Ordering::Release);
     h.tried_loaded.store(1, Ordering::Release);
     h.reseed.store(RESEED_NONE, Ordering::Release);
+    // a complete dump that replaced is the shrink guard's new baseline, and
+    // ends any hold
+    // (after a failed check, that replace takes the file whatever it holds:
+    // a file that is itself a shrink then keeps the old baseline and hold,
+    // any other is the new baseline as usual)
+    if complete && mode == "replace" {
+        let n = (n_exact + n_wild) as u64;
+        let prev = h.taken_n.load(Ordering::Acquire);
+        if reason != "check" || prev == 0 || !shrunk(prev, n) {
+            h.taken_n.store(n, Ordering::Release);
+            h.shrink_since.store(0, Ordering::Release);
+        }
+    }
+    h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the
