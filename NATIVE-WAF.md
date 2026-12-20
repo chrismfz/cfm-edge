@@ -38,8 +38,10 @@ So the gains are the operator's three, plus two concrete ones:
 1. **A rule sees the whole body**, and every part, not only 32 KB. This
    holds for every request whose body the WAF reads. Padding (wp2shell,
    2026-11-15: 2.7–3.1 MB) then stops being a bypass by construction. A body
-   the WAF does not read (over `waf_body_read_max_cl`, or in a streaming
-   location) stays unread, as today.
+   the WAF does not read stays unread, as today: over
+   `waf_body_read_max_cl` in a location that does not buffer it, or a
+   streaming location. (A buffered location reads it, and runs it through
+   the burn-in pass.)
 2. **The WAF's matching leaves LuaJIT** (its VM, its FFI, its memory), the
    part of the edge we do not own or fuzz.
 
@@ -88,18 +90,32 @@ That is why the format below reserves now the kinds mature WAFs needed (see
 **Path and directive.** The file is `/etc/cfm-edge/cfm-waf.rules`. The
 directive `cfm_waf_rules <path>;` reads it at http level at configuration
 load, so a reload applies it. Off is the directive's absence; there is no
-`off` value overloading the path.
+`off` value overloading the path. The directive lives in its own drop-in,
+`cfm-waf.conf`, which CFM's edge config includes through a glob
+(`cfm-waf.con[f]`), as `cfm-body.con[f]`: absent = off.
+
+**Who writes it.** CFM's Go renders the rules file from its rule registry
+at package build time (it ships in the CFM package, like the Lua), and the
+deploy installs it through a render branch of `stage_sidecars`, as it does
+`cfm-panel-listeners.conf`, because the plain sidecar path requires a
+packaged file in `$CFM_CONFIG_DIR`. `cfm edge waf native on|off|default`
+writes or removes the drop-in, as `cfm edge body` does, and `default` runs
+from the deploy.
 
 **Deploy.** The directive reads a file; it is not an `include`. So `-T` does
 not list it, and the deploy's check that the test read the staged copy
 (`package-proxy-config-deploy.sh`, the `# configuration file` lines) does
 not cover it. Instead:
 - CFM's Go validates the file against the same schema before it writes it.
-- The deploy stages the file under a new name and runs `-t` with a config
-  that names the staged path. It **fails on any `not_loaded=`** in the `-t`
-  output.
-- The load line prints the file's sha256, which the deploy compares with
-  the staged copy.
+- The deploy stages the file under a new name and runs `-t` (without `-q`)
+  with a config that names the staged path. It **fails on a `not_loaded=`
+  for a rule whose `engine_min` this binary claims** (`cfm_waf_v1` returns
+  the engine version). A rule above that version is expected not to load
+  and is not a failure, so a CFM newer than its cfm-edge still deploys.
+- The load line goes to stderr at `notice` (not `info`, which a node's
+  error_log and `-t -q` hide). It prints the file's sha256, which the
+  deploy compares with the staged copy, and the `not_loaded=` list with
+  each rule's reason.
 - `CFM_SIDECARS` gains the file's name.
 
 **Format: JSON.** One object: `{"version": 1, "engine_min": 1, "rules":
@@ -128,8 +144,9 @@ degrade to "not reported" on an older cfm-edge, never break it.
 
 **The worker says which rules it loaded.** `$cfm_waf_hits` starts with the
 rule-set identity (`set=<sha256 prefix>`). Lua asks the worker's own loaded
-set through a cheap FFI call (`cfm_waf_loaded_v1(id)`, the pattern of
-`cfm_certs_lookup_v1`). A rule Lua cannot confirm loaded is **run by its Lua
+set through a cheap FFI call, `cfm_waf_loaded_v1(set, id)` (the pattern of
+`cfm_certs_lookup_v1`, behind a `pcall` for a binary without it). A `set`
+that is not the worker's own reads as not confirmed. A rule Lua cannot confirm loaded is **run by its Lua
 twin**, whatever its `source`. Without this, a rule that failed to load
 under `source = native` would be silently off.
 
@@ -139,19 +156,24 @@ The schema is reserved now, even where phase 1 implements less. An
 unimplemented value means "rule not loaded"; it is never ignored.
 
 ```json
-{"id": 416, "rev": 1, "tag": "BODY_IS_PHP_FILE",
+{"id": 416, "rev": 1, "tag": "BODY_IS_",
  "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 1,
  "phase": "body",
- "where": [{"t": "raw", "part": "value"}],
- "tf": ["lowercase"], "multi": false,
+ "where": [{"t": "raw_head"}],
  "match": [{"op": "check", "v": "php_file_start"}],
  "all_of": [{"where": [{"t": "header", "key": "content-type"}],
              "tf": ["lowercase"],
              "match": [{"op": "pm", "v": ["multipart/"], "negate": true}]}],
- "when": {"method": ["POST", "PUT", "PATCH"]},
- "budget": {"bytes": 256},
- "weight": 0}
+ "when": {"method": ["POST", "PUT", "PATCH"]}}
 ```
+
+`raw_head` is the first 256 raw bytes of every body, kept before any
+decoding. cfm_body decodes an urlencoded body into fields and keeps no raw
+part, so a `raw` target could not see 416's `_FORM` case. The check returns
+the kind (`PHP_FILE` / `GIF_POLYGLOT`). Lua adds the Content-Type class
+(`_NONE`, `_OCTET`, …) from the header it already has, so the recorded
+reason stays `WAF_PHP_WEBSHELL_BODY:BODY_IS_PHP_FILE_OCTET` and its
+siblings.
 
 A second shape, for what phase 2 and 3 need (an argument rule with an
 exclusion):
@@ -167,10 +189,18 @@ exclusion):
 - **`where`: targets as objects.** A string list cannot grow into "every
   argument but `foo`" without a format break.
   - `t` ∈ `uri | query | args | args_get | args_post | cookie | header |
-    file | field | raw | json | xml | body_status`.
+    file | field | raw | raw_head | json | xml | body_status`.
   - `part` ∈ `value | name`.
   - `key` names one target; `not` lists names or `re:` patterns to skip.
-  - Phase 1 implements `file`, `field`, `raw`, `header` and `body_status`.
+  - **An absent target is the empty string**, so an absent Content-Type is
+    `""`. A negated operator on it matches, as Lua's `not has(ct, …)`
+    does. This differs from ModSecurity, where a missing variable matches
+    nothing.
+  - A repeated header is its first value, as nginx and Lua's
+    `header_string` give it; the fixture pins it.
+  - `not` patterns (`re:`) use the same `rx` engine as `match`.
+  - Phase 1 implements `file`, `field`, `raw`, `raw_head`, `header` and
+    `body_status`.
 - **`tf`: an ordered transform list** from a closed enum.
   - CFM's own names: `php`, `lowercase`, `html_entity`, `remove_nulls`,
     `compress_ws`, `cmdline`, `base64`, `json_unescape`,
@@ -187,9 +217,20 @@ exclusion):
   - `pm` is "any of the needles", with one Aho-Corasick automaton per target
     and transform list. `check` names a named check.
   - `"negate": true` inverts one operator.
+  - `"negate": true` inverts one operator. `pm` is a substring match on
+    the transformed value (Lua's `has`), not a token match.
   - `rx` is `regex::bytes` with `(?-u)`, ASCII case folding to match Lua's
     `lower`, linear time, size-capped.
-  - Phase 1 implements `pm`, `pm_all`, `eq` and `check`.
+  - Phase 1 implements `pm`, `pm_all`, `eq`, `check` and `negate`.
+  - **Phase 1 also implements:**
+    - `all_of`;
+    - `when` (`method`, `ct`, `class`, `class_not`);
+    - `engine_min`, at file and at rule level;
+    - `head` (below).
+  - **Reserved:** `multi`, `rx`, a per-rule `budget` and `weight`. A rule
+    that uses any of them is not loaded by a phase-1 engine.
+  - `head: <n>` reads only the first `n` bytes of the target. It is not the
+    per-request match budget.
 - **The current rules are Lua patterns and plain finds, not PCRE.** No
   `cfm_waf*.lua` uses `ngx.re`. The detectors hold 25 `%f[…]` frontiers and
   10 `%b` balanced matches. `%b` has no regex form and `%f` needs a rewrite,
@@ -231,7 +272,11 @@ exclusion):
   bug.
 - **Bounds.** The existing caps apply (parts, 1000 files, line length), plus
   a per-request match budget. Past the budget, `body_status = budget` and
-  the hit line says `partial=1`.
+  the hit line says `budget=1`. (`partial=1` keeps its meaning in the facts:
+  the client cut the body short.)
+- **The window is configuration, not a constant.** `past` is measured
+  against the Lua's `waf_body_max_len` (`CFM_WAF_BODY_MAX_LEN`, 32 KB by
+  default), which CFM writes into the rules file (`"window": 32768`).
 - **Memory and reload.**
   - The automata are built once in the master at configuration load and
     shared copy-on-write by the workers.
@@ -240,28 +285,37 @@ exclusion):
     reload.
   - Nothing more than 8-aligned goes into an nginx pool (CLAUDE.md).
   - **Off costs nothing:** without the directive there is no body filter
-    work and no variable handler. Each process says which at info, with
+    work. `$cfm_waf_hits` always exists and answers "not found", as
+    `$cfm_body_facts` does. Each process says which at info, with
     Test::Nginx cases like `cfm_body.t` 18–21.
 - **Output.** `$cfm_waf_hits` is one line per request, written only when the
   scan **completed**:
-  `v=1 set=3f2a9c done=1 416:UPLOAD_PHP_FILE;t=file;k=upload%5B0%5D;o=118;past=0`.
+  `v=1 set=3f2a9c done=1 416:PHP_FILE;t=raw_head;o=0;past=0 402:UPLOAD_PHP_TAG;t=file;k=upload%5B0%5D;o=118;past=0`.
   - `t` / `k` are the target and its name, percent-escaped.
   - `o` is the offset.
   - `past=1` is a match that ended past 32 KB.
-  - An empty variable, a missing `done=1` or `partial=1` means **not
-    reported**, never clean.
+  - An empty variable, a missing `done=1`, `budget=1` or the facts'
+    `partial=1` means **not reported**, never clean.
   - Evidence bytes go to a separate, opt-in `$cfm_waf_evidence` (≤ 200
     escaped bytes), so they never inflate every log line.
 - **Feature probe.** The engine exports a `cfm_waf_v1` symbol (as
-  `cfm_certs_blob_v1`). `-V` cannot serve: every build since 2026-12-15
-  shows `modules/ngx_cfm` there, with or without this engine.
+  `cfm_certs_blob_v1`). It returns the engine version. `-V` cannot
+  serve: every build since 2026-12-15 shows `modules/ngx_cfm` there, with
+  or without this engine. CFM's Go reads the symbol with `debug/elf` (the
+  nodes have no `nm`).
 
 ### The Lua side
 
 `cfm_waf.lua` reads `$cfm_waf_hits` once per request, next to
 `$cfm_body_facts`. It turns each hit into the same `record(reason, ttl,
 mode, rule_id)` call the Lua detector makes today, **at that detector's
-position** (early vs late group). Excludes, `critical_only`, the push
+position** (early vs late group), and **only in the pass where that detector
+reads the body**: `ctx.body ~= ""` and not `body_deferred`.
+- A body read only because its location buffers it runs `waf.check` twice
+  (`cfm.lua`, the burn-in pass). Its hits are recorded in the second pass,
+  under the burn-in modes (`BURNIN_ENFORCE_IDS`), never at full mode in the
+  first.
+- The panel ports' `check` (`cfm_panel.lua`, `body_unread`) records none. Excludes, `critical_only`, the push
 cooldown and the headline order then apply unchanged, and the daemon, the
 notifier, `waf_security` and tenants see no difference.
 
@@ -272,18 +326,31 @@ notifier, `waf_security` and tenants see no difference.
 
 Whatever the switch says, the Lua twin runs instead when:
 - the variable is absent or not `done=1`: an older cfm-edge, no directive,
-  `cfm_body off`, a body not read, or `partial=1`;
+  `cfm_body off`, a body not read, `budget=1`, or the facts' `partial=1`;
 - the rule is not confirmed loaded (above);
 - **the body was put back by a challenge resume** (`cfm_resumed_post`,
   `ngx.req.set_body_data`). That body never passed nginx's body filter, so
   the hits describe nothing. Once a rule's Lua is gone (stage 4), the resume
   path needs a native scan of a Lua buffer (an FFI call). Until that exists,
-  a rule whose Lua would go stays at stage 3.
+  a rule whose Lua would go stays at stage 3. Rules 418 / 419 have the same
+  gap today with `$cfm_body_facts`, and phase 1 closes it for them too.
 
-**`past=1` is new enforcement and is never inherited.** A hit the Lua could
-not have seen gets the rule's `past_mode` (default `logonly`). It has its
-own promotion, logonly → challenge → block, and its own autoblock decision
-(held by default), as CFM CLAUDE.md §6 requires of any new block.
+**`past=1` keeps the ids and slot of 418 / 419.** Past-32 KB enforcement
+already exists:
+- 418 blocks PHP context in an uploaded file past the window;
+- 419 blocks webshells past it;
+- both have their ban held (`HoldAutoblock`, `RULE_418` / `RULE_419 = 0`)
+  and run in the late group.
+
+A native hit with `past=1` is therefore recorded **as 418 or 419** (by its
+family), in the late group, under their modes, and never under the matching
+rule's own id. Under its own id, a past hit of 402 would arm 402's ban,
+because `waf_security` holds per `RULE_<id>`.
+
+A family that 418 / 419 do not cover (none today) gets a new held rule id,
+logonly first, as CFM CLAUDE.md §6 requires of any new block. When the Lua
+of 418 / 419 goes (phase 2), their ids, tags (`FACTS_…`) and holds stay;
+only their source changes.
 
 ## How a rule moves (CFM CLAUDE.md §1, "Moving edge Lua into cfm-edge")
 
@@ -306,7 +373,7 @@ own promotion, logonly → challenge → block, and its own autoblock decision
 4. **The Lua goes.** Three conditions:
    - every node runs a cfm-edge that loads that rule's kind;
    - the resume path has a native answer;
-   - `partial=1` has a native answer.
+   - `budget=1` has a native answer.
 
    The same change writes the rule's record in CFM's `edge-native/NNNN-name/`:
    the removed Lua verbatim, what the native rule does, the rollback and the
@@ -325,7 +392,8 @@ own promotion, logonly → challenge → block, and its own autoblock decision
     - the body matcher, `body_status`, and the named checks the first rule
       needs;
     - `$cfm_waf_hits` and the loaded-set handshake;
-    - the parity log in Lua, the CFG `source` switch and `past_mode`.
+    - the parity log in Lua, the CFG `source` switch, and the past-window
+      hits recorded as 418 / 419.
   - The first rule is **416**: a non-multipart POST / PUT / PATCH body that
     *is* a PHP file (opens with `<?php` / `<?=` after a BOM and whitespace,
     or a GIF header and one; tags `PHP_FILE_<class>` / `GIF_POLYGLOT_<class>`,
@@ -403,12 +471,23 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | any | hot upgrade (USR2) | the new master loads the file at its own config load; old workers keep their set until they drain |
 
 **Downgrade.** On a cfm-edge older than the engine, the directive is unknown
-and `-t` fails. Run `cfm edge waf native off` (it removes the directive)
+and `-t` fails. Run `cfm edge waf native off` (it removes the drop-in)
 before installing the older package, as with `cfm edge body off` before an
-older cfm-edge (`docs/edge-body-facts.md`). `upgrade-restart.sh` already
-refuses a binary that fails `-t`, so the running edge stays up.
+older cfm-edge (`docs/edge-body-facts.md`).
 
-**Kill switches:** `cfm edge waf native off` removes the directive, and a
+Forgetting it is not safe:
+- `upgrade-restart.sh` refuses the binary at `-t`, so the running edge
+  survives the package step;
+- but the next reload fails (`ExecReload=` runs `-t`);
+- and the next restart or boot fails `ExecStartPre=`. The edge does not
+  start, and with the DNAT on, every site is down.
+
+So the edge's start path removes CFM's `cfm-waf.conf` when the binary lacks
+`cfm_waf_v1`, and logs it. It runs in the pre-start of
+`cfm-edge-listen-v6.sh` or a twin of it, the way `cfm edge body default`
+removes its drop-in on a binary without `ngx_cfm`.
+
+**Kill switches:** `cfm edge waf native off` removes the drop-in, and a
 single rule goes back with `source = lua` in `cfm_waf_config.lua`.
 
 ## Tests and gates (CLAUDE.md, both repos)
@@ -419,18 +498,24 @@ single rule goes back with `source = lua` in `cfm_waf_config.lua`.
 - `make package deb test-nginx CFM_EDGE_ASAN=1`;
 - `cfm-conf.sh` with the rules file;
 - Test::Nginx cases: off costs nothing, a bad file loads nothing and the edge
-  starts, `not_loaded=`, `partial=1`, HTTP/2 and HTTP/3 bodies;
+  starts, `not_loaded=` (and the `engine_min` exception), `budget=1`, an
+  urlencoded body's `raw_head`, HTTP/2 and HTTP/3 bodies;
 - `make test-all`;
 - two reviews (the author's and an independent one), then a canary.
 
 **CFM:**
-- the shared parity fixture, run by Lua and by the Rust test;
+- the shared parity fixture, run by Lua and by the Rust test. It lives in
+  CFM (`scripts/tests/fixtures/waf_native_parity.txt`). cfm-edge's test
+  reads it from `CFM_DIR` and fails without CFM's checkout, as
+  `cfm-conf.sh` does;
 - Lua↔Go↔file parity of id, mode and `source` (extends
   `TestWAFRuleIDs_LuaParity`);
 - the Go schema validator, run against the same fixture;
 - the deploy test for the rules file (`not_loaded=` fails it), and
   `check_package_proxy_config_deploy.sh`;
-- a Lua test that a resumed POST and a rule not loaded run the twin.
+- Lua tests that the twin runs for a resumed POST, a rule not loaded, a
+  foreign `set` and `budget=1`;
+- a Lua test that a burn-in body records its hits only in the second pass.
 
 ## Costs and risks
 
@@ -450,13 +535,14 @@ single rule goes back with `source = lua` in `cfm_waf_config.lua`.
 - **Rule velocity** is kept by the data design. A new *kind* still needs a
   cfm-edge release, which is why the schema reserves the kinds above now.
 
-## Open questions for the operator
+## Decisions (operator, 2026-12-21)
 
-1. The JSON parser: extend `cfm_certs`' own reader (no new crate), or take
-   `serde_json` through a reviewed `Cargo.lock` diff?
-2. First rule: 416 (proposed) or 402?
-3. The CFG `source` switch: per rule (proposed), or per family?
-4. Phase 3 at all, or stop after the body rules and keep the URI / args
-   rules in Lua until a reason appears?
-5. `past_mode`: default `logonly` with a held ban (proposed), or inherit the
-   rule's mode for rules already at `block` with a long clean record?
+1. **The JSON parser:** extend `cfm_certs`' own reader; no new crate. `rx`,
+   when it comes, brings `regex`, `regex-automata` and `regex-syntax`
+   through a reviewed `Cargo.lock` diff, decided then.
+2. **First rule:** 416, to prove the plumbing; 402 next, for the coverage.
+3. **The CFG `source` switch:** per rule.
+4. **Phase 3:** not now. Stop after the body rules; the URI / args rules
+   stay in Lua until a reason appears.
+5. **Past-window hits:** they keep 418 / 419's ids, slot and held bans
+   (above), replacing the `past_mode` the first draft proposed.
