@@ -251,13 +251,16 @@ if [ "${1:-}" = --stop ]; then
     PROC="${CFM_EDGE_PROC:-/proc}"
     NOW="${CFM_EDGE_NOW:-date}"
     ours() { [ "$(cat "$PROC/$1/comm" 2>/dev/null)" = cfm-edge ] && $KILL -0 "$1" 2>/dev/null; }
-    ours "$p" || exit 0
-    $KILL -QUIT "$p" 2>/dev/null || exit 0
+    # A $MAINPID already gone still reads the pid files: the old master of
+    # a hot upgrade may drain on while the new one died on its own.
+    w=""
+    ours "$p" && $KILL -QUIT "$p" 2>/dev/null && w="$p"
     end=$(( $($NOW +%s) + ${STOP_DRAIN_SEC:-85} ))
-    w="$p"
     while :; do
         for f in "$PIDF" "$PIDF.oldbin"; do
-            q="$(cat "$f" 2>/dev/null)"
+            # small_read: a FIFO or a symlink planted in the pid dir must not
+            # hang the stop past TimeoutStopSec (then SIGKILL, no drain)
+            q="$(small_read "$f")"
             case "$q" in "" | *[!0-9]*) continue ;; esac
             case " $w " in *" $q "*) continue ;; esac
             ours "$q" && $KILL -QUIT "$q" 2>/dev/null && w="$w $q"

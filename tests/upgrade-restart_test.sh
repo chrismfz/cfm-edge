@@ -678,6 +678,20 @@ master 2002 1; master 1001 3; echo 1001 >"$S/run/cfm-edge.pid"; stop_go 2002
 has "kill -QUIT 2002"; has "kill -QUIT 1001"; hasnt "kill -TERM"
 [ ! -e "$S/alive.1001" ] || fail "$CURRENT: returned while the pid file's master still ran"
 [ "$(grep -c '^kill -QUIT 1001' <<<"$CALLS")" = 1 ] || fail "$CURRENT: QUIT sent more than once"
+stop_prep "stop: MAINPID already gone, the old master still drains in the pid file: waited for"
+master 1001 3; echo 1001 >"$S/run/cfm-edge.pid"; stop_go 2002
+hasnt "kill -QUIT 2002"; has "kill -QUIT 1001"; hasnt "kill -TERM"
+[ ! -e "$S/alive.1001" ] || fail "$CURRENT: returned while the pid file's master still ran"
+stop_prep "stop: the old master in .oldbin gets one QUIT only"
+master 2002 2; master 1001 4; echo 1001 >"$S/run/cfm-edge.pid.oldbin"; stop_go 2002
+[ "$(grep -c '^kill -QUIT 1001' <<<"$CALLS")" = 1 ] || fail "$CURRENT: QUIT sent more than once"
+stop_prep "stop: a FIFO as the pid file does not hang the stop"
+master 2002 1; mkfifo "$S/run/cfm-edge.pid"; t0=$(date +%s); stop_go 2002 3; t1=$(date +%s)
+[ $((t1 - t0)) -lt 10 ] || fail "$CURRENT: took $((t1 - t0)) s"
+has "kill -QUIT 2002"; hasnt "kill -TERM"
+stop_prep "stop: a symlink as the pid file is not followed"
+master 2002 1; master 1001 50; echo 1001 >"$S/elsewhere"; ln -s "$S/elsewhere" "$S/run/cfm-edge.pid"; stop_go 2002
+hasnt "kill -QUIT 1001"; hasnt "kill -TERM"
 stop_prep "stop: a pid file naming another process is ignored"
 master 2002 1; master 1001 50 sshd; echo 1001 >"$S/run/cfm-edge.pid"; stop_go 2002
 hasnt "kill -QUIT 1001"; hasnt "kill -TERM"
