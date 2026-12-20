@@ -1457,9 +1457,10 @@ fn shrink_held(
     }
 }
 
-/// The current half as an index, when it is what the loader wrote (its
-/// checksum) and opens; `None` otherwise. Under the claim.
-fn trusted_current(w: &Worker, h: &Header, active: u32) -> Option<Index> {
+/// The current half, when it is what the loader wrote (its checksum);
+/// `None` otherwise. Under the claim, which keeps every writer out of it for
+/// as long as the slice is used.
+fn trusted_current<'a>(w: &'a Worker, h: &Header, active: u32) -> Option<&'a [u8]> {
     if active > 1 {
         return None;
     }
@@ -1468,10 +1469,7 @@ fn trusted_current(w: &Worker, h: &Header, active: u32) -> Option<Index> {
     // SAFETY: the current half of this process's own mapping; only the claim
     // holder writes a half, and this process holds the claim
     let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-    if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
-        return None;
-    }
-    BlobView::open(cur).ok().map(|v| Index::from_blob(&v))
+    (fnv64(cur) == h.sum[a].load(Ordering::Acquire)).then_some(cur)
 }
 
 /// An INCOMPLETE dump of `names` names (merged, never guarded) ends a hold
@@ -1503,6 +1501,8 @@ struct Built {
     mode: &'static str,
     /// the `blob=` word: the compare's verdict, or `used` when it is loaded
     side_word: &'static str,
+    /// names whose refused entry kept the current pair (keep_old)
+    kept: usize,
 }
 
 /// Phase 3c step 3 (`blob=on`): the load from the daemon's blob bound to
@@ -1537,6 +1537,17 @@ fn from_blob(
         fallback("the daemon made no blob for this file");
         return None;
     }
+    // the Lua's keep_old needs the names of the refused entries, which the
+    // daemon's blob does not carry: a complete dump with any, replacing what
+    // is loaded, is parsed (the fleet's dumps have none; ROADMAP §4). Known
+    // from the manifest alone, before the blob is read.
+    if m.fail > 0 && m.complete && active <= 1 {
+        fallback(&format!(
+            "the dump has refused entries (fail={}): parsed, so that their names keep their current pairs",
+            m.fail
+        ));
+        return None;
+    }
     let theirs = match read_bound_blob(w, dir, m, mtext) {
         Ok(b) => b,
         // the daemon's next write began (blob first): a normal race, as
@@ -1563,16 +1574,6 @@ fn from_blob(
     // check (`verify`), so a blob that would fail it is never published
     if probe_bad(&v) != 0 {
         fallback("a name does not answer as its tables say");
-        return None;
-    }
-    // the Lua's keep_old needs the names of the refused entries, which the
-    // daemon's blob does not carry: a complete dump with any replacing what
-    // is loaded is parsed (the fleet's dumps have none; ROADMAP §4)
-    if m.fail > 0 && m.complete && active <= 1 {
-        fallback(&format!(
-            "the dump has refused entries (fail={}): parsed, so that their names keep their current pairs",
-            m.fail
-        ));
         return None;
     }
     let st = cfm_certs::BuildStats {
@@ -1620,6 +1621,7 @@ fn from_blob(
             ver,
             mode: if hold { "merge_shrink" } else { "merge" },
             side_word: "used",
+            kept: 0,
         });
     }
     let (exact, wild) = (v.n_exact(), v.n_wild());
@@ -1632,6 +1634,7 @@ fn from_blob(
         ver,
         mode: "replace",
         side_word: "used",
+        kept: 0,
     })
 }
 
@@ -1805,7 +1808,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             let (mut new, st, failed) = Index::build_owned_failed(dump);
             // the verdict, or the daemon's blob still to compare once this JSON's
             // own encoding exists (a complete dump: the blob published below, not
-            // a second encode; otherwise now, before any merge)
+            // a second encode; otherwise now, before any merge; and before a
+            // shrink guard's merge or a keep_old, which encode this dump alone
+            // for it then)
             let mut pending: Option<(Vec<u8>, Vec<&'static str>)> = None;
             let mut side_word: &'static str = match bind {
                 Bind::None => "none",
@@ -1871,19 +1876,32 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 );
                 return;
             }
-            // the Lua's keep_old: a name whose entry was refused keeps the pair
+            // the Lua's keep_old (for what this store refuses: a missing PEM or
+            // the wrong shape; the Lua also refuses a pair OpenSSL cannot
+            // parse, ROADMAP §4): a name whose entry was refused keeps the pair
             // the current half holds for it, rather than going to nginx's
             // default certificate. From a half the loader wrote only (not
             // after a failed check). The daemon's blob is this dump's alone:
             // compared first.
-            if !failed.is_empty() && reseed_why != RESEED_CHECK && active <= 1 {
-                if let Some((theirs, why)) = pending.take() {
-                    let mine = cfm_certs::encode(&new).ok();
-                    side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
-                }
-                if let Some(cur) = trusted_current(w, h, active) {
-                    let kept = new.keep_old(&failed, &cur);
-                    if !kept.is_empty() {
+            // Only the kept pairs are copied (a refused name the current half
+            // does not hold costs a lookup); the daemon's blob is compared with
+            // this dump's own encoding only when something will be kept.
+            let mut n_kept = 0usize;
+            if !failed.is_empty()
+                && reseed_why != RESEED_CHECK
+                && let Some(cur) = trusted_current(w, h, active)
+                && let Ok(cv) = BlobView::open(cur)
+            {
+                let any = failed.exact.iter().any(|n| !new.exact.contains_key(n) && cv.get(false, n).is_some())
+                    || failed.wild.iter().any(|n| !new.wild.contains_key(n) && cv.get(true, n).is_some());
+                if any {
+                    if let Some((theirs, why)) = pending.take() {
+                        let mine = cfm_certs::encode(&new).ok();
+                        side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+                    }
+                    let kept = new.keep_old_from_blob(&failed, &cv);
+                    n_kept = kept.len();
+                    {
                         let shown: Vec<String> = kept.iter().take(5).map(|n| safe(n)).collect();
                         ngx_log_error!(
                             NGX_LOG_WARN,
@@ -2003,6 +2021,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 ver,
                 mode,
                 side_word,
+                kept: n_kept,
             }
         }
     };
@@ -2015,6 +2034,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         ver,
         mode,
         side_word,
+        kept,
     } = built;
     if blob.len() > w.max {
         ngx_log_error!(
@@ -2110,8 +2130,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // still needs the Lua's own version and digests (decision 2). One atomic
     // word for flags and `active` is phase 4's (ROADMAP §4)
     let mut flags = 0;
-    // merge and merge_shrink: the content is not the file's alone
-    if mode != "replace" {
+    // merge and merge_shrink, or a replace that kept a current pair: the
+    // content is not the file's alone (a reload re-reads it)
+    if mode != "replace" || kept > 0 {
         flags |= LOOKUP_FLAG_MERGED;
     }
     if !complete {

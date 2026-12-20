@@ -17,7 +17,11 @@ Fixed / Hardened / Security / Removed**.
   `blob=on`, a complete dump with refused entries over a loaded store is
   parsed, since the daemon's blob does not name them (the fleet's dumps have
   none). The native check is the PEM's shape, not an OpenSSL parse: a pair
-  that has the shape and does not parse is not kept yet. `cfm_certs` gains
+  that has the shape and does not parse is not kept yet. A generation with
+  a kept pair is MERGED (not the file's alone), so a reload re-reads the
+  file and keeps the pair again; a failed check, an untrusted half or a new
+  zone keep nothing. `cfm_certs` gains `BlobView::get`,
+  `Index::keep_old_from_blob` (only the kept pairs are copied),
   `Index::build_owned_failed` / `keep_old`, and `examples/encode.rs` writes
   the new clean blob fixture the tests use.
 - **`cfm_certs_shadow` holds back a sudden shrink, as the Lua does

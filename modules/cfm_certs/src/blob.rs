@@ -321,6 +321,19 @@ impl<'a> BlobView<'a> {
         self.pair(self.lookup_id(raw_sni)?)
     }
 
+    /// The pair stored under exactly this name (already normalised) in the
+    /// exact table, or the wildcard table when `wild`: no SNI rules (that is
+    /// [`lookup`](Self::lookup)). For the loader's `keep_old`, which takes a
+    /// refused name's pair from the current blob without copying the rest.
+    pub fn get(&self, wild: bool, name: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+        let (tab, n) = if wild {
+            (self.wild_tab, self.n_wild)
+        } else {
+            (self.exact_tab, self.n_exact)
+        };
+        self.pair(self.find(tab, n, name)?)
+    }
+
     /// Every exact and wildcard name with its pair, in blob order: what the
     /// self-check walks.
     pub fn names(&self) -> impl Iterator<Item = (bool, &'a [u8], usize)> + '_ {

@@ -512,7 +512,24 @@ Done (spec `--without-*`):
     native store only one of the wrong shape, so a pair of the right shape
     that does not parse is neither refused nor kept natively; phase 4 needs
     a parse check at load (the pairs once, cached by content) feeding the
-    same `keep_old`. Open before phase 4, from its
+    same `keep_old`, on the blob path too. A real case: an encrypted private
+    key has the right shape, the daemon's scan never parses keys, and the
+    Lua's `parse_pem_priv_key` refuses it and keeps the old pair (under 3b
+    the Lua serves that name, `unclean`). Also open, from keep_old's
+    reviews (2026-12-20):
+    - the daemon's blob does not name the refused entries, so a complete
+      dump with any is parsed under `blob=on`; the plan "after phase 4: the
+      edge follows the blob" needs the manifest to list them (or the daemon
+      to drop shape-failing entries itself: a key file with no PRIVATE KEY
+      block reaches today's dump as it is);
+    - a kept pair lives only in the zone: a new zone (a boot, a restart, a
+      hot upgrade, a `max=` change), a failed check and an untrusted half
+      lose it, and the refused name then goes to nginx's default
+      certificate until the daemon sends a good entry;
+    - across a reload the native store keeps the pair (the generation is
+      MERGED, so the reload re-reads the file and keeps it again), where
+      the Lua's new workers keep nothing; under 3b the generation is not
+      served natively (flags), in phase 4 keeping is the better choice. Open before phase 4, from its
     adversarial review (2026-12-20):
     - after a failed check (`RESEED_CHECK`), or with a current half whose
       checksum fails, a shrunk dump replaces (there is nothing trusted to

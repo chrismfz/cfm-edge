@@ -59,7 +59,9 @@ pub struct BuildStats {
 /// The normalised names of the entries a build skipped although they had a
 /// name (a missing PEM, or one failing [`pem_shape_ok`]): the Lua's
 /// `keep_old` keeps the current pair for each ([`Index::keep_old`]). An
-/// entry with an empty name has nothing to keep and is not listed.
+/// entry with an empty name has nothing to keep and is not listed. The Lua
+/// also refuses (and keeps the old pair for) a pair OpenSSL cannot parse,
+/// such as an encrypted key; this shape check does not see that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Failed {
     pub exact: Vec<Vec<u8>>,
@@ -146,6 +148,33 @@ impl Index {
                 }
                 if let Some(p) = theirs.get(n) {
                     mine.insert(n.clone(), p.clone());
+                    kept.push(n.clone());
+                }
+            }
+        }
+        kept
+    }
+
+    /// [`Index::keep_old`] from a blob (the loader's current half): only
+    /// the kept pairs are copied, never the rest of the blob.
+    pub fn keep_old_from_blob(&mut self, failed: &Failed, current: &crate::blob::BlobView<'_>) -> Vec<Vec<u8>> {
+        let mut kept = Vec::new();
+        for (wild, mine, names) in [
+            (false, &mut self.exact, &failed.exact),
+            (true, &mut self.wild, &failed.wild),
+        ] {
+            for n in names {
+                if mine.contains_key(n) {
+                    continue;
+                }
+                if let Some((c, k)) = current.get(wild, n) {
+                    mine.insert(
+                        n.clone(),
+                        Pair {
+                            cert_pem: String::from_utf8_lossy(c).into_owned(),
+                            key_pem: String::from_utf8_lossy(k).into_owned(),
+                        },
+                    );
                     kept.push(n.clone());
                 }
             }
@@ -328,6 +357,36 @@ mod tests {
         // the wild failure keeps the wild pair, not the exact one of that name
         assert!(ix.wild[&b"w.gr".to_vec()].cert_pem.contains("WW"));
         assert!(!ix.exact.contains_key(b"w.gr".as_slice()));
+    }
+
+    // a failure BEFORE a good entry of the same name keeps nothing either
+    // (the Lua's later good entry replaces the kept pair); the blob variant
+    // keeps what the index variant keeps
+    #[test]
+    fn keep_old_order_and_blob() {
+        let cur = Index::build_owned(Dump {
+            exact: vec![entry("a.gr", Some("A")), entry("b.gr", Some("B"))],
+            wild: vec![entry("w.gr", Some("WW"))],
+            ..Dump::default()
+        })
+        .0;
+        let blob = crate::blob::encode(&cur).unwrap();
+        let v = crate::blob::BlobView::open(&blob).unwrap();
+        let dump = Dump {
+            exact: vec![raw("b.gr", "bad"), entry("b.gr", Some("B2")), entry("a.gr", None)],
+            wild: vec![raw("w.gr", "bad")],
+            ..Dump::default()
+        };
+        let (mut one, _, failed) = Index::build_owned_failed(dump.clone());
+        let (mut two, _, _) = Index::build_owned_failed(dump);
+        let k1 = one.keep_old(&failed, &cur);
+        let k2 = two.keep_old_from_blob(&failed, &v);
+        assert_eq!(k1, k2);
+        assert_eq!(one, two);
+        assert_eq!(k1, vec![b"a.gr".to_vec(), b"w.gr".to_vec()]);
+        assert!(one.exact[&b"b.gr".to_vec()].cert_pem.contains("B2"));
+        assert_eq!(v.get(false, b"w.gr"), None);
+        assert!(v.get(true, b"w.gr").is_some());
     }
 
     #[test]

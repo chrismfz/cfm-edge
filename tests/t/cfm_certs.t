@@ -1919,7 +1919,7 @@ mode=replace exact=1
 
 
 
-=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (PARTIAL), and a good entry of the dump wins
+=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (MERGED|PARTIAL: not the file's alone), the dump's other names as it says
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -1953,9 +1953,9 @@ mode=replace exact=1
         }
     }'
 --- response_body
-a.example rc=1 flags=4 cert=A
-www.a.example rc=1 flags=4 cert=A2
-c.example rc=1 flags=4 cert=C
+a.example rc=1 flags=5 cert=A
+www.a.example rc=1 flags=5 cert=A2
+c.example rc=1 flags=5 cert=C
 --- timeout: 10
 --- error_log eval
 [qr/\[warn\] .*ver=v10 fail=2: 1 names keep their current pair \(keep_old\): a\.example$/m,
@@ -1989,11 +1989,11 @@ keep their current pair
 
 
 
-=== TEST 75: keep_old with blob=on: a complete dump with refused entries over a loaded store is parsed (the blob does not name them), and the daemon's blob is still compared
+=== TEST 75: keep_old with blob=on: a complete dump with refused entries over a loaded store is parsed (the blob does not name them); the daemon's blob is compared with the dump alone, before the keep (blob=same)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
 --- user_files eval
-::files("dump.json" => $::DUMP,
+::files("dump.json" => '{"version":"v0","complete":true,"exact":[' . ::entry("host", "nokey.test", "OLDK") . '],"wild":[]}',
         "s.blob" => $::PBLOB, "s.manifest" => ::manifest(), "s.json" => $::PJSON)
 --- config eval
 ::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
@@ -2005,7 +2005,45 @@ put
 --- wait: 3
 --- error_log eval
 [qr/\[warn\] .*ver=v-blob-parity-1 blob=on: the daemon's blob not used \(the dump has refused entries \(fail=6\): parsed, so that their names keep their current pairs\): the file is parsed/,
- qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 ok=19 fail=6 .* blob=same blob_ms=\d+/]
+ qr/ver=v-blob-parity-1 fail=6: 1 names keep their current pair \(keep_old\): nokey\.test$/m,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=14 wild=3 ok=19 fail=6 .* blob=same blob_ms=\d+/]
 --- no_error_log
 [error]
 blob=used
+
+
+
+=== TEST 76: keep_old across a reload: the kept pair makes the store not the file's alone, so the reload re-reads it (reason=reload) and keeps the pair again
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP2 . ']=])
+            ngx.sleep(2.5)
+            put([=[' . $::KEEP . ']=])
+            ngx.sleep(2.5)
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 12
+--- wait: 1
+--- grep_error_log eval
+qr/names keep their current pair \(keep_old\): \S+|loaded ver=v10 [^\n]* reason=\w+/
+--- grep_error_log_out eval
+qr/\Anames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n]* reason=file\nnames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n]* reason=reload\n\z/
+--- no_error_log
+[error]
