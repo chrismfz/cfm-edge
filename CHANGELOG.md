@@ -9,6 +9,17 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow` keeps a refused name's current pair, as the Lua's
+  `keep_old` (a phase 4 prerequisite, ROADMAP §4).** A name whose entry the
+  dump refuses (no PEM, or one of the wrong shape) keeps the pair the current
+  store holds for it instead of going to nginx's default certificate, unless
+  another entry of the dump holds it; a warn line names what was kept. Under
+  `blob=on`, a complete dump with refused entries over a loaded store is
+  parsed, since the daemon's blob does not name them (the fleet's dumps have
+  none). The native check is the PEM's shape, not an OpenSSL parse: a pair
+  that has the shape and does not parse is not kept yet. `cfm_certs` gains
+  `Index::build_owned_failed` / `keep_old`, and `examples/encode.rs` writes
+  the new clean blob fixture the tests use.
 - **`cfm_certs_shadow` holds back a sudden shrink, as the Lua does
   (`merge_shrink`; a phase 4 prerequisite, ROADMAP §4).** A complete dump
   with under two thirds of the names of the last complete dump taken (at

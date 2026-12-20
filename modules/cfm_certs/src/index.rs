@@ -56,6 +56,22 @@ pub struct BuildStats {
     pub fail: usize,
 }
 
+/// The normalised names of the entries a build skipped although they had a
+/// name (a missing PEM, or one failing [`pem_shape_ok`]): the Lua's
+/// `keep_old` keeps the current pair for each ([`Index::keep_old`]). An
+/// entry with an empty name has nothing to keep and is not listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    pub exact: Vec<Vec<u8>>,
+    pub wild: Vec<Vec<u8>>,
+}
+
+impl Failed {
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.wild.is_empty()
+    }
+}
+
 /// The index: `exact` and `wild` keyed by the normalised name, the last
 /// entry for a name winning (the Lua writes `next_store[key]` in order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,18 +106,51 @@ impl Index {
     /// As [`Index::build`], taking the dump's strings instead of copying
     /// them: the loader holds one copy of each PEM, not two.
     pub fn build_owned(d: Dump) -> (Index, BuildStats) {
+        let (ix, st, _) = Index::build_owned_failed(d);
+        (ix, st)
+    }
+
+    /// As [`Index::build_owned`], with the names of the entries it skipped
+    /// ([`Failed`]).
+    pub fn build_owned_failed(d: Dump) -> (Index, BuildStats, Failed) {
         let mut ix = Index {
             version: d.version,
             ..Index::default()
         };
         let mut st = BuildStats::default();
+        let mut failed = Failed::default();
         for e in d.exact {
-            add_owned(&mut ix.exact, e, &mut st);
+            add_owned(&mut ix.exact, e, &mut st, &mut failed.exact);
         }
         for e in d.wild {
-            add_owned(&mut ix.wild, e, &mut st);
+            add_owned(&mut ix.wild, e, &mut st, &mut failed.wild);
         }
-        (ix, st)
+        (ix, st, failed)
+    }
+
+    /// The Lua's `keep_old`: a name of `failed` that no entry of this index
+    /// holds keeps the pair `current` holds for it (the same kind, exact or
+    /// wild), rather than going to nginx's default certificate. A name an
+    /// entry of the same dump does hold keeps that entry, whichever came
+    /// first (in the Lua a later good entry replaces the kept pair, and a
+    /// later failure keeps nothing over a good one). Returns the names kept.
+    pub fn keep_old(&mut self, failed: &Failed, current: &Index) -> Vec<Vec<u8>> {
+        let mut kept = Vec::new();
+        for (mine, theirs, names) in [
+            (&mut self.exact, &current.exact, &failed.exact),
+            (&mut self.wild, &current.wild, &failed.wild),
+        ] {
+            for n in names {
+                if mine.contains_key(n) {
+                    continue;
+                }
+                if let Some(p) = theirs.get(n) {
+                    mine.insert(n.clone(), p.clone());
+                    kept.push(n.clone());
+                }
+            }
+        }
+        kept
     }
 
     /// The index a blob holds (for merging an incomplete dump into it).
@@ -155,7 +204,7 @@ impl Index {
     }
 }
 
-fn add_owned(map: &mut HashMap<Vec<u8>, Pair>, e: Entry, st: &mut BuildStats) {
+fn add_owned(map: &mut HashMap<Vec<u8>, Pair>, e: Entry, st: &mut BuildStats, failed: &mut Vec<Vec<u8>>) {
     let name = normalize_name(e.name.as_deref().unwrap_or("").as_bytes());
     match (name.is_empty(), e.cert_pem, e.key_pem) {
         (false, Some(cert_pem), Some(key_pem)) => {
@@ -165,7 +214,12 @@ fn add_owned(map: &mut HashMap<Vec<u8>, Pair>, e: Entry, st: &mut BuildStats) {
                 st.ok += 1;
             } else {
                 st.fail += 1;
+                failed.push(name);
             }
+        }
+        (false, _, _) => {
+            st.fail += 1;
+            failed.push(name);
         }
         _ => st.fail += 1,
     }
@@ -223,6 +277,57 @@ mod tests {
         assert_eq!(normalize_name(b"\xa0x"), b"\xa0x");
         // ASCII only: UTF-8 upper case is kept as is
         assert_eq!(normalize_name("ΑΒ.gr".as_bytes()), "ΑΒ.gr".as_bytes());
+    }
+
+    fn entry(n: &str, cert: Option<&str>) -> Entry {
+        Entry {
+            name: Some(n.into()),
+            cert_pem: cert.map(|t| format!("-----BEGIN CERTIFICATE-----\n{t}\n-----END CERTIFICATE-----\n")),
+            key_pem: Some("-----BEGIN PRIVATE KEY-----\nK\n-----END PRIVATE KEY-----\n".into()),
+        }
+    }
+
+    // a certificate with no PEM block: fails the shape check
+    fn raw(n: &str, cert: &str) -> Entry {
+        Entry {
+            cert_pem: Some(cert.into()),
+            ..entry(n, Some("x"))
+        }
+    }
+
+    // the Lua's keep_old: a failed name keeps the current pair, unless the
+    // same dump holds a good entry for it (before or after the failure); a
+    // name with no current pair keeps nothing; exact and wild apart
+    #[test]
+    fn keep_old() {
+        let cur = Index::build_owned(Dump {
+            exact: vec![entry("a.gr", Some("A")), entry("b.gr", Some("B")), entry("w.gr", Some("WE"))],
+            wild: vec![entry("w.gr", Some("WW"))],
+            ..Dump::default()
+        })
+        .0;
+        let (mut ix, st, failed) = Index::build_owned_failed(Dump {
+            exact: vec![
+                entry("A.gr.", None),
+                entry("b.gr", Some("B2")),
+                raw("b.gr", "not a pem"),
+                entry("c.gr", None),
+                entry("", None),
+            ],
+            wild: vec![raw("w.gr", "bad")],
+            ..Dump::default()
+        });
+        assert_eq!((st.ok, st.fail), (1, 5));
+        assert_eq!(failed.exact, vec![b"a.gr".to_vec(), b"b.gr".to_vec(), b"c.gr".to_vec()]);
+        assert_eq!(failed.wild, vec![b"w.gr".to_vec()]);
+        let kept = ix.keep_old(&failed, &cur);
+        assert_eq!(kept, vec![b"a.gr".to_vec(), b"w.gr".to_vec()]);
+        assert!(ix.exact[&b"a.gr".to_vec()].cert_pem.contains("\nA\n"));
+        assert!(ix.exact[&b"b.gr".to_vec()].cert_pem.contains("B2"));
+        assert!(!ix.exact.contains_key(b"c.gr".as_slice()));
+        // the wild failure keeps the wild pair, not the exact one of that name
+        assert!(ix.wild[&b"w.gr".to_vec()].cert_pem.contains("WW"));
+        assert!(!ix.exact.contains_key(b"w.gr".as_slice()));
     }
 
     #[test]

@@ -1,0 +1,93 @@
+{
+ "version": "v-blob-clean-1",
+ "generated_at": "2026-12-20T00:00:00Z",
+ "complete": true,
+ "exact": [
+  {
+   "host": "x1.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN1\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN1\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x2.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN2\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN2\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x3.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN3\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN3\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x4.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN4\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN4\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x5.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN5\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN5\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x6.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN6\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN6\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x7.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN7\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN7\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x8.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN8\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN8\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x9.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN9\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN9\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x10.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN10\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN10\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x11.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN11\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN11\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "host": "x12.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEAN12\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEAN12\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  }
+ ],
+ "wild": [
+  {
+   "suffix": "w1.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEANW1\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEANW1\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  },
+  {
+   "suffix": "w2.clean.test",
+   "cert_pem": "-----BEGIN CERTIFICATE-----\nCLEANW2\n-----END CERTIFICATE-----\n",
+   "key_pem": "-----BEGIN PRIVATE KEY-----\nCLEANW2\n-----END PRIVATE KEY-----\n",
+   "fingerprint": "x"
+  }
+ ]
+}

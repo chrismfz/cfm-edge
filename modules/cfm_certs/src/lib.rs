@@ -14,7 +14,7 @@ pub mod json;
 pub mod manifest;
 
 pub use blob::{encode, BlobError, BlobView};
-pub use index::{lookup_order, normalize_name, BuildStats, Index, Pair, SNI_MAX};
+pub use index::{lookup_order, normalize_name, BuildStats, Failed, Index, Pair, SNI_MAX};
 pub use json::{parse_dump, Dump, Entry, Error, Limits};
 pub use manifest::{parse_manifest, Manifest, MANIFEST_MAX};
 

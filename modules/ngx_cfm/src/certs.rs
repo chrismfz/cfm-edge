@@ -1457,6 +1457,23 @@ fn shrink_held(
     }
 }
 
+/// The current half as an index, when it is what the loader wrote (its
+/// checksum) and opens; `None` otherwise. Under the claim.
+fn trusted_current(w: &Worker, h: &Header, active: u32) -> Option<Index> {
+    if active > 1 {
+        return None;
+    }
+    let a = active as usize;
+    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: the current half of this process's own mapping; only the claim
+    // holder writes a half, and this process holds the claim
+    let cur = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+    if fnv64(cur) != h.sum[a].load(Ordering::Acquire) {
+        return None;
+    }
+    BlobView::open(cur).ok().map(|v| Index::from_blob(&v))
+}
+
 /// An INCOMPLETE dump of `names` names (merged, never guarded) ends a hold
 /// when it is not a shrink itself, as the Lua resets its timer on any
 /// payload that is not one: a mount that comes back between two losses
@@ -1546,6 +1563,16 @@ fn from_blob(
     // check (`verify`), so a blob that would fail it is never published
     if probe_bad(&v) != 0 {
         fallback("a name does not answer as its tables say");
+        return None;
+    }
+    // the Lua's keep_old needs the names of the refused entries, which the
+    // daemon's blob does not carry: a complete dump with any replacing what
+    // is loaded is parsed (the fleet's dumps have none; ROADMAP §4)
+    if m.fail > 0 && m.complete && active <= 1 {
+        fallback(&format!(
+            "the dump has refused entries (fail={}): parsed, so that their names keep their current pairs",
+            m.fail
+        ));
         return None;
     }
     let st = cfm_certs::BuildStats {
@@ -1775,7 +1802,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             let complete = dump.complete;
             let ver = safe(dump.version.as_bytes());
             let dump_version = dump.version.as_bytes().to_vec();
-            let (new, st) = Index::build_owned(dump);
+            let (mut new, st, failed) = Index::build_owned_failed(dump);
             // the verdict, or the daemon's blob still to compare once this JSON's
             // own encoding exists (a complete dump: the blob published below, not
             // a second encode; otherwise now, before any merge)
@@ -1843,6 +1870,33 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                     side_word
                 );
                 return;
+            }
+            // the Lua's keep_old: a name whose entry was refused keeps the pair
+            // the current half holds for it, rather than going to nginx's
+            // default certificate. From a half the loader wrote only (not
+            // after a failed check). The daemon's blob is this dump's alone:
+            // compared first.
+            if !failed.is_empty() && reseed_why != RESEED_CHECK && active <= 1 {
+                if let Some((theirs, why)) = pending.take() {
+                    let mine = cfm_certs::encode(&new).ok();
+                    side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+                }
+                if let Some(cur) = trusted_current(w, h, active) {
+                    let kept = new.keep_old(&failed, &cur);
+                    if !kept.is_empty() {
+                        let shown: Vec<String> = kept.iter().take(5).map(|n| safe(n)).collect();
+                        ngx_log_error!(
+                            NGX_LOG_WARN,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: ver={} fail={}: {} names keep their current pair (keep_old): {}{}",
+                            ver,
+                            st.fail,
+                            kept.len(),
+                            shown.join(" "),
+                            if kept.len() > 5 { " ..." } else { "" }
+                        );
+                    }
+                }
             }
             if !complete {
                 shrink_seen_incomplete(w, h, new.exact.len() + new.wild.len(), active);

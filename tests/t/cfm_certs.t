@@ -54,6 +54,12 @@ our $DUMP2 = $DUMP =~ s/"v1"/"v2"/r =~ s/\],"wild"/,@{[entry("host", "c.example"
 # the shrink guard's cases: a complete dump of one name (v4, under two thirds
 # of $DUMP2's four), and a complete dump of $n exact names
 our $SMALL = '{"version":"v4","complete":true,"exact":[' . entry("host", "c.example", "C2") . '],"wild":[]}';
+# keep_old: a.example's entry has no key (refused, keeps its current pair),
+# an entry with no name is refused with nothing to keep, the rest is good
+our $KEEP = '{"version":"v10","complete":true,"exact":['
+  . '{"host":"a.example","cert_pem":"' . (pem("Z"))[0] . '"},' . '{"host":"","cert_pem":"x","key_pem":"y"},'
+  . entry("host", "WWW.a.example.", "A2") . "," . entry("host", "c.example", "C")
+  . '],"wild":[' . entry("suffix", "b.example", "B") . ']}';
 sub big { my ($n, $v) = @_;
     '{"version":"' . $v . '","complete":true,"exact":['
     . join(",", map { entry("host", "n$_.big.test", "BIG$_") } 1 .. $n) . '],"wild":[]}' }
@@ -92,6 +98,11 @@ our $FIX = "$FindBin::Bin/../../modules/cfm_certs/tests/fixtures";
 our $PJSON = slurp("$FIX/blob_parity.json");
 our $PBLOB = slurp("$FIX/blob_parity.blob");
 our $PJSON2 = $PJSON =~ s/"v-blob-parity-1"/"v-blob-parity-2"/r;
+# a dump with no refused entry and its blob (cfm_certs' examples/encode.rs):
+# a complete dump with refused entries is parsed instead (keep_old)
+our $CJSON = slurp("$FIX/blob_clean.json");
+our $CBLOB = slurp("$FIX/blob_clean.blob");
+sub cmanifest { manifest(json => $CJSON, blob => $CBLOB, version => "v-blob-clean-1", ok => 14, fail => 0, @_) }
 # a manifest as CFM's snapshot_manifest.go writes it; %o overrides a field
 sub manifest {
     my (%o) = @_;
@@ -1715,7 +1726,7 @@ merged, not replaced
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
 --- user_files eval
 ::files("dump.json" => ::big(30, "vbig"),
-        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(), "s.json" => $::PJSON)
+        "s.blob" => $::CBLOB, "s.manifest" => ::cmanifest(), "s.json" => $::CJSON)
 --- config eval
 ::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
 --- request
@@ -1726,9 +1737,9 @@ put
 --- wait: 3
 --- error_log eval
 [qr/loaded ver=vbig complete=1 mode=replace exact=30 wild=0 .* blob=none/,
- qr/ver=v-blob-parity-1 holds 16 names, the last taken 30: merged, not replaced/,
- qr/loaded ver=v-blob-parity-1 complete=1 mode=merge_shrink exact=43 wild=3 ok=19 fail=6 .* blob=used blob_ms=\d+/,
- qr/checked gen=2 ver=v-blob-parity-1 exact=43 wild=3 pairs=\d+ bad=0/]
+ qr/ver=v-blob-clean-1 holds 14 names, the last taken 30: merged, not replaced/,
+ qr/loaded ver=v-blob-clean-1 complete=1 mode=merge_shrink exact=42 wild=2 ok=14 fail=0 .* blob=used blob_ms=\d+/,
+ qr/checked gen=2 ver=v-blob-clean-1 exact=42 wild=2 pairs=\d+ bad=0/]
 --- no_error_log
 [error]
 not used
@@ -1905,3 +1916,96 @@ ok
 --- no_error_log
 [error]
 mode=replace exact=1
+
+
+
+=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (PARTIAL), and a good entry of the dump wins
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP2 . ']=])
+            ngx.sleep(2.5)
+            put([=[' . $::KEEP . ']=])
+            ngx.sleep(2.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            for _, sni in ipairs({"a.example", "www.a.example", "c.example"}) do
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                ngx.say(sni, " rc=", rc, " flags=", tonumber(out.flags),
+                    " cert=", ffi.string(buf + out.version_len + out.name_len, out.cert_len):match("\n(%w+)\n"))
+            end
+        }
+    }'
+--- response_body
+a.example rc=1 flags=4 cert=A
+www.a.example rc=1 flags=4 cert=A2
+c.example rc=1 flags=4 cert=C
+--- timeout: 10
+--- error_log eval
+[qr/\[warn\] .*ver=v10 fail=2: 1 names keep their current pair \(keep_old\): a\.example$/m,
+ qr/loaded ver=v10 complete=1 mode=replace exact=3 wild=1 ok=3 fail=2 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 74: keep_old: a refused name with no current pair keeps nothing (no keep line)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => $::DUMP2,
+        "s.json" => '{"version":"v11","complete":true,"exact":[' . join(",", ::entry("host", "a.example", "A"),
+          ::entry("host", "WWW.a.example.", "A"), ::entry("host", "c.example", "C"),
+          '{"host":"d.example","cert_pem":"x","key_pem":"y"}') . '],"wild":[' . ::entry("suffix", "b.example", "B") . ']}')
+--- config eval
+::ren_loc([["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+qr/loaded ver=v11 complete=1 mode=replace exact=3 wild=1 ok=4 fail=1 /
+--- no_error_log
+[error]
+keep their current pair
+
+
+
+=== TEST 75: keep_old with blob=on: a complete dump with refused entries over a loaded store is parsed (the blob does not name them), and the daemon's blob is still compared
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.json" => $::DUMP,
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(), "s.json" => $::PJSON)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/\[warn\] .*ver=v-blob-parity-1 blob=on: the daemon's blob not used \(the dump has refused entries \(fail=6\): parsed, so that their names keep their current pairs\): the file is parsed/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 ok=19 fail=6 .* blob=same blob_ms=\d+/]
+--- no_error_log
+[error]
+blob=used

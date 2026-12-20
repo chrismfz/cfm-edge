@@ -505,7 +505,14 @@ Done (spec `--without-*`):
     (`mode=merge_shrink`, `shrink_hold=`, the Lua's rule and baseline; the
     hold is kept with the zone, so unlike the Lua's new workers a reload
     does not end it; an incomplete dump that is not a shrink ends a hold,
-    as in the Lua); `keep_old` is next. Open before phase 4, from its
+    as in the Lua); `keep_old` is native since 2026-12-20 for what the
+    native store refuses (a missing PEM or a wrong shape; a complete dump
+    with refused entries is parsed under `blob=on`, the blob not naming
+    them). Still open: the Lua refuses a pair OpenSSL cannot parse, the
+    native store only one of the wrong shape, so a pair of the right shape
+    that does not parse is neither refused nor kept natively; phase 4 needs
+    a parse check at load (the pairs once, cached by content) feeding the
+    same `keep_old`. Open before phase 4, from its
     adversarial review (2026-12-20):
     - after a failed check (`RESEED_CHECK`), or with a current half whose
       checksum fails, a shrunk dump replaces (there is nothing trusted to
@@ -1228,7 +1235,8 @@ Done (spec `--without-*`):
   refuses a configuration that has both. Before it: a reader that takes no
   lock (one word for the current half and its generation, a grace period
   before a half is reused or zeroed, copy then re-check the generation),
-  `keep_old` native, the shrink guard native (done 2026-12-20), and the
+  `keep_old` native (done 2026-12-20 for the shape check; a load-time parse
+  check still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
   back to). With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`
