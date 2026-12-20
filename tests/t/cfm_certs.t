@@ -1840,7 +1840,6 @@ put
  qr/loaded ver=v8 complete=1 mode=merge_shrink /]
 --- no_error_log
 [error]
-ver=v8 holds 1 names, the last taken 4: the shrink has lasted
 
 
 
@@ -1866,7 +1865,7 @@ ver=vmid holds
 
 
 
-=== TEST 72: the shrink guard: a reload during a hold with an incomplete file merges it (the held names stay), where it replaces without a hold
+=== TEST 72: the shrink guard: a reload during a hold with an incomplete file merges it, so the held names stay (without a hold it replaces: TEST 20/21)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=5s;
 --- config eval

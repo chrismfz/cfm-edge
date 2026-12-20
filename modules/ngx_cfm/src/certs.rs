@@ -318,7 +318,12 @@ fn reload_reseed(h: &Header) {
         h.input_len.store(0, Ordering::Release);
         h.input_sum.store(0, Ordering::Release);
     }
-    h.reseed.store(RESEED_RELOAD, Ordering::Release);
+    // a failed check's reseed stands: its load must not merge from the half
+    // that failed (the shrink guard and an incomplete file during a hold
+    // merge on a reload's)
+    if h.reseed.load(Ordering::Acquire) != RESEED_CHECK {
+        h.reseed.store(RESEED_RELOAD, Ordering::Release);
+    }
 }
 
 /// The fence after a worker's writes to the header (ROADMAP §4, the publish
@@ -1844,9 +1849,11 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             }
             // during a hold, a reload's reseed merges an incomplete dump too:
             // the merged store holds names the file lacks, and a reload must
-            // not drop them (independent review, 2026-12-20). The Lua's new
-            // workers seed from the file; under 3b the merged store is not
-            // clean, so the Lua serves its own then.
+            // not drop them (independent review, 2026-12-20). An incomplete
+            // file that is not a shrink has ended the hold just above
+            // (`shrink_seen_incomplete`), and then replaces as without one,
+            // as the Lua's new workers seed from the file; under 3b a merged
+            // store is not clean, so the Lua serves its own then.
             let held_reload = reseed_why == RESEED_RELOAD
                 && h.shrink_since.load(Ordering::Acquire) != 0
                 && h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0;
@@ -2079,11 +2086,16 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.reseed.store(RESEED_NONE, Ordering::Release);
     // a complete dump that replaced is the shrink guard's new baseline, and
     // ends any hold
-    // (not after a failed check: that replace takes the file whatever it
-    // holds, and a shrunk file must not become the baseline)
-    if complete && mode == "replace" && reason != "check" {
-        h.taken_n.store((n_exact + n_wild) as u64, Ordering::Release);
-        h.shrink_since.store(0, Ordering::Release);
+    // (after a failed check, that replace takes the file whatever it holds:
+    // a file that is itself a shrink then keeps the old baseline and hold,
+    // any other is the new baseline as usual)
+    if complete && mode == "replace" {
+        let n = (n_exact + n_wild) as u64;
+        let prev = h.taken_n.load(Ordering::Acquire);
+        if reason != "check" || prev == 0 || !shrunk(prev, n) {
+            h.taken_n.store(n, Ordering::Release);
+            h.shrink_since.store(0, Ordering::Release);
+        }
     }
     h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
