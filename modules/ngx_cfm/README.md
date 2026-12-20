@@ -124,14 +124,20 @@ that says a binary reads it): every pair is parsed at load with the calls
 the Lua's `store_pair` makes through lua-nginx-module (`parse_pem_cert`: the
 whole chain, `PEM_read_bio_X509_AUX` then `PEM_read_bio_X509` to the end;
 `parse_pem_priv_key`: `PEM_read_bio_PrivateKey`, here with no password, so
-an encrypted key does not parse, as it does not for the Lua). A name whose
-pair does not parse is refused (a warn line names it) and keep_old keeps its
-current pair; the generation is PARTIAL. Each process parses a pair once
-(by its content's SHA-256, the last two loads' pairs kept). Under `blob=on`
-a daemon's blob with a pair that does not parse is not used: the file is
+an encrypted key does not parse, as it does not for the Lua). Entry by
+entry, in the dump's order, as the Lua's `store_pair`: an entry whose pair
+does not parse is refused, a name keeps the dump's last entry that parsed,
+and a name with none is refused (a warn line names it) and keep_old keeps
+its current pair. No lookup flag says so (the Lua refuses the same pair,
+per name, so 3a and 3b go on for every other name); the `loaded` line counts
+a refused entry in `fail=`, as the Lua's ingest line does, and says
+`kept=` and `parse_ms=`. Each process parses a pair once (by its content's
+SHA-256, the last two loads' pairs kept). The mode is part of what was
+loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
+daemon's blob with a pair that does not parse is not used: the file is
 parsed. Not whether the key matches the certificate (the Lua does not check
 that either). An older cfm-edge refuses the parameter: the package's
-downgrade guard removes it.
+downgrade guard removes it. The zone's header is `CFMCERT7`.
 
 ## Build
 

@@ -146,7 +146,7 @@ guard_one() {
 
     dir=$(dirname "$DROPIN")
     tmp=$(mktemp "$dir/.cfm-certs.conf.pkg.XXXXXX" 2>/dev/null) || {
-        say "WARNING: $why, but $dir is not writable: $DROPIN keeps $opt= and every config test of an older cfm-edge FAILS; run cfm edge certs $opt off"
+        say "WARNING: $why, but $dir is not writable: $DROPIN keeps $opt= and every config test of an older cfm-edge FAILS; remove $opt= from it (cfm edge certs $opt off, where CFM has it)"
         return 0
     }
     if LC_ALL=C awk -v o="$opt" "$AWK_STRIP" "$DROPIN" >"$tmp" &&
@@ -156,7 +156,7 @@ guard_one() {
         say "WARNING: $why: removed $opt= from $DROPIN; $what"
     else
         rm -f "$tmp" 2>/dev/null
-        say "WARNING: $why, and $DROPIN could not be rewritten: it keeps $opt= and every config test of an older cfm-edge FAILS; run cfm edge certs $opt off"
+        say "WARNING: $why, and $DROPIN could not be rewritten: it keeps $opt= and every config test of an older cfm-edge FAILS; remove $opt= from it (cfm edge certs $opt off, where CFM has it)"
     fi
     return 0
 }

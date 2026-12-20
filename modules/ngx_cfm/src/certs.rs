@@ -188,7 +188,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5436; // "CFMCERT6": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5437; // "CFMCERT7": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -235,10 +235,11 @@ struct Header {
     /// What the current blob is, LOOKUP_FLAG_* bits (also the lookup's
     /// `flags`): MERGED, an incomplete dump merged into what was loaded;
     /// INCOMPLETE, it came from a dump that said `complete: false` (merged
-    /// or replaced); PARTIAL, a pair of its dump was refused (the Lua, which
-    /// parses where this checks a shape, may hold another set). A reload
-    /// re-reads a MERGED or INCOMPLETE blob: only a complete file's content
-    /// is the file's alone, which the same file gives again.
+    /// or replaced); PARTIAL, a pair of its dump was refused by the shape
+    /// check (a parse refusal, `parse=on`, sets no flag: the Lua refuses the
+    /// same pair, per name). A reload re-reads a MERGED or INCOMPLETE blob,
+    /// or one holding a kept pair (`kept_any`): only a complete file's
+    /// content is the file's alone, which the same file gives again.
     flags: AtomicU32,
     /// 1: `tried_id` names the file the current blob was loaded from (or
     /// the same content renamed in); 0: a file refused, or not yet tried. A
@@ -265,9 +266,20 @@ struct Header {
     /// 1: the current half was published by the shrink guard
     /// (`merge_shrink`), so the hold's end reads its file again
     shrink_merged: AtomicU32,
+    /// 1: the current half holds a pair keep_old kept, so it is not the
+    /// file's alone: a reload re-reads the file (as for MERGED)
+    kept_any: AtomicU32,
+    /// 1: the current half was loaded with `parse=on`. A reload that changes
+    /// `parse=` re-reads the file (`on_reload`), and the content hashes
+    /// carry the mode (`PARSE_SALT`), so the same content loads again under
+    /// the other mode
+    parse_mode: AtomicU32,
 }
 
 const ID_LEN: usize = 7;
+
+/// Mixed into the content hashes of a load made with `parse=on`.
+const PARSE_SALT: u64 = 0x7061_7273_653d_6f6e; // "parse=on"
 
 const RESEED_NONE: u32 = 0;
 const RESEED_RELOAD: u32 = 1;
@@ -299,11 +311,13 @@ fn forget(h: &Header, why: u32) {
 ///   the next load replaces (`reason=reload`), even with an incomplete
 ///   dump. The content hash is kept, so the same content renamed in is
 ///   still not parsed again.
-fn on_reload(h: &Header, path: &[u8]) {
+fn on_reload(h: &Header, path: &[u8], parse: bool) {
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
     let kept = h.flags.load(Ordering::Acquire) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
+        && h.kept_any.load(Ordering::Acquire) == 0
+        && h.parse_mode.load(Ordering::Acquire) == u32::from(parse)
         && h.tried_loaded.load(Ordering::Acquire) != 0
         && now == Some(read_id(&h.tried_id));
     if !kept {
@@ -319,7 +333,7 @@ fn reload_reseed(h: &Header) {
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
     h.tried_loaded.store(0, Ordering::Release);
-    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 {
+    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 || h.kept_any.load(Ordering::Acquire) != 0 {
         // the merged content is not the file's: a same-content skip
         // must not keep it
         h.input_len.store(0, Ordering::Release);
@@ -566,7 +580,7 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // paired with `settle` in the workers: the epoch is raised before the
     // header is read
     fence(Ordering::SeqCst);
-    on_reload(h, str_of(&mcf.path));
+    on_reload(h, str_of(&mcf.path), mcf.parse);
 }
 
 /// The last epoch zone_init gave a configuration (in the master, which keeps
@@ -645,6 +659,8 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 taken_n: AtomicU64::new(0),
                 shrink_since: AtomicU64::new(0),
                 shrink_merged: AtomicU32::new(0),
+                kept_any: AtomicU32::new(0),
+                parse_mode: AtomicU32::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -1266,13 +1282,15 @@ fn cert_chain_parses(pem: &[u8]) -> bool {
             ERR_clear_error();
             return false;
         }
-        let x = PEM_read_bio_X509_AUX(bio, ptr::null_mut(), None, ptr::null_mut());
+        // no password for an encrypted PEM block either (lua-nginx-module
+        // passes none: OpenSSL's default would ask a terminal)
+        let x = PEM_read_bio_X509_AUX(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
         let ok = if x.is_null() {
             false
         } else {
             X509_free(x);
             loop {
-                let x = PEM_read_bio_X509(bio, ptr::null_mut(), None, ptr::null_mut());
+                let x = PEM_read_bio_X509(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
                 if x.is_null() {
                     break pem_no_start_line(ERR_peek_last_error());
                 }
@@ -1314,8 +1332,8 @@ fn pair_parses(cert: &[u8], key: &[u8]) -> bool {
     !cert.is_empty() && !key.is_empty() && cert_chain_parses(cert) && key_parses(key)
 }
 
-/// What this process has parsed, by content (SHA-256 of the certificate, a
-/// NUL, the key): each pair is parsed once, not at every load. `begin` at
+/// What this process has parsed, by content (SHA-256 of both lengths, the
+/// certificate and the key): each pair is parsed once, not at every load. `begin` at
 /// the start of a load keeps the last load's answers as `prev`, so the map
 /// holds at most two loads' pairs (earth: ~1050 each).
 #[derive(Default)]
@@ -1335,9 +1353,10 @@ impl ParseCache {
 impl Worker {
     /// `pair_parses`, through the cache.
     fn parses(&self, cert: &[u8], key: &[u8]) -> bool {
-        let mut buf = Vec::with_capacity(cert.len() + 1 + key.len());
+        let mut buf = Vec::with_capacity(16 + cert.len() + key.len());
+        buf.extend_from_slice(&(cert.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
         buf.extend_from_slice(cert);
-        buf.push(0);
         buf.extend_from_slice(key);
         let Some(id) = sha256(&buf) else {
             return pair_parses(cert, key);
@@ -1355,20 +1374,6 @@ impl Worker {
     }
 }
 
-/// The names of `ix` whose pair does not parse (`parse=on`), exact and wild,
-/// each sorted: the Lua's `store_pair` refuses them.
-fn unparsed_names(w: &Worker, ix: &Index) -> cfm_certs::Failed {
-    let mut f = cfm_certs::Failed::default();
-    for (names, map) in [(&mut f.exact, &ix.exact), (&mut f.wild, &ix.wild)] {
-        for (n, p) in map {
-            if !w.parses(p.cert_pem.as_bytes(), p.key_pem.as_bytes()) {
-                names.push(n.clone());
-            }
-        }
-        names.sort();
-    }
-    f
-}
 
 /// The daemon's blob and manifest (CFM's sslcollector, phase 3c), at fixed
 /// names next to the configured file; never a name from the manifest.
@@ -1687,8 +1692,10 @@ struct Built {
     side_word: &'static str,
     /// names whose refused entry kept the current pair (keep_old)
     kept: usize,
-    /// names refused because their pair does not parse (parse=on)
+    /// entries refused because their pair does not parse (parse=on)
     unparsed: usize,
+    /// the parse check's time (parse=on, the JSON path)
+    parse_ms: Option<u128>,
 }
 
 /// Phase 3c step 3 (`blob=on`): the load from the daemon's blob bound to
@@ -1821,6 +1828,7 @@ fn from_blob(
             side_word: "used",
             kept: 0,
             unparsed: 0,
+            parse_ms: None,
         });
     }
     let (exact, wild) = (v.n_exact(), v.n_wild());
@@ -1835,6 +1843,7 @@ fn from_blob(
         side_word: "used",
         kept: 0,
         unparsed: 0,
+        parse_ms: None,
     })
 }
 
@@ -1893,7 +1902,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.tried_loaded.store(0, Ordering::Release);
     let active = h.active.load(Ordering::Acquire);
     let input_len = bytes.len() as u64;
-    let input_sum = fnv64(&bytes);
+    // the parse mode is part of what was loaded: the same content under the
+    // other mode loads again (Header::parse_mode)
+    let input_sum = fnv64(&bytes) ^ if w.parse_on { PARSE_SALT } else { 0 };
     // the same content renamed in again (or only re-stamped): no parse
     if active != NONE
         && input_len == h.input_len.load(Ordering::Acquire)
@@ -2008,7 +2019,21 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             let complete = dump.complete;
             let ver = safe(dump.version.as_bytes());
             let dump_version = dump.version.as_bytes().to_vec();
-            let (mut new, st, mut failed) = Index::build_owned_failed(dump);
+            // parse=on: every shape-good entry is parsed, in the dump's order
+            // (the Lua's store_pair); the index stays the shape check's (the
+            // daemon's blob must equal it) and `checked` says what the parse
+            // changes
+            let t_parse = Instant::now();
+            let (mut new, st, mut failed, checked) = if w.parse_on {
+                let wr: &Worker = w;
+                let mut check = |p: &cfm_certs::Pair| wr.parses(p.cert_pem.as_bytes(), p.key_pem.as_bytes());
+                let (a, b, c, d) = Index::build_owned_checked(dump, &mut check);
+                (a, b, c, Some(d))
+            } else {
+                let (a, b, c) = Index::build_owned_failed(dump);
+                (a, b, c, None)
+            };
+            let parse_ms = if w.parse_on { Some(t_parse.elapsed().as_millis()) } else { None };
             // the verdict, or the daemon's blob still to compare once this JSON's
             // own encoding exists (a complete dump: the blob published below, not
             // a second encode; otherwise now, before any merge; and before a
@@ -2084,43 +2109,39 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // keep_old below keeps their current pairs. The daemon's blob is
             // this dump's alone: compared first.
             let mut n_unparsed = 0usize;
-            if w.parse_on {
-                let bad = unparsed_names(w, &new);
-                n_unparsed = bad.exact.len() + bad.wild.len();
-                if n_unparsed > 0 {
-                    if let Some((theirs, why)) = pending.take() {
-                        let mine = cfm_certs::encode(&new).ok();
-                        side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
-                    }
-                    for n in &bad.exact {
-                        new.exact.remove(n);
-                    }
-                    for n in &bad.wild {
-                        new.wild.remove(n);
-                    }
-                    let shown: Vec<String> = bad.exact.iter().chain(&bad.wild).take(5).map(|n| safe(n)).collect();
+            if let Some(ck) = checked
+                && !ck.is_empty()
+            {
+                n_unparsed = ck.refused;
+                if let Some((theirs, why)) = pending.take() {
+                    let mine = cfm_certs::encode(&new).ok();
+                    side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+                }
+                let bad = ck.apply(&mut new);
+                let n_bad = bad.exact.len() + bad.wild.len();
+                let shown: Vec<String> = bad.exact.iter().chain(&bad.wild).take(5).map(|n| safe(n)).collect();
+                ngx_log_error!(
+                    NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} entries refused, their pair does not parse (as the Lua's store_pair); {} names have no other entry: {}{}",
+                    ver,
+                    n_unparsed,
+                    n_bad,
+                    shown.join(" "),
+                    if n_bad > 5 { " ..." } else { "" }
+                );
+                failed.exact.extend(bad.exact);
+                failed.wild.extend(bad.wild);
+                if new.is_empty() && active != NONE {
+                    // the Lua changes nothing when no entry is stored
                     ngx_log_error!(
                         NGX_LOG_WARN,
                         log,
-                        "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} names refused, their pair does not parse (as the Lua's store_pair): {}{}",
+                        "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (every pair refused): kept what is loaded (blob={})",
                         ver,
-                        n_unparsed,
-                        shown.join(" "),
-                        if n_unparsed > 5 { " ..." } else { "" }
+                        side_word
                     );
-                    failed.exact.extend(bad.exact);
-                    failed.wild.extend(bad.wild);
-                    if new.is_empty() && active != NONE {
-                        // the Lua changes nothing when no entry is stored
-                        ngx_log_error!(
-                            NGX_LOG_WARN,
-                            log,
-                            "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (every pair refused): kept what is loaded (blob={})",
-                            ver,
-                            side_word
-                        );
-                        return;
-                    }
+                    return;
                 }
             }
             // the Lua's keep_old (for what this store refuses: a missing PEM or
@@ -2155,7 +2176,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                             log,
                             "ngx_cfm: cfm_certs_shadow: ver={} fail={}: {} names keep their current pair (keep_old): {}{}",
                             ver,
-                            st.fail,
+                            st.fail + n_unparsed,
                             kept.len(),
                             shown.join(" "),
                             if kept.len() > 5 { " ..." } else { "" }
@@ -2270,6 +2291,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 side_word,
                 kept: n_kept,
                 unparsed: n_unparsed,
+                parse_ms,
             }
         }
     };
@@ -2284,6 +2306,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         side_word,
         kept,
         unparsed,
+        parse_ms,
     } = built;
     if blob.len() > w.max {
         ngx_log_error!(
@@ -2379,15 +2402,19 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // still needs the Lua's own version and digests (decision 2). One atomic
     // word for flags and `active` is phase 4's (ROADMAP §4)
     let mut flags = 0;
-    // merge and merge_shrink, or a replace that kept a current pair: the
-    // content is not the file's alone (a reload re-reads it)
-    if mode != "replace" || kept > 0 {
+    // merge and merge_shrink: the content is not the file's alone. A pair
+    // keep_old kept is said by `kept_any` (a reload re-reads it) and not
+    // here: the Lua refuses that name itself (unclean), and a flag would stop
+    // 3a and 3b for every name of the node
+    if mode != "replace" {
         flags |= LOOKUP_FLAG_MERGED;
     }
     if !complete {
         flags |= LOOKUP_FLAG_INCOMPLETE;
     }
-    if st.fail > 0 || unparsed > 0 {
+    // a shape refusal (which the Lua may not share); a parse refusal is the
+    // Lua's own (it refuses the same pair, per name)
+    if st.fail > 0 {
         flags |= LOOKUP_FLAG_PARTIAL;
     }
     h.flags.store(flags, Ordering::Release);
@@ -2422,6 +2449,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         }
     }
     h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
+    h.kept_any.store(u32::from(kept > 0), Ordering::Release);
+    h.parse_mode.store(u32::from(w.parse_on), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the
@@ -2438,21 +2467,24 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     ngx_log_error!(
         NGX_LOG_WARN,
         log,
-        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={} blob={} blob_ms={}",
+        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={} blob={} blob_ms={} kept={} parse_ms={}",
         ver,
         u8::from(complete),
         mode,
         n_exact,
         n_wild,
-        st.ok,
-        st.fail,
+        // as the Lua's ingest line counts them: a parse refusal is a fail
+        st.ok.saturating_sub(unparsed),
+        st.fail + unparsed,
         BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
         blob.len(),
         generation,
         t.elapsed().as_millis(),
         reason,
         side_word,
-        side_ms
+        side_ms,
+        kept,
+        parse_ms.map_or_else(|| "-".to_string(), |m| m.to_string())
     );
 }
 
@@ -2615,7 +2647,8 @@ pub const LOOKUP_KIND_WILD: u32 = 2;
 /// any bit, so a later bit needs no new symbol): MERGED, an incomplete dump
 /// merged into what was loaded; INCOMPLETE, the dump said `complete: false`
 /// (also when it replaced: after a reload, or on the first load); PARTIAL,
-/// a pair of the dump was refused by the shape check.
+/// a pair of the dump was refused by the shape check (not by `parse=on`'s
+/// OpenSSL parse, which refuses what the Lua refuses, per name).
 pub const LOOKUP_FLAG_MERGED: u32 = 1;
 pub const LOOKUP_FLAG_INCOMPLETE: u32 = 2;
 pub const LOOKUP_FLAG_PARTIAL: u32 = 4;

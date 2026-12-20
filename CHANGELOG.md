@@ -13,10 +13,16 @@ Fixed / Hardened / Security / Removed**.
   as the Lua's `store_pair` (a phase 4 prerequisite, ROADMAP §4).** Off
   unless set. The same calls as lua-nginx-module's `parse_pem_cert` (the
   whole chain) and `parse_pem_priv_key` (no password: an encrypted key does
-  not parse); a name whose pair does not parse is refused (a warn line names
-  it) and keeps its current pair (keep_old). Each process parses a pair once
-  (cached by content). Under `blob=on`, a daemon's blob with a pair that does
-  not parse is not used. The exported `cfm_certs_parse_v1` says a binary
+  not parse), entry by entry as the Lua's `store_pair`: a name keeps the
+  dump's last entry that parsed; one with none is refused (a warn line names
+  it) and keeps its current pair (keep_old). No lookup flag is set for it
+  (the Lua refuses the same pair per name, so 3a/3b go on for the rest); the
+  `loaded` line counts such entries in `fail=` as the Lua does and gains
+  `kept=` and `parse_ms=`. Each process parses a pair once (cached by
+  content); a reload that changes `parse=` re-reads the file. A kept pair no
+  longer sets MERGED (the reload re-read comes from a header word). The
+  zone's header is `CFMCERT7`. Under `blob=on`, a daemon's blob with a pair
+  that does not parse is not used. The exported `cfm_certs_parse_v1` says a binary
   reads `parse=`; the package's downgrade guard removes a `parse=` an older
   binary cannot read, `%check` and `smoke.sh` require the symbol, and
   `cfm-conf.sh` runs CFM's config with `parse=on`.

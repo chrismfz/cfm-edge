@@ -130,6 +130,32 @@ impl Index {
         (ix, st, failed)
     }
 
+    /// As [`Index::build_owned_failed`], with a further check on every entry
+    /// that passes the shape check (the loader's OpenSSL parse, `parse=on`),
+    /// in the dump's order, as the Lua's `store_pair` refuses entry by entry.
+    /// The index returned is still the shape check's alone (what the daemon's
+    /// blob must equal); [`Checked`] says how the check changes it: a name
+    /// whose last shape-good entry fails the check takes the last entry
+    /// before it that passed both (the Lua: a later failure keeps nothing
+    /// over a good one), or, with none, is refused (`Checked::apply` lists it
+    /// for keep_old). `refused` counts the entries the check refused.
+    pub fn build_owned_checked(d: Dump, check: &mut dyn FnMut(&Pair) -> bool) -> (Index, BuildStats, Failed, Checked) {
+        let mut ix = Index {
+            version: d.version,
+            ..Index::default()
+        };
+        let mut st = BuildStats::default();
+        let mut failed = Failed::default();
+        let mut ck = Checked::default();
+        for e in d.exact {
+            add_checked(&mut ix.exact, &mut ck.exact, e, &mut st, &mut failed.exact, &mut ck.refused, check);
+        }
+        for e in d.wild {
+            add_checked(&mut ix.wild, &mut ck.wild, e, &mut st, &mut failed.wild, &mut ck.refused, check);
+        }
+        (ix, st, failed, ck)
+    }
+
     /// The Lua's `keep_old`: a name of `failed` that no entry of this index
     /// holds keeps the pair `current` holds for it (the same kind, exact or
     /// wild), rather than going to nginx's default certificate. A name an
@@ -230,6 +256,88 @@ impl Index {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// How a check after the shape check changes an index
+/// ([`Index::build_owned_checked`]): per name whose last shape-good entry
+/// failed it, the last entry before it that passed (`Some`), or none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checked {
+    pub exact: HashMap<Vec<u8>, Option<Pair>>,
+    pub wild: HashMap<Vec<u8>, Option<Pair>>,
+    /// entries the check refused
+    pub refused: usize,
+}
+
+impl Checked {
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.wild.is_empty()
+    }
+
+    /// Applies the check to `ix`: a name takes its last passing entry, or is
+    /// removed and returned (for keep_old), exact and wild apart, sorted.
+    pub fn apply(self, ix: &mut Index) -> Failed {
+        let mut refused = Failed::default();
+        for (map, over, out) in [
+            (&mut ix.exact, self.exact, &mut refused.exact),
+            (&mut ix.wild, self.wild, &mut refused.wild),
+        ] {
+            for (n, p) in over {
+                match p {
+                    Some(p) => {
+                        map.insert(n, p);
+                    }
+                    None => {
+                        map.remove(&n);
+                        out.push(n);
+                    }
+                }
+            }
+            out.sort();
+        }
+        refused
+    }
+}
+
+fn add_checked(
+    map: &mut HashMap<Vec<u8>, Pair>,
+    over: &mut HashMap<Vec<u8>, Option<Pair>>,
+    e: Entry,
+    st: &mut BuildStats,
+    failed: &mut Vec<Vec<u8>>,
+    refused: &mut usize,
+    check: &mut dyn FnMut(&Pair) -> bool,
+) {
+    let name = normalize_name(e.name.as_deref().unwrap_or("").as_bytes());
+    match (name.is_empty(), e.cert_pem, e.key_pem) {
+        (false, Some(cert_pem), Some(key_pem)) => {
+            let p = Pair { cert_pem, key_pem };
+            if !pem_shape_ok(&p) {
+                st.fail += 1;
+                failed.push(name);
+                return;
+            }
+            st.ok += 1;
+            if check(&p) {
+                // the last entry passes: no change to the shape index
+                over.remove(&name);
+            } else {
+                *refused += 1;
+                // what the name had before this entry, if it passed: an
+                // earlier override stands, else the map's pair (which passed,
+                // or it would have an override)
+                if !over.contains_key(&name) {
+                    over.insert(name.clone(), map.get(&name).cloned());
+                }
+            }
+            map.insert(name, p);
+        }
+        (false, _, _) => {
+            st.fail += 1;
+            failed.push(name);
+        }
+        _ => st.fail += 1,
     }
 }
 
@@ -387,6 +495,42 @@ mod tests {
         assert!(one.exact[&b"b.gr".to_vec()].cert_pem.contains("B2"));
         assert_eq!(v.get(false, b"w.gr"), None);
         assert!(v.get(true, b"w.gr").is_some());
+    }
+
+    // the check, entry by entry (the Lua's store_pair): a later failure keeps
+    // the dump's earlier good entry; a failure with no good entry before it
+    // is refused; a good entry after a failure wins; the shape index stays
+    // what it was without the check
+    #[test]
+    fn checked_build() {
+        let d = Dump {
+            exact: vec![
+                entry("a.gr", Some("A1")),
+                entry("a.gr", Some("BAD")),
+                entry("b.gr", Some("BAD")),
+                entry("c.gr", Some("BAD")),
+                entry("c.gr", Some("C2")),
+                entry("d.gr", Some("D1")),
+                entry("d.gr", Some("BAD")),
+                entry("d.gr", Some("BAD")),
+            ],
+            wild: vec![entry("w.gr", Some("BAD"))],
+            ..Dump::default()
+        };
+        let plain = Index::build_owned(d.clone()).0;
+        let mut check = |p: &Pair| !p.cert_pem.contains("BAD");
+        let (mut ix, st, failed, ck) = Index::build_owned_checked(d, &mut check);
+        assert_eq!(ix, plain);
+        assert_eq!((st.ok, st.fail, ck.refused), (9, 0, 6));
+        assert!(failed.is_empty());
+        let refused = ck.apply(&mut ix);
+        assert_eq!(refused.exact, vec![b"b.gr".to_vec()]);
+        assert_eq!(refused.wild, vec![b"w.gr".to_vec()]);
+        assert!(ix.exact[&b"a.gr".to_vec()].cert_pem.contains("A1"));
+        assert!(!ix.exact.contains_key(b"b.gr".as_slice()));
+        assert!(ix.exact[&b"c.gr".to_vec()].cert_pem.contains("C2"));
+        assert!(ix.exact[&b"d.gr".to_vec()].cert_pem.contains("D1"));
+        assert!(ix.wild.is_empty());
     }
 
     #[test]

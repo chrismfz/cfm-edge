@@ -309,6 +309,9 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     echo "  3b    $n_ok/240 handshakes (exact and wildcard, over two generations) got the dump's certificate"
     check "3b: every handshake got the dump's certificate (exact, wildcard, two generations)" test "$n_ok" = 240
     check "3b: the second generation was loaded" grep -qa 'cfm_certs_shadow: loaded ver=cfm-conf-3b .* gen=2' "$R"/logs/error.log
+    check "parse=on: the workers parse every pair at load" grep -qa 'parse=on: every pair is parsed (OpenSSL) at load' "$R"/logs/error.log
+    check "parse=on: CFM's real pairs all parse (nothing refused, parse_ms= said)" bash -c \
+        "grep -qa 'cfm_certs_shadow: loaded ver=cfm-conf-3b .* parse_ms=[0-9]' '$R'/logs/error.log && ! grep -qa 'entries refused, their pair does not parse' '$R'/logs/error.log"
     summ="$( (grep -ah '3b serve=on native=' "$R"/logs/*.log || true) | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
     echo "  3b    ${summ:-no summary}"
     check "3b: native serving on in the workers" grep -qa 'native serving on in this worker' "$R"/logs/error.log
