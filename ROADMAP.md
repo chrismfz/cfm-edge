@@ -1210,6 +1210,42 @@ Done (spec `--without-*`):
   native store's fallback when the blob does not match the manifest; the
   daemon's socket stays for its own tools.
 
+  **After phase 4: the edge follows the blob, not the JSON (operator,
+  2026-12-20).** Under `blob=on` the load is mostly the JSON's, not the
+  blob's: the edge reads `dump.json` whole, hashes it twice (`fnv64` for
+  the same-content skip, SHA-256 to bind the manifest) and only then reads
+  the blob. Measured with `blob=used` on 2026-12-20 (E5-2697 v3 / E5-2695
+  v4, no SHA extensions):
+
+  | node | dump.json | dump.blob | load `ms` | `blob_ms` |
+  |---|---|---|---|---|
+  | earth | 60 MB | 8.2 MB | 351–413 | 199–260 |
+  | virgo | 33 MB | 4.2 MB | 225–433 | 128–254 |
+
+  With the parse, the same loads took ~600 (earth) and 677–821 ms (virgo).
+  The binding to the JSON is there for one reason: while the Lua serves
+  from the JSON, the native store must hold that JSON's version, never a
+  blob from another. Once no Lua store is left, that reason goes. The
+  manifest already names the blob by size and SHA-256, and the daemon
+  writes blob → manifest → JSON. So the edge can watch the manifest
+  instead of `dump.json`: a new manifest whose blob passes its size, its
+  SHA-256, `BlobView::open` and `probe_bad` is loaded, and the JSON is
+  read only on the fallback path (no manifest, or a blob that fails).
+  On earth that is ~8 MB read and hashed instead of ~68 MB; estimated at
+  30–60 ms a load, to be measured on a canary. `INPUT_MAX` then applies
+  only to the fallback. The same-content skip moves to the blob's SHA-256
+  (it is already the manifest's). What stays from 3c:
+  - no sequence number (a downgraded daemon would freeze the edge);
+  - the trust checks on the directory and both files, as for the JSON;
+  - a manifest whose blob does not match it is a write in progress, or a
+    writer's bug: the JSON is loaded and the case logged, as in step 3.
+
+  Whether the daemon still writes the 60 MB JSON at all (only for the
+  fallback and its own tools) is a later, separate decision; it would
+  also end the hourly re-stamp of an unchanged `dump.json`. Its own PRs,
+  with their two reviews, after the Lua store is gone on every node;
+  `blob=on` by default comes first.
+
   **Later, each its own decision (2026-12-16):**
   - **A dump without repetition (2026-12-17, from the canaries), any time,
     independent of the phases.** The JSON is mostly repetition: earth's
