@@ -237,25 +237,40 @@ fi
 # nginx's title rewrite leaves alone): an alien master that died unseen
 # leaves a stale $MAINPID, and a pid can be reused (systemd 257 signals
 # through a pidfd; a bare pid here must not bring that risk back). A stop
-# while the last hot upgrade's old master still drains ($PIDF.oldbin) waits
-# for it too, or systemd's SIGKILL would cut its long connections.
+# while the last hot upgrade's old master still drains waits for it too, or
+# systemd's SIGKILL would cut its long connections. Both pid files are read
+# again each second: the old master is in $PIDF.oldbin while the new one
+# runs, and back in $PIDF once the new one has exited (nginx renames it
+# back; virgo canary, 2026-12-20: the new master drained first, .oldbin
+# vanished, and the old master's long connection was SIGKILLed). Every
+# cfm-edge they name gets a QUIT once (a second QUIT to a draining master
+# changes nothing) and is waited for.
 if [ "${1:-}" = --stop ]; then
     p="${MAINPID:-}"
     case "$p" in "" | 0 | *[!0-9]*) exit 0 ;; esac
     PROC="${CFM_EDGE_PROC:-/proc}"
     NOW="${CFM_EDGE_NOW:-date}"
     ours() { [ "$(cat "$PROC/$1/comm" 2>/dev/null)" = cfm-edge ] && $KILL -0 "$1" 2>/dev/null; }
-    ours "$p" || exit 0
-    $KILL -QUIT "$p" 2>/dev/null || exit 0
+    # A $MAINPID already gone still reads the pid files: the old master of
+    # a hot upgrade may drain on while the new one died on its own.
+    w=""
+    ours "$p" && $KILL -QUIT "$p" 2>/dev/null && w="$p"
     end=$(( $($NOW +%s) + ${STOP_DRAIN_SEC:-85} ))
     while :; do
-        o="$(cat "$PIDF.oldbin" 2>/dev/null)"
-        case "$o" in "" | *[!0-9]*) o="" ;; esac
-        [ -n "$o" ] && ! ours "$o" && o=""
-        ours "$p" || p=""
-        [ -n "$p$o" ] || exit 0
+        for f in "$PIDF" "$PIDF.oldbin"; do
+            # small_read: a FIFO or a symlink planted in the pid dir must not
+            # hang the stop past TimeoutStopSec (then SIGKILL, no drain)
+            q="$(small_read "$f")"
+            case "$q" in "" | *[!0-9]*) continue ;; esac
+            case " $w " in *" $q "*) continue ;; esac
+            ours "$q" && $KILL -QUIT "$q" 2>/dev/null && w="$w $q"
+        done
+        n=""
+        for q in $w; do ours "$q" && n="$n $q"; done
+        w="${n# }"
+        [ -n "$w" ] || exit 0
         if [ "$($NOW +%s)" -ge "$end" ]; then
-            for q in $p $o; do $KILL -TERM "$q" 2>/dev/null; done
+            for q in $w; do $KILL -TERM "$q" 2>/dev/null; done
             exit 0
         fi
         sleep 1

@@ -445,6 +445,16 @@ Fixed / Hardened / Security / Removed**.
   restarted without touching the DNAT, as before.
 
 ### Fixed
+- **A stop after a hot upgrade no longer cuts the old master's connections
+  when the new master drains first.** `upgrade-restart.sh --stop` followed
+  the old master through `cfm-edge.pid.oldbin` only; once the new master
+  exited, nginx renamed it back to `cfm-edge.pid`, the wait ended, and
+  systemd SIGKILLed the old master and its last connection (virgo canary,
+  2026-12-20: the test upload on the new master completed, an older
+  connection on the old one was cut). Both pid files are now read each
+  second (never following a symlink or blocking on a FIFO), even when
+  `$MAINPID` itself is already gone, and every `cfm-edge` they name is QUIT
+  once and waited for, within the same 85 s bound.
 - **A stop or restart after a hot upgrade drains again instead of killing the
   edge.** After the USR2 + QUIT, systemd adopts the new master from the pid
   file while the old master is still its parent ("Supervising process ...
