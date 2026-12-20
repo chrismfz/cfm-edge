@@ -182,8 +182,15 @@ impl Index {
     }
 
     /// [`Index::keep_old`] from a blob (the loader's current half): only
-    /// the kept pairs are copied, never the rest of the blob.
-    pub fn keep_old_from_blob(&mut self, failed: &Failed, current: &crate::blob::BlobView<'_>) -> Vec<Vec<u8>> {
+    /// the kept pairs are copied, never the rest of the blob, and only those
+    /// `accept` takes (the loader's parse, `parse=on`: a pair loaded before it
+    /// is not kept if it does not parse).
+    pub fn keep_old_from_blob(
+        &mut self,
+        failed: &Failed,
+        current: &crate::blob::BlobView<'_>,
+        accept: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Vec<Vec<u8>> {
         let mut kept = Vec::new();
         for (wild, mine, names) in [
             (false, &mut self.exact, &failed.exact),
@@ -194,6 +201,9 @@ impl Index {
                     continue;
                 }
                 if let Some((c, k)) = current.get(wild, n) {
+                    if !accept(c, k) {
+                        continue;
+                    }
                     mine.insert(
                         n.clone(),
                         Pair {
@@ -488,7 +498,7 @@ mod tests {
         let (mut one, _, failed) = Index::build_owned_failed(dump.clone());
         let (mut two, _, _) = Index::build_owned_failed(dump);
         let k1 = one.keep_old(&failed, &cur);
-        let k2 = two.keep_old_from_blob(&failed, &v);
+        let k2 = two.keep_old_from_blob(&failed, &v, &mut |_, _| true);
         assert_eq!(k1, k2);
         assert_eq!(one, two);
         assert_eq!(k1, vec![b"a.gr".to_vec(), b"w.gr".to_vec()]);

@@ -2239,3 +2239,20 @@ ok
  qr/ver=v1 holds no usable entry \(every pair refused\): kept what is loaded/]
 --- no_error_log
 [error]
+
+
+
+=== TEST 84: parse=on: a refused entry a later good entry of the same name replaces is still counted (fail=, the warn line), as the Lua's ingest counts it
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v26","complete":true,"exact":[' . ::rentry("a.example", $::RENC) . ","
+          . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/ver=v26 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 0 names have no other entry: $/m,
+ qr/loaded ver=v26 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
+--- no_error_log
+[error]

@@ -2109,11 +2109,15 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // keep_old below keeps their current pairs. The daemon's blob is
             // this dump's alone: compared first.
             let mut n_unparsed = 0usize;
+            // every refused entry counts, also one a later entry of the same
+            // name made good again (the maps then say nothing)
             if let Some(ck) = checked
-                && !ck.is_empty()
+                && ck.refused > 0
             {
                 n_unparsed = ck.refused;
-                if let Some((theirs, why)) = pending.take() {
+                if !ck.is_empty()
+                    && let Some((theirs, why)) = pending.take()
+                {
                     let mine = cfm_certs::encode(&new).ok();
                     side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
                 }
@@ -2167,9 +2171,13 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                         let mine = cfm_certs::encode(&new).ok();
                         side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
                     }
-                    let kept = new.keep_old_from_blob(&failed, &cv);
+                    // parse=on: a current pair is kept only if it parses (one
+                    // loaded under parse=off may not)
+                    let wr: &Worker = w;
+                    let mut accept = |c: &[u8], k: &[u8]| !wr.parse_on || wr.parses(c, k);
+                    let kept = new.keep_old_from_blob(&failed, &cv, &mut accept);
                     n_kept = kept.len();
-                    {
+                    if n_kept > 0 {
                         let shown: Vec<String> = kept.iter().take(5).map(|n| safe(n)).collect();
                         ngx_log_error!(
                             NGX_LOG_WARN,
