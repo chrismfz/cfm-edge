@@ -614,7 +614,14 @@ case "$1" in
   -QUIT | -TERM) [ -e "$S/alive.$2" ] || exit 1; exit 0 ;;
   -0) [ -e "$S/alive.$2" ] || exit 1
       c="$(cat "$S/drain.$2" 2>/dev/null || echo 0)"
-      if [ "$c" -le 0 ]; then rm -f "$S/alive.$2" "$S/proc/$2/comm"; exit 1; fi
+      if [ "$c" -le 0 ]; then
+        rm -f "$S/alive.$2" "$S/proc/$2/comm"
+        # nginx: when the new binary's master exits, the old one takes its pid file back
+        if [ "$(cat "$S/backto" 2>/dev/null)" = "$2" ] && [ -e "$S/run/cfm-edge.pid.oldbin" ]; then
+          mv "$S/run/cfm-edge.pid.oldbin" "$S/run/cfm-edge.pid"
+        fi
+        exit 1
+      fi
       echo $((c - 1)) >"$S/drain.$2"; exit 0 ;;
 esac
 exit 0
@@ -659,8 +666,22 @@ stop_prep "stop: a drain within the bound, no TERM"; master 2002 1; stop_go 2002
 hasnt "kill -TERM"
 stop_prep "stop: the old master of a hot upgrade still drains, wait for it too"
 master 2002 1; master 1001 4; echo 1001 >"$S/run/cfm-edge.pid.oldbin"; stop_go 2002
-has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; hasnt "kill -TERM"
+has "kill -QUIT 2002"; has "kill -QUIT 1001"; hasnt "kill -TERM"
 [ ! -e "$S/alive.1001" ] || fail "$CURRENT: returned while the old master still ran"
+stop_prep "stop: the new master exits first, the old one takes the pid file back: still waited for (virgo canary)"
+master 2002 1; master 1001 5; echo 2002 >"$S/run/cfm-edge.pid"; echo 1001 >"$S/run/cfm-edge.pid.oldbin"; echo 2002 >"$S/backto"; stop_go 2002
+[ "$(cat "$S/run/cfm-edge.pid")" = 1001 ] || fail "$CURRENT: the stub did not move .oldbin back"
+has "kill -QUIT 1001"; hasnt "kill -TERM"
+[ ! -e "$S/alive.1001" ] || fail "$CURRENT: returned while the old master (now in the pid file) still ran"
+stop_prep "stop: a master only in the pid file (a rollback's, not MAINPID): QUIT and waited for"
+master 2002 1; master 1001 3; echo 1001 >"$S/run/cfm-edge.pid"; stop_go 2002
+has "kill -QUIT 2002"; has "kill -QUIT 1001"; hasnt "kill -TERM"
+[ ! -e "$S/alive.1001" ] || fail "$CURRENT: returned while the pid file's master still ran"
+[ "$(grep -c '^kill -QUIT 1001' <<<"$CALLS")" = 1 ] || fail "$CURRENT: QUIT sent more than once"
+stop_prep "stop: a pid file naming another process is ignored"
+master 2002 1; master 1001 50 sshd; echo 1001 >"$S/run/cfm-edge.pid"; stop_go 2002
+hasnt "kill -QUIT 1001"; hasnt "kill -TERM"
+[ "$(sleeps)" -le 1 ] || fail "$CURRENT: waited for a process not ours"
 stop_prep "stop: an old master past the bound gets TERM too"
 master 2002 50; master 1001 50; echo 1001 >"$S/run/cfm-edge.pid.oldbin"; stop_go 2002 3
 has "kill -TERM 2002"; has "kill -TERM 1001"
