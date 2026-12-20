@@ -279,7 +279,7 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
     # blob=on too (3c step 3): there is no daemon here to write a manifest,
     # so the file is parsed; the directive passes -t on CFM's own config
-    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on blob=on;" >"$R/conf/cfm-certs.conf"
+    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on blob=on parse=on;" >"$R/conf/cfm-certs.conf"
     # every handshake sampled and a summary every 2 s, in this copy only: the
     # 3a comparison and its summary line are what say who served
     sed -i -e 's/^local NATIVE_SUMMARY_SECS *= *[0-9]*/local NATIVE_SUMMARY_SECS  = 2/' \

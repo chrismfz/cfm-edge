@@ -55,8 +55,9 @@
 //! before CFM #2123 (0750 since, at every daemon start): a node whose daemon
 //! has not restarted since loads nothing here until it does.
 
-use core::cell::Cell;
-use core::ffi::{c_char, c_int, c_void};
+use core::cell::{Cell, RefCell};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
+use std::collections::HashMap;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
@@ -155,6 +156,11 @@ pub struct MainConf {
     /// `shrink_hold=`: how long a shrunk complete dump is merged before it
     /// is taken (seconds; SHRINK_HOLD_DEFAULT when absent)
     pub shrink_hold: u64,
+    /// `parse=on`: every pair is parsed with OpenSSL at load, as the Lua's
+    /// `store_pair` does, and a pair that does not parse is refused (its
+    /// name kept by keep_old); `cfm_certs_parse_v1` says the binary reads
+    /// it. Off when absent.
+    pub parse: bool,
 }
 
 impl Default for MainConf {
@@ -174,6 +180,7 @@ impl Default for MainConf {
             serve: false,
             blob: false,
             shrink_hold: SHRINK_HOLD_DEFAULT,
+            parse: false,
         }
     }
 }
@@ -399,7 +406,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -425,6 +432,7 @@ pub unsafe extern "C" fn directive(
         let mut serve = false;
         let mut blob = false;
         let mut shrink_hold = SHRINK_HOLD_DEFAULT;
+        let mut parse = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -480,6 +488,10 @@ pub unsafe extern "C" fn directive(
                 blob = true;
             } else if s == b"blob=off" {
                 blob = false;
+            } else if s == b"parse=on" {
+                parse = true;
+            } else if s == b"parse=off" {
+                parse = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -531,6 +543,7 @@ pub unsafe extern "C" fn directive(
         mcf.serve = serve;
         mcf.blob = blob;
         mcf.shrink_hold = shrink_hold;
+        mcf.parse = parse;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -685,6 +698,11 @@ struct Worker {
     blob_on: bool,
     /// `shrink_hold=` in this worker's configuration, seconds
     shrink_hold: u64,
+    /// `parse=on` in this worker's configuration, and the pairs this
+    /// process has parsed (`ParseCache`): a RefCell, `from_blob` holds only
+    /// `&Worker`
+    parse_on: bool,
+    parsed: RefCell<ParseCache>,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
     /// and needs not be: it clears more than the reload's decision does, so
@@ -769,6 +787,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             serve: mcf.serve,
             blob_on: mcf.blob,
             shrink_hold: mcf.shrink_hold,
+            parse_on: mcf.parse,
+            parsed: RefCell::new(ParseCache::default()),
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -785,7 +805,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({}{})",
+            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({}{}{})",
             (*w).shown,
             (*w).interval,
             if (*w).serve {
@@ -795,6 +815,11 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             },
             if (*w).blob_on {
                 "; blob=on: loads take the daemon's bound blob"
+            } else {
+                ""
+            },
+            if (*w).parse_on {
+                "; parse=on: every pair is parsed (OpenSSL) at load"
             } else {
                 ""
             }
@@ -1186,6 +1211,165 @@ fn sha256(b: &[u8]) -> Option<[u8; 32]> {
     (!r.is_null()).then_some(md)
 }
 
+type PemPasswordCb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;
+
+unsafe extern "C" {
+    // OpenSSL's PEM readers, from the same static libcrypto: the calls
+    // lua-nginx-module's parse_pem_cert / parse_pem_priv_key make
+    fn BIO_new_mem_buf(buf: *const c_void, len: c_int) -> *mut c_void;
+    fn BIO_free(b: *mut c_void) -> c_int;
+    fn PEM_read_bio_X509_AUX(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn PEM_read_bio_X509(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn X509_free(x: *mut c_void);
+    fn PEM_read_bio_PrivateKey(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn EVP_PKEY_free(k: *mut c_void);
+    fn ERR_peek_last_error() -> c_ulong;
+    fn ERR_clear_error();
+}
+
+/// No password, ever: an encrypted key does not parse. lua-nginx-module
+/// passes no callback, and OpenSSL's default one then asks a terminal, which
+/// a worker has none of; the result is the same, without trying.
+unsafe extern "C" fn no_password(_: *mut c_char, _: c_int, _: c_int, _: *mut c_void) -> c_int {
+    -1
+}
+
+/// OpenSSL 3's `ERR_GET_LIB` / `ERR_GET_REASON` (inline functions, not
+/// symbols): a system error is never "no start line".
+fn pem_no_start_line(e: c_ulong) -> bool {
+    const ERR_SYSTEM_FLAG: c_ulong = 1 << 31;
+    const ERR_LIB_PEM: c_ulong = 9;
+    const PEM_R_NO_START_LINE: c_ulong = 108;
+    e & ERR_SYSTEM_FLAG == 0 && (e >> 23) & 0xFF == ERR_LIB_PEM && e & 0x7F_FFFF == PEM_R_NO_START_LINE
+}
+
+/// A memory BIO over `b` (read only), or null.
+fn mem_bio(b: &[u8]) -> *mut c_void {
+    let Ok(n) = c_int::try_from(b.len()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: a read-only BIO over `b`, freed before `b` is dropped by
+    // every caller
+    unsafe { BIO_new_mem_buf(b.as_ptr().cast(), n) }
+}
+
+/// lua-nginx-module's `parse_pem_cert`: the first certificate
+/// (`PEM_read_bio_X509_AUX`), then every further one until the input ends
+/// ("no start line"); any other error refuses the chain.
+fn cert_chain_parses(pem: &[u8]) -> bool {
+    // SAFETY: OpenSSL's documented calls on a BIO this function owns; every
+    // object read is freed
+    unsafe {
+        ERR_clear_error();
+        let bio = mem_bio(pem);
+        if bio.is_null() {
+            ERR_clear_error();
+            return false;
+        }
+        let x = PEM_read_bio_X509_AUX(bio, ptr::null_mut(), None, ptr::null_mut());
+        let ok = if x.is_null() {
+            false
+        } else {
+            X509_free(x);
+            loop {
+                let x = PEM_read_bio_X509(bio, ptr::null_mut(), None, ptr::null_mut());
+                if x.is_null() {
+                    break pem_no_start_line(ERR_peek_last_error());
+                }
+                X509_free(x);
+            }
+        };
+        BIO_free(bio);
+        ERR_clear_error();
+        ok
+    }
+}
+
+/// lua-nginx-module's `parse_pem_priv_key` (`PEM_read_bio_PrivateKey`),
+/// with no password.
+fn key_parses(pem: &[u8]) -> bool {
+    // SAFETY: as in cert_chain_parses
+    unsafe {
+        ERR_clear_error();
+        let bio = mem_bio(pem);
+        if bio.is_null() {
+            ERR_clear_error();
+            return false;
+        }
+        let k = PEM_read_bio_PrivateKey(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+        let ok = !k.is_null();
+        if ok {
+            EVP_PKEY_free(k);
+        }
+        BIO_free(bio);
+        ERR_clear_error();
+        ok
+    }
+}
+
+/// The Lua's `store_pair` check: the certificate chain and the private key
+/// both parse (`parse=on`). Not whether the key matches the certificate:
+/// the Lua does not check that either.
+fn pair_parses(cert: &[u8], key: &[u8]) -> bool {
+    !cert.is_empty() && !key.is_empty() && cert_chain_parses(cert) && key_parses(key)
+}
+
+/// What this process has parsed, by content (SHA-256 of the certificate, a
+/// NUL, the key): each pair is parsed once, not at every load. `begin` at
+/// the start of a load keeps the last load's answers as `prev`, so the map
+/// holds at most two loads' pairs (earth: ~1050 each).
+#[derive(Default)]
+struct ParseCache {
+    prev: HashMap<[u8; 32], bool>,
+    cur: HashMap<[u8; 32], bool>,
+}
+
+impl ParseCache {
+    fn begin(&mut self) {
+        if !self.cur.is_empty() {
+            self.prev = core::mem::take(&mut self.cur);
+        }
+    }
+}
+
+impl Worker {
+    /// `pair_parses`, through the cache.
+    fn parses(&self, cert: &[u8], key: &[u8]) -> bool {
+        let mut buf = Vec::with_capacity(cert.len() + 1 + key.len());
+        buf.extend_from_slice(cert);
+        buf.push(0);
+        buf.extend_from_slice(key);
+        let Some(id) = sha256(&buf) else {
+            return pair_parses(cert, key);
+        };
+        let mut c = self.parsed.borrow_mut();
+        if let Some(&ok) = c.cur.get(&id) {
+            return ok;
+        }
+        let ok = match c.prev.get(&id) {
+            Some(&ok) => ok,
+            None => pair_parses(cert, key),
+        };
+        c.cur.insert(id, ok);
+        ok
+    }
+}
+
+/// The names of `ix` whose pair does not parse (`parse=on`), exact and wild,
+/// each sorted: the Lua's `store_pair` refuses them.
+fn unparsed_names(w: &Worker, ix: &Index) -> cfm_certs::Failed {
+    let mut f = cfm_certs::Failed::default();
+    for (names, map) in [(&mut f.exact, &ix.exact), (&mut f.wild, &ix.wild)] {
+        for (n, p) in map {
+            if !w.parses(p.cert_pem.as_bytes(), p.key_pem.as_bytes()) {
+                names.push(n.clone());
+            }
+        }
+        names.sort();
+    }
+    f
+}
+
 /// The daemon's blob and manifest (CFM's sslcollector, phase 3c), at fixed
 /// names next to the configured file; never a name from the manifest.
 const MANIFEST_NAME: &CStr = c"dump.manifest";
@@ -1503,6 +1687,8 @@ struct Built {
     side_word: &'static str,
     /// names whose refused entry kept the current pair (keep_old)
     kept: usize,
+    /// names refused because their pair does not parse (parse=on)
+    unparsed: usize,
 }
 
 /// Phase 3c step 3 (`blob=on`): the load from the daemon's blob bound to
@@ -1576,6 +1762,18 @@ fn from_blob(
         fallback("a name does not answer as its tables say");
         return None;
     }
+    // parse=on: every pair of the daemon's blob parses, or the file is
+    // parsed, which refuses the names of the pairs that do not (keep_old)
+    if w.parse_on {
+        for i in 0..v.n_pairs() {
+            if let Some((c, k)) = v.pair(i)
+                && !w.parses(c, k)
+            {
+                fallback("parse=on: a pair does not parse");
+                return None;
+            }
+        }
+    }
     let st = cfm_certs::BuildStats {
         ok: m.ok as usize,
         fail: m.fail as usize,
@@ -1622,6 +1820,7 @@ fn from_blob(
             mode: if hold { "merge_shrink" } else { "merge" },
             side_word: "used",
             kept: 0,
+            unparsed: 0,
         });
     }
     let (exact, wild) = (v.n_exact(), v.n_wild());
@@ -1635,6 +1834,7 @@ fn from_blob(
         mode: "replace",
         side_word: "used",
         kept: 0,
+        unparsed: 0,
     })
 }
 
@@ -1740,6 +1940,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let mut side_ms = side_t.elapsed().as_millis();
     let reseed_why = h.reseed.load(Ordering::Acquire);
     let reseed = reseed_why != RESEED_NONE;
+    if w.parse_on {
+        w.parsed.borrow_mut().begin();
+    }
     let reason = match reseed_why {
         RESEED_RELOAD => "reload",
         RESEED_CHECK => "check",
@@ -1805,7 +2008,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             let complete = dump.complete;
             let ver = safe(dump.version.as_bytes());
             let dump_version = dump.version.as_bytes().to_vec();
-            let (mut new, st, failed) = Index::build_owned_failed(dump);
+            let (mut new, st, mut failed) = Index::build_owned_failed(dump);
             // the verdict, or the daemon's blob still to compare once this JSON's
             // own encoding exists (a complete dump: the blob published below, not
             // a second encode; otherwise now, before any merge; and before a
@@ -1875,6 +2078,50 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                     side_word
                 );
                 return;
+            }
+            // parse=on: a pair OpenSSL does not parse is refused, as the Lua's
+            // store_pair refuses it; its names join the refused ones, so that
+            // keep_old below keeps their current pairs. The daemon's blob is
+            // this dump's alone: compared first.
+            let mut n_unparsed = 0usize;
+            if w.parse_on {
+                let bad = unparsed_names(w, &new);
+                n_unparsed = bad.exact.len() + bad.wild.len();
+                if n_unparsed > 0 {
+                    if let Some((theirs, why)) = pending.take() {
+                        let mine = cfm_certs::encode(&new).ok();
+                        side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+                    }
+                    for n in &bad.exact {
+                        new.exact.remove(n);
+                    }
+                    for n in &bad.wild {
+                        new.wild.remove(n);
+                    }
+                    let shown: Vec<String> = bad.exact.iter().chain(&bad.wild).take(5).map(|n| safe(n)).collect();
+                    ngx_log_error!(
+                        NGX_LOG_WARN,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} names refused, their pair does not parse (as the Lua's store_pair): {}{}",
+                        ver,
+                        n_unparsed,
+                        shown.join(" "),
+                        if n_unparsed > 5 { " ..." } else { "" }
+                    );
+                    failed.exact.extend(bad.exact);
+                    failed.wild.extend(bad.wild);
+                    if new.is_empty() && active != NONE {
+                        // the Lua changes nothing when no entry is stored
+                        ngx_log_error!(
+                            NGX_LOG_WARN,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (every pair refused): kept what is loaded (blob={})",
+                            ver,
+                            side_word
+                        );
+                        return;
+                    }
+                }
             }
             // the Lua's keep_old (for what this store refuses: a missing PEM or
             // the wrong shape; the Lua also refuses a pair OpenSSL cannot
@@ -2022,6 +2269,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 mode,
                 side_word,
                 kept: n_kept,
+                unparsed: n_unparsed,
             }
         }
     };
@@ -2035,6 +2283,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         mode,
         side_word,
         kept,
+        unparsed,
     } = built;
     if blob.len() > w.max {
         ngx_log_error!(
@@ -2138,7 +2387,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     if !complete {
         flags |= LOOKUP_FLAG_INCOMPLETE;
     }
-    if st.fail > 0 {
+    if st.fail > 0 || unparsed > 0 {
         flags |= LOOKUP_FLAG_PARTIAL;
     }
     h.flags.store(flags, Ordering::Release);
@@ -2560,6 +2809,25 @@ pub unsafe extern "C" fn cfm_certs_blob_v1() -> c_int {
     }
     // SAFETY: the Worker lives for the worker's whole life; only read here
     c_int::from(unsafe { (*w).blob_on })
+}
+
+/// Says that this binary reads `parse=` (ROADMAP §4, a phase 4
+/// prerequisite: every pair parsed with OpenSSL at load): looked for by
+/// CFM's guards and the package's downgrade guard, as `cfm_certs_blob_v1`.
+/// Returns whether this worker's configuration says `parse=on` (0 outside a
+/// worker or before init_process).
+///
+/// # Safety
+/// To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_parse_v1() -> c_int {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return 0;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    c_int::from(unsafe { (*w).parse_on })
 }
 
 /// Whether this worker's configuration says `serve=on` (3b, ROADMAP §4): 1

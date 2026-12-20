@@ -512,7 +512,10 @@ Done (spec `--without-*`):
     native store only one of the wrong shape, so a pair of the right shape
     that does not parse is neither refused nor kept natively; phase 4 needs
     a parse check at load (the pairs once, cached by content) feeding the
-    same `keep_old`, on the blob path too. A real case: an encrypted private
+    same `keep_old`, on the blob path too: built 2026-12-20 behind
+    `parse=on` (off by default; `cfm_certs_parse_v1`, the package guard),
+    to be turned on by a CFM change (`cfm edge certs parse on`, its guard,
+    `edge_health` K), canary first. A real case: an encrypted private
     key has the right shape, the daemon's scan never parses keys, and the
     Lua's `parse_pem_priv_key` refuses it and keeps the old pair (under 3b
     the Lua serves that name, `unclean`). Also open, from keep_old's
@@ -1252,8 +1255,8 @@ Done (spec `--without-*`):
   refuses a configuration that has both. Before it: a reader that takes no
   lock (one word for the current half and its generation, a grace period
   before a half is reused or zeroed, copy then re-check the generation),
-  `keep_old` native (done 2026-12-20 for the shape check; a load-time parse
-  check still to come), the shrink guard native (done 2026-12-20), and the
+  `keep_old` native (done 2026-12-20; the load-time parse check behind
+  `parse=on`, CFM's switch for it still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
   back to). With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`

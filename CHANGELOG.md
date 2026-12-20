@@ -9,6 +9,17 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow ... parse=on;`: every pair parsed with OpenSSL at load,
+  as the Lua's `store_pair` (a phase 4 prerequisite, ROADMAP §4).** Off
+  unless set. The same calls as lua-nginx-module's `parse_pem_cert` (the
+  whole chain) and `parse_pem_priv_key` (no password: an encrypted key does
+  not parse); a name whose pair does not parse is refused (a warn line names
+  it) and keeps its current pair (keep_old). Each process parses a pair once
+  (cached by content). Under `blob=on`, a daemon's blob with a pair that does
+  not parse is not used. The exported `cfm_certs_parse_v1` says a binary
+  reads `parse=`; the package's downgrade guard removes a `parse=` an older
+  binary cannot read, `%check` and `smoke.sh` require the symbol, and
+  `cfm-conf.sh` runs CFM's config with `parse=on`.
 - **`cfm_certs_shadow` keeps a refused name's current pair, as the Lua's
   `keep_old` (a phase 4 prerequisite, ROADMAP §4).** A name whose entry the
   dump refuses (no PEM, or one of the wrong shape) keeps the pair the current
