@@ -501,7 +501,10 @@ Done (spec `--without-*`):
     wildcard still covers: the wildcard natively, the held exact pair from
     the Lua). Both must be native before phase 4, where the native store
     decides alone (its own shrink guard: a scan that lost a mount must not
-    strip the edge). A JSON `null` or a number where the Lua reads a string is
+    strip the edge). The shrink guard is native since 2026-12-20
+    (`mode=merge_shrink`, `shrink_hold=`, the Lua's rule and baseline; the
+    hold is kept with the zone, so unlike the Lua's new workers a reload
+    does not end it); `keep_old` is next. A JSON `null` or a number where the Lua reads a string is
     absent here; lua-cjson makes `null` a truthy value and the Lua takes a
     number with `tostring` (the daemon writes neither).
   - **Trust boundary (security review, 2026-12-16; closed by CFM #2123).**
@@ -1201,8 +1204,9 @@ Done (spec `--without-*`):
   refuses a configuration that has both. Before it: a reader that takes no
   lock (one word for the current half and its generation, a grace period
   before a half is reused or zeroed, copy then re-check the generation),
-  `keep_old` native, and the freshness check of 3b kept as an `edge_health`
-  alert (no Lua left to fall back to). With it the edge stops asking the
+  `keep_old` native, the shrink guard native (done 2026-12-20), and the
+  freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
+  back to). With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`
   every 10 s and fetches the whole `/dumpall` on each new version (earth:
   6 x 60 MB). The Lua store goes once every node runs a cfm-edge that

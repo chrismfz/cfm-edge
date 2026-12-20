@@ -24,6 +24,9 @@
 #   - cfm_certs_serve_v1 says the 3b switch (serve=on in the drop-in).
 #   - 3c step 3: blob=on loads the bound blob in place of the parse (a
 #     merge for an incomplete dump), and parses the file for anything else;
+#   - the shrink guard (the Lua's merge_shrink): a complete dump under two
+#     thirds of the last one taken is merged for shrink_hold=, then taken;
+#     a reload keeps the hold, a dump back to size ends it;
 #   - 3c step 2: the daemon's blob and manifest are compared, never loaded:
 #     blob=same for the golden fixture, none without a manifest, unbound /
 #     replaced / noblob / differs / bad for each way they can disagree.
@@ -48,6 +51,12 @@ our $DUMP = '{"version":"v1","complete":true,"generated_at":"2026-12-16T00:00:00
   . entry("host", "a.example", "A") . "," . entry("host", "WWW.a.example.", "A")
   . '],"wild":[' . entry("suffix", "b.example", "B") . ']}';
 our $DUMP2 = $DUMP =~ s/"v1"/"v2"/r =~ s/\],"wild"/,@{[entry("host", "c.example", "C")]}],"wild"/r;
+# the shrink guard's cases: a complete dump of one name (v4, under two thirds
+# of $DUMP2's four), and a complete dump of $n exact names
+our $SMALL = '{"version":"v4","complete":true,"exact":[' . entry("host", "c.example", "C2") . '],"wild":[]}';
+sub big { my ($n, $v) = @_;
+    '{"version":"' . $v . '","complete":true,"exact":['
+    . join(",", map { entry("host", "n$_.big.test", "BIG$_") } 1 .. $n) . '],"wild":[]}' }
 
 # chmod / chown for the Lua handlers that write the file (FFI: libc)
 our $FS = q{
@@ -1563,3 +1572,193 @@ put
 qr/loaded ver=v-blob-parity-1 complete=0 mode=merge exact=13 wild=3 ok=19 fail=6 pairs=9 .* blob=same/
 --- no_error_log
 [error]
+
+
+
+=== TEST 60: the shrink guard: a complete dump under two thirds of the last one taken is merged, not replacing (the Lua's merge_shrink)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => $::DUMP2, "s.json" => $::SMALL)
+--- config eval
+::ren_loc([["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v2 complete=1 mode=replace exact=3 wild=1 /,
+ qr/\[warn\] .*ver=v4 holds 1 names, the last taken 4: merged, not replaced \(held 0s; taken if it lasts 3600s\)/,
+ qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 ok=1 fail=0 pairs=3 .* reason=file/,
+ qr/checked gen=2 ver=v4 exact=3 wild=1 pairs=3 bad=0/]
+--- no_error_log
+[error]
+mode=replace exact=1
+
+
+
+=== TEST 61: the shrink guard: a shrink that lasts shrink_hold= is taken (the file is read again, then replaces)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s shrink_hold=2s;
+--- user_files eval
+::files("dump.json" => $::DUMP2, "s.json" => $::SMALL)
+--- config eval
+::ren_loc([["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 5
+--- error_log eval
+[qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 /,
+ qr/the shrink has lasted [2-9]s \(shrink_hold=2s\): \S+ is read again, to be taken/,
+ qr/ver=v4 holds 1 names, the last taken 4: the shrink has lasted [2-9]s \(shrink_hold=2s\): taken/,
+ qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1 .* reason=file/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 62: the shrink guard: a dump back to its size ends the hold (replaces), and a new shrink starts a new one
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => $::DUMP2, "s1.json" => $::SMALL, "s2.json" => ($::DUMP2 =~ s/"v2"/"v5"/r),
+        "s3.json" => ($::SMALL =~ s/"v4"/"v6"/r))
+--- config eval
+::ren_loc([["s1.json", "dump.json", 420]], [["s2.json", "dump.json", 420]], [["s3.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 10
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 /,
+ qr/loaded ver=v5 complete=1 mode=replace exact=3 wild=1 /,
+ qr/ver=v6 holds 1 names, the last taken 4: merged, not replaced \(held 0s;/,
+ qr/loaded ver=v6 complete=1 mode=merge_shrink exact=3 wild=1 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 63: the shrink guard: a reload during a hold keeps it (the merged store is re-read and merged again, reason=reload)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP2 . ']=])
+            ngx.sleep(2.5)
+            put([=[' . $::SMALL . ']=])
+            ngx.sleep(2.5)
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- response_body
+ok
+--- timeout: 12
+--- wait: 1
+--- error_log eval
+[qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 [^\n]* reason=file/,
+ qr/reconfiguring/,
+ qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 [^\n]* reason=reload/]
+--- no_error_log
+[error]
+mode=replace exact=1
+
+
+
+=== TEST 64: the shrink guard: under three names before, no guard (the Lua's SHRINK_GUARD_MIN): the dump replaces
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => '{"version":"v0","complete":true,"exact":[' . ::entry("host", "a.example", "A") . ","
+          . ::entry("host", "c.example", "C") . '],"wild":[]}',
+        "s.json" => $::SMALL)
+--- config eval
+::ren_loc([["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v0 complete=1 mode=replace exact=2 wild=0 /,
+ qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 /]
+--- no_error_log
+[error]
+merge_shrink
+merged, not replaced
+
+
+
+=== TEST 65: the shrink guard with blob=on: the daemon's blob of a shrunk dump is merged into what is loaded (blob=used)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on;
+--- user_files eval
+::files("dump.json" => ::big(30, "vbig"),
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(), "s.json" => $::PJSON)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=vbig complete=1 mode=replace exact=30 wild=0 .* blob=none/,
+ qr/ver=v-blob-parity-1 holds 16 names, the last taken 30: merged, not replaced/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=merge_shrink exact=43 wild=3 ok=19 fail=6 .* blob=used blob_ms=\d+/,
+ qr/checked gen=2 ver=v-blob-parity-1 exact=43 wild=3 pairs=\d+ bad=0/]
+--- no_error_log
+[error]
+not used
+
+
+
+=== TEST 66: the shrink guard with blob off: the daemon's blob is compared with the dump before the merge (blob=same, not differs)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => ::big(30, "vbig"),
+        "s.blob" => $::PBLOB, "s.manifest" => ::manifest(), "s.json" => $::PJSON)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+qr/loaded ver=v-blob-parity-1 complete=1 mode=merge_shrink exact=43 wild=3 ok=19 fail=6 .* blob=same blob_ms=\d+/
+--- no_error_log
+[error]
+blob=differs
+
+
+
+=== TEST 67: the directive refuses a shrink_hold= out of its bounds (1s to 1d)
+--- http_config
+    cfm_certs_shadow /x/dump.json shrink_hold=2d;
+--- must_die
+--- error_log
+"cfm_certs_shadow" directive has an invalid shrink_hold= (1s to 1d)

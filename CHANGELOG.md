@@ -9,6 +9,19 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_certs_shadow` holds back a sudden shrink, as the Lua does
+  (`merge_shrink`; a phase 4 prerequisite, ROADMAP §4).** A complete dump
+  with under two thirds of the names of the last complete dump taken (at
+  least 3 before) is merged into what is loaded instead of replacing it, from
+  the parse and from the daemon's blob alike; the `loaded` line says
+  `mode=merge_shrink` and a warn line gives both counts. A shrink that lasts
+  `shrink_hold=` (new parameter, default `1h`) is taken: the file is read
+  again and replaces. The hold is kept across a reload; a dump back to its
+  size ends it. Under 3b nothing changes for a visitor: a merged native
+  store is not clean (MERGED), so the Lua's own store keeps serving, as it
+  does under its own `merge_shrink`. The zone's header is `CFMCERT6` (two
+  words added): a reload with an older binary's zone is never in question
+  (a binary change starts a new zone).
 - **`cfm_certs_shadow ... blob=on;` loads the cfm daemon's certificate
   blob in place of parsing the JSON (phase 3c, step 3; ROADMAP §4).** Off
   unless set. A blob bound to the file just read (the manifest's size and

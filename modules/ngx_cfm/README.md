@@ -47,7 +47,7 @@ variable is for an access log (shadow) until the facts are trusted.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -87,6 +87,18 @@ at the manifest's version and holds a name is published in place of the
 parse (`blob=used`), merged into what is loaded for an incomplete dump;
 anything else parses the file as before and compares. An older cfm-edge
 refuses the parameter: the package's downgrade guard and CFM's remove it.
+
+The shrink guard (the Lua's `merge_shrink`, a phase 4 prerequisite,
+ROADMAP.md §4): a complete dump with under two thirds of the names of the
+last complete dump that replaced the store (at least 3 before) is merged
+into what is loaded instead of replacing it (`mode=merge_shrink` on the
+`loaded` line, a warn line saying both counts), so a scan that lost a mount
+cannot strip the edge. A shrink that lasts `shrink_hold=` (default `1h`,
+`1s` to `1d`) from when it was first seen is taken: the file is read again
+and replaces. The hold's state is kept with the zone, so a reload neither
+ends nor restarts it (a reload re-reads the merged store, `reason=reload`,
+and merges again). A dump back to its size ends the hold. CFM's drop-in
+does not set `shrink_hold=` (the tests do); an older cfm-edge refuses it.
 
 ## Build
 
