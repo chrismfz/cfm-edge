@@ -169,13 +169,20 @@ map $cfm_body_facts $cfm_body_log { "" 0; default 1; }
 access_log /var/log/cfm-edge/body_facts.log cfm_body if=$cfm_body_log;
 ```
 
-and a reload. Off again: remove the file and reload. Every cfm-edge from
-this one on has the module, so no package *update* can make that config
-fail `-t`. A **downgrade** can: every older normal package has no module.
-Before `dnf downgrade` / `dnf history undo` to one of those, remove the file
-and reload; otherwise the upgrade script keeps the running edge (its `-t`
-fails), but the binary on disk refuses the config and the next restart or
-reboot leaves the edge down.
+and a reload. On a CFM node that is CFM's `cfm edge body on`, and since
+2026-12-20 every CFM package deploy turns it on where no file is there
+(`cfm edge body default`, CFM `docs/edge-body-facts.md`). Off again: `cfm
+edge body off`, which replaces the file with an OFF marker (comments only)
+that the deploy keeps; a file simply removed reads as "not decided", and
+the next CFM upgrade turns it back on. Every cfm-edge from this one on has
+the module, so no package *update* can make that config fail `-t`. A
+**downgrade** can: every older normal package has no module. Before `dnf
+downgrade` / `dnf history undo` to one of those, run `cfm edge body off`
+(or, without CFM, remove the file) and reload; otherwise the upgrade script
+keeps the running edge (its `-t` fails), but the binary on disk refuses the
+config and the next restart or reboot leaves the edge down. (CFM's next
+deploy also removes CFM's own drop-in, with a WARNING, once it sees a
+cfm-edge without the module.)
 
 The scanner reads up to 1000 files of one body (`cfm_body_max_uploads
 <n>;`, http, server or location, 1 to 1000, default 1000). PHP saves
