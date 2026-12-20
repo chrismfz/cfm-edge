@@ -103,6 +103,22 @@ restart or hot upgrade (a new zone) starts with no baseline, as the Lua's
 new workers do. CFM's drop-in
 does not set `shrink_hold=` (the tests do); an older cfm-edge refuses it.
 
+`keep_old` (the Lua's, a phase 4 prerequisite): a name whose entry the
+dump refuses (no PEM, or one without a certificate or private-key block)
+keeps the pair the current store holds for it, rather than going to nginx's
+default certificate, unless another entry of the same dump holds that name;
+a warn line names what was kept (`fail=N: K names keep their current pair
+(keep_old): ...`); the generation is PARTIAL as before, and MERGED (not
+the file's alone), so a reload re-reads the file and keeps the pair again
+(the Lua's new workers keep nothing). Only from a current half the loader
+wrote (its checksum), never after a failed check; a new zone (a restart, a
+hot upgrade) has nothing to keep.
+The daemon's blob does not say which names were refused, so under `blob=on`
+a complete dump with refused entries replacing a loaded store is parsed (the
+blob still compared); the fleet's dumps have none. What the native store
+refuses is a PEM's shape, where the Lua parses with OpenSSL: a pair of the
+right shape that does not parse is not kept yet (ROADMAP §4).
+
 ## Build
 
 - nginx's official Rust bindings (crates.io `ngx` / `nginx-sys`, pinned in

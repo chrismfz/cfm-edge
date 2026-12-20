@@ -505,7 +505,31 @@ Done (spec `--without-*`):
     (`mode=merge_shrink`, `shrink_hold=`, the Lua's rule and baseline; the
     hold is kept with the zone, so unlike the Lua's new workers a reload
     does not end it; an incomplete dump that is not a shrink ends a hold,
-    as in the Lua); `keep_old` is next. Open before phase 4, from its
+    as in the Lua); `keep_old` is native since 2026-12-20 for what the
+    native store refuses (a missing PEM or a wrong shape; a complete dump
+    with refused entries is parsed under `blob=on`, the blob not naming
+    them). Still open: the Lua refuses a pair OpenSSL cannot parse, the
+    native store only one of the wrong shape, so a pair of the right shape
+    that does not parse is neither refused nor kept natively; phase 4 needs
+    a parse check at load (the pairs once, cached by content) feeding the
+    same `keep_old`, on the blob path too. A real case: an encrypted private
+    key has the right shape, the daemon's scan never parses keys, and the
+    Lua's `parse_pem_priv_key` refuses it and keeps the old pair (under 3b
+    the Lua serves that name, `unclean`). Also open, from keep_old's
+    reviews (2026-12-20):
+    - the daemon's blob does not name the refused entries, so a complete
+      dump with any is parsed under `blob=on`; the plan "after phase 4: the
+      edge follows the blob" needs the manifest to list them (or the daemon
+      to drop shape-failing entries itself: a key file with no PRIVATE KEY
+      block reaches today's dump as it is);
+    - a kept pair lives only in the zone: a new zone (a boot, a restart, a
+      hot upgrade, a `max=` change), a failed check and an untrusted half
+      lose it, and the refused name then goes to nginx's default
+      certificate until the daemon sends a good entry;
+    - across a reload the native store keeps the pair (the generation is
+      MERGED, so the reload re-reads the file and keeps it again), where
+      the Lua's new workers keep nothing; under 3b the generation is not
+      served natively (flags), in phase 4 keeping is the better choice. Open before phase 4, from its
     adversarial review (2026-12-20):
     - after a failed check (`RESEED_CHECK`), or with a current half whose
       checksum fails, a shrunk dump replaces (there is nothing trusted to
@@ -1228,7 +1252,8 @@ Done (spec `--without-*`):
   refuses a configuration that has both. Before it: a reader that takes no
   lock (one word for the current half and its generation, a grace period
   before a half is reused or zeroed, copy then re-check the generation),
-  `keep_old` native, the shrink guard native (done 2026-12-20), and the
+  `keep_old` native (done 2026-12-20 for the shape check; a load-time parse
+  check still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
   back to). With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`

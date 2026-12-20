@@ -68,3 +68,20 @@ fn reads_the_golden_manifest() {
     assert_eq!(m.json_size, JSON.len() as u64);
     assert_eq!(m.blob.map(|(s, _)| s), Some(golden.len() as u64));
 }
+
+// fixtures/blob_clean.{json,blob}: a dump with no refused entry and the blob
+// `encode` writes for it (`cargo run --example encode`), for the edge's
+// Test::Nginx cases of a daemon's blob that a load takes whole (a dump with
+// refused entries is parsed instead, for keep_old). Not part of the format
+// CFM pins; it only has to stay this crate's own encoding.
+#[test]
+fn clean_fixture_is_its_encoding() {
+    let json = include_bytes!("fixtures/blob_clean.json");
+    let blob = include_bytes!("fixtures/blob_clean.blob");
+    let (d, ix, st, mine) = load(json, Limits::default()).expect("fixture loads");
+    assert!(d.complete);
+    assert_eq!(d.version, "v-blob-clean-1");
+    assert_eq!((st.ok, st.fail), (14, 0));
+    assert_eq!((ix.exact.len(), ix.wild.len()), (12, 2));
+    assert_eq!(mine.as_slice(), blob.as_slice());
+}
