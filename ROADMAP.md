@@ -504,7 +504,31 @@ Done (spec `--without-*`):
     strip the edge). The shrink guard is native since 2026-12-20
     (`mode=merge_shrink`, `shrink_hold=`, the Lua's rule and baseline; the
     hold is kept with the zone, so unlike the Lua's new workers a reload
-    does not end it); `keep_old` is next. A JSON `null` or a number where the Lua reads a string is
+    does not end it; an incomplete dump that is not a shrink ends a hold,
+    as in the Lua); `keep_old` is next. Open before phase 4, from its
+    adversarial review (2026-12-20):
+    - after a failed check (`RESEED_CHECK`), or with a current half whose
+      checksum fails, a shrunk dump replaces (there is nothing trusted to
+      merge into): one corrupt half during a lost mount would strip what the
+      scan lost. Phase 4 must decide (keep serving the old generation, or
+      refuse the dump);
+    - a new zone (a boot, an edge restart or hot upgrade, a `max=` change)
+      has no baseline, so its first load takes any dump, as the Lua's fresh
+      workers do; a boot is when a lost mount is likeliest. A baseline that
+      outlives the zone (on disk) is phase 4's;
+    - a merge the zone cannot take (over `max=`, a failed self-check) leaves
+      the hold unended until the daemon writes a new file;
+    - a reload that points `path=` at another file is still measured against
+      the old file's baseline (rare; the operator's own change).
+    - the daemon itself refuses to write a `dump.json` that lost over a
+      third of its names until the file is an hour old (CFM
+      `snapshot.go`), while `/dumpall` serves its live index: the Lua sees a
+      shrink at once, the native store about an hour later, then holds
+      `shrink_hold=` more. Phase 4 takes a lasting shrink after ~2 h; the
+      operator's override then is a short `shrink_hold=` and a reload.
+    A failed check's replace keeps the baseline and the hold (the shrunk
+    file never becomes the baseline); a reload during a hold merges an
+    incomplete file too (independent review, 2026-12-20). A JSON `null` or a number where the Lua reads a string is
     absent here; lua-cjson makes `null` a truthy value and the Lua takes a
     number with `tostring` (the daemon writes neither).
   - **Trust boundary (security review, 2026-12-16; closed by CFM #2123).**

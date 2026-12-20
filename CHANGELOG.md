@@ -16,10 +16,13 @@ Fixed / Hardened / Security / Removed**.
   the parse and from the daemon's blob alike; the `loaded` line says
   `mode=merge_shrink` and a warn line gives both counts. A shrink that lasts
   `shrink_hold=` (new parameter, default `1h`) is taken: the file is read
-  again and replaces. The hold is kept across a reload; a dump back to its
-  size ends it. Under 3b nothing changes for a visitor: a merged native
+  again and replaces. The hold is kept across a reload (not across an edge
+  restart or hot upgrade, a new zone); a dump back to its size ends it, and
+  so does an incomplete dump that is not a shrink (as in
+  the Lua); a reload during a hold merges an incomplete file too. Under 3b
+  nothing changes for a visitor: a merged native
   store is not clean (MERGED), so the Lua's own store keeps serving, as it
-  does under its own `merge_shrink`. The zone's header is `CFMCERT6` (two
+  does under its own `merge_shrink`. The zone's header is `CFMCERT6` (three
   words added): a reload with an older binary's zone is never in question
   (a binary change starts a new zone).
 - **`cfm_certs_shadow ... blob=on;` loads the cfm daemon's certificate

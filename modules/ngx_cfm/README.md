@@ -97,7 +97,10 @@ cannot strip the edge. A shrink that lasts `shrink_hold=` (default `1h`,
 `1s` to `1d`) from when it was first seen is taken: the file is read again
 and replaces. The hold's state is kept with the zone, so a reload neither
 ends nor restarts it (a reload re-reads the merged store, `reason=reload`,
-and merges again). A dump back to its size ends the hold. CFM's drop-in
+and merges again, an incomplete file too). A dump back to its size ends
+the hold, and so does an incomplete dump that is not a shrink; an edge
+restart or hot upgrade (a new zone) starts with no baseline, as the Lua's
+new workers do. CFM's drop-in
 does not set `shrink_hold=` (the tests do); an older cfm-edge refuses it.
 
 ## Build

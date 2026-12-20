@@ -1452,6 +1452,24 @@ fn shrink_held(
     }
 }
 
+/// An INCOMPLETE dump of `names` names (merged, never guarded) ends a hold
+/// when it is not a shrink itself, as the Lua resets its timer on any
+/// payload that is not one: a mount that comes back between two losses
+/// must not leave the first loss's clock running, or the second would be
+/// taken at once (adversarial review, 2026-12-20). Under the claim.
+fn shrink_seen_incomplete(w: &Worker, h: &Header, names: usize, active: u32) {
+    if active > 1 || h.shrink_since.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut prev = h.taken_n.load(Ordering::Acquire);
+    if prev == 0 {
+        prev = current_names(w, h, active);
+    }
+    if !shrunk(prev, names as u64) && !stale(w, h) {
+        h.shrink_since.store(0, Ordering::Release);
+    }
+}
+
 /// What a load publishes, from the parse or from the daemon's blob.
 struct Built {
     blob: Vec<u8>,
@@ -1533,6 +1551,9 @@ fn from_blob(
     // shrink guard); `reseed` is false here (only a load for a new file
     // takes the blob)
     let names = v.n_exact() + v.n_wild();
+    if !m.complete {
+        shrink_seen_incomplete(w, h, names, active);
+    }
     let hold = m.complete && !reseed && shrink_held(w, h, log, &ver, names, active, RESEED_NONE);
     if (!m.complete || hold) && active <= 1 && !reseed {
         let a = active as usize;
@@ -1818,6 +1839,17 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 );
                 return;
             }
+            if !complete {
+                shrink_seen_incomplete(w, h, new.exact.len() + new.wild.len(), active);
+            }
+            // during a hold, a reload's reseed merges an incomplete dump too:
+            // the merged store holds names the file lacks, and a reload must
+            // not drop them (independent review, 2026-12-20). The Lua's new
+            // workers seed from the file; under 3b the merged store is not
+            // clean, so the Lua serves its own then.
+            let held_reload = reseed_why == RESEED_RELOAD
+                && h.shrink_since.load(Ordering::Acquire) != 0
+                && h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0;
             // a complete dump that shrank is merged (the shrink guard), after
             // a reload too: the hold is kept with the zone
             let hold = complete
@@ -1832,7 +1864,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // reload or a failed check (`reseed`), and only from a half that is
             // what the loader wrote: a damaged one would be carried into a blob
             // with a fresh checksum. Otherwise the dump replaces.
-            let (ix, mode) = if (!complete && active <= 1 && !reseed) || hold {
+            let (ix, mode) = if (!complete && active <= 1 && (!reseed || held_reload)) || hold {
                 let a = active as usize;
                 let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
                 // SAFETY: the current half of this process's own mapping; only the
@@ -2047,7 +2079,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.reseed.store(RESEED_NONE, Ordering::Release);
     // a complete dump that replaced is the shrink guard's new baseline, and
     // ends any hold
-    if complete && mode == "replace" {
+    // (not after a failed check: that replace takes the file whatever it
+    // holds, and a shrunk file must not become the baseline)
+    if complete && mode == "replace" && reason != "check" {
         h.taken_n.store((n_exact + n_wild) as u64, Ordering::Release);
         h.shrink_since.store(0, Ordering::Release);
     }

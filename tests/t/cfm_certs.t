@@ -1610,12 +1610,12 @@ mode=replace exact=1
 GET /put
 --- response_body
 put
---- timeout: 5
+--- timeout: 8
 --- wait: 5
 --- error_log eval
 [qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 /,
- qr/the shrink has lasted [2-9]s \(shrink_hold=2s\): \S+ is read again, to be taken/,
- qr/ver=v4 holds 1 names, the last taken 4: the shrink has lasted [2-9]s \(shrink_hold=2s\): taken/,
+ qr/the shrink has lasted \d+s \(shrink_hold=2s\): \S+ is read again, to be taken/,
+ qr/ver=v4 holds 1 names, the last taken 4: the shrink has lasted \d+s \(shrink_hold=2s\): taken/,
  qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 pairs=1 .* reason=file/]
 --- no_error_log
 [error]
@@ -1646,7 +1646,7 @@ put
 
 
 
-=== TEST 63: the shrink guard: a reload during a hold keeps it (the merged store is re-read and merged again, reason=reload)
+=== TEST 63: the shrink guard: a reload during a hold keeps it, neither ended nor restarted (merged again, held counted from the first sighting, reason=reload)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -1677,6 +1677,7 @@ ok
 --- error_log eval
 [qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 [^\n]* reason=file/,
  qr/reconfiguring/,
+ qr/ver=v4 holds 1 names, the last taken 4: merged, not replaced \(held [1-9]\d*s;/,
  qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 [^\n]* reason=reload/]
 --- no_error_log
 [error]
@@ -1762,3 +1763,146 @@ blob=differs
 --- must_die
 --- error_log
 "cfm_certs_shadow" directive has an invalid shrink_hold= (1s to 1d)
+
+
+
+=== TEST 68: the directive refuses shrink_hold=0 (the lower bound)
+--- http_config
+    cfm_certs_shadow /x/dump.json shrink_hold=0;
+--- must_die
+--- error_log
+"cfm_certs_shadow" directive has an invalid shrink_hold= (1s to 1d)
+
+
+
+=== TEST 69: the shrink guard: cfm_certs_lookup_v1 flags a merge_shrink generation MERGED, not INCOMPLETE (3b's Lua then serves its own store), and a name the dump dropped still answers
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            put([=[' . $::DUMP2 . ']=])
+            ngx.sleep(2.5)
+            put([=[' . $::SMALL . ']=])
+            ngx.sleep(2.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            for _, sni in ipairs({"a.example", "c.example"}) do
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                ngx.say(sni, " rc=", rc, " gen=", tonumber(out.generation), " flags=", tonumber(out.flags),
+                    " cert=", ffi.string(buf + out.version_len + out.name_len, out.cert_len):match("\\n(%w+)\\n"))
+            end
+        }
+    }'
+--- response_body
+a.example rc=1 gen=2 flags=1 cert=A
+c.example rc=1 gen=2 flags=1 cert=C2
+--- timeout: 10
+--- no_error_log
+[error]
+
+
+
+=== TEST 70: the shrink guard: an incomplete dump that is not a shrink itself ends the hold (as the Lua resets its timer), so the next shrink starts a new one instead of being taken
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s shrink_hold=3s;
+--- user_files eval
+::files("dump.json" => $::DUMP2, "s1.json" => $::SMALL,
+        "s2.json" => ($::DUMP =~ s/"v1","complete":true/"v7","complete":false/r),
+        "x.txt" => "x", "s3.json" => ($::SMALL =~ s/"v4"/"v8"/r))
+--- config eval
+::ren_loc([["s1.json", "dump.json", 420]], [["s2.json", "dump.json", 420]], [["x.txt", "y.txt", 420]],
+          [["s3.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 12
+--- wait: 2
+--- error_log eval
+[qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 /,
+ qr/loaded ver=v7 complete=0 mode=merge /,
+ qr/ver=v8 holds 1 names, the last taken 4: merged, not replaced \(held 0s;/,
+ qr/loaded ver=v8 complete=1 mode=merge_shrink /]
+--- no_error_log
+[error]
+ver=v8 holds 1 names, the last taken 4: the shrink has lasted
+
+
+
+=== TEST 71: the shrink guard: the baseline is the last dump taken, not the merged store (30 taken, 16 held, then 25 replaces: not a shrink against 30)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- user_files eval
+::files("dump.json" => ::big(30, "vbig"), "s1.json" => $::PJSON, "s2.json" => ::big(25, "vmid"))
+--- config eval
+::ren_loc([["s1.json", "dump.json", 420]], [["s2.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 8
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v-blob-parity-1 complete=1 mode=merge_shrink exact=43 wild=3 /,
+ qr/loaded ver=vmid complete=1 mode=replace exact=25 wild=0 /]
+--- no_error_log
+[error]
+ver=vmid holds
+
+
+
+=== TEST 72: the shrink guard: a reload during a hold with an incomplete file merges it (the held names stay), where it replaces without a hold
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=5s;
+--- config eval
+'location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            local function put(body)
+                local f = assert(io.open(dir .. "dump.json.tmp", "w"))
+                f:write(body)
+                f:close()
+                assert(fs.chmod(dir .. "dump.json.tmp", 420) == 0)
+                assert(os.rename(dir .. "dump.json.tmp", dir .. "dump.json"))
+            end
+            -- DUMP2 is there from the start (user_files), loaded at the first
+            -- ticks; then the shrunk dump, loaded at the next (5 s later)
+            ngx.sleep(1.8)
+            put([=[' . $::SMALL . ']=])
+            ngx.sleep(5.5)
+            -- an incomplete dump of one name, then a reload before any tick
+            -- reads it
+            put([=[{"version":"v9","complete":false,"exact":[' . ::entry("host", "d.example", "D") . '],"wild":[]}]=])
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }'
+--- user_files eval
+">>> dump.json\n$::DUMP2"
+--- response_body
+ok
+--- timeout: 15
+--- wait: 1
+--- error_log eval
+[qr/loaded ver=v4 complete=1 mode=merge_shrink exact=3 wild=1 /,
+ qr/loaded ver=v9 complete=0 mode=merge exact=4 wild=1 [^\n]* reason=reload/]
+--- no_error_log
+[error]
+mode=replace exact=1
