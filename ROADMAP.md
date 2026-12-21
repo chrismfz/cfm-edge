@@ -574,11 +574,25 @@ Done (spec `--without-*`):
       checksum fails, a shrunk dump replaces (there is nothing trusted to
       merge into): one corrupt half during a lost mount would strip what the
       scan lost. Phase 4 must decide (keep serving the old generation, or
-      refuse the dump);
+      refuse the dump). **[decided 2026-12-22, operator]:** the dump is
+      taken (a trusted shrunk store beats one that failed its check: refusing
+      would leave a half lookups answer BAD_BLOB for, every name of the node
+      on nginx's default certificate in phase 4), the baseline and the hold
+      are kept for the next dump, and it is said at error (`replaced anyway,
+      the current blob failed its check`; a half whose checksum fails says
+      `replaced instead of merged`);
     - a new zone (a boot, an edge restart or hot upgrade, a `max=` change)
       has no baseline, so its first load takes any dump, as the Lua's fresh
       workers do; a boot is when a lost mount is likeliest. A baseline that
-      outlives the zone (on disk) is phase 4's;
+      outlives the zone (on disk) is phase 4's. **[decided 2026-12-22,
+      operator]:** the edge keeps none of its own; the daemon's `dump.json`
+      is the baseline across zones. Its shrink guard released on a file over
+      an hour old, so after a boot that followed downtime a scan that lost a
+      mount was written at once; it now runs on the daemon's own clock (an
+      hour from the first write it held back, CFM `snapshot.go`), so the
+      file a new zone reads is the last good one. Not chosen: a last-good
+      blob kept by the edge (more code, and a second on-disk copy of every
+      private key, written by the worker user);
     - a merge the zone cannot take (over `max=`, a failed self-check) leaves
       the hold unended until the daemon writes a new file;
     - a reload that points `path=` at another file is still measured against
@@ -1299,7 +1313,9 @@ Done (spec `--without-*`):
   `keep_old` native (done 2026-12-20; the load-time parse check behind
   `parse=on`, CFM's switch for it still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
-  back to). With it the edge stops asking the
+  back to; done 2026-12-21, CFM edge_health check L `certs-native-fresh`).
+  The two decisions above (a shrink with nothing trusted to merge into, the
+  baseline across zones) were made on 2026-12-22. With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`
   every 10 s and fetches the whole `/dumpall` on each new version (earth:
   6 x 60 MB). The Lua store goes once every node runs a cfm-edge that
