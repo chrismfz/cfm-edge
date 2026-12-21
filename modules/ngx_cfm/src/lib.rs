@@ -313,6 +313,7 @@ pub static mut ngx_http_cfm_module: ngx_module_t = ngx_module_t {
     type_: NGX_HTTP_MODULE as ngx_uint_t,
     init_module: Some(init_module),
     init_process: Some(init_process),
+    exit_process: Some(exit_process),
     ..ngx_module_t::default()
 };
 
@@ -325,6 +326,13 @@ unsafe extern "C" fn init_module(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         unsafe { certs::on_commit(m) };
     }
     Status::NGX_OK.into()
+}
+
+/// A worker that exits gives its certificate store reader slot back
+/// (certs.rs; a slot of a process that died is taken over anyway).
+unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
+    // SAFETY: nginx calls it in the exiting process's own thread
+    unsafe { certs::exit_worker() };
 }
 
 /// One line per process (workers, the cache manager and loader, a single

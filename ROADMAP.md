@@ -401,22 +401,52 @@ Done (spec `--without-*`):
   - `cfm_certs_shadow <path> [max=96m] [interval=10s] [owner=0];` (http
     block) adds a zone of two halves of `max=`. Each worker's timer lstats
     the file; on a change one worker takes the claim and reads it.
-    Two locks, each a zone's slab mutex, which the master frees when a
-    worker dies holding it (`ngx_unlock_mutexes`, every zone's), so no
-    process ever guesses whether a holder is alive: the claim (the slab
-    mutex of a small zone of its own, `cfm_certs_shadow_claim`), tried,
-    never waited on, held by the one worker that reads, parses and writes
-    the idle half, and by a check; and the data lock (the main zone's), held
-    only to make the new half current and zero the old one (2026-12-17,
-    before 3a: a parse no longer holds the lock a handshake reader takes).
-    The loader retries a busy data lock for up to 100 ms (only a reader
-    holds it otherwise); else it publishes nothing, zeroes the half it
-    wrote, says which pid holds the lock (once, then hourly) and tries
-    again after a backoff that doubles up to 5 min, since a reader that
-    keeps the lock would otherwise cost a full parse every tick. The old
-    half is zeroed after the data lock is released (a reader takes
-    `active` under it, so none can reach the old half then). A claim held
-    5 min is reported. The file is opened without following a
+    One lock, the claim (the slab mutex of a small zone of its own,
+    `cfm_certs_shadow_claim`), which the master frees when a worker dies
+    holding it (`ngx_unlock_mutexes`), so no process ever guesses whether a
+    holder is alive: tried, never waited on, held by the one worker that
+    reads, parses and writes the idle half, and by a check. A claim held
+    5 min is reported. A lookup takes no lock (2026-12-21, a phase 4
+    prerequisite; `cfm_certs::readers`):
+    - the store's state is one word: the generation, the current blob's
+      flags and the current half, stored once at the flip, so a lookup
+      reads the three of one publish in one load;
+    - each worker process has a slot in the header (256: old workers
+      draining after a reload included), named by its pid and start time.
+      A lookup stores the word it read in its slot, reads the word again,
+      and enters the half only if it has not changed (else it tries again,
+      4 times, then BUSY: a publish storm). Dekker's order, all `SeqCst`:
+      the lookup stores its slot then loads the state, the loader stores
+      the state then loads the slots, so at least one sees the other;
+    - the loader neither writes nor zeroes a half a slot names: before it
+      writes the idle half, and before it zeroes the old one after the
+      flip, it waits for the slots in that half (microseconds) for up to
+      100 ms. Then it clears the slots of processes that are gone and never
+      a live one's. Gone is `kill(pid, 0)` answering ESRCH, a zombie, or a
+      pid given again (its `/proc` start time differs); a process that
+      exists but whose `/proc` entry it cannot read counts as alive (the
+      unit's `ProtectProc=invisible` hides another user's workers, after a
+      reload that changed `user`). A
+      live reader still in the idle half makes it give up the publish
+      (said once, then hourly; the backoff doubles up to 5 min, as before);
+      one still in the old half puts the zeroing off (said): the timer
+      zeroes it once it is left (an idle half with a length), and the next
+      write into that half zeroes it whole anyway. A worker gives its slot
+      back at exit; one with no slot (all 256 a live process's, said at its
+      start) answers BUSY and asks again once a minute.
+
+    A lookup therefore never meets another worker's lookup or a publish:
+    under the data lock this replaced, both were BUSY, which the Lua
+    answered (1 lookup in ~400 windows on earth, 2026-12-21); in phase 4
+    nothing is left to answer it. The protocol is tested under threads in
+    `cfm_certs` (`tests/readers.rs`: a reader that sees a word of a half
+    under another generation fails; it fails if the writer ignores the
+    slots or the reader skips its second read), and as a whole in
+    `cfm_certs.t` TEST 87 (lookups while the store is published again and
+    again stay whole and in order, never BUSY), which by itself would also
+    pass a lock: the interleavings are the thread test's. Not tested: a
+    reader killed mid-lookup, slot exhaustion, a zeroing put off (each
+    needs a reader held inside a lookup). The file is opened without following a
     symlink or blocking on a FIFO, must be the file stat saw, a regular
     file owned by `owner=` (root, as the daemon writes it) and writable by
     its owner only, of at most 256 MiB. The loader checks the blob answers
@@ -622,7 +652,7 @@ Done (spec `--without-*`):
       then applies the reload's "not kept" itself (the file is judged
       again: a merged blob is replaced, a complete file's blob is kept by
       the same-content check, one more parse at most). The flip itself can
-      still land for an old worker past its check under the data lock;
+      still land for an old worker past its check;
       what it publishes is that worker's file, judged again the same way.
       Loads only: `verify`'s `forget` runs outside it and needs no fence
       (it clears more than the reload's decision; the next load says
@@ -641,7 +671,9 @@ Done (spec `--without-*`):
       emptying it would gain nothing;
     - the old half is zeroed right after the flip, which is safe only while
       every reader holds the data lock: a lock-free reader (phase 4) needs a
-      grace period before a half is reused or zeroed.
+      grace period before a half is reused or zeroed. Done 2026-12-21: the
+      reader slots above (the loader waits for the slots in a half before
+      it writes or zeroes it).
   - Tests: `cargo test` (index, blob, JSON, lookup fixture), `make
     fuzz-certs` (the loader path on any bytes; a corrupt blob),
     `tests/t/cfm_certs.t` (two workers: one load, two checks; refusals: bad
@@ -698,11 +730,13 @@ Done (spec `--without-*`):
     already references, so it is linked; `-Wl,-E` (lua-nginx-module's
     `config`) then exports it, and `smoke.sh`'s `nm -D` loop and `%check`
     check it like `ngx_http_cfm_module`. The reader:
-    - takes the data lock with a try-lock; a busy lock is a miss here (the
-      Lua answers, counted). Done 2026-12-17: the loader holds the data
-      lock only to make a half current and zero the old one (milliseconds),
+    - took the data lock with a try-lock; a busy lock was a miss (the Lua
+      answers, counted). Done 2026-12-17: the loader held the data lock
+      only to make a half current and zero the old one (milliseconds),
       never for the parse (earth: ~0.5 s per version), which runs under the
-      separate claim;
+      separate claim. Since 2026-12-21 there is no data lock: the lookup
+      pins the half it reads (above), and BUSY is only a worker without a
+      slot or a publish storm;
     - copies what it returns (the Lua takes the PEMs with `ffi.string`
       before the lock is released) and never hands out a pointer into the
       zone that outlives the call;
@@ -790,7 +824,7 @@ Done (spec `--without-*`):
     cheap today because the work is up front: `set_cert` is a Lua table
     lookup and sets objects parsed at ingest, every pair in every worker
     on every version (earth: ~1050 pairs x 6 workers). The 3a lookup is the
-    opposite: each call takes the data lock and opens the blob with its
+    opposite: each call took the data lock (a pin since 2026-12-21) and opens the blob with its
     full check (every range, the sort: O(names), tens of µs on earth's
     7.5k), then copies PEMs; fine for 1 handshake in 64, not for every one.
     The operator's three decisions: (1) the switch in the drop-in, not in
@@ -1259,8 +1293,9 @@ Done (spec `--without-*`):
   (QUIC handshakes take the same callback). `ngx_cfm` runs after
   lua-nginx-module, so its callback would silently replace the Lua's: it
   refuses a configuration that has both. Before it: a reader that takes no
-  lock (one word for the current half and its generation, a grace period
-  before a half is reused or zeroed, copy then re-check the generation),
+  lock (done 2026-12-21: one word for the current half, its generation and
+  flags; a reader slot per process, and the loader writes or zeroes no
+  half a slot names, so the reader reads in place and needs no re-check),
   `keep_old` native (done 2026-12-20; the load-time parse check behind
   `parse=on`, CFM's switch for it still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
