@@ -2256,3 +2256,20 @@ ok
  qr/loaded ver=v26 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
 --- no_error_log
 [error]
+
+
+
+=== TEST 85: the directive takes every parameter at once (the path and seven)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json max=8m interval=1s owner=0 serve=on blob=on shrink_hold=1h parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v27","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/watching \S+ every 1000ms \(serve=on: the Lua may serve from it; blob=on: loads take the daemon's bound blob; parse=on: every pair is parsed \(OpenSSL\) at load\)/,
+ qr/loaded ver=v27 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 /]
+--- no_error_log
+[error]
+[emerg]
