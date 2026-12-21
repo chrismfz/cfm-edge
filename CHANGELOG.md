@@ -8,6 +8,13 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Fixed
+- **`cfm_certs_shadow` takes any number of parameters.** It allowed the path
+  and three (`NGX_CONF_TAKE1234`), so `interval= serve= blob=` left no room
+  for `shrink_hold=` or `parse=`: `-t` failed with "invalid number of
+  arguments". A rollback to an older cfm-edge still needs the drop-in cut
+  back to three parameters (the package's guard removes `parse=` itself).
+
 ### Added
 - **`cfm_certs_shadow ... parse=on;`: every pair parsed with OpenSSL at load,
   as the Lua's `store_pair` (a phase 4 prerequisite, ROADMAP §4).** Off

@@ -515,7 +515,9 @@ Done (spec `--without-*`):
     same `keep_old`, on the blob path too: built 2026-12-20 behind
     `parse=on` (off by default; `cfm_certs_parse_v1`, the package guard),
     to be turned on by a CFM change (`cfm edge certs parse on`, its guard,
-    `edge_health` K), canary first. A real case: an encrypted private
+    `edge_health` K), canary first. A reload that turns it on during a shrink hold
+    merges the current half's pairs unparsed (a pair loaded under
+    `parse=off` rides along until the next file; narrow, shadow only). A real case: an encrypted private
     key has the right shape, the daemon's scan never parses keys, and the
     Lua's `parse_pem_priv_key` refuses it and keeps the old pair (under 3b
     the Lua serves that name, `unclean`). Also open, from keep_old's
