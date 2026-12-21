@@ -8,7 +8,31 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Fixed
+- **`cfm_certs_shadow` takes any number of parameters.** It allowed the path
+  and three (`NGX_CONF_TAKE1234`), so `interval= serve= blob=` left no room
+  for `shrink_hold=` or `parse=`: `-t` failed with "invalid number of
+  arguments". A rollback to an older cfm-edge still needs the drop-in cut
+  back to three parameters (the package's guard removes `parse=` itself).
+
 ### Added
+- **`cfm_certs_shadow ... parse=on;`: every pair parsed with OpenSSL at load,
+  as the Lua's `store_pair` (a phase 4 prerequisite, ROADMAP §4).** Off
+  unless set. The same calls as lua-nginx-module's `parse_pem_cert` (the
+  whole chain) and `parse_pem_priv_key` (no password: an encrypted key does
+  not parse), entry by entry as the Lua's `store_pair`: a name keeps the
+  dump's last entry that parsed; one with none is refused (a warn line names
+  it) and keeps its current pair (keep_old). No lookup flag is set for it
+  (the Lua refuses the same pair per name, so 3a/3b go on for the rest); the
+  `loaded` line counts such entries in `fail=` as the Lua does and gains
+  `kept=` and `parse_ms=`. Each process parses a pair once (cached by
+  content); a reload that changes `parse=` re-reads the file. A kept pair no
+  longer sets MERGED (the reload re-read comes from a header word). The
+  zone's header is `CFMCERT7`. Under `blob=on`, a daemon's blob with a pair
+  that does not parse is not used. The exported `cfm_certs_parse_v1` says a binary
+  reads `parse=`; the package's downgrade guard removes a `parse=` an older
+  binary cannot read, `%check` and `smoke.sh` require the symbol, and
+  `cfm-conf.sh` runs CFM's config with `parse=on`.
 - **The native WAF engine, phase 1 (`cfm_waf_rules`, NATIVE-WAF.md).** A new
   crate, `modules/cfm_waf` (its own strict JSON reader, no new dependency:
   `aho-corasick` at cfm_body's pin), reads CFM's rules file, and `ngx_cfm`

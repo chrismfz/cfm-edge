@@ -375,6 +375,8 @@ nm -D --defined-only "$bin" | grep -qw cfm_certs_serve_v1
 # and the one that says it reads blob= (3c step 3), looked for by CFM's
 # guards and the package's own
 nm -D --defined-only "$bin" | grep -qw cfm_certs_blob_v1
+# and the one that says it reads parse= (every pair parsed at load)
+nm -D --defined-only "$bin" | grep -qw cfm_certs_parse_v1
 # the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
 # and the loaded-rule question the Lua asks before it trusts a hit
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1

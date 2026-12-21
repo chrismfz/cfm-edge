@@ -55,8 +55,9 @@
 //! before CFM #2123 (0750 since, at every daemon start): a node whose daemon
 //! has not restarted since loads nothing here until it does.
 
-use core::cell::Cell;
-use core::ffi::{c_char, c_int, c_void};
+use core::cell::{Cell, RefCell};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
+use std::collections::HashMap;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
@@ -69,14 +70,14 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cfm_certs::{BlobView, Index, MANIFEST_MAX, Manifest, parse_manifest};
+use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, O_CLOEXEC, O_DIRECTORY, O_PATH, madvise,
-    ngx_add_timer, ngx_command_t, ngx_conf_t, ngx_current_msec, ngx_cycle_t, ngx_event_t,
-    ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t, ngx_pagesize, ngx_parse_size, ngx_parse_time,
-    ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t, ngx_shmtx_trylock, ngx_shmtx_unlock,
-    ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate, ngx_worker, openat,
+    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
+    ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
+    ngx_pagesize, ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
+    ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
+    ngx_worker, openat, O_CLOEXEC, O_DIRECTORY, O_PATH,
 };
 use ngx::ngx_log_error;
 
@@ -155,6 +156,11 @@ pub struct MainConf {
     /// `shrink_hold=`: how long a shrunk complete dump is merged before it
     /// is taken (seconds; SHRINK_HOLD_DEFAULT when absent)
     pub shrink_hold: u64,
+    /// `parse=on`: every pair is parsed with OpenSSL at load, as the Lua's
+    /// `store_pair` does, and a pair that does not parse is refused (its
+    /// name kept by keep_old); `cfm_certs_parse_v1` says the binary reads
+    /// it. Off when absent.
+    pub parse: bool,
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
@@ -177,6 +183,7 @@ impl Default for MainConf {
             serve: false,
             blob: false,
             shrink_hold: SHRINK_HOLD_DEFAULT,
+            parse: false,
             waf: ptr::null_mut(),
         }
     }
@@ -185,7 +192,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5436; // "CFMCERT6": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5437; // "CFMCERT7": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -232,10 +239,11 @@ struct Header {
     /// What the current blob is, LOOKUP_FLAG_* bits (also the lookup's
     /// `flags`): MERGED, an incomplete dump merged into what was loaded;
     /// INCOMPLETE, it came from a dump that said `complete: false` (merged
-    /// or replaced); PARTIAL, a pair of its dump was refused (the Lua, which
-    /// parses where this checks a shape, may hold another set). A reload
-    /// re-reads a MERGED or INCOMPLETE blob: only a complete file's content
-    /// is the file's alone, which the same file gives again.
+    /// or replaced); PARTIAL, a pair of its dump was refused by the shape
+    /// check (a parse refusal, `parse=on`, sets no flag: the Lua refuses the
+    /// same pair, per name). A reload re-reads a MERGED or INCOMPLETE blob,
+    /// or one holding a kept pair (`kept_any`): only a complete file's
+    /// content is the file's alone, which the same file gives again.
     flags: AtomicU32,
     /// 1: `tried_id` names the file the current blob was loaded from (or
     /// the same content renamed in); 0: a file refused, or not yet tried. A
@@ -262,9 +270,20 @@ struct Header {
     /// 1: the current half was published by the shrink guard
     /// (`merge_shrink`), so the hold's end reads its file again
     shrink_merged: AtomicU32,
+    /// 1: the current half holds a pair keep_old kept, so it is not the
+    /// file's alone: a reload re-reads the file (as for MERGED)
+    kept_any: AtomicU32,
+    /// 1: the current half was loaded with `parse=on`. A reload that changes
+    /// `parse=` re-reads the file (`on_reload`), and the content hashes
+    /// carry the mode (`PARSE_SALT`), so the same content loads again under
+    /// the other mode
+    parse_mode: AtomicU32,
 }
 
 const ID_LEN: usize = 7;
+
+/// Mixed into the content hashes of a load made with `parse=on`.
+const PARSE_SALT: u64 = 0x7061_7273_653d_6f6e; // "parse=on"
 
 const RESEED_NONE: u32 = 0;
 const RESEED_RELOAD: u32 = 1;
@@ -296,11 +315,13 @@ fn forget(h: &Header, why: u32) {
 ///   the next load replaces (`reason=reload`), even with an incomplete
 ///   dump. The content hash is kept, so the same content renamed in is
 ///   still not parsed again.
-fn on_reload(h: &Header, path: &[u8]) {
+fn on_reload(h: &Header, path: &[u8], parse: bool) {
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
     let kept = h.flags.load(Ordering::Acquire) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
+        && h.kept_any.load(Ordering::Acquire) == 0
+        && h.parse_mode.load(Ordering::Acquire) == u32::from(parse)
         && h.tried_loaded.load(Ordering::Acquire) != 0
         && now == Some(read_id(&h.tried_id));
     if !kept {
@@ -316,7 +337,7 @@ fn reload_reseed(h: &Header) {
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
     h.tried_loaded.store(0, Ordering::Release);
-    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 {
+    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 || h.kept_any.load(Ordering::Acquire) != 0 {
         // the merged content is not the file's: a same-content skip
         // must not keep it
         h.input_len.store(0, Ordering::Release);
@@ -403,7 +424,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -429,6 +450,7 @@ pub unsafe extern "C" fn directive(
         let mut serve = false;
         let mut blob = false;
         let mut shrink_hold = SHRINK_HOLD_DEFAULT;
+        let mut parse = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -469,7 +491,10 @@ pub unsafe extern "C" fn directive(
                 };
                 // seconds
                 let secs = ngx_parse_time(&mut x, 1);
-                if secs < 0 || (secs as u64) < SHRINK_HOLD_MIN || (secs as u64) > SHRINK_HOLD_MAX {
+                if secs < 0
+                    || (secs as u64) < SHRINK_HOLD_MIN
+                    || (secs as u64) > SHRINK_HOLD_MAX
+                {
                     return c"has an invalid shrink_hold= (1s to 1d)".as_ptr() as *mut c_char;
                 }
                 shrink_hold = secs as u64;
@@ -481,6 +506,10 @@ pub unsafe extern "C" fn directive(
                 blob = true;
             } else if s == b"blob=off" {
                 blob = false;
+            } else if s == b"parse=on" {
+                parse = true;
+            } else if s == b"parse=off" {
+                parse = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -532,6 +561,7 @@ pub unsafe extern "C" fn directive(
         mcf.serve = serve;
         mcf.blob = blob;
         mcf.shrink_hold = shrink_hold;
+        mcf.parse = parse;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -554,7 +584,7 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // paired with `settle` in the workers: the epoch is raised before the
     // header is read
     fence(Ordering::SeqCst);
-    on_reload(h, str_of(&mcf.path));
+    on_reload(h, str_of(&mcf.path), mcf.parse);
 }
 
 /// The last epoch zone_init gave a configuration (in the master, which keeps
@@ -633,6 +663,8 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 taken_n: AtomicU64::new(0),
                 shrink_since: AtomicU64::new(0),
                 shrink_merged: AtomicU32::new(0),
+                kept_any: AtomicU32::new(0),
+                parse_mode: AtomicU32::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -686,6 +718,11 @@ struct Worker {
     blob_on: bool,
     /// `shrink_hold=` in this worker's configuration, seconds
     shrink_hold: u64,
+    /// `parse=on` in this worker's configuration, and the pairs this
+    /// process has parsed (`ParseCache`): a RefCell, `from_blob` holds only
+    /// `&Worker`
+    parse_on: bool,
+    parsed: RefCell<ParseCache>,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
     /// and needs not be: it clears more than the reload's decision does, so
@@ -770,6 +807,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             serve: mcf.serve,
             blob_on: mcf.blob,
             shrink_hold: mcf.shrink_hold,
+            parse_on: mcf.parse,
+            parsed: RefCell::new(ParseCache::default()),
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
@@ -786,7 +825,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
-            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({}{})",
+            "ngx_cfm: cfm_certs_shadow: watching {} every {}ms ({}{}{})",
             (*w).shown,
             (*w).interval,
             if (*w).serve {
@@ -796,6 +835,11 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             },
             if (*w).blob_on {
                 "; blob=on: loads take the daemon's bound blob"
+            } else {
+                ""
+            },
+            if (*w).parse_on {
+                "; parse=on: every pair is parsed (OpenSSL) at load"
             } else {
                 ""
             }
@@ -1080,10 +1124,7 @@ fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
     let raw = w.path.as_os_str().as_bytes();
     // an absolute path (the directive refuses any other): "/" at least
     let cut = raw.iter().rposition(|&c| c == b'/').unwrap_or(0);
-    let (dir, name) = (
-        if cut == 0 { &b"/"[..] } else { &raw[..cut] },
-        &raw[cut + 1..],
-    );
+    let (dir, name) = (if cut == 0 { &b"/"[..] } else { &raw[..cut] }, &raw[cut + 1..]);
     if name.is_empty() {
         return Err(ReadErr::Io("names a directory, not a file".into()));
     }
@@ -1094,9 +1135,7 @@ fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
         .custom_flags((O_PATH | O_DIRECTORY) as i32)
         .open(OsStr::from_bytes(dir))
         .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
-    let dm = d
-        .metadata()
-        .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
+    let dm = d.metadata().map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
     if dm.uid() != 0 && dm.uid() != w.owner {
         return Err(ReadErr::Io(format!(
             "its directory is owned by uid {}, not root or uid {}",
@@ -1164,10 +1203,7 @@ fn read_at(
         ));
     }
     if m.len() > max {
-        return Err(ReadErr::Refused(
-            id,
-            format!("{} bytes, over {}", m.len(), max),
-        ));
+        return Err(ReadErr::Refused(id, format!("{} bytes, over {}", m.len(), max)));
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);
     (&mut f)
@@ -1175,10 +1211,7 @@ fn read_at(
         .read_to_end(&mut bytes)
         .map_err(|e| ReadErr::Io(e.to_string()))?;
     if bytes.len() as u64 > max {
-        return Err(ReadErr::Refused(
-            id,
-            format!("grew past {} bytes while read", max),
-        ));
+        return Err(ReadErr::Refused(id, format!("grew past {} bytes while read", max)));
     }
     Ok(bytes)
 }
@@ -1197,6 +1230,154 @@ fn sha256(b: &[u8]) -> Option<[u8; 32]> {
     let r = unsafe { SHA256(b.as_ptr(), b.len(), md.as_mut_ptr()) };
     (!r.is_null()).then_some(md)
 }
+
+type PemPasswordCb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;
+
+unsafe extern "C" {
+    // OpenSSL's PEM readers, from the same static libcrypto: the calls
+    // lua-nginx-module's parse_pem_cert / parse_pem_priv_key make
+    fn BIO_new_mem_buf(buf: *const c_void, len: c_int) -> *mut c_void;
+    fn BIO_free(b: *mut c_void) -> c_int;
+    fn PEM_read_bio_X509_AUX(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn PEM_read_bio_X509(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn X509_free(x: *mut c_void);
+    fn PEM_read_bio_PrivateKey(bp: *mut c_void, x: *mut *mut c_void, cb: Option<PemPasswordCb>, u: *mut c_void) -> *mut c_void;
+    fn EVP_PKEY_free(k: *mut c_void);
+    fn ERR_peek_last_error() -> c_ulong;
+    fn ERR_clear_error();
+}
+
+/// No password, ever: an encrypted key does not parse. lua-nginx-module
+/// passes no callback, and OpenSSL's default one then asks a terminal, which
+/// a worker has none of; the result is the same, without trying.
+unsafe extern "C" fn no_password(_: *mut c_char, _: c_int, _: c_int, _: *mut c_void) -> c_int {
+    -1
+}
+
+/// OpenSSL 3's `ERR_GET_LIB` / `ERR_GET_REASON` (inline functions, not
+/// symbols): a system error is never "no start line".
+fn pem_no_start_line(e: c_ulong) -> bool {
+    const ERR_SYSTEM_FLAG: c_ulong = 1 << 31;
+    const ERR_LIB_PEM: c_ulong = 9;
+    const PEM_R_NO_START_LINE: c_ulong = 108;
+    e & ERR_SYSTEM_FLAG == 0 && (e >> 23) & 0xFF == ERR_LIB_PEM && e & 0x7F_FFFF == PEM_R_NO_START_LINE
+}
+
+/// A memory BIO over `b` (read only), or null.
+fn mem_bio(b: &[u8]) -> *mut c_void {
+    let Ok(n) = c_int::try_from(b.len()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: a read-only BIO over `b`, freed before `b` is dropped by
+    // every caller
+    unsafe { BIO_new_mem_buf(b.as_ptr().cast(), n) }
+}
+
+/// lua-nginx-module's `parse_pem_cert`: the first certificate
+/// (`PEM_read_bio_X509_AUX`), then every further one until the input ends
+/// ("no start line"); any other error refuses the chain.
+fn cert_chain_parses(pem: &[u8]) -> bool {
+    // SAFETY: OpenSSL's documented calls on a BIO this function owns; every
+    // object read is freed
+    unsafe {
+        ERR_clear_error();
+        let bio = mem_bio(pem);
+        if bio.is_null() {
+            ERR_clear_error();
+            return false;
+        }
+        // no password for an encrypted PEM block either (lua-nginx-module
+        // passes none: OpenSSL's default would ask a terminal)
+        let x = PEM_read_bio_X509_AUX(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+        let ok = if x.is_null() {
+            false
+        } else {
+            X509_free(x);
+            loop {
+                let x = PEM_read_bio_X509(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+                if x.is_null() {
+                    break pem_no_start_line(ERR_peek_last_error());
+                }
+                X509_free(x);
+            }
+        };
+        BIO_free(bio);
+        ERR_clear_error();
+        ok
+    }
+}
+
+/// lua-nginx-module's `parse_pem_priv_key` (`PEM_read_bio_PrivateKey`),
+/// with no password.
+fn key_parses(pem: &[u8]) -> bool {
+    // SAFETY: as in cert_chain_parses
+    unsafe {
+        ERR_clear_error();
+        let bio = mem_bio(pem);
+        if bio.is_null() {
+            ERR_clear_error();
+            return false;
+        }
+        let k = PEM_read_bio_PrivateKey(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+        let ok = !k.is_null();
+        if ok {
+            EVP_PKEY_free(k);
+        }
+        BIO_free(bio);
+        ERR_clear_error();
+        ok
+    }
+}
+
+/// The Lua's `store_pair` check: the certificate chain and the private key
+/// both parse (`parse=on`). Not whether the key matches the certificate:
+/// the Lua does not check that either.
+fn pair_parses(cert: &[u8], key: &[u8]) -> bool {
+    !cert.is_empty() && !key.is_empty() && cert_chain_parses(cert) && key_parses(key)
+}
+
+/// What this process has parsed, by content (SHA-256 of both lengths, the
+/// certificate and the key): each pair is parsed once, not at every load. `begin` at
+/// the start of a load keeps the last load's answers as `prev`, so the map
+/// holds at most two loads' pairs (earth: ~1050 each).
+#[derive(Default)]
+struct ParseCache {
+    prev: HashMap<[u8; 32], bool>,
+    cur: HashMap<[u8; 32], bool>,
+}
+
+impl ParseCache {
+    fn begin(&mut self) {
+        if !self.cur.is_empty() {
+            self.prev = core::mem::take(&mut self.cur);
+        }
+    }
+}
+
+impl Worker {
+    /// `pair_parses`, through the cache.
+    fn parses(&self, cert: &[u8], key: &[u8]) -> bool {
+        let mut buf = Vec::with_capacity(16 + cert.len() + key.len());
+        buf.extend_from_slice(&(cert.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        buf.extend_from_slice(cert);
+        buf.extend_from_slice(key);
+        let Some(id) = sha256(&buf) else {
+            return pair_parses(cert, key);
+        };
+        let mut c = self.parsed.borrow_mut();
+        if let Some(&ok) = c.cur.get(&id) {
+            return ok;
+        }
+        let ok = match c.prev.get(&id) {
+            Some(&ok) => ok,
+            None => pair_parses(cert, key),
+        };
+        c.cur.insert(id, ok);
+        ok
+    }
+}
+
 
 /// The daemon's blob and manifest (CFM's sslcollector, phase 3c), at fixed
 /// names next to the configured file; never a name from the manifest.
@@ -1252,12 +1433,7 @@ fn bind_manifest(w: &Worker, d: &File, json: &[u8]) -> Bind {
 ///   a blob that stays wrong (a writer's bug, a damaged file), at error;
 /// - `differs`: the manifest's bytes, but not a blob at its version;
 /// - `bad`: refused (trust checks) or not checkable.
-fn read_bound_blob(
-    w: &Worker,
-    d: &File,
-    m: &Manifest,
-    mtext: &[u8],
-) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
     let Some((bsize, bsum)) = m.blob else {
         return Err(("noblob", String::new()));
     };
@@ -1271,23 +1447,16 @@ fn read_bound_blob(
     let ctime = |name: &CStr| -> Option<(i64, i64)> {
         let mut p = w.path.clone();
         p.set_file_name(OsStr::from_bytes(name.to_bytes()));
-        std::fs::symlink_metadata(&p)
-            .ok()
-            .map(|m| (m.ctime(), m.ctime_nsec()))
+        std::fs::symlink_metadata(&p).ok().map(|m| (m.ctime(), m.ctime_nsec()))
     };
     let not_its = |what: &str| -> (&'static str, String) {
         match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
             Ok(again) if again == mtext => match (ctime(BLOB_NAME), ctime(MANIFEST_NAME)) {
-                (Some(b), Some(m)) if b < m => (
-                    "mismatch",
-                    format!("{what}, older than its unchanged manifest"),
-                ),
+                (Some(b), Some(m)) if b < m => ("mismatch", format!("{what}, older than its unchanged manifest")),
                 _ => ("replaced", String::new()),
             },
             Ok(_) | Err(ReadErr::Absent | ReadErr::Moved) => ("replaced", String::new()),
-            Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => {
-                ("bad", format!("manifest, read again: {e}"))
-            }
+            Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => ("bad", format!("manifest, read again: {e}")),
         }
     };
     let b = match read_at(w, d, BLOB_NAME, None, INPUT_MAX) {
@@ -1305,25 +1474,14 @@ fn read_bound_blob(
     }
     match BlobView::open(&b) {
         Ok(v) if v.version() == m.version.as_slice() => Ok(b),
-        Ok(_) => Err((
-            "differs",
-            "the blob is not at the manifest's version".into(),
-        )),
-        Err(e) => Err((
-            "differs",
-            format!("the manifest's blob does not open ({e:?})"),
-        )),
+        Ok(_) => Err(("differs", "the blob is not at the manifest's version".into())),
+        Err(e) => Err(("differs", format!("the manifest's blob does not open ({e:?})"))),
     }
 }
 
 /// What in the manifest differs from this read: its version, `complete`,
 /// `ok` and `fail` (the bytes are compared apart).
-fn manifest_differs(
-    m: &Manifest,
-    st: &cfm_certs::BuildStats,
-    version: &[u8],
-    complete: bool,
-) -> Vec<&'static str> {
+fn manifest_differs(m: &Manifest, st: &cfm_certs::BuildStats, version: &[u8], complete: bool) -> Vec<&'static str> {
     let mut why = Vec::new();
     if m.version.as_slice() != version {
         why.push("version");
@@ -1342,13 +1500,7 @@ fn manifest_differs(
 
 /// The verdict once the daemon's blob is compared with this JSON's own
 /// encoding (`mine`, before any merge): `same`, or `differs` said at error.
-fn blob_verdict(
-    log: *mut ngx_log_t,
-    ver: &str,
-    theirs: &[u8],
-    mine: Option<&[u8]>,
-    mut why: Vec<&'static str>,
-) -> &'static str {
+fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8]>, mut why: Vec<&'static str>) -> &'static str {
     let Some(mine) = mine else {
         // this reader's own encoding failed: nothing to say of the daemon's
         ngx_log_error!(
@@ -1544,6 +1696,10 @@ struct Built {
     side_word: &'static str,
     /// names whose refused entry kept the current pair (keep_old)
     kept: usize,
+    /// entries refused because their pair does not parse (parse=on)
+    unparsed: usize,
+    /// the parse check's time (parse=on, the JSON path)
+    parse_ms: Option<u128>,
 }
 
 /// Phase 3c step 3 (`blob=on`): the load from the daemon's blob bound to
@@ -1595,11 +1751,7 @@ fn from_blob(
         // quiet as in the compare; the next load reads both
         Err(("replaced", _)) => return None,
         Err((word, why)) => {
-            fallback(&if why.is_empty() {
-                word.to_string()
-            } else {
-                format!("{word}: {why}")
-            });
+            fallback(&if why.is_empty() { word.to_string() } else { format!("{word}: {why}") });
             return None;
         }
     };
@@ -1620,6 +1772,18 @@ fn from_blob(
     if probe_bad(&v) != 0 {
         fallback("a name does not answer as its tables say");
         return None;
+    }
+    // parse=on: every pair of the daemon's blob parses, or the file is
+    // parsed, which refuses the names of the pairs that do not (keep_old)
+    if w.parse_on {
+        for i in 0..v.n_pairs() {
+            if let Some((c, k)) = v.pair(i)
+                && !w.parses(c, k)
+            {
+                fallback("parse=on: a pair does not parse");
+                return None;
+            }
+        }
     }
     let st = cfm_certs::BuildStats {
         ok: m.ok as usize,
@@ -1667,6 +1831,8 @@ fn from_blob(
             mode: if hold { "merge_shrink" } else { "merge" },
             side_word: "used",
             kept: 0,
+            unparsed: 0,
+            parse_ms: None,
         });
     }
     let (exact, wild) = (v.n_exact(), v.n_wild());
@@ -1680,6 +1846,8 @@ fn from_blob(
         mode: "replace",
         side_word: "used",
         kept: 0,
+        unparsed: 0,
+        parse_ms: None,
     })
 }
 
@@ -1738,7 +1906,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.tried_loaded.store(0, Ordering::Release);
     let active = h.active.load(Ordering::Acquire);
     let input_len = bytes.len() as u64;
-    let input_sum = fnv64(&bytes);
+    // the parse mode is part of what was loaded: the same content under the
+    // other mode loads again (Header::parse_mode)
+    let input_sum = fnv64(&bytes) ^ if w.parse_on { PARSE_SALT } else { 0 };
     // the same content renamed in again (or only re-stamped): no parse
     if active != NONE
         && input_len == h.input_len.load(Ordering::Acquire)
@@ -1785,6 +1955,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let mut side_ms = side_t.elapsed().as_millis();
     let reseed_why = h.reseed.load(Ordering::Acquire);
     let reseed = reseed_why != RESEED_NONE;
+    if w.parse_on {
+        w.parsed.borrow_mut().begin();
+    }
     let reason = match reseed_why {
         RESEED_RELOAD => "reload",
         RESEED_CHECK => "check",
@@ -1850,7 +2023,21 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             let complete = dump.complete;
             let ver = safe(dump.version.as_bytes());
             let dump_version = dump.version.as_bytes().to_vec();
-            let (mut new, st, failed) = Index::build_owned_failed(dump);
+            // parse=on: every shape-good entry is parsed, in the dump's order
+            // (the Lua's store_pair); the index stays the shape check's (the
+            // daemon's blob must equal it) and `checked` says what the parse
+            // changes
+            let t_parse = Instant::now();
+            let (mut new, st, mut failed, checked) = if w.parse_on {
+                let wr: &Worker = w;
+                let mut check = |p: &cfm_certs::Pair| wr.parses(p.cert_pem.as_bytes(), p.key_pem.as_bytes());
+                let (a, b, c, d) = Index::build_owned_checked(dump, &mut check);
+                (a, b, c, Some(d))
+            } else {
+                let (a, b, c) = Index::build_owned_failed(dump);
+                (a, b, c, None)
+            };
+            let parse_ms = if w.parse_on { Some(t_parse.elapsed().as_millis()) } else { None };
             // the verdict, or the daemon's blob still to compare once this JSON's
             // own encoding exists (a complete dump: the blob published below, not
             // a second encode; otherwise now, before any merge; and before a
@@ -1921,6 +2108,50 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 );
                 return;
             }
+            // parse=on: a pair OpenSSL does not parse is refused, as the Lua's
+            // store_pair refuses it; its names join the refused ones, so that
+            // keep_old below keeps their current pairs. The daemon's blob is
+            // this dump's alone: compared first.
+            let mut n_unparsed = 0usize;
+            // every refused entry counts, also one a later entry of the same
+            // name made good again (the maps then say nothing)
+            if let Some(ck) = checked
+                && ck.refused > 0
+            {
+                n_unparsed = ck.refused;
+                if !ck.is_empty()
+                    && let Some((theirs, why)) = pending.take()
+                {
+                    let mine = cfm_certs::encode(&new).ok();
+                    side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
+                }
+                let bad = ck.apply(&mut new);
+                let n_bad = bad.exact.len() + bad.wild.len();
+                let shown: Vec<String> = bad.exact.iter().chain(&bad.wild).take(5).map(|n| safe(n)).collect();
+                ngx_log_error!(
+                    NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} entries refused, their pair does not parse (as the Lua's store_pair); {} names have no other entry: {}{}",
+                    ver,
+                    n_unparsed,
+                    n_bad,
+                    shown.join(" "),
+                    if n_bad > 5 { " ..." } else { "" }
+                );
+                failed.exact.extend(bad.exact);
+                failed.wild.extend(bad.wild);
+                if new.is_empty() && active != NONE {
+                    // the Lua changes nothing when no entry is stored
+                    ngx_log_error!(
+                        NGX_LOG_WARN,
+                        log,
+                        "ngx_cfm: cfm_certs_shadow: ver={} holds no usable entry (every pair refused): kept what is loaded (blob={})",
+                        ver,
+                        side_word
+                    );
+                    return;
+                }
+            }
             // the Lua's keep_old (for what this store refuses: a missing PEM or
             // the wrong shape; the Lua also refuses a pair OpenSSL cannot
             // parse, ROADMAP §4): a name whose entry was refused keeps the pair
@@ -1937,29 +2168,27 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 && let Some(cur) = trusted_current(w, h, active)
                 && let Ok(cv) = BlobView::open(cur)
             {
-                let any = failed
-                    .exact
-                    .iter()
-                    .any(|n| !new.exact.contains_key(n) && cv.get(false, n).is_some())
-                    || failed
-                        .wild
-                        .iter()
-                        .any(|n| !new.wild.contains_key(n) && cv.get(true, n).is_some());
+                let any = failed.exact.iter().any(|n| !new.exact.contains_key(n) && cv.get(false, n).is_some())
+                    || failed.wild.iter().any(|n| !new.wild.contains_key(n) && cv.get(true, n).is_some());
                 if any {
                     if let Some((theirs, why)) = pending.take() {
                         let mine = cfm_certs::encode(&new).ok();
                         side_word = blob_verdict(log, &ver, &theirs, mine.as_deref(), why);
                     }
-                    let kept = new.keep_old_from_blob(&failed, &cv);
+                    // parse=on: a current pair is kept only if it parses (one
+                    // loaded under parse=off may not)
+                    let wr: &Worker = w;
+                    let mut accept = |c: &[u8], k: &[u8]| !wr.parse_on || wr.parses(c, k);
+                    let kept = new.keep_old_from_blob(&failed, &cv, &mut accept);
                     n_kept = kept.len();
-                    {
+                    if n_kept > 0 {
                         let shown: Vec<String> = kept.iter().take(5).map(|n| safe(n)).collect();
                         ngx_log_error!(
                             NGX_LOG_WARN,
                             log,
                             "ngx_cfm: cfm_certs_shadow: ver={} fail={}: {} names keep their current pair (keep_old): {}{}",
                             ver,
-                            st.fail,
+                            st.fail + n_unparsed,
                             kept.len(),
                             shown.join(" "),
                             if kept.len() > 5 { " ..." } else { "" }
@@ -1983,15 +2212,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // a complete dump that shrank is merged (the shrink guard), after
             // a reload too: the hold is kept with the zone
             let hold = complete
-                && shrink_held(
-                    w,
-                    h,
-                    log,
-                    &ver,
-                    new.exact.len() + new.wild.len(),
-                    active,
-                    reseed_why,
-                );
+                && shrink_held(w, h, log, &ver, new.exact.len() + new.wild.len(), active, reseed_why);
             // the daemon's blob is this dump's alone: compared before the merge
             if hold && let Some((theirs, why)) = pending.take() {
                 let mine = cfm_certs::encode(&new).ok();
@@ -2033,13 +2254,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // a complete dump replaces: `ix` is this JSON's own index, and its
             // encoding the one the daemon's blob must equal
             if let Some((theirs, why)) = pending.take() {
-                side_word = blob_verdict(
-                    log,
-                    &ver,
-                    &theirs,
-                    blob.as_ref().ok().map(|b| b.as_slice()),
-                    why,
-                );
+                side_word = blob_verdict(log, &ver, &theirs, blob.as_ref().ok().map(|b| b.as_slice()), why);
             }
             let blob = match blob {
                 Ok(b) => b,
@@ -2087,6 +2302,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 mode,
                 side_word,
                 kept: n_kept,
+                unparsed: n_unparsed,
+                parse_ms,
             }
         }
     };
@@ -2100,6 +2317,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         mode,
         side_word,
         kept,
+        unparsed,
+        parse_ms,
     } = built;
     if blob.len() > w.max {
         ngx_log_error!(
@@ -2195,14 +2414,18 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // still needs the Lua's own version and digests (decision 2). One atomic
     // word for flags and `active` is phase 4's (ROADMAP §4)
     let mut flags = 0;
-    // merge and merge_shrink, or a replace that kept a current pair: the
-    // content is not the file's alone (a reload re-reads it)
-    if mode != "replace" || kept > 0 {
+    // merge and merge_shrink: the content is not the file's alone. A pair
+    // keep_old kept is said by `kept_any` (a reload re-reads it) and not
+    // here: the Lua refuses that name itself (unclean), and a flag would stop
+    // 3a and 3b for every name of the node
+    if mode != "replace" {
         flags |= LOOKUP_FLAG_MERGED;
     }
     if !complete {
         flags |= LOOKUP_FLAG_INCOMPLETE;
     }
+    // a shape refusal (which the Lua may not share); a parse refusal is the
+    // Lua's own (it refuses the same pair, per name)
     if st.fail > 0 {
         flags |= LOOKUP_FLAG_PARTIAL;
     }
@@ -2237,8 +2460,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             h.shrink_since.store(0, Ordering::Release);
         }
     }
-    h.shrink_merged
-        .store(u32::from(mode == "merge_shrink"), Ordering::Release);
+    h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
+    h.kept_any.store(u32::from(kept > 0), Ordering::Release);
+    h.parse_mode.store(u32::from(w.parse_on), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the
@@ -2255,21 +2479,24 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     ngx_log_error!(
         NGX_LOG_WARN,
         log,
-        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={} blob={} blob_ms={}",
+        "ngx_cfm: cfm_certs_shadow: loaded ver={} complete={} mode={} exact={} wild={} ok={} fail={} pairs={} bytes={} gen={} ms={} reason={} blob={} blob_ms={} kept={} parse_ms={}",
         ver,
         u8::from(complete),
         mode,
         n_exact,
         n_wild,
-        st.ok,
-        st.fail,
+        // as the Lua's ingest line counts them: a parse refusal is a fail
+        st.ok.saturating_sub(unparsed),
+        st.fail + unparsed,
         BlobView::open(&blob).map_or(0, |v| v.n_pairs()),
         blob.len(),
         generation,
         t.elapsed().as_millis(),
         reason,
         side_word,
-        side_ms
+        side_ms,
+        kept,
+        parse_ms.map_or_else(|| "-".to_string(), |m| m.to_string())
     );
 }
 
@@ -2432,7 +2659,8 @@ pub const LOOKUP_KIND_WILD: u32 = 2;
 /// any bit, so a later bit needs no new symbol): MERGED, an incomplete dump
 /// merged into what was loaded; INCOMPLETE, the dump said `complete: false`
 /// (also when it replaced: after a reload, or on the first load); PARTIAL,
-/// a pair of the dump was refused by the shape check.
+/// a pair of the dump was refused by the shape check (not by `parse=on`'s
+/// OpenSSL parse, which refuses what the Lua refuses, per name).
 pub const LOOKUP_FLAG_MERGED: u32 = 1;
 pub const LOOKUP_FLAG_INCOMPLETE: u32 = 2;
 pub const LOOKUP_FLAG_PARTIAL: u32 = 4;
@@ -2626,6 +2854,25 @@ pub unsafe extern "C" fn cfm_certs_blob_v1() -> c_int {
     }
     // SAFETY: the Worker lives for the worker's whole life; only read here
     c_int::from(unsafe { (*w).blob_on })
+}
+
+/// Says that this binary reads `parse=` (ROADMAP §4, a phase 4
+/// prerequisite: every pair parsed with OpenSSL at load): looked for by
+/// CFM's guards and the package's downgrade guard, as `cfm_certs_blob_v1`.
+/// Returns whether this worker's configuration says `parse=on` (0 outside a
+/// worker or before init_process).
+///
+/// # Safety
+/// To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_parse_v1() -> c_int {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return 0;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; only read here
+    c_int::from(unsafe { (*w).parse_on })
 }
 
 /// Whether this worker's configuration says `serve=on` (3b, ROADMAP §4): 1

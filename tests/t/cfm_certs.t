@@ -60,6 +60,12 @@ our $KEEP = '{"version":"v10","complete":true,"exact":['
   . '{"host":"a.example","cert_pem":"' . (pem("Z"))[0] . '"},' . '{"host":"","cert_pem":"x","key_pem":"y"},'
   . entry("host", "WWW.a.example.", "A2") . "," . entry("host", "c.example", "C")
   . '],"wild":[' . entry("suffix", "b.example", "B") . ']}';
+# parse=on needs real pairs: test-nginx.sh makes them ($TEST_NGINX_CERT_DIR:
+# a self-signed certificate, its key, and the key encrypted). JSON-escaped.
+sub jpem { my ($f) = @_; my $p = slurp("$ENV{TEST_NGINX_CERT_DIR}/$f"); $p =~ s/\n/\\n/g; $p }
+our ($RCERT, $RKEY, $RENC) = map { jpem($_) } qw(test.crt test.key test.enc.key);
+sub rentry { my ($n, $key) = @_;
+    qq({"host":"$n","cert_pem":"$RCERT","key_pem":"$key","fingerprint":"x"}) }
 sub big { my ($n, $v) = @_;
     '{"version":"' . $v . '","complete":true,"exact":['
     . join(",", map { entry("host", "n$_.big.test", "BIG$_") } 1 .. $n) . '],"wild":[]}' }
@@ -1919,7 +1925,7 @@ mode=replace exact=1
 
 
 
-=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (MERGED|PARTIAL: not the file's alone), the dump's other names as it says
+=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (PARTIAL: a shape refusal), the dump's other names as it says
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -1953,9 +1959,9 @@ mode=replace exact=1
         }
     }'
 --- response_body
-a.example rc=1 flags=5 cert=A
-www.a.example rc=1 flags=5 cert=A2
-c.example rc=1 flags=5 cert=C
+a.example rc=1 flags=4 cert=A
+www.a.example rc=1 flags=4 cert=A2
+c.example rc=1 flags=4 cert=C
 --- timeout: 10
 --- error_log eval
 [qr/\[warn\] .*ver=v10 fail=2: 1 names keep their current pair \(keep_old\): a\.example$/m,
@@ -2013,7 +2019,7 @@ blob=used
 
 
 
-=== TEST 76: keep_old across a reload: the kept pair makes the store not the file's alone, so the reload re-reads it (reason=reload) and keeps the pair again
+=== TEST 76: keep_old across a reload: a kept pair makes the store not the file's alone (kept_any), so the reload re-reads it (reason=reload) and keeps the pair again
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -2047,3 +2053,223 @@ qr/names keep their current pair \(keep_old\): \S+|loaded ver=v10 [^\n]* reason=
 qr/\Anames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n]* reason=file\nnames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n]* reason=reload\n\z/
 --- no_error_log
 [error]
+
+
+
+=== TEST 77: parse=on: a pair OpenSSL does not parse is refused (as the Lua's store_pair), a real one loads
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v20","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
+          . ::entry("host", "b.example", "B") . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/watching \S+ every 1000ms \(shadow: serves nothing; parse=on: every pair is parsed \(OpenSSL\) at load\)/,
+ qr/\[warn\] .*ver=v20 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: b\.example$/m,
+ qr/loaded ver=v20 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 .* kept=0 parse_ms=\d+$/m]
+--- no_error_log
+[error]
+
+
+
+=== TEST 78: parse=on: an encrypted key is refused and its name keeps its current pair (keep_old); the lookup answers the old, unencrypted key, with no flag (the Lua refuses that name itself)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v21","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
+          . ::rentry("b.example", $::RKEY) . '],"wild":[]}',
+        "s.json" => '{"version":"v22","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
+          . ::rentry("b.example", $::RENC) . '],"wild":[]}')
+--- config
+location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            local fs = require("cfm_test_fs")
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            -- v21 is loaded at the first ticks (1 s, 1.125 s)
+            ngx.sleep(1.5)
+            assert(fs.chmod(dir .. "s.json", 420) == 0)
+            assert(os.rename(dir .. "s.json", dir .. "dump.json"))
+            ngx.sleep(2.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 16384)
+            -- opts 1: the key too
+            local rc = ffi.C.cfm_certs_lookup_v1("b.example", 9, buf, 16384, 1, out)
+            local v, n, c, k = tonumber(out.version_len), tonumber(out.name_len), tonumber(out.cert_len), tonumber(out.key_len)
+            local key = ffi.string(buf + v + n + c, k)
+            ngx.say("b.example rc=", rc, " flags=", tonumber(out.flags), " encrypted=", key:find("ENCRYPTED", 1, true) ~= nil,
+                " key=", key:find("BEGIN PRIVATE KEY", 1, true) ~= nil)
+        }
+    }
+--- response_body
+b.example rc=1 flags=0 encrypted=false key=true
+--- timeout: 10
+--- error_log eval
+[qr/loaded ver=v21 complete=1 mode=replace exact=2 wild=0 /,
+ qr/ver=v22 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: b\.example$/m,
+ qr/ver=v22 fail=1: 1 names keep their current pair \(keep_old\): b\.example$/m,
+ qr/loaded ver=v22 complete=1 mode=replace exact=2 wild=0 ok=1 fail=1 .* kept=1 parse_ms=\d+$/m]
+--- no_error_log
+[error]
+
+
+
+=== TEST 79: parse=on with blob=on: a daemon's blob whose pairs do not parse is not used; the parse refuses every pair, and what is loaded stays
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v23","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}',
+        "s.blob" => $::CBLOB, "s.manifest" => ::cmanifest(), "s.json" => $::CJSON)
+--- config eval
+::ren_loc([["s.blob", "dump.blob", 420], ["s.manifest", "dump.manifest", 420], ["s.json", "dump.json", 420]])
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 5
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v23 complete=1 mode=replace exact=1 wild=0 /,
+ qr/ver=v-blob-clean-1 blob=on: the daemon's blob not used \(parse=on: a pair does not parse\): the file is parsed/,
+ qr/ver=v-blob-clean-1 parse=on: 14 entries refused/,
+ qr/ver=v-blob-clean-1 holds no usable entry \(every pair refused\): kept what is loaded \(blob=same\)/]
+--- no_error_log
+[error]
+loaded ver=v-blob-clean-1
+
+
+
+=== TEST 80: the directive refuses a parse= it does not know
+--- http_config
+    cfm_certs_shadow /x/dump.json parse=yes;
+--- must_die
+--- error_log
+"cfm_certs_shadow" directive has an unknown parameter
+
+
+
+=== TEST 81: parse=on: a name twice in a dump, a good pair then an encrypted key: the dump's good entry stays (as the Lua's: a later failure keeps nothing over it), nothing is kept from before
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v24","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
+          . ::rentry("a.example", $::RENC) . '],"wild":[]}')
+--- config
+location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            ngx.sleep(2)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 16384)
+            local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 16384, 1, out)
+            local v, n, c, k = tonumber(out.version_len), tonumber(out.name_len), tonumber(out.cert_len), tonumber(out.key_len)
+            local key = ffi.string(buf + v + n + c, k)
+            ngx.say("a.example rc=", rc, " flags=", tonumber(out.flags), " encrypted=", key:find("ENCRYPTED", 1, true) ~= nil)
+        }
+    }
+--- response_body
+a.example rc=1 flags=0 encrypted=false
+--- timeout: 10
+--- error_log eval
+[qr/ver=v24 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 0 names have no other entry: $/m,
+ qr/loaded ver=v24 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
+--- no_error_log
+[error]
+keep their current pair
+
+
+
+=== TEST 82: parse=on: a chain is read to its end: two good certificates pass, a good one followed by a block that does not decode is refused (as the Lua's parse_pem_cert)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+my $bad = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
+::files("dump.json" => '{"version":"v25","complete":true,"exact":['
+          . qq({"host":"x.example","cert_pem":"$::RCERT$::RCERT","key_pem":"$::RKEY"},)
+          . qq({"host":"y.example","cert_pem":"$::RCERT$bad","key_pem":"$::RKEY"}) . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/ver=v25 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: y\.example$/m,
+ qr/loaded ver=v25 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 83: parse=on turned on by a reload re-reads what is loaded (the mode is part of the load): the fake pairs are refused, what is loaded stays
+--- http_config
+    include $TEST_NGINX_HTML_DIR/certs.conf;
+--- user_files eval
+::files("dump.json" => $::DUMP,
+        "certs.conf" => "cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s;\n")
+--- config
+location = /t {
+        content_by_lua_block {
+            local fs = require("cfm_test_fs")
+            local dir = ngx.config.prefix() .. "html/"
+            ngx.sleep(2)
+            local f = assert(io.open(dir .. "certs.conf", "w"))
+            f:write("cfm_certs_shadow " .. dir .. "dump.json interval=1s parse=on;\n")
+            f:close()
+            fs.reload()
+            ngx.sleep(3)
+            ngx.say("ok")
+        }
+    }
+--- response_body
+ok
+--- timeout: 10
+--- wait: 1
+--- error_log eval
+[qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1 [^\n]* reason=file [^\n]* parse_ms=-$/m,
+ qr/reconfiguring/,
+ qr/ver=v1 parse=on: 3 entries refused/,
+ qr/ver=v1 holds no usable entry \(every pair refused\): kept what is loaded/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 84: parse=on: a refused entry a later good entry of the same name replaces is still counted (fail=, the warn line), as the Lua's ingest counts it
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v26","complete":true,"exact":[' . ::rentry("a.example", $::RENC) . ","
+          . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/ver=v26 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 0 names have no other entry: $/m,
+ qr/loaded ver=v26 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 85: the directive takes every parameter at once (the path and seven)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json max=8m interval=1s owner=0 serve=on blob=on shrink_hold=1h parse=on;
+--- user_files eval
+::files("dump.json" => '{"version":"v27","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+[qr/watching \S+ every 1000ms \(serve=on: the Lua may serve from it; blob=on: loads take the daemon's bound blob; parse=on: every pair is parsed \(OpenSSL\) at load\)/,
+ qr/loaded ver=v27 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 /]
+--- no_error_log
+[error]
+[emerg]

@@ -90,7 +90,7 @@ runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -160,7 +160,27 @@ The daemon's blob does not say which names were refused, so under `blob=on`
 a complete dump with refused entries replacing a loaded store is parsed (the
 blob still compared); the fleet's dumps have none. What the native store
 refuses is a PEM's shape, where the Lua parses with OpenSSL: a pair of the
-right shape that does not parse is not kept yet (ROADMAP §4).
+right shape that does not parse is not kept yet unless `parse=on`.
+
+`parse=on` (off when absent; `cfm_certs_parse_v1()` is the exported name
+that says a binary reads it): every pair is parsed at load with the calls
+the Lua's `store_pair` makes through lua-nginx-module (`parse_pem_cert`: the
+whole chain, `PEM_read_bio_X509_AUX` then `PEM_read_bio_X509` to the end;
+`parse_pem_priv_key`: `PEM_read_bio_PrivateKey`, here with no password, so
+an encrypted key does not parse, as it does not for the Lua). Entry by
+entry, in the dump's order, as the Lua's `store_pair`: an entry whose pair
+does not parse is refused, a name keeps the dump's last entry that parsed,
+and a name with none is refused (a warn line names it) and keep_old keeps
+its current pair. No lookup flag says so (the Lua refuses the same pair,
+per name, so 3a and 3b go on for every other name); the `loaded` line counts
+a refused entry in `fail=`, as the Lua's ingest line does, and says
+`kept=` and `parse_ms=`. Each process parses a pair once (by its content's
+SHA-256, the last two loads' pairs kept). The mode is part of what was
+loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
+daemon's blob with a pair that does not parse is not used: the file is
+parsed. Not whether the key matches the certificate (the Lua does not check
+that either). An older cfm-edge refuses the parameter: the package's
+downgrade guard removes it. The zone's header is `CFMCERT7`.
 
 ## Build
 
