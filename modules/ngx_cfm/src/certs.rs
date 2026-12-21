@@ -1774,7 +1774,10 @@ fn from_blob(
         return None;
     }
     // parse=on: every pair of the daemon's blob parses, or the file is
-    // parsed, which refuses the names of the pairs that do not (keep_old)
+    // parsed, which refuses the names of the pairs that do not (keep_old).
+    // Its time is the loaded line's parse_ms=, as on the JSON path ("-"
+    // only when parse= is off)
+    let t_parse = Instant::now();
     if w.parse_on {
         for i in 0..v.n_pairs() {
             if let Some((c, k)) = v.pair(i)
@@ -1785,6 +1788,7 @@ fn from_blob(
             }
         }
     }
+    let parse_ms = w.parse_on.then(|| t_parse.elapsed().as_millis());
     let st = cfm_certs::BuildStats {
         ok: m.ok as usize,
         fail: m.fail as usize,
@@ -1832,7 +1836,7 @@ fn from_blob(
             side_word: "used",
             kept: 0,
             unparsed: 0,
-            parse_ms: None,
+            parse_ms,
         });
     }
     let (exact, wild) = (v.n_exact(), v.n_wild());
@@ -1847,7 +1851,7 @@ fn from_blob(
         side_word: "used",
         kept: 0,
         unparsed: 0,
-        parse_ms: None,
+        parse_ms,
     })
 }
 

@@ -85,3 +85,19 @@ fn clean_fixture_is_its_encoding() {
     assert_eq!((ix.exact.len(), ix.wild.len()), (12, 2));
     assert_eq!(mine.as_slice(), blob.as_slice());
 }
+
+// fixtures/blob_real.{json,blob}: one REAL pair (a self-signed test
+// certificate made for this fixture, P-256, valid to 2126; its key is a test
+// key and protects nothing), for the edge's parse=on cases on the blob path,
+// which need a pair OpenSSL parses. Its own encoding, like blob_clean.
+#[test]
+fn real_fixture_is_its_encoding() {
+    let json = include_bytes!("fixtures/blob_real.json");
+    let blob = include_bytes!("fixtures/blob_real.blob");
+    let (d, ix, st, mine) = load(json, Limits::default()).expect("fixture loads");
+    assert!(d.complete);
+    assert_eq!(d.version, "v-blob-real-1");
+    assert_eq!((st.ok, st.fail), (1, 0));
+    assert_eq!((ix.exact.len(), ix.wild.len()), (1, 0));
+    assert_eq!(mine.as_slice(), blob.as_slice());
+}

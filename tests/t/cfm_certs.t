@@ -109,6 +109,10 @@ our $PJSON2 = $PJSON =~ s/"v-blob-parity-1"/"v-blob-parity-2"/r;
 our $CJSON = slurp("$FIX/blob_clean.json");
 our $CBLOB = slurp("$FIX/blob_clean.blob");
 sub cmanifest { manifest(json => $CJSON, blob => $CBLOB, version => "v-blob-clean-1", ok => 14, fail => 0, @_) }
+# one real pair (OpenSSL parses it) and its blob: parse=on on the blob path
+our $RJSON = slurp("$FIX/blob_real.json");
+our $RBLOB = slurp("$FIX/blob_real.blob");
+sub rmanifest { manifest(json => $RJSON, blob => $RBLOB, version => "v-blob-real-1", ok => 1, fail => 0, @_) }
 # a manifest as CFM's snapshot_manifest.go writes it; %o overrides a field
 sub manifest {
     my (%o) = @_;
@@ -2273,3 +2277,20 @@ ok
 --- no_error_log
 [error]
 [emerg]
+
+
+
+=== TEST 86: parse=on with blob=on: a blob whose pairs all parse is used, and its loaded line says parse_ms=<ms> (the parse ran on the blob path too)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on parse=on;
+--- user_files eval
+::files("dump.blob" => $::RBLOB, "dump.manifest" => ::rmanifest(), "dump.json" => $::RJSON)
+--- response_body
+ok
+--- wait: 2
+--- error_log eval
+qr/loaded ver=v-blob-real-1 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 [^\n]* blob=used blob_ms=\d+ kept=0 parse_ms=\d+$/m
+--- no_error_log
+[error]
+parse_ms=-
+not used
