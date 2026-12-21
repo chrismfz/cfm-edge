@@ -201,7 +201,8 @@ watching
 [error]
 no certificate store
 has held the claim
-not published: the data lock
+not published:
+reader slot
 
 
 
@@ -2294,3 +2295,86 @@ qr/loaded ver=v-blob-real-1 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 [
 [error]
 parse_ms=-
 not used
+
+
+
+=== TEST 87: lookups while the store is published again and again (v1 and v2 by turns, either worker loading): every answer is whole and of one publish, the generation never goes back, none is BUSY, and no publish waits on a reader (the protocol's interleavings are cfm_certs tests/readers.rs's)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
+--- config
+    location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                typedef struct { uint64_t generation; uint32_t version_len, name_len, cert_len, key_len, kind, flags; } cfm_certs_answer_v1_t;
+                int cfm_certs_lookup_v1(const char *sni, size_t sni_len, unsigned char *buf, size_t cap, int opts, cfm_certs_answer_v1_t *out);
+            ]])
+            local dir = ngx.config.prefix() .. "html/"
+            local fs = require("cfm_test_fs")
+            local function slurp(f)
+                local h = assert(io.open(dir .. f))
+                local b = h:read("*a")
+                h:close()
+                return b
+            end
+            local dumps = { slurp("d1.json"), slurp("d2.json") }
+            local function put(i)
+                local f = assert(io.open(dir .. "next.json", "w"))
+                f:write(dumps[i])
+                f:close()
+                -- the loader refuses a file group- or world-writable
+                assert(fs.chmod(dir .. "next.json", 420) == 0)
+                assert(os.rename(dir .. "next.json", dir .. "dump.json"))
+            end
+            put(1)
+            ngx.sleep(1.5)
+            local out = ffi.new("cfm_certs_answer_v1_t")
+            local buf = ffi.new("unsigned char[?]", 4096)
+            local n, busy, bad, last, gens = 0, 0, 0, 0, {}
+            local t0 = ngx.now()
+            local turn = 1
+            while ngx.now() - t0 < 5 do
+                for _ = 1, 200 do
+                    local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 4096, 1, out)
+                    n = n + 1
+                    if rc == -2 then
+                        busy = busy + 1
+                    else
+                        local v, nl = tonumber(out.version_len), tonumber(out.name_len)
+                        local c, k = tonumber(out.cert_len), tonumber(out.key_len)
+                        local s = ffi.string(buf, v + nl + c + k)
+                        local g = tonumber(out.generation)
+                        if rc ~= 1 or (s:sub(1, v) ~= "v1" and s:sub(1, v) ~= "v2")
+                            or s:sub(v + 1, v + nl) ~= "a.example"
+                            or s:sub(v + nl + 1, v + nl + c):match("\n(%w+)\n") ~= "A"
+                            or s:sub(v + nl + c + 1):match("\n(%w+)\n") ~= "A"
+                            or g < last then
+                            bad = bad + 1
+                        end
+                        last = g
+                        gens[g] = true
+                    end
+                end
+                ngx.update_time()
+                ngx.sleep(0.002)
+                if ngx.now() - t0 > turn * 0.6 then
+                    turn = turn + 1
+                    put(turn % 2 + 1)
+                end
+            end
+            local ng = 0
+            for _ in pairs(gens) do ng = ng + 1 end
+            ngx.say("busy=", busy, " bad=", bad, " many=", tostring(n > 5000),
+                " generations>=3=", tostring(ng >= 3))
+        }
+    }
+--- user_files eval
+">>> dump.json\n$::DUMP\n>>> d1.json\n$::DUMP\n>>> d2.json\n$::DUMP2"
+--- response_body
+busy=0 bad=0 many=true generations>=3=true
+--- timeout: 15
+--- no_error_log
+[error]
+reader slot
+not zeroed yet
+not published:

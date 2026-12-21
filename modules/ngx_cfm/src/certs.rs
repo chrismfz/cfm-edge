@@ -23,20 +23,24 @@
 //! the old cycle's zone and log, so a single process sets nothing up.
 //! cfm-edge ROADMAP.md §4 holds the design and the phases.
 //!
-//! Two locks, both a zone's slab mutex, which the master frees when a worker
-//! dies holding it (ngx_unlock_mutexes, every zone's), so no process ever
-//! guesses whether a holder is alive:
-//! - the claim (the slab mutex of a small zone of its own,
-//!   `cfm_certs_shadow_claim`): one worker at a time reads, parses and writes
-//!   the idle half, and checks the current one. Tried, never waited on: busy
-//!   means "next tick". All the header's bookkeeping is changed under it.
-//! - the data lock (the main zone's slab mutex): held only to make the new
-//!   half current (the old one is zeroed after it), never for a parse
-//!   (~0.5 s for earth's 60 MB). A handshake reader (phase 3a, ROADMAP
-//!   §4) reads the current half under it, so a busy data lock is rare. The
-//!   loader takes it holding the claim (claim, then data: one order only),
-//!   and retries a busy one briefly: only such a reader holds it otherwise.
+//! One lock, the claim (the slab mutex of a small zone of its own,
+//! `cfm_certs_shadow_claim`), which the master frees when a worker dies
+//! holding it (ngx_unlock_mutexes), so no process ever guesses whether a
+//! holder is alive: one worker at a time reads, parses and writes the idle
+//! half, and checks the current one. Tried, never waited on: busy means
+//! "next tick". All the header's bookkeeping is changed under it.
 //!
+//! A lookup (`cfm_certs_lookup_v1`, a handshake's) takes no lock
+//! (`cfm_certs::readers`, ROADMAP §4, a phase 4 prerequisite): the store's
+//! state is one word (generation, flags, current half), a lookup pins the
+//! word it read in a slot of its own process and enters the half only if
+//! the word is still current, and the loader neither writes nor zeroes a
+//! half a slot names. So a lookup never meets another's lock or a
+//! publish's; the loader waits for the few lookups still in the old half
+//! (microseconds) before it zeroes it, and puts the zeroing off (to the
+//! next write into that half) if one stays. The data lock this replaced
+//! (2026-12-21) made a lookup that met another worker's answer BUSY.
+
 //! Phase 3c, step 2: when the daemon also writes `dump.blob` and
 //! `dump.manifest` next to the file (CFM's sslcollector), each load reads
 //! the manifest and, if it is bound to the file it just read (its size and
@@ -70,6 +74,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use cfm_certs::readers::{self as rd, Readers};
 use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
@@ -91,10 +96,11 @@ const INTERVAL_MIN: ngx_msec_t = 1_000;
 /// A lock one live process has held this long is reported (it is never
 /// taken from a live process; the master frees it if the holder dies).
 const LOCK_STALE_SECS: u64 = 300;
-/// How long the loader retries a busy data lock before it gives up the
-/// publish (a reader holds it for a lookup, microseconds; only a holder that
-/// died is freed by the master).
-const DATA_LOCK_WAIT_MS: u128 = 100;
+/// How long the loader waits for the lookups still in a half before it
+/// gives up writing (or zeroing) it: a lookup takes microseconds; only one
+/// that is wedged, or a process that died mid-lookup, stays (the latter's
+/// slot is then cleared).
+const READER_WAIT_MS: u128 = 100;
 /// A worker re-checks the current blob this often even when it did not
 /// change, so a corruption of the zone is seen.
 const RECHECK_SECS: u64 = 600;
@@ -127,6 +133,7 @@ const O_NONBLOCK: i32 = 0o4000;
 const ELOOP: i32 = 40;
 const ENXIO: i32 = 6;
 const ENOENT: i32 = 2;
+const ESRCH: i32 = 3;
 const MADV_DONTDUMP: i32 = 16;
 
 /// `cfm_certs_shadow`'s configuration, in the http block's main conf.
@@ -192,7 +199,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5437; // "CFMCERT7": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5438; // "CFMCERT8": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -203,16 +210,19 @@ const MAGIC: u64 = 0x4346_4d43_4552_5437; // "CFMCERT7": the header's layout
 /// decision (`on_reload`), which takes no lock: an old configuration's
 /// worker may be mid-load then, and checks `stale` before each write so as
 /// not to undo it; a write that lands after the master decided anyway is
-/// repaired by `settle` before the claim is let go. `active` changes under
-/// the data lock too, which a reader holds while it reads the current half.
+/// repaired by `settle` before the claim is let go. A lookup reads only
+/// `state`, `len` and its own slot in `readers` (cfm_certs::readers).
 #[repr(C)]
 struct Header {
     magic: u64,
     max: usize,
     buf: [usize; 2],
-    /// the half that is current, or NONE
-    active: AtomicU32,
-    generation: AtomicU64,
+    /// The store's state, one word (`cfm_certs::readers::pack`): the
+    /// generation (one per publish), the current blob's flags
+    /// (LOOKUP_FLAG_*) and the current half. Written by the loader alone,
+    /// in one store when it makes a half current, so a reader takes the
+    /// three of one publish in one load (`cur_*`).
+    state: AtomicU64,
     /// each half's length; while a half is written, the larger of its old
     /// and new lengths, so a write that dies half way is zeroed by the next
     len: [AtomicU64; 2],
@@ -236,15 +246,14 @@ struct Header {
     /// workers seed from the file; after a failed check, whose blob must not
     /// be merged)
     reseed: AtomicU32,
-    /// What the current blob is, LOOKUP_FLAG_* bits (also the lookup's
-    /// `flags`): MERGED, an incomplete dump merged into what was loaded;
+    /// (The current blob's flags are in `state`: LOOKUP_FLAG_* bits, also
+    /// the lookup's `flags`: MERGED, an incomplete dump merged into what was loaded;
     /// INCOMPLETE, it came from a dump that said `complete: false` (merged
     /// or replaced); PARTIAL, a pair of its dump was refused by the shape
     /// check (a parse refusal, `parse=on`, sets no flag: the Lua refuses the
     /// same pair, per name). A reload re-reads a MERGED or INCOMPLETE blob,
     /// or one holding a kept pair (`kept_any`): only a complete file's
-    /// content is the file's alone, which the same file gives again.
-    flags: AtomicU32,
+    /// content is the file's alone, which the same file gives again.)
     /// 1: `tried_id` names the file the current blob was loaded from (or
     /// the same content renamed in); 0: a file refused, or not yet tried. A
     /// reload judges a refused file again (`owner=` or `path=` may have
@@ -278,6 +287,26 @@ struct Header {
     /// carry the mode (`PARSE_SALT`), so the same content loads again under
     /// the other mode
     parse_mode: AtomicU32,
+    /// One slot per worker process: the state word it is reading the store
+    /// under, if any (`cfm_certs::readers`). The loader never writes or
+    /// zeroes a half a slot names: a lookup takes no lock.
+    readers: Readers,
+}
+
+/// The current half (0 or 1), or NONE.
+fn cur_active(h: &Header) -> u32 {
+    let a = rd::half(h.state.load(Ordering::SeqCst));
+    if a > 1 { NONE } else { a }
+}
+
+/// The current generation (0: nothing published yet).
+fn cur_gen(h: &Header) -> u64 {
+    rd::generation(h.state.load(Ordering::SeqCst))
+}
+
+/// The current blob's LOOKUP_FLAG_* bits.
+fn cur_flags(h: &Header) -> u32 {
+    rd::flags(h.state.load(Ordering::SeqCst))
 }
 
 const ID_LEN: usize = 7;
@@ -319,7 +348,7 @@ fn on_reload(h: &Header, path: &[u8], parse: bool) {
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
-    let kept = h.flags.load(Ordering::Acquire) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
+    let kept = cur_flags(h) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
         && h.kept_any.load(Ordering::Acquire) == 0
         && h.parse_mode.load(Ordering::Acquire) == u32::from(parse)
         && h.tried_loaded.load(Ordering::Acquire) != 0
@@ -337,7 +366,7 @@ fn reload_reseed(h: &Header) {
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
     h.tried_loaded.store(0, Ordering::Release);
-    if h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0 || h.kept_any.load(Ordering::Acquire) != 0 {
+    if cur_flags(h) & LOOKUP_FLAG_MERGED != 0 || h.kept_any.load(Ordering::Acquire) != 0 {
         // the merged content is not the file's: a same-content skip
         // must not keep it
         h.input_len.store(0, Ordering::Release);
@@ -647,8 +676,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 magic: MAGIC,
                 max: mcf.max,
                 buf: [b0, b1],
-                active: AtomicU32::new(NONE),
-                generation: AtomicU64::new(0),
+                state: AtomicU64::new(rd::EMPTY),
                 len: [AtomicU64::new(0), AtomicU64::new(0)],
                 sum: [AtomicU64::new(0), AtomicU64::new(0)],
                 tried_id: Default::default(),
@@ -657,7 +685,6 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 tried_len: AtomicU64::new(0),
                 tried_sum: AtomicU64::new(0),
                 reseed: AtomicU32::new(RESEED_NONE),
-                flags: AtomicU32::new(0),
                 tried_loaded: AtomicU32::new(0),
                 epoch: AtomicU64::new(0),
                 taken_n: AtomicU64::new(0),
@@ -665,6 +692,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 shrink_merged: AtomicU32::new(0),
                 kept_any: AtomicU32::new(0),
                 parse_mode: AtomicU32::new(0),
+                readers: Readers::default(),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -682,8 +710,13 @@ struct Worker {
     interval: ngx_msec_t,
     owner: u32,
     header: *const Header,
-    /// the main zone's slab pool: its mutex is the data lock
-    sp: *mut ngx_slab_pool_t,
+    /// this process's reader slot (`Header::readers`) and its name in it;
+    /// None: every slot was a live process's, and lookups answer BUSY
+    slot: Option<usize>,
+    slot_owner: u64,
+    /// when to try again for a slot, and for a zeroing put off (monotonic s)
+    slot_retry_at: u64,
+    zero_retry_at: u64,
     /// the claim zone's slab pool: its mutex is the claim
     claim_sp: *mut ngx_slab_pool_t,
     /// the two halves and their size, from this process's own mapping
@@ -698,7 +731,7 @@ struct Worker {
     busy: Option<(u64, u64, bool)>,
     /// the zone's epoch when this worker started (see Header::epoch)
     epoch: u64,
-    /// publishes given up in a row on a busy data lock, when to try a load
+    /// publishes given up in a row on a reader in the idle half, when to try a load
     /// again, and when it was last said
     publish_fails: u32,
     publish_retry_at: u64,
@@ -788,7 +821,10 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             interval: mcf.interval,
             owner: mcf.owner,
             header: h,
-            sp: zone.shm.addr as *mut ngx_slab_pool_t,
+            slot: None,
+            slot_owner: 0,
+            slot_retry_at: 0,
+            zero_retry_at: 0,
             claim_sp: (*mcf.claim_zone).shm.addr as *mut ngx_slab_pool_t,
             buf: [b0, b1],
             max,
@@ -812,6 +848,25 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         });
         // this configuration's workers have started: older workers stop
         h.epoch.fetch_max(mcf.epoch, Ordering::AcqRel);
+        let mut w = w;
+        // a reader slot of this process's own: lookups pin the half they
+        // read there (cfm_certs::readers). A slot of a process that is gone
+        // (a worker that died, an old one that exited without giving it
+        // back) is taken over; none left, or no start time: BUSY, said here
+        w.slot_owner = own_owner();
+        w.slot = h.readers.claim(w.slot_owner, owner_dead);
+        if w.slot.is_none() {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: no reader slot for this worker ({}): its lookups answer BUSY",
+                if w.slot_owner == 0 {
+                    "its start time is unreadable"
+                } else {
+                    "every slot is a live process's"
+                }
+            );
+        }
         let w = Box::into_raw(w);
         WORKER = w;
         (*w).ev.handler = Some(tick);
@@ -940,24 +995,87 @@ fn unclaim(w: &Worker) {
     unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.claim_sp).mutex)) };
 }
 
-/// The data lock (the main zone's slab mutex), taken by the claim holder to
-/// make a half current. A reader holds it for a lookup only, so a busy one
-/// is retried for up to DATA_LOCK_WAIT_MS; false after that (a reader that
-/// died holding it is freed by the master).
-fn lock_data(w: &Worker) -> bool {
+/// Waits until no lookup is in `half` (`cfm_certs::readers`): the loader's
+/// side, before it writes or zeroes a half. A lookup takes microseconds, so
+/// this is a short spin; after READER_WAIT_MS the slots of processes that
+/// are gone (a worker that died mid-lookup) are cleared, and a live reader
+/// that is still there makes it give up: `Err((live, pid))`. A live reader
+/// is never cleared.
+fn readers_left(h: &Header, half: u32, log: *mut ngx_log_t) -> Result<(), (usize, u32)> {
     let t = Instant::now();
-    // SAFETY: the main zone's slab pool, mapped for this worker's whole life
-    unsafe {
-        let mtx = ptr::addr_of_mut!((*w.sp).mutex);
-        loop {
-            if ngx_shmtx_trylock(mtx) != 0 {
-                return true;
-            }
-            if t.elapsed().as_millis() >= DATA_LOCK_WAIT_MS {
-                return false;
-            }
-            std::thread::yield_now();
+    loop {
+        if h.readers.busy(half, None).live == 0 {
+            return Ok(());
         }
+        if t.elapsed().as_millis() >= READER_WAIT_MS {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let b = h.readers.busy(half, Some(&owner_dead));
+    if b.freed > 0 {
+        ngx_log_error!(
+            NGX_LOG_WARN,
+            log,
+            "ngx_cfm: cfm_certs_shadow: cleared {} reader slot(s) of process(es) gone while in half {} (worker {})",
+            b.freed,
+            half,
+            // SAFETY: nginx's worker number
+            unsafe { ngx_worker }
+        );
+    }
+    if b.live == 0 { Ok(()) } else { Err((b.live, b.pid)) }
+}
+
+/// A process's start time, in clock ticks since boot (`/proc/<pid>/stat`,
+/// field 22), and whether it is a zombie. `Ok(None)`: no such process.
+/// `Err`: it could not be read (a process that may be alive).
+fn proc_start(pid: u32) -> Result<Option<(u64, bool)>, ()> {
+    let path = format!("/proc/{pid}/stat");
+    match std::fs::read(&path) {
+        Ok(t) => rd::parse_stat(&t).map(Some).ok_or(()),
+        Err(e) if e.raw_os_error() == Some(ENOENT) || e.raw_os_error() == Some(ESRCH) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// This process's name in a reader slot, 0 when its start time cannot be
+/// read (it then takes no slot, and its lookups answer BUSY).
+fn own_owner() -> u64 {
+    let pid = std::process::id();
+    match proc_start(pid) {
+        Ok(Some((start, _))) => rd::owner_word(pid, start),
+        _ => 0,
+    }
+}
+
+unsafe extern "C" {
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+}
+
+/// Whether the process a slot names is gone: no such pid, a zombie, or a
+/// pid the kernel has given to another process since (its start time
+/// differs). Whether the pid exists is kill(pid, 0)'s answer, not /proc's:
+/// the unit's ProtectProc=invisible hides another user's processes there
+/// (old workers draining after a reload that changed `user`), which must
+/// never read as gone. A process that exists but whose /proc entry cannot be
+/// read (hidden, or unreadable) counts as alive, the start time unchecked.
+fn owner_dead(owner: u64) -> bool {
+    let pid = rd::owner_pid(owner);
+    let Ok(p) = c_int::try_from(pid) else {
+        return false;
+    };
+    if p <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 sends nothing; it only asks whether the pid exists
+    if unsafe { kill(p, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH) {
+        return true;
+    }
+    match proc_start(pid) {
+        Ok(Some((start, zombie))) => zombie || start as u32 != rd::owner_start(owner),
+        // it exists (kill said so) but /proc does not show it: alive
+        Ok(None) | Err(()) => false,
     }
 }
 
@@ -974,20 +1092,6 @@ fn unpublish(w: &Worker, h: &Header, target: usize, len: usize) {
         h.tried_len.store(0, Ordering::Release);
         h.tried_sum.store(0, Ordering::Release);
     }
-}
-
-/// The pid holding the data lock, for a log line (0: none or unknown).
-fn data_holder(w: &Worker) -> u64 {
-    // SAFETY: the main zone's slab mutex, mapped for this worker's life
-    unsafe {
-        let lockp = (*w.sp).mutex.lock;
-        if lockp.is_null() { 0 } else { *lockp }
-    }
-}
-
-fn unlock_data(w: &Worker) {
-    // SAFETY: the main zone's slab mutex, held by this process
-    unsafe { ngx_shmtx_unlock(ptr::addr_of_mut!((*w.sp).mutex)) };
 }
 
 fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
@@ -1042,7 +1146,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
             }
         }
     }
-    let generation = h.generation.load(Ordering::Acquire);
+    let generation = cur_gen(h);
     if generation != 0
         && (generation != w.checked_gen || now.saturating_sub(w.checked_at) >= RECHECK_SECS)
         && try_claim(w, log)
@@ -1050,6 +1154,63 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         verify(w, h, log);
         unclaim(w);
     }
+    // a reader slot this worker could not take at its start (all were live
+    // processes', or its start time was unreadable): tried again, once a
+    // minute, so a worker is not without lookups for its whole life
+    if w.slot.is_none() && now >= w.slot_retry_at {
+        w.slot_retry_at = now + 60;
+        if w.slot_owner == 0 {
+            w.slot_owner = own_owner();
+        }
+        w.slot = h.readers.claim(w.slot_owner, owner_dead);
+        if w.slot.is_some() {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: this worker took a reader slot: its lookups answer again"
+            );
+        }
+    }
+    // an old half whose zeroing a lookup put off (it stayed in it): zeroed
+    // once it is left, not only at the next publish into it, which an
+    // unchanged file never brings; an idle half holds no key
+    let active = cur_active(h);
+    if active <= 1
+        && h.len[1 - active as usize].load(Ordering::Acquire) != 0
+        && now >= w.zero_retry_at
+        && try_claim(w, log)
+    {
+        // under the claim: the current half cannot change meanwhile
+        let active = cur_active(h);
+        if active <= 1 {
+            let idle = 1 - active;
+            if h.len[idle as usize].load(Ordering::Acquire) != 0 {
+                match readers_left(h, idle, log) {
+                    Ok(()) => {
+                        zero_half(w, h, idle as usize);
+                        ngx_log_error!(
+                            NGX_LOG_WARN,
+                            log,
+                            "ngx_cfm: cfm_certs_shadow: the old half put off is zeroed now"
+                        );
+                    }
+                    Err(_) => w.zero_retry_at = now + (w.interval as u64 / 1000).max(1),
+                }
+            }
+        }
+        unclaim(w);
+    }
+}
+
+/// Zeroes an idle half and its length and sum. Under the claim, with no
+/// reader's slot in it (`readers_left`).
+fn zero_half(w: &Worker, h: &Header, half: usize) {
+    let len = (h.len[half].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: an idle half of this process's mapping, under the claim, and
+    // no reader's slot names it (the caller's `readers_left`)
+    unsafe { ptr::write_bytes(w.buf[half] as *mut u8, 0, len) };
+    h.len[half].store(0, Ordering::Release);
+    h.sum[half].store(fnv64(&[]), Ordering::Release);
 }
 
 /// Whether the store was merged by the shrink guard from the file it last
@@ -1857,8 +2018,8 @@ fn from_blob(
     })
 }
 
-/// Reads, checks and publishes one file. Under the claim; the data lock only
-/// to make the new half current. `seen` is the file as stat saw it.
+/// Reads, checks and publishes one file. Under the claim; no lookup is
+/// waited for but those still in a half it writes or zeroes. `seen` is the file as stat saw it.
 fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let t = Instant::now();
     let (bytes, dir) = match read_file(w, seen) {
@@ -1910,7 +2071,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     w.wrote = true;
     write_id(&h.tried_id, seen);
     h.tried_loaded.store(0, Ordering::Release);
-    let active = h.active.load(Ordering::Acquire);
+    let active = cur_active(h);
     let input_len = bytes.len() as u64;
     // the parse mode is part of what was loaded: the same content under the
     // other mode loads again (Header::parse_mode)
@@ -2214,7 +2375,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // store is not clean, so the Lua serves its own then.
             let held_reload = reseed_why == RESEED_RELOAD
                 && h.shrink_since.load(Ordering::Acquire) != 0
-                && h.flags.load(Ordering::Acquire) & LOOKUP_FLAG_MERGED != 0;
+                && cur_flags(h) & LOOKUP_FLAG_MERGED != 0;
             // a complete dump that shrank is merged (the shrink guard), after
             // a reload too: the hold is kept with the zone
             let hold = complete
@@ -2348,14 +2509,61 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
         return;
     }
     let target: usize = if active == 0 { 1 } else { 0 };
+    // 2^56 publishes: never in practice, but a generation must never repeat
+    // (a lookup trusts a generation it found good)
+    if cur_gen(h) >= rd::GEN_MAX {
+        ngx_log_error!(
+            NGX_LOG_ERR,
+            log,
+            "ngx_cfm: cfm_certs_shadow: ver={} not published: the generation is at its limit (restart the edge for a new zone)",
+            ver
+        );
+        return;
+    }
+    // a lookup of an older generation may still be in the idle half (its
+    // zeroing after the last publish was put off for it): wait it out, or
+    // give the publish up and try again later. Nothing is written yet.
+    if let Err((live, pid)) = readers_left(h, target as u32, log) {
+        let now = mono_secs();
+        w.publish_fails = w.publish_fails.saturating_add(1);
+        // back off: a reader that stays (wedged, alive) would otherwise
+        // cost a full parse every tick
+        let wait = (w.interval as u64 / 1000)
+            .max(1)
+            .saturating_mul(1u64 << (w.publish_fails - 1).min(6))
+            .min(LOCK_STALE_SECS);
+        w.publish_retry_at = now + wait;
+        // the file is read again then: its content is not marked tried
+        if !stale(w, h) {
+            write_id(&h.tried_id, [0; ID_LEN]);
+            h.tried_len.store(0, Ordering::Release);
+            h.tried_sum.store(0, Ordering::Release);
+        }
+        if now.saturating_sub(w.publish_said_at) >= STAT_LOG_SECS || w.publish_fails == 1 {
+            w.publish_said_at = now;
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} not published: {} reader(s) stayed in the idle half {}ms (pid {}; {} in a row, next try in {}s)",
+                ver,
+                live,
+                READER_WAIT_MS,
+                pid,
+                w.publish_fails,
+                wait
+            );
+        }
+        return;
+    }
     let prev = (h.len[target].load(Ordering::Acquire) as usize).min(w.max);
     // while the half is written its length is the larger of the two: if
     // this process dies half way, the next write zeroes all of it
     h.len[target].store(prev.max(blob.len()) as u64, Ordering::Release);
     // SAFETY: the idle half, w.max bytes of this process's mapping of the
     // zone. No process reads it: only the claim holder (this process) writes
-    // a half, verify reads the current one under the claim, and a reader
-    // reads the current one under the data lock. The rest of the half, up to
+    // a half, verify reads the current one under the claim, and no reader's
+    // slot names it (`readers_left` just now; a reader enters only the
+    // current half, `cfm_certs_lookup_v1`). The rest of the half, up to
     // what was there, is zeroed: no old key stays behind the new blob.
     unsafe {
         let dst = w.buf[target] as *mut u8;
@@ -2366,38 +2574,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     h.len[target].store(blob.len() as u64, Ordering::Release);
     h.sum[target].store(fnv64(&blob), Ordering::Release);
-    // the data lock: no reader is in the current half while it stops being
-    // current
-    if !lock_data(w) {
-        unpublish(w, h, target, blob.len());
-        let now = mono_secs();
-        w.publish_fails = w.publish_fails.saturating_add(1);
-        // back off: a reader that keeps the lock (wedged, alive) would
-        // otherwise cost a full parse every tick
-        let wait = (w.interval as u64 / 1000)
-            .max(1)
-            .saturating_mul(1u64 << (w.publish_fails - 1).min(6))
-            .min(LOCK_STALE_SECS);
-        w.publish_retry_at = now + wait;
-        if now.saturating_sub(w.publish_said_at) >= STAT_LOG_SECS || w.publish_fails == 1 {
-            w.publish_said_at = now;
-            ngx_log_error!(
-                NGX_LOG_WARN,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} not published: the data lock stayed busy {}ms (held by pid {}; {} in a row, next try in {}s)",
-                ver,
-                DATA_LOCK_WAIT_MS,
-                data_holder(w),
-                w.publish_fails,
-                wait
-            );
-        }
-        return;
-    }
-    // a reload while the lock was awaited: the new configuration's workers
-    // decide (the master's decision is not overwritten)
+    // a reload during the write: the new configuration's workers decide
+    // (the master's decision is not overwritten)
     if stale(w, h) {
-        unlock_data(w);
         unpublish(w, h, target, blob.len());
         ngx_log_error!(
             NGX_LOG_INFO,
@@ -2409,16 +2588,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     w.publish_fails = 0;
     w.publish_retry_at = 0;
-    // under the data lock with the flip: a lookup reads `flags` with the
-    // generation, so the two describe the same blob, except after a loader
-    // killed between these stores and `active` (the master frees the lock):
-    // the old half is then current with the new blob's flags, under a new
-    // generation when the kill came after the `fetch_add` below, or under its
-    // old, already trusted one when it came before it. Either way only the
-    // flags are wrong, never the blob a generation names: a wrong flag only
-    // makes the Lua skip or compare a pair it need not, and a native serve
-    // still needs the Lua's own version and digests (decision 2). One atomic
-    // word for flags and `active` is phase 4's (ROADMAP §4)
+    // the flags go with the generation and the half in the one state word:
+    // a lookup reads the three of one publish, and a loader killed before
+    // the store leaves the old publish whole
     let mut flags = 0;
     // merge and merge_shrink: the content is not the file's alone. A pair
     // keep_old kept is said by `kept_any` (a reload re-reads it) and not
@@ -2435,14 +2607,13 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     if st.fail > 0 {
         flags |= LOOKUP_FLAG_PARTIAL;
     }
-    h.flags.store(flags, Ordering::Release);
-    // the generation first: a loader killed between the two stores (the
-    // master frees the lock) must leave the old half under a NEW generation,
-    // which a lookup checks in full before it trusts it, never the new half
-    // under an old one some process already found good (ROADMAP §4, 3b)
-    let generation = h.generation.fetch_add(1, Ordering::AcqRel) + 1;
-    h.active.store(target as u32, Ordering::Release);
-    unlock_data(w);
+    // the flip: one store. SeqCst, against the readers' pins
+    // (`cfm_certs::readers`): a lookup that pinned the old word after this
+    // store sees it changed and reads again; one that pinned it before is
+    // seen by `readers_left` below, before the old half is zeroed. Only the
+    // claim holder stores the state, so the load and store need no CAS.
+    let generation = cur_gen(h) + 1;
+    h.state.store(rd::pack(generation, flags, target as u32), Ordering::SeqCst);
     // the header's bookkeeping right after the flip, before the zeroing
     // below (milliseconds for tens of MB). An old worker past its last
     // `stale` check may write it over a reload's decision: `settle` then
@@ -2470,16 +2641,26 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.kept_any.store(u32::from(kept > 0), Ordering::Release);
     h.parse_mode.store(u32::from(w.parse_on), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
-    // blob dropped leaves no key behind. After the data lock: a reader takes
-    // `active` under it, so none is in (or can reach) the old half now; the
-    // claim keeps every writer out.
+    // blob dropped leaves no key behind, once the lookups still in it have
+    // left (no new one enters it: they pin the new word). One that stays
+    // puts the zeroing off: the half keeps its length, and the next publish
+    // into it zeroes it whole (above) once it is left.
     if active <= 1 {
         let old = active as usize;
-        let old_len = (h.len[old].load(Ordering::Acquire) as usize).min(w.max);
-        // SAFETY: the idle half of this process's mapping, under the claim
-        unsafe { ptr::write_bytes(w.buf[old] as *mut u8, 0, old_len) };
-        h.len[old].store(0, Ordering::Release);
-        h.sum[old].store(fnv64(&[]), Ordering::Release);
+        match readers_left(h, active, log) {
+            Ok(()) => zero_half(w, h, old),
+            Err((live, pid)) => {
+                ngx_log_error!(
+                    NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_certs_shadow: gen={} the old half is not zeroed yet: {} reader(s) stayed in it {}ms (pid {}); a later tick zeroes it",
+                    generation,
+                    live,
+                    READER_WAIT_MS,
+                    pid
+                );
+            }
+        }
     }
     // the same words as the Lua's "[sslcollector] ingest" line, to compare
     ngx_log_error!(
@@ -2507,13 +2688,16 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
 }
 
 /// Checks the current blob as this worker sees it. Under the claim (no half
-/// is written meanwhile; a reader's data lock is not needed). A failed
+/// is written meanwhile; no lookup's pin is needed). A failed
 /// check forgets the file and its content, so the next tick builds the
 /// blob again from the file.
 fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     let t = Instant::now();
-    let generation = h.generation.load(Ordering::Acquire);
-    let active = h.active.load(Ordering::Acquire);
+    // one load: the generation and the half of one publish (only the claim
+    // holder publishes, and this process holds the claim)
+    let s = h.state.load(Ordering::SeqCst);
+    let generation = rd::generation(s);
+    let active = if rd::half(s) > 1 { NONE } else { rd::half(s) };
     w.checked_gen = generation;
     w.checked_at = mono_secs();
     if active > 1 {
@@ -2596,6 +2780,25 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     }
 }
 
+/// From the module's exit_process: gives this worker's reader slot back.
+/// The Worker itself is left (the process ends).
+///
+/// # Safety
+/// In the worker's own thread.
+pub unsafe fn exit_worker() {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: the Worker lives for the process's whole life
+    let w = unsafe { &*w };
+    if let Some(slot) = w.slot {
+        // SAFETY: the zone's header, mapped for this process's life
+        unsafe { (*w.header).readers.release(slot, w.slot_owner) };
+    }
+}
+
 /// For init_process's "nothing set up" line.
 pub fn configured(mcf: Option<&MainConf>) -> bool {
     mcf.is_some_and(|m| !m.zone.is_null())
@@ -2634,8 +2837,9 @@ pub const LOOKUP_MISS: c_int = 0;
 /// no `cfm_certs_shadow` in this process, not a worker, or a worker whose
 /// init_process has not run yet (lua's init_worker runs before ngx_cfm's)
 pub const LOOKUP_NOT_CONFIGURED: c_int = -1;
-/// the data lock is held (a publish, or another worker's lookup): tried
-/// once, never waited on
+/// no answer now: this worker has no reader slot (said at its start), or
+/// the store changed under every try to pin it (a publish storm). Since
+/// the lock-free reader a lookup never meets another's or a publish's lock.
 pub const LOOKUP_BUSY: c_int = -2;
 /// nothing loaded yet
 pub const LOOKUP_EMPTY: c_int = -3;
@@ -2673,12 +2877,13 @@ pub const LOOKUP_FLAG_PARTIAL: u32 = 4;
 
 /// The store's answer for one SNI, for LuaJIT's FFI (phase 3a, ROADMAP §4:
 /// the Lua asks it next to its own store and logs a disagreement; it serves
-/// nothing from it yet). Takes the data lock with a try-lock (busy: the Lua
-/// answers), opens the current half (every range checked, as BlobView does;
+/// nothing from it yet). Takes no lock: pins the current state word in this
+/// process's reader slot (cfm_certs::readers; BUSY only without a slot or
+/// under a publish storm), opens the current half (every range checked, as BlobView does;
 /// a damaged blob answers BAD_BLOB, never a crash), looks the RAW SNI up as
 /// set_cert does (normalised here, once: the caller must not normalise it,
 /// normalisation is not idempotent on "a.."), and COPIES the version, the
-/// matched name and the pair into `buf` before the lock is released: no
+/// matched name and the pair into `buf` before the pin is released: no
 /// pointer into the zone ever leaves this call. Exported (`-Wl,-E`);
 /// `smoke.sh` and `%check` check it.
 ///
@@ -2731,23 +2936,33 @@ pub unsafe extern "C" fn cfm_certs_lookup_v1(
         // SAFETY: the caller's `sni_len` bytes
         unsafe { core::slice::from_raw_parts(sni, sni_len) }
     };
-    // SAFETY: the main zone's slab mutex, mapped for this worker's life
-    if unsafe { ngx_shmtx_trylock(ptr::addr_of_mut!((*w.sp).mutex)) } == 0 {
+    let Some(slot) = w.slot else {
         return LOOKUP_BUSY;
-    }
-    // SAFETY: as above; the rest runs under the data lock, which keeps the
-    // current half current and whole
-    let rc = unsafe { lookup_locked(w, name, buf, cap, opts, out) };
-    unlock_data(w);
+    };
+    // SAFETY: the zone's header, mapped for this worker's life
+    let h = unsafe { &*w.header };
+    // no lock: the state word is pinned in this process's slot, and the
+    // loader writes or zeroes no half a slot names (cfm_certs::readers)
+    let Some(state) = h.readers.pin(slot, &h.state) else {
+        // the store changed under every try: a publish storm
+        return LOOKUP_BUSY;
+    };
+    // SAFETY: as above; the half the pinned word names is neither written
+    // nor zeroed until `unpin`
+    let rc = unsafe { lookup_pinned(w, h, state, name, buf, cap, opts, out) };
+    h.readers.unpin(slot);
     rc
 }
 
-/// `cfm_certs_lookup_v1` under the data lock.
+/// `cfm_certs_lookup_v1` with `state` pinned in this process's slot.
 ///
 /// # Safety
-/// The data lock is held by this process; `buf` holds `cap` writable bytes.
-unsafe fn lookup_locked(
+/// `state` is pinned (or names no half); `buf` holds `cap` writable bytes.
+#[allow(clippy::too_many_arguments)]
+unsafe fn lookup_pinned(
     w: &Worker,
+    h: &Header,
+    state: u64,
     sni: &[u8],
     buf: *mut u8,
     cap: usize,
@@ -2756,23 +2971,23 @@ unsafe fn lookup_locked(
 ) -> c_int {
     let want_key = opts & LOOKUP_OPT_KEY != 0;
     let no_pem = opts & LOOKUP_OPT_NO_PEM != 0;
-    // SAFETY: the zone's header, mapped for this worker's life
-    let h = unsafe { &*w.header };
-    let active = h.active.load(Ordering::Acquire);
+    let active = rd::half(state);
     if active > 1 {
         return LOOKUP_EMPTY;
     }
     let a = active as usize;
+    // the half's length was stored before the state named it, and is not
+    // changed while it is pinned
     let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
     // SAFETY: the current half of this process's own mapping: written
-    // before `active` named it, and neither written nor zeroed while the
-    // data lock is held
+    // before the state named it, and neither written nor zeroed while this
+    // process's slot names it
     let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-    // the generation and `active` are stable under the data lock: one
-    // generation is one publish. A generation this process found good opens
-    // without the per-entry loops; one it found bad answers BAD_BLOB; any
-    // other gets the full check, which then decides (ROADMAP §4, 3b)
-    let generation = h.generation.load(Ordering::Acquire);
+    // the generation, the flags and the half are one word: one publish. A
+    // generation this process found good opens without the per-entry
+    // loops; one it found bad answers BAD_BLOB; any other gets the full
+    // check, which then decides (ROADMAP §4, 3b)
+    let generation = rd::generation(state);
     if generation != 0 && generation == w.bad_gen.get() {
         return LOOKUP_BAD_BLOB;
     }
@@ -2793,7 +3008,7 @@ unsafe fn lookup_locked(
         return LOOKUP_BAD_BLOB;
     };
     out.generation = generation;
-    out.flags = h.flags.load(Ordering::Acquire);
+    out.flags = rd::flags(state);
     let ver = v.version();
     let hit = v
         .lookup_match(sni)

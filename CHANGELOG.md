@@ -8,6 +8,22 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Changed
+- **`cfm_certs_lookup_v1` takes no lock (a phase 4 prerequisite, ROADMAP
+  §4).** A handshake's lookup used to take the store's data lock, so a
+  lookup that met another worker's lookup or a publish answered BUSY and
+  the Lua served (rare: 1 in ~400 windows on earth). In phase 4 nothing is
+  left to serve a BUSY. Now the store's state is one word (generation,
+  flags, current half), each worker pins the word it reads in a slot of its
+  own in the zone's header, and the loader never writes or zeroes a half a
+  slot names: it waits for those lookups (microseconds), clears the slot of
+  a worker that died in one, and gives up a publish (or puts off zeroing
+  the old half, zeroed by a later tick) rather than touch a half a live
+  reader is in. A worker that finds no free slot asks again every minute
+  (its lookups answer BUSY until then; said at start). The header's
+  layout changes (`CFMCERT8`): a reload keeps the zone (same binary), a
+  binary upgrade starts a new one as before.
+
 ### Fixed
 - **`cfm_certs_shadow`'s `loaded` line says `parse_ms=` on the blob path
   too.** Under `parse=on` a load that takes the daemon's blob parses its

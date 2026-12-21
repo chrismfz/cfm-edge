@@ -371,6 +371,16 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     # level: parse_ms= on the loaded line is what says the parse ran)
     check "parse=on: the test's real pairs all parse (nothing refused, parse_ms= said)" bash -c \
         "grep -qa 'cfm_certs_shadow: loaded ver=cfm-conf-3b .* parse_ms=[0-9]' '$R'/logs/error.log && ! grep -qa 'entries refused, their pair does not parse' '$R'/logs/error.log"
+    # CFM's /__ssl_debug reports the native store (edge_health's
+    # certs-native-fresh); a CFM checkout older than that reports nothing,
+    # which is said, not failed
+    if grep -q 'native_state' "$R/lib/lua/sslcollector.lua"; then
+        dbg="$(curl -s --max-time 5 http://127.0.0.1:9080/__ssl_debug || true)"
+        check "/__ssl_debug reports the native store (native=ok, this dump's version)" \
+            bash -c "grep -qx 'native=ok' <<<'$dbg' && grep -qx 'native_version=cfm-conf-3b' <<<'$dbg' && grep -qE '^native_gen=[1-9]' <<<'$dbg'"
+    else
+        echo "  NOTE  this CFM checkout's sslcollector.lua predates native_state: /__ssl_debug not checked"
+    fi
     summ="$( (grep -ah '3b serve=on native=' "$R"/logs/*.log || true) | tail -1 | sed 's/.*native compare: //; s/, context.*//')"
     echo "  3b    ${summ:-no summary}"
     check "3b: native serving on in the workers" grep -qa 'native serving on in this worker' "$R"/logs/error.log

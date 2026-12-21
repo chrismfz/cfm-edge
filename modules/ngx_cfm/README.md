@@ -103,7 +103,9 @@ the directive nothing is set up and each process says so at info
 For phase 3a the binary exports `cfm_certs_lookup_v1` for LuaJIT's FFI (CFM's
 `sslcollector.lua` asks it next to its own store on a sample of handshakes
 and logs a disagreement; it still serves from its own store). The answer is
-copied into the caller's buffer under the store's data lock; without the
+copied into the caller's buffer with no lock (the half it reads is pinned
+in a slot of the worker's own, and the loader never writes or zeroes a
+pinned half: `cfm_certs::readers`); without the
 directive it answers "not configured" (`-1`), so removing the drop-in turns
 the comparison off. C declaration and results: `src/certs.rs`
 (`CfmCertsAnswerV1`, `LOOKUP_*`) and ROADMAP.md §4 3a; a change to the
