@@ -174,7 +174,11 @@ and a name with none is refused (a warn line names it) and keep_old keeps
 its current pair. No lookup flag says so (the Lua refuses the same pair,
 per name, so 3a and 3b go on for every other name); the `loaded` line counts
 a refused entry in `fail=`, as the Lua's ingest line does, and says
-`kept=` and `parse_ms=`. Each process parses a pair once (by its content's
+`kept=` and `parse_ms=`: on the JSON path the index build with the check, on
+the blob path the check of the blob's pairs alone (`-` only with `parse=`
+off). Both go through each process's cache, so a load of known pairs costs
+little; the full cost is the reload's line (`reason=reload`, the JSON path,
+fresh workers). Each process parses a pair once (by its content's
 SHA-256, the last two loads' pairs kept). The mode is part of what was
 loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
 daemon's blob with a pair that does not parse is not used: the file is

@@ -1421,7 +1421,7 @@ ok
 --- wait: 3
 --- error_log eval
 [qr/watching \S+ every 1000ms \(shadow: serves nothing; blob=on: loads take the daemon's bound blob\)/,
- qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 ok=19 fail=6 pairs=9 bytes=\d+ gen=1 ms=\d+ reason=file blob=used blob_ms=\d+/,
+ qr/loaded ver=v-blob-parity-1 complete=1 mode=replace exact=13 wild=3 ok=19 fail=6 pairs=9 bytes=\d+ gen=1 ms=\d+ reason=file blob=used blob_ms=\d+ kept=0 parse_ms=-$/m,
  qr/worker 0 checked gen=1 ver=v-blob-parity-1 exact=13 wild=3 pairs=9 bad=0/,
  qr/worker 1 checked gen=1 ver=v-blob-parity-1 exact=13 wild=3 pairs=9 bad=0/]
 --- no_error_log

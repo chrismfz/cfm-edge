@@ -1698,7 +1698,8 @@ struct Built {
     kept: usize,
     /// entries refused because their pair does not parse (parse=on)
     unparsed: usize,
-    /// the parse check's time (parse=on, the JSON path)
+    /// the parse check's time (parse=on): on the JSON path the index build
+    /// with the check, on the blob path the check of the blob's pairs only
     parse_ms: Option<u128>,
 }
 
@@ -1775,8 +1776,9 @@ fn from_blob(
     }
     // parse=on: every pair of the daemon's blob parses, or the file is
     // parsed, which refuses the names of the pairs that do not (keep_old).
-    // Its time is the loaded line's parse_ms=, as on the JSON path ("-"
-    // only when parse= is off)
+    // Its time is the loaded line's parse_ms= (here the check alone: the
+    // index is the daemon's; on the JSON path the build with the check),
+    // "-" only when parse= is off
     let t_parse = Instant::now();
     if w.parse_on {
         for i in 0..v.n_pairs() {
