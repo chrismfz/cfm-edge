@@ -164,16 +164,17 @@ unimplemented value means "rule not loaded"; it is never ignored.
 ```json
 {"id": 416, "name": "rule_php_file_body",
  "description": "A POST / PUT / PATCH body that IS a PHP file (or a GIF polyglot)",
- "rev": 1, "tag": "BODY_IS_",
+ "rev": 2, "tag": "BODY_IS_",
  "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 1,
  "phase": "body",
  "where": [{"t": "raw_head"}],
  "match": [{"op": "check", "v": "php_file_start"}],
- "all_of": [{"where": [{"t": "header", "key": "content-type"}],
-             "tf": ["lowercase"],
-             "match": [{"op": "pm", "v": ["multipart/"], "negate": true}]}],
  "when": {"method": ["POST", "PUT", "PATCH"]}}
 ```
+
+(Rev 1 carried an `all_of` that skipped any `multipart/` Content-Type, as
+the Lua did; rev 2 drops it with the Lua's fix, below. `all_of` with a
+negated `pm` stays the schema's way to say "unless this header".)
 
 `raw_head` is the first 256 raw bytes of every body, kept before any
 decoding. cfm_body decodes an urlencoded body into fields and keeps no raw
@@ -407,13 +408,15 @@ difference is the smaller step, kept for the phase that needs more):
   before every edge start (`cfm-edge-listen-v6.service`) and by the deploy:
   on a binary without `cfm_waf_v1` it moves the drop-in aside
   (`cfm-waf.conf.disabled`, which the glob does not match).
-- **Twinned, so not fixed here (a follow-up for both sides):** 416's
-  multipart gate reads the first non-empty Content-Type and skips any
-  `multipart/`. nginx hands the origin the FIRST Content-Type (empty or
-  not), and PHP parses only `multipart/form-data`, so an empty first header
-  or `multipart/mixed` lets a raw PHP body past both engines today (review,
-  2026-12-21). Shadow must match the Lua, so the fix changes the Lua and the
-  rule together, with its own burn-in.
+- **416's multipart gate, fixed on both sides together (cfm#2180,
+  2026-12-21):** it skipped any `multipart/` label, while PHP leaves the raw
+  body in `php://input` whenever it does not parse multipart itself
+  (measured on virgo: `multipart/mixed` / `related` passed every rule; an
+  empty first Content-Type line, or no boundary, passed 416 and only 402's
+  32 KB window caught it). The Lua now reads every body, a `multipart/*`
+  media type is its own `_MULTIPART` leg at `logonly` through a burn-in, and
+  the rules file's rev 2 drops the gate, so the shadow stays like for
+  like.
 - **Rule 416 is at stage 1 (shadow):** `cfm_waf.lua` `native_decide`, with
   `CFG.native_source = { [416] = "shadow" }`; a disagreement is a
   `[cfm_waf] kind=waf_parity` line (at most 30 a minute per worker, with
@@ -467,7 +470,7 @@ difference is the smaller step, kept for the phase that needs more):
     - `$cfm_waf_hits` and the loaded-set handshake;
     - the parity log in Lua, the CFG `source` switch, and the past-window
       hits recorded as 418 / 419.
-  - The first rule is **416**: a non-multipart POST / PUT / PATCH body that
+  - The first rule is **416**: a POST / PUT / PATCH body that
     *is* a PHP file (opens with `<?php` / `<?=` after a BOM and whitespace,
     or a GIF header and one; tags `PHP_FILE_<class>` / `GIF_POLYGLOT_<class>`,
     one named check). It reads only the first 256 bytes, so it gains nothing
