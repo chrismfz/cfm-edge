@@ -13,7 +13,9 @@ Fixed / Hardened / Security / Removed**.
   crate, `modules/cfm_waf` (its own strict JSON reader, no new dependency:
   `aho-corasick` at cfm_body's pin), reads CFM's rules file, and `ngx_cfm`
   answers `$cfm_waf_hits` for each request whose body was read whole. It
-  decides nothing and is off without the directive. Engine 1 runs rule 416
+  decides nothing and is off without the directive. Each rule may carry its
+  `name` (CFM's nickname for it, one rule per name) and a `description`, for
+  excludes, searches and the CLI; neither is matched on. Engine 1 runs rule 416
   (a body that is a PHP file) through the body's first 256 raw bytes; the
   rest of the schema is reserved (such a rule is left out, its Lua decides).
   A bad or missing file loads nothing and never fails `-t`; the load line

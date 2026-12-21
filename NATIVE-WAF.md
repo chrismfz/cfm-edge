@@ -162,7 +162,9 @@ The schema is reserved now, even where phase 1 implements less. An
 unimplemented value means "rule not loaded"; it is never ignored.
 
 ```json
-{"id": 416, "rev": 1, "tag": "BODY_IS_",
+{"id": 416, "name": "rule_php_file_body",
+ "description": "A POST / PUT / PATCH body that IS a PHP file (or a GIF polyglot)",
+ "rev": 1, "tag": "BODY_IS_",
  "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 1,
  "phase": "body",
  "where": [{"t": "raw_head"}],
@@ -256,6 +258,13 @@ exclusion):
   `MULTIPART_STRICT_ERROR`): `ok | malformed | unparsed | budget`, matched
   with `eq`. A malformed multipart can then be a rule instead of a silent
   "clean".
+- **`name` and `description`** (since phase 1, operator 2026-12-21): the
+  rule's nickname, CFM's name for it (the CFG key and the registry's
+  `Name`, e.g. `rule_php_file_body`; `a-z 0-9 _`, a letter first, at most
+  64, one rule per name), and what it catches, for people (at most 512
+  bytes). For excludes, searches, the CLI and cfm-admin: never matched on
+  and never in the hits line (the id is). Optional for the engine; CFM's
+  CI requires both and the registry's name.
 - **`rev`, `tags` and `weight`** pass through to the hit or are ignored.
   `weight` is reserved for a CRS-style sum that **Lua** may compute one day;
   the engine never sums and never decides.

@@ -8,6 +8,10 @@
 //! `engine_min` above [`ENGINE`], an unknown top-level key) loads no rule at
 //! all. Nothing here fails nginx's `-t`: a downgraded edge must still start.
 //!
+//! A rule's `name` (its nickname, CFM's CFG key) and `description` are
+//! read and checked but never matched on: they are for excludes, searches,
+//! the CLI and cfm-admin.
+//!
 //! Implemented in engine 1 (phase 1):
 //! - targets `raw_head`, `header` (with `key`), `body_status`;
 //! - transforms `php` (as PHP reads it: unchanged for these targets) and
@@ -45,6 +49,8 @@ const MAX_NEEDLES: usize = 1024;
 const MAX_NEEDLE: usize = 1024;
 const MAX_TAG: usize = 64;
 const MAX_HEADER_NAME: usize = 64;
+const MAX_NAME: usize = 64;
+const MAX_DESCRIPTION: usize = 512;
 use crate::RAW_HEAD;
 pub const ID_MAX: i64 = 99_999;
 
@@ -134,6 +140,12 @@ struct Cond {
 
 pub struct Rule {
     pub id: u32,
+    /// The rule's nickname: CFM's name for it (the CFG key, e.g.
+    /// `rule_php_file_body`), for excludes, searches, the CLI and cfm-admin.
+    /// Never in the hits line (the id is), and never matched on.
+    pub name: Option<String>,
+    /// What the rule catches, for people; ignored by the engine.
+    pub description: Option<String>,
     pub tag: String,
     cond: Cond,
     all_of: Vec<Cond>,
@@ -380,6 +392,8 @@ fn cond(m: &[(&str, &Value)], head: Option<usize>) -> R<Cond> {
 
 const RULE_FIELDS: &[&str] = &[
     "id",
+    "name",
+    "description",
     "rev",
     "tag",
     "tags",
@@ -411,6 +425,34 @@ fn rule(v: &Value) -> R<Rule> {
     if let Some(r) = get(&m, "rev") {
         int(r, "rev")?;
     }
+    let name = match get(&m, "name") {
+        None => None,
+        Some(v) => {
+            let n = string(v, "name")?;
+            let mut b = n.bytes();
+            let ok = n.len() <= MAX_NAME
+                && b.next().is_some_and(|c| c.is_ascii_lowercase())
+                && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            if !ok {
+                return Err(format!(
+                    "name: 1 to {MAX_NAME} of a-z 0-9 _, a letter first"
+                ));
+            }
+            Some(n.to_string())
+        }
+    };
+    let description = match get(&m, "description") {
+        None => None,
+        Some(v) => {
+            let d = string(v, "description")?;
+            if d.is_empty() || d.len() > MAX_DESCRIPTION || d.chars().any(char::is_control) {
+                return Err(format!(
+                    "description: 1 to {MAX_DESCRIPTION} bytes, no control character"
+                ));
+            }
+            Some(d.to_string())
+        }
+    };
     let tag = string(get(&m, "tag").ok_or("no tag")?, "tag")?;
     if tag.is_empty()
         || tag.len() > MAX_TAG
@@ -512,6 +554,8 @@ fn rule(v: &Value) -> R<Rule> {
     }
     Ok(Rule {
         id: id as u32,
+        name,
+        description,
         tag: tag.to_string(),
         cond: c,
         all_of,
@@ -604,6 +648,11 @@ impl RuleSet {
             match rule(v) {
                 Ok(r) if set.rules.iter().any(|x| x.id == r.id) => {
                     set.not_loaded.push((name, "repeated id".into()));
+                }
+                Ok(r) if r.name.is_some() && set.rules.iter().any(|x| x.name == r.name) => {
+                    // one name means one rule: an exclude by name must never
+                    // reach two
+                    set.not_loaded.push((name, "repeated name".into()));
                 }
                 Ok(r) => {
                     if set.not_loaded.iter().any(|(n, _)| *n == name) {

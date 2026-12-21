@@ -82,7 +82,9 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 Engine 1 implements the targets `raw_head`, `header`, `body_status`, the
 transforms `php` and `lowercase`, the operators `pm`, `pm_all`, `eq`,
 `check` (one check: `php_file_start`, rule 416's twin) with `negate`, and
-`all_of`, `when` (`method`, `ct`), `engine_min`, `head`. The rest of the
+`all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
+(its nickname, CFM's CFG key) and `description` are read and checked, for
+excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. A change to `cfm_waf`
 runs `make fuzz-waf` before a canary.
 

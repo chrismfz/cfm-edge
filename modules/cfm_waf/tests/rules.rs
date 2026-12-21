@@ -1,6 +1,8 @@
 use cfm_waf::{BodyStatus, Request, RuleSet};
 
-const R416: &str = r#"{"id": 416, "rev": 1, "tag": "BODY_IS_",
+const R416: &str = r#"{"id": 416, "name": "rule_php_file_body",
+ "description": "A POST / PUT / PATCH body that IS a PHP file (or a GIF polyglot)",
+ "rev": 1, "tag": "BODY_IS_",
  "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 1, "phase": "body",
  "where": [{"t": "raw_head"}],
  "match": [{"op": "check", "v": "php_file_start"}],
@@ -254,4 +256,37 @@ fn operators() {
 #[test]
 fn escape_keys() {
     assert_eq!(cfm_waf::escape(b"a b;c,d%_.-"), "a%20b%3Bc%2Cd%25_.-");
+}
+
+#[test]
+fn name_and_description() {
+    let set = RuleSet::load(file(&[R416]).as_bytes());
+    let r = &set.rules[0];
+    assert_eq!(r.name.as_deref(), Some("rule_php_file_body"));
+    assert!(r.description.as_deref().unwrap_or("").starts_with("A POST"));
+    // both are optional: a rule without them loads
+    let bare =
+        r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}"#;
+    let set = RuleSet::load(file(&[R416, bare]).as_bytes());
+    assert!(set.is_loaded(9) && set.rules[1].name.is_none());
+    for (extra, why) in [
+        (r#""name": "Rule-9""#, "name"),
+        (r#""name": """#, "name"),
+        (r#""name": "9rule""#, "name"),
+        (r#""name": "rule_php_file_body""#, "repeated name"),
+        (r#""description": "two\nlines""#, "description"),
+        (r#""description": """#, "description"),
+        (r#""name": 5"#, "name"),
+    ] {
+        let r = format!(
+            r#"{{"id": 9, {extra}, "tag": "X", "where": [{{"t": "raw_head"}}], "match": [{{"op": "pm", "v": "a"}}]}}"#
+        );
+        let set = RuleSet::load(file(&[R416, &r]).as_bytes());
+        assert!(set.is_loaded(416) && !set.is_loaded(9), "{r}");
+        assert!(
+            set.not_loaded[0].1.contains(why),
+            "{r}: {:?}",
+            set.not_loaded
+        );
+    }
 }

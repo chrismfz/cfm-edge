@@ -25,7 +25,7 @@ repeat_each(1);
 no_long_string();
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 
-our $R416 = '{"id": 416, "rev": 1, "tag": "BODY_IS_", "tags": ["WAF_PHP_WEBSHELL_BODY"],'
+our $R416 = '{"id": 416, "name": "rule_php_file_body", "description": "A body that IS a PHP file", "rev": 1, "tag": "BODY_IS_", "tags": ["WAF_PHP_WEBSHELL_BODY"],'
   . ' "engine_min": 1, "phase": "body", "where": [{"t": "raw_head"}],'
   . ' "match": [{"op": "check", "v": "php_file_start"}],'
   . ' "all_of": [{"where": [{"t": "header", "key": "content-type"}], "tf": ["lowercase"],'
