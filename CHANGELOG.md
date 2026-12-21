@@ -33,6 +33,20 @@ Fixed / Hardened / Security / Removed**.
   reads `parse=`; the package's downgrade guard removes a `parse=` an older
   binary cannot read, `%check` and `smoke.sh` require the symbol, and
   `cfm-conf.sh` runs CFM's config with `parse=on`.
+- **The native WAF engine, phase 1 (`cfm_waf_rules`, NATIVE-WAF.md).** A new
+  crate, `modules/cfm_waf` (its own strict JSON reader, no new dependency:
+  `aho-corasick` at cfm_body's pin), reads CFM's rules file, and `ngx_cfm`
+  answers `$cfm_waf_hits` for each request whose body was read whole. It
+  decides nothing and is off without the directive. Each rule may carry its
+  `name` (CFM's nickname for it, one rule per name) and a `description`, for
+  excludes, searches and the CLI; neither is matched on. Engine 1 runs rule 416
+  (a body that is a PHP file) through the body's first 256 raw bytes; the
+  rest of the schema is reserved (such a rule is left out, its Lua decides).
+  A bad or missing file loads nothing and never fails `-t`; the load line
+  (warn, so `-t` prints it) carries the file's sha256 and `not_loaded=` for CFM's deploy.
+  `cfm_waf_v1` / `cfm_waf_loaded_v1` are exported for CFM's Lua and guards
+  (`%check` and `smoke.sh` check them). Tests: `cargo test`, `make
+  fuzz-waf`, `tests/t/cfm_waf.t`.
 - **`cfm_certs_shadow` keeps a refused name's current pair, as the Lua's
   `keep_old` (a phase 4 prerequisite, ROADMAP §4).** A name whose entry the
   dump refuses (no PEM, or one of the wrong shape) keeps the pair the current

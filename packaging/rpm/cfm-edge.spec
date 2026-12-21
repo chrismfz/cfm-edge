@@ -77,7 +77,7 @@ Source25:       cfm-edge.tmpfiles
 Source26:       cfm-edge-certs-serve-guard.sh
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
-# cfm_certs).
+# cfm_certs, cfm_waf).
 Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
 Source31:       ngx_cfm-vendor.tar.gz
 Source32:       cfm-edge-modules.tar.gz
@@ -377,6 +377,10 @@ nm -D --defined-only "$bin" | grep -qw cfm_certs_serve_v1
 nm -D --defined-only "$bin" | grep -qw cfm_certs_blob_v1
 # and the one that says it reads parse= (every pair parsed at load)
 nm -D --defined-only "$bin" | grep -qw cfm_certs_parse_v1
+# the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
+# and the loaded-rule question the Lua asks before it trusts a hit
+nm -D --defined-only "$bin" | grep -qw cfm_waf_v1
+nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
 # ASan in, statically (no libasan to install), and nginx without its pool

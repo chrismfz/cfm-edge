@@ -101,8 +101,8 @@ vendor_crates() {
     tar -xJf "$DEST/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz" -C "$TMP" \
         "rust-${RUST_VERSION}-x86_64-unknown-linux-gnu/cargo/bin/cargo" || die "rust: no cargo in the tarball"
     mkdir -p "$TMP/m"
-    cp -a "$REPO_DIR/modules/ngx_cfm" "$REPO_DIR/modules/cfm_body" "$REPO_DIR/modules/cfm_certs" "$TMP/m/"
-    rm -rf "$TMP/m/ngx_cfm/target" "$TMP/m/cfm_body/target" "$TMP/m/cfm_certs/target"
+    cp -a "$REPO_DIR/modules/ngx_cfm" "$REPO_DIR/modules/cfm_body" "$REPO_DIR/modules/cfm_certs" "$REPO_DIR/modules/cfm_waf" "$TMP/m/"
+    rm -rf "$TMP/m/ngx_cfm/target" "$TMP/m/cfm_body/target" "$TMP/m/cfm_certs/target" "$TMP/m/cfm_waf/target"
     CARGO_HOME="$TMP/cargo-home" "$TMP/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu/cargo/bin/cargo" \
         vendor --locked --quiet --manifest-path "$TMP/m/ngx_cfm/Cargo.toml" "$TMP/vendor" >/dev/null \
         || die "ngx_cfm crates: cargo vendor --locked failed (Cargo.lock out of date, or a checksum mismatch)"

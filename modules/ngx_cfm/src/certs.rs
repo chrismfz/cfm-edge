@@ -161,6 +161,9 @@ pub struct MainConf {
     /// name kept by keep_old); `cfm_certs_parse_v1` says the binary reads
     /// it. Off when absent.
     pub parse: bool,
+    /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
+    /// the directive). Here because it is the module's one main conf.
+    pub waf: *mut cfm_waf::RuleSet,
 }
 
 impl Default for MainConf {
@@ -181,6 +184,7 @@ impl Default for MainConf {
             blob: false,
             shrink_hold: SHRINK_HOLD_DEFAULT,
             parse: false,
+            waf: ptr::null_mut(),
         }
     }
 }

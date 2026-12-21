@@ -1,0 +1,24 @@
+//! cfm-waf: cfm-edge's native WAF engine (NATIVE-WAF.md, phase 1).
+//!
+//! CFM ships its rules as data (`/etc/cfm-edge/cfm-waf.rules`, JSON); this
+//! crate reads them strictly ([`RuleSet::load`]) and matches them against what
+//! the `ngx_cfm` module reads of a request ([`Request`]). It decides nothing:
+//! the module writes the hits to `$cfm_waf_hits` ([`RuleSet::line`]) and CFM's
+//! Lua decides on them as it does on its own detectors' tags.
+//!
+//! Pure Rust, no `unsafe`, no panic on any input; `fuzz/` runs the loader and
+//! the matcher.
+
+#![forbid(unsafe_code)]
+
+pub mod checks;
+pub mod json;
+pub mod rules;
+pub mod sha256;
+
+pub use rules::{
+    escape, BodyStatus, Hit, Request, Rule, RuleSet, ENGINE, FILE_VERSION, WINDOW_DEFAULT,
+};
+
+/// How many bytes of a body the module keeps for the `raw_head` target.
+pub const RAW_HEAD: usize = 256;

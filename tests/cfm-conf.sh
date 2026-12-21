@@ -157,9 +157,40 @@ EOF
     else
         echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-certs.con[f] (an older CFM): the store's drop-in not tried"
     fi
+    # The native WAF engine (NATIVE-WAF.md): CFM's drop-in as `cfm edge waf
+    # on` writes it, on CFM's own rules file, so this binary's engine loads
+    # every rule CFM ships (checked on the -t below). A CFM without the
+    # include or the file runs as before (an older CFM).
+    WAF_RULES=""
+    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-waf\.con\[f\];" "$R/conf/nginx.conf" \
+        && [ -f "$CFM/configs/cfm-waf.rules" ]; then
+        cp -p "$CFM/configs/cfm-waf.rules" "$R/conf/cfm-waf.rules"
+        # the drop-in as CFM writes it, plus a log of $cfm_waf_hits for the
+        # checks below (positive evidence: the engine's own line)
+        cat >"$R/conf/cfm-waf.conf" <<EOF
+cfm_waf_rules $R/conf/cfm-waf.rules;
+log_format cfm_waf_t '\$request_method \$request_uri \$cfm_waf_hits';
+map \$cfm_waf_hits \$cfm_waf_t_log { "" 0; default 1; }
+access_log $R/logs/waf_hits.log cfm_waf_t if=\$cfm_waf_t_log;
+EOF
+        WAF_RULES=1
+        ok "ngx_cfm: the native WAF engine's drop-in is in place (cfm-waf.con[f], CFM's rules)"
+    else
+        echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-waf.con[f] or no configs/cfm-waf.rules (an older CFM): the native WAF engine not tried"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
+if [ -n "${WAF_RULES:-}" ]; then
+    # The line `cfm edge waf on` reads: every rule CFM ships loads here.
+    wl="$(grep -o 'ngx_cfm: cfm_waf_rules .*' "$R/t.out" | head -1)"
+    echo "  ${wl:-no load line}"
+    # Every rule loads, but one whose engine_min is above this binary's
+    # engine (a CFM newer than this cfm-edge: expected, its Lua decides).
+    wl_bad="$(printf '%s\n' "$wl" | grep -oE ' (error=[^ ]*|not_loaded=.*)' | grep -vE '^ not_loaded=([0-9]+:engine_min%20[0-9]+[^,]*,?)+$' || true)"
+    check "native WAF: -t prints the load line, every rule of CFM's file loaded${wl_bad:+ (not:$wl_bad)}" \
+        bash -c "[[ '$wl' =~ \ loaded=[1-9][0-9]* ]] && [ -z '$wl_bad' ]"
+fi
 
 "$BIN" -p "$R" -c "$R/conf/nginx.conf"
 for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] && break; sleep 0.1; done
@@ -224,6 +255,33 @@ raw badhost 'GET / HTTP/1.1\r\nHost: \xff\xfe..\r\n\r\n' '^HTTP/1\.[01] [1-5][0-
 # Not /upload: its body would decode to php_tag and count in ngx_cfm's checks.
 raw cut     'POST /cut HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100000\r\nContent-Type: application/x-www-form-urlencoded\r\nConnection: close\r\n\r\na=1&b=%3C%3Fphp'
 check "a traffic mix through CFM's config: every request answered${mix_fail:+ (not:$mix_fail)}" test -z "$mix_fail"
+
+if [ -n "${WAF_RULES:-}" ]; then
+    # Rule 416 through CFM's Lua with the engine in shadow: a PHP file posted
+    # raw to a *.php (cfm.lua reads that body), and a plain one. Both engines
+    # agree, so no kind=waf_parity line; a disagreement is a real one.
+    printf '<?php system($_GET["c"]); ?>' >"$R/raw.php"
+    for p in 9080 9043; do
+        u="$([ $p = 9043 ] && echo https || echo http)://example.com:$p"
+        curl -sk -o /dev/null --max-time 10 --resolve example.com:$p:127.0.0.1 \
+            -H 'Content-Type: application/octet-stream' --data-binary "@$R/raw.php" "$u/up.php" || true
+        curl -sk -o /dev/null --max-time 10 --resolve example.com:$p:127.0.0.1 \
+            -H 'Content-Type: application/octet-stream' --data-binary 'hello' "$u/up.php" || true
+    done
+    sleep 0.5
+    sed 's/^/  hits  /' "$R/logs/waf_hits.log" 2>/dev/null | cut -c1-200
+    # Positive evidence first: the engine read both bodies and answered,
+    # so the parity check below compared something. On the HTTP/1.1
+    # listener: on :9043 (h2) this test's request to a *.php reaches no
+    # origin before its body is read (the facts say partial=1 bytes=0), so
+    # there is rightly no line there ("not reported").
+    check "native WAF: the PHP file posted raw hit rule 416 (\$cfm_waf_hits)" \
+        grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1 .*416:PHP_FILE;t=raw_head;' "$R/logs/waf_hits.log"
+    check "native WAF: the plain body hit nothing (done=1, no hit)" \
+        grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' "$R/logs/waf_hits.log"
+    check "native WAF: rule 416 in shadow agrees with the Lua (no kind=waf_parity)" \
+        bash -c "! grep -h 'kind=waf_parity ' '$R'/logs/*.log"
+fi
 
 if [ "$NGX_CFM" = 1 ]; then
     # A 64 KB upload with a webshell past the WAF's 32 KB window, through

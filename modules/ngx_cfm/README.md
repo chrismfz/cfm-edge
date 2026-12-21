@@ -45,6 +45,49 @@ variable is for an access log (shadow) until the facts are trusted.
   not in it, dropped or never kept>` (`cfm_body` `summary_max`,
   `Part::rank`). Only a head longer than 4 KB would still be cut (`cut=1`).
 
+## The native WAF engine (`cfm_waf_rules`, phase 1)
+
+`cfm_waf_rules <absolute path>;` (http block) loads CFM's rules file with
+the [`cfm_waf`](../cfm_waf/src/lib.rs) crate and answers `$cfm_waf_hits`
+for each request whose body was read whole. The plan, the schema and the
+fallbacks are in [`NATIVE-WAF.md`](../../NATIVE-WAF.md). It decides nothing:
+CFM's Lua reads the line and decides as it does on its own detectors' tags.
+
+- **Loading.** The file is read once per configuration load, in the
+  master (the workers inherit it; a reload reads it again), and freed with
+  its cycle. One line at `warn` (nginx copies only warn and above to the
+  stderr of `-t`, where CFM reads it) says
+  `engine=1 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
+  CFM's deploy reads it from `cfm-edge -t`.
+- **Never breaks an edge.** A missing file, a file that is not JSON, an
+  unknown `version` or a newer `engine_min` loads no rule and does not fail
+  `-t`. A rule this engine cannot run is left out; the rest load.
+- **The line.** `v=1 set=<12 hex> done=1` and one
+  `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit. No line
+  ("not found") for a body not read, cut short, or without a loaded rule:
+  not reported, never clean.
+- **Per request** it keeps the body's first 256 raw bytes (`raw_head`, in
+  the same body filter as `cfm_body`) and evaluates on the variable's first
+  read. With `cfm_body on` too, `body_status` reads the facts (`malformed`
+  for a multipart body without a boundary); without it, `unparsed`.
+- **FFI** (exported, `-Wl,-E`): `int cfm_waf_v1(void)` is the engine
+  version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
+  unsigned id)` is 1 only for this worker's own set and a loaded id. The Lua
+  trusts a hit only then, and runs its twin otherwise.
+- **Off costs nothing.** Without the directive nothing of it runs; each
+  process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
+  rules loaded, set=…`).
+
+Engine 1 implements the targets `raw_head`, `header`, `body_status`, the
+transforms `php` and `lowercase`, the operators `pm`, `pm_all`, `eq`,
+`check` (one check: `php_file_start`, rule 416's twin) with `negate`, and
+`all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
+(its nickname, CFM's CFG key) and `description` are read and checked, for
+excludes, searches and the CLI, never matched on. The rest of the
+schema is reserved: a rule that uses it is left out. A change to `cfm_waf`
+runs `make fuzz-waf` before a canary.
+
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
 `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];` in
@@ -206,7 +249,10 @@ every package for a 4 MB upload with a webshell at its end
 `tests/t/cfm_body.t` (Test::Nginx, `make test-nginx`) sends what curl cannot: the same body as Content-Length, chunked,
 delayed pieces and HTTP/2 DATA frames, unbuffered, after an `error_page`
 redirect and an `ngx.exec`, all with one facts line; cut bodies; `past=1`;
-urlencoded; `log_by_lua` reading the line.
+urlencoded; `log_by_lua` reading the line. `tests/t/cfm_waf.t` does the
+same for `cfm_waf_rules`: rule 416 through `raw_head` (octet-stream,
+urlencoded, chunked), a multipart body, a cut body, a GET, a bad, missing
+and partly unloadable file, the FFI, and `body_status` with `cfm_body on`.
 
 ## Turning it on
 

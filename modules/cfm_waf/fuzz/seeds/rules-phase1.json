@@ -1,0 +1,12 @@
+{"version": 1, "engine_min": 1, "window": 32768, "rules": [
+ {"id": 416, "name": "rule_php_file_body", "description": "A body that IS a PHP file", "rev": 1, "tag": "BODY_IS_", "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 1, "phase": "body",
+  "where": [{"t": "raw_head"}],
+  "match": [{"op": "check", "v": "php_file_start"}],
+  "all_of": [{"where": [{"t": "header", "key": "content-type"}], "tf": ["lowercase"],
+              "match": [{"op": "pm", "v": ["multipart/"], "negate": true}]}],
+  "when": {"method": ["POST", "PUT", "PATCH"]}},
+ {"id": 90001, "tag": "FUZZ_PM_ALL", "where": [{"t": "header", "key": "x-a"}, {"t": "raw_head"}], "tf": ["php", "lowercase"],
+  "match": [{"op": "pm_all", "v": ["ab", "b", "abc"]}, {"op": "pm", "v": ["zz"], "negate": true}]},
+ {"id": 90002, "tag": "FUZZ_EQ", "where": [{"t": "body_status"}], "match": [{"op": "eq", "v": ["malformed", "budget"]}],
+  "when": {"ct": ["multipart"]}, "head": 4}
+]}

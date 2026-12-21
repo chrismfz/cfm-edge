@@ -28,6 +28,12 @@
 //! `cfm_certs_shadow <path>;` (http block) is the native certificate store's
 //! phase 1: a loader and a check in a timer, serving nothing (`certs.rs`).
 //!
+//! `cfm_waf_rules <path>;` (http block) is the native WAF engine's phase 1
+//! (`waf.rs`, NATIVE-WAF.md): CFM's rules, matched against each request
+//! whose body was read, into `$cfm_waf_hits`. It decides nothing either. The
+//! body filter is installed for it too (to keep a body's first 256 bytes),
+//! and without the directive nothing of it runs.
+//!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input; the
 //! release profile aborts on a panic, so a bug kills one worker (the master
@@ -36,6 +42,7 @@
 use core::ffi::{c_char, c_void};
 
 mod certs;
+mod waf;
 use core::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +92,10 @@ pub struct LocConf {
 
 impl Default for LocConf {
     fn default() -> Self {
-        LocConf { body: UNSET, max_uploads: UNSET as ngx_int_t }
+        LocConf {
+            body: UNSET,
+            max_uploads: UNSET as ngx_int_t,
+        }
     }
 }
 
@@ -170,23 +180,38 @@ impl HttpModule for Module {
         // of the last one counts
         ANY_ON.store(false, Ordering::Relaxed);
         INSTALLED.store(false, Ordering::Relaxed);
-        let mut name: ngx_str_t = ngx_string!("cfm_body_facts");
-        // SAFETY: cf is nginx's configuration being parsed
-        let var =
-            unsafe { ngx_http_add_variable(cf, &mut name, NGX_HTTP_VAR_NOCACHEABLE as ngx_uint_t) };
-        if var.is_null() {
-            return Status::NGX_ERROR.into();
+        waf::ANY.store(false, Ordering::Relaxed);
+        type Get = unsafe extern "C" fn(
+            *mut ngx_http_request_t,
+            *mut ngx_http_variable_value_t,
+            usize,
+        ) -> ngx_int_t;
+        // both always exist, so a configuration that names them works
+        // whether the module is on or not ("not found" when off)
+        let vars: [(ngx_str_t, Get); 2] = [
+            (ngx_string!("cfm_body_facts"), facts_variable),
+            (ngx_string!("cfm_waf_hits"), hits_variable),
+        ];
+        for (mut name, get) in vars {
+            // SAFETY: cf is nginx's configuration being parsed
+            let var = unsafe {
+                ngx_http_add_variable(cf, &mut name, NGX_HTTP_VAR_NOCACHEABLE as ngx_uint_t)
+            };
+            if var.is_null() {
+                return Status::NGX_ERROR.into();
+            }
+            // SAFETY: ngx_http_add_variable returned a live variable
+            unsafe { (*var).get_handler = Some(get) };
         }
-        // SAFETY: ngx_http_add_variable returned a live variable
-        unsafe { (*var).get_handler = Some(facts_variable) };
         Status::NGX_OK.into()
     }
 
     unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
-        // cfm_body off everywhere: install nothing, so that no request ever
-        // reaches this module's code (the variable stays empty)
+        // cfm_body off everywhere and no cfm_waf_rules: install nothing, so
+        // that no request ever reaches this module's code (the variables
+        // stay empty)
         INSTALLED.store(false, Ordering::Relaxed);
-        if !ANY_ON.load(Ordering::Relaxed) {
+        if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
         // Compile the marker automaton once, in the master: the workers
@@ -237,7 +262,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 4] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 5] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -263,6 +288,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 4] = [
         // left no room for shrink_hold= or parse=)
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(certs::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_waf_rules"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(waf::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -303,11 +336,18 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     if log.is_null() {
         return Status::NGX_OK.into();
     }
-    if INSTALLED.load(Ordering::Relaxed) {
+    let waf_on = waf::ANY.load(Ordering::Relaxed);
+    if INSTALLED.load(Ordering::Relaxed) && ANY_ON.load(Ordering::Relaxed) {
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
             "ngx_cfm: cfm_body on: body filter installed"
+        );
+    } else if INSTALLED.load(Ordering::Relaxed) {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"
         );
     } else {
         ngx_log_error!(
@@ -318,6 +358,32 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     }
     // SAFETY: the cycle's http main conf, if there is an http block
     let mcf = unsafe { Module::main_conf(&*cycle) };
+    waf::init_worker(mcf);
+    match waf::active(mcf) {
+        Some(s) => {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_waf_rules: {} rules loaded, set={}",
+                s.rules.len(),
+                s.set_id()
+            );
+        }
+        None if waf_on => {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"
+            );
+        }
+        None => {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_waf_rules not set: no WAF engine"
+            );
+        }
+    }
     // SAFETY: nginx's process type, set before init_process
     // (not a single process: certs.rs says why)
     let worker = unsafe { ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_WORKER as ngx_uint_t };
@@ -362,6 +428,14 @@ struct Ctx {
     scan: Option<Box<Scanner<'static>>>,
     line: Vec<u8>,
     us: u64,
+    /// cfm_waf_rules: the body's first bytes (at most cfm_waf::RAW_HEAD),
+    /// kept only when the configuration loaded a rule
+    head: Option<Vec<u8>>,
+    /// the body was read whole (its last buffer came), so the WAF may answer
+    complete: bool,
+    status: cfm_waf::BodyStatus,
+    /// `$cfm_waf_hits`, computed on its first read
+    hits: Option<Vec<u8>>,
 }
 
 // The request pool aligns to NGX_ALIGNMENT (8 on x86_64), and neither
@@ -372,9 +446,13 @@ const _: () = assert!(core::mem::align_of::<Ctx>() <= 8);
 
 impl Ctx {
     fn finish(&mut self, partial: bool) {
+        if !partial {
+            self.complete = true;
+        }
         let Some(s) = self.scan.take() else { return };
         let t = Instant::now();
         let facts = s.finish();
+        self.status = waf::status_of(Some(&facts));
         self.us += t.elapsed().as_micros() as u64;
         let mut line = String::new();
         if partial {
@@ -463,7 +541,8 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
         let main = (*r).main;
         let lcf = Module::location_conf(&*main);
         let on = lcf.is_some_and(|c| c.body == 1);
-        if on {
+        let waf_on = waf::active(Module::main_conf(&*main)).is_some();
+        if on || waf_on {
             let limits = Limits {
                 php_max_file_uploads: lcf
                     .map(|c| c.max_uploads)
@@ -480,11 +559,16 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                     core::slice::from_raw_parts((*ct_h).value.data, (*ct_h).value.len)
                 };
                 let t = Instant::now();
-                let scan = Scanner::new(needles(), ct, limits, Policy::default());
+                let scan =
+                    on.then(|| Box::new(Scanner::new(needles(), ct, limits, Policy::default())));
                 let c = Ctx {
-                    scan: Some(Box::new(scan)),
+                    scan,
                     line: Vec::new(),
                     us: 0,
+                    head: waf_on.then(|| Vec::with_capacity(cfm_waf::RAW_HEAD)),
+                    complete: false,
+                    status: cfm_waf::BodyStatus::Unparsed,
+                    hits: None,
                 };
                 ctx = new_ctx(main, c);
                 if ctx.is_null() {
@@ -493,7 +577,7 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                 (*ctx).us += t.elapsed().as_micros() as u64;
             }
             let c = &mut *ctx;
-            if c.scan.is_some() {
+            if !c.complete && (c.scan.is_some() || c.head.is_some()) {
                 let t = Instant::now();
                 let mut last = false;
                 let mut p = cl;
@@ -504,8 +588,13 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                             (*b).temporary() != 0 || (*b).memory() != 0 || (*b).mmap() != 0;
                         if in_memory && !(*b).pos.is_null() && (*b).last > (*b).pos {
                             let n = (*b).last.offset_from((*b).pos) as usize;
+                            let data = core::slice::from_raw_parts((*b).pos, n);
                             if let Some(s) = c.scan.as_mut() {
-                                s.feed(core::slice::from_raw_parts((*b).pos, n));
+                                s.feed(data);
+                            }
+                            if let Some(h) = c.head.as_mut() {
+                                let room = cfm_waf::RAW_HEAD - h.len();
+                                h.extend_from_slice(&data[..room.min(data.len())]);
                             }
                         }
                         if (*b).last_buf() != 0 {
@@ -525,6 +614,41 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
             None => Status::NGX_OK.into(),
         }
     }
+}
+
+/// `$cfm_waf_hits`: the native WAF engine's hits on this request, once its
+/// body was read whole; "not found" before, without a loaded rule, or for a
+/// body cut short (waf.rs).
+unsafe extern "C" fn hits_variable(
+    r: *mut ngx_http_request_t,
+    v: *mut ngx_http_variable_value_t,
+    _data: usize,
+) -> ngx_int_t {
+    // SAFETY: nginx asks for the variable of a live request
+    unsafe {
+        let v = &mut *v;
+        let ctx = ctx_of(r);
+        let set = waf::active(Module::main_conf(&*r));
+        let (Some(set), false) = (set, ctx.is_null()) else {
+            v.set_not_found(1);
+            return Status::NGX_OK.into();
+        };
+        let c = &mut *ctx;
+        let Some(head) = c.head.as_ref().filter(|_| c.complete) else {
+            v.set_not_found(1);
+            return Status::NGX_OK.into();
+        };
+        if c.hits.is_none() {
+            c.hits = Some(waf::line(set, (*r).main, head, c.status));
+        }
+        let line = c.hits.as_deref().unwrap_or(&[]);
+        v.set_valid(1);
+        v.set_no_cacheable(1);
+        v.set_not_found(0);
+        v.set_len(line.len() as u32);
+        v.data = line.as_ptr() as *mut u8;
+    }
+    Status::NGX_OK.into()
 }
 
 /// A body cut short is finished here, before the access log reads the

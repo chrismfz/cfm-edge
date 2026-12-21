@@ -74,7 +74,12 @@ a canary**.
   are vendored (offline, `--locked`). A `cfm_body` change runs `make
   fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
-  fuzz-certs` the same way. `cfm_certs_shadow` (the certificate store,
+  fuzz-certs` the same way, and a `cfm_waf` change `make fuzz-waf`.
+  `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
+  set and decides nothing: CFM's Lua trusts a hit only for a rule
+  `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in
+  the rules file may fail `-t` (a downgraded edge must still start): a bad
+  file loads no rule, a rule the engine cannot run is left out. `cfm_certs_shadow` (the certificate store,
   ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
   until its own reviewed phase: a wrong certificate breaks every site of a
   node at once, so the Lua store and nginx's default certificate stay
