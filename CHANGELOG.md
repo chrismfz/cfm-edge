@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Fixed
+- **`cfm_certs_shadow`'s `loaded` line says `parse_ms=` on the blob path
+  too.** Under `parse=on` a load that takes the daemon's blob parses its
+  pairs as well, but its line said `parse_ms=-`, which reads as if the parse
+  were off (seen on the earth canary, 2026-12-21).
 - **`cfm_certs_shadow` takes any number of parameters.** It allowed the path
   and three (`NGX_CONF_TAKE1234`), so `interval= serve= blob=` left no room
   for `shrink_hold=` or `parse=`: `-t` failed with "invalid number of
