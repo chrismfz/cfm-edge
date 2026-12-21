@@ -271,11 +271,14 @@ if [ -n "${WAF_RULES:-}" ]; then
     sleep 0.5
     sed 's/^/  hits  /' "$R/logs/waf_hits.log" 2>/dev/null | cut -c1-200
     # Positive evidence first: the engine read both bodies and answered,
-    # so the parity check below compared something.
-    check "native WAF: the PHP file posted raw hit rule 416 (\$cfm_waf_hits, both listeners)" \
-        bash -c "[ \$(grep -cE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1 .*416:PHP_FILE;t=raw_head;' '$R/logs/waf_hits.log') -ge 2 ]"
+    # so the parity check below compared something. On the HTTP/1.1
+    # listener: on :9043 (h2) this test's request to a *.php reaches no
+    # origin before its body is read (the facts say partial=1 bytes=0), so
+    # there is rightly no line there ("not reported").
+    check "native WAF: the PHP file posted raw hit rule 416 (\$cfm_waf_hits)" \
+        grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1 .*416:PHP_FILE;t=raw_head;' "$R/logs/waf_hits.log"
     check "native WAF: the plain body hit nothing (done=1, no hit)" \
-        bash -c "[ \$(grep -cE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' '$R/logs/waf_hits.log') -ge 2 ]"
+        grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' "$R/logs/waf_hits.log"
     check "native WAF: rule 416 in shadow agrees with the Lua (no kind=waf_parity)" \
         bash -c "! grep -h 'kind=waf_parity ' '$R'/logs/*.log"
 fi
