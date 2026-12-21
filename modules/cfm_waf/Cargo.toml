@@ -1,0 +1,20 @@
+[package]
+name = "cfm-waf"
+version = "0.1.0"
+edition = "2021"
+description = "cfm-edge's native WAF engine: CFM's rules file, read strictly, matched against a request; decides nothing"
+license = "MIT"
+publish = false
+
+# No new crate (operator, 2026-12-21, NATIVE-WAF.md decision 1): the rules
+# file is parsed by its own strict reader (src/json.rs), as cfm_certs does;
+# the one dependency is aho-corasick, cfm_body's own, at the same exact pin.
+# Run its tests with `cargo test` here.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
+
+[profile.release]
+panic = "abort"

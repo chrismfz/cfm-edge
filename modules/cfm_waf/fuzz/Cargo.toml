@@ -1,0 +1,36 @@
+[package]
+name = "cfm-waf-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not part of any package build (the modules tarball excludes it), and its
+# own workspace (below). Run it with `make fuzz-waf`. The same
+# libfuzzer-sys as cfm_body/fuzz, pinned exactly.
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+cfm-waf = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "load"
+path = "fuzz_targets/load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eval"
+path = "fuzz_targets/eval.rs"
+test = false
+doc = false
+bench = false

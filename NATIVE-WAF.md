@@ -1,8 +1,9 @@
-# The native WAF engine: plan of record (phase 0)
+# The native WAF engine: plan of record
 
-Status: **proposal, for the operator's approval** (2026-12-21). Nothing here
-is built. Once approved, this file is the plan of record; each phase updates
-it in the same change, and CFM's `docs/ROADMAP.md` §9f points here.
+Status: **approved by the operator** (2026-12-21), after two independent
+reviews; **phase 1 built** (2026-12-21, "Phase 1 as built" below). This
+file is the plan of record; each phase updates it in the same change, and
+CFM's `docs/ROADMAP.md` §9f points here.
 
 Words: this plan has **phases** (0–4, below). A single rule moving from Lua
 goes through **stages** (shadow, compare, native, Lua gone): the stages of
@@ -94,11 +95,15 @@ load, so a reload applies it. Off is the directive's absence; there is no
 `cfm-waf.conf`, which CFM's edge config includes through a glob
 (`cfm-waf.con[f]`), as `cfm-body.con[f]`: absent = off.
 
+(The two paragraphs below are the plan; phase 1 took a smaller step: the
+file ships in the CFM package and `cfm edge waf on|off` writes the drop-in,
+"Phase 1 as built".)
+
 **Who writes it.** CFM's Go renders the rules file from its rule registry
 at package build time (it ships in the CFM package, like the Lua), and the
 deploy installs it through a render branch of `stage_sidecars`, as it does
 `cfm-panel-listeners.conf`, because the plain sidecar path requires a
-packaged file in `$CFM_CONFIG_DIR`. `cfm edge waf native on|off|default`
+packaged file in `$CFM_CONFIG_DIR`. `cfm edge waf on|off|default`
 writes or removes the drop-in, as `cfm edge body` does, and `default` runs
 from the deploy.
 
@@ -112,8 +117,9 @@ not cover it. Instead:
   for a rule whose `engine_min` this binary claims** (`cfm_waf_v1` returns
   the engine version). A rule above that version is expected not to load
   and is not a failure, so a CFM newer than its cfm-edge still deploys.
-- The load line goes to stderr at `notice` (not `info`, which a node's
-  error_log and `-t -q` hide). It prints the file's sha256, which the
+- The load line goes to stderr at `warn` (nginx copies only warn and above
+  to the stderr of `-t`; a line longer than 2048 bytes is cut, and
+  `loaded=` comes before `not_loaded=`). It prints the file's sha256, which the
   deploy compares with the staged copy, and the `not_loaded=` list with
   each rule's reason.
 - `CFM_SIDECARS` gains the file's name.
@@ -199,8 +205,8 @@ exclusion):
   - A repeated header is its first value, as nginx and Lua's
     `header_string` give it; the fixture pins it.
   - `not` patterns (`re:`) use the same `rx` engine as `match`.
-  - Phase 1 implements `file`, `field`, `raw`, `raw_head`, `header` and
-    `body_status`.
+  - Phase 1 implements `raw_head`, `header` and `body_status`; `file`,
+    `field` and `raw` come with 402 (phase 2) and are reserved until then.
 - **`tf`: an ordered transform list** from a closed enum.
   - CFM's own names: `php`, `lowercase`, `html_entity`, `remove_nulls`,
     `compress_ws`, `cmdline`, `base64`, `json_unescape`,
@@ -224,7 +230,7 @@ exclusion):
   - Phase 1 implements `pm`, `pm_all`, `eq`, `check` and `negate`.
   - **Phase 1 also implements:**
     - `all_of`;
-    - `when` (`method`, `ct`, `class`, `class_not`);
+    - `when` (`method`, `ct`; `class` / `class_not` are reserved);
     - `engine_min`, at file and at rule level;
     - `head` (below).
   - **Reserved:** `multi`, `rx`, a per-rule `budget` and `weight`. A rule
@@ -232,8 +238,8 @@ exclusion):
   - `head: <n>` reads only the first `n` bytes of the target. It is not the
     per-request match budget.
 - **The current rules are Lua patterns and plain finds, not PCRE.** No
-  `cfm_waf*.lua` uses `ngx.re`. The detectors hold 25 `%f[…]` frontiers and
-  10 `%b` balanced matches. `%b` has no regex form and `%f` needs a rewrite,
+  `cfm_waf*.lua` uses `ngx.re`. The detectors hold about 28 `%f[…]` frontiers
+  and 14 `%b` balanced matches (counted 2026-12-21). `%b` has no regex form and `%f` needs a rewrite,
   so those, and every scorer, become **named checks**: Rust functions with a
   name, each fuzzed, each with a Lua twin until its Lua goes. A check may
   return a tag suffix (416's `PHP_FILE_OCTET`), which the hit carries in
@@ -242,6 +248,10 @@ exclusion):
   authoritative: `body_inspect_ok`, `legit_archive_upload`, and the method
   and content-type checks. A native hit is recorded only where the Lua would
   have run that detector.
+- **`body_status` reads the facts:** it is `ok` / `malformed` only where
+  `cfm_body` is on for the request's location, and `unparsed` elsewhere, so
+  a `body_status` rule means something only with the body facts on (they
+  are on by default since 2026-12-20).
 - **`body_status` is a target** (ModSecurity's `REQBODY_ERROR` /
   `MULTIPART_STRICT_ERROR`): `ok | malformed | unparsed | budget`, matched
   with `eq`. A malformed multipart can then be a rule instead of a silent
@@ -351,6 +361,60 @@ A family that 418 / 419 do not cover (none today) gets a new held rule id,
 logonly first, as CFM CLAUDE.md §6 requires of any new block. When the Lua
 of 418 / 419 goes (phase 2), their ids, tags (`FACTS_…`) and holds stay;
 only their source changes.
+
+## Phase 1 as built (2026-12-21)
+
+What phase 1 built, and where it differs from the plan above (each
+difference is the smaller step, kept for the phase that needs more):
+
+- **cfm-edge:** the `cfm_waf` crate (`modules/cfm_waf`: its own strict JSON
+  reader, the schema, the matcher, a SHA-256 for `set=`; its one dependency
+  is `aho-corasick` at cfm_body's pin) and `ngx_cfm`'s `cfm_waf_rules`,
+  `$cfm_waf_hits`, `cfm_waf_v1` and `cfm_waf_loaded_v1`
+  (`modules/ngx_cfm/src/waf.rs`). Engine 1: the targets `raw_head`,
+  `header`, `body_status`; the transforms `php`, `lowercase`; the operators
+  `pm`, `pm_all`, `eq`, `check` (`php_file_start`), each with `negate`;
+  `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. Tests: `cargo
+  test`, `make fuzz-waf` (`load`, `eval`), `tests/t/cfm_waf.t`, and
+  `tests/cfm-conf.sh` loads CFM's own rules file with the real engine.
+- **The load line is at warn, not notice:** nginx copies only warn and above
+  to the stderr of `-t`, where CFM reads it.
+- **The rules file ships in the CFM package** (`configs/cfm-waf.rules` →
+  `/usr/share/cfm/configs/cfm-waf.rules`) and the drop-in names it there. No
+  render branch and no copy under `/etc/cfm-edge`: the package's own file,
+  tested by CFM's CI (`TestNativeWAFRules_*`: registry ids and families,
+  the schema's fields, the Lua's `native_source`) and by cfm-edge's
+  `cfm-conf.sh` (every rule loads). A Go writer from the registry comes when
+  a rule's shape must follow the registry.
+- **On by hand, off by default:** `cfm edge waf on|off|status` (CFM
+  `internal/edgecli/waf.go`) writes or removes `cfm-waf.conf`, tests the
+  config and reloads; `on` refuses while the running master's binary
+  (`/proc/<pid>/exe`) lacks `cfm_waf_v1` (an upgrade the edge was not
+  restarted into: that master would refuse the directive at the reload); `on` refuses a `-t` whose load line has `error=`,
+  `not_loaded=` or no rule loaded, and puts the old file back. The package
+  deploy turns nothing on yet; its `not_loaded=` check comes with a
+  `default` once a canary has run.
+- **The downgrade guard** is `scripts/cfm-edge-waf-guard.sh` (CFM), run
+  before every edge start (`cfm-edge-listen-v6.service`) and by the deploy:
+  on a binary without `cfm_waf_v1` it moves the drop-in aside
+  (`cfm-waf.conf.disabled`, which the glob does not match).
+- **Twinned, so not fixed here (a follow-up for both sides):** 416's
+  multipart gate reads the first non-empty Content-Type and skips any
+  `multipart/`. nginx hands the origin the FIRST Content-Type (empty or
+  not), and PHP parses only `multipart/form-data`, so an empty first header
+  or `multipart/mixed` lets a raw PHP body past both engines today (review,
+  2026-12-21). Shadow must match the Lua, so the fix changes the Lua and the
+  rule together, with its own burn-in.
+- **Rule 416 is at stage 1 (shadow):** `cfm_waf.lua` `native_decide`, with
+  `CFG.native_source = { [416] = "shadow" }`; a disagreement is a
+  `[cfm_waf] kind=waf_parity` line (at most 30 a minute per worker, with
+  its `request_id`), and every comparison and every reason the engine could
+  not answer is counted in a 5-minute `kind=waf_parity_summary` line per
+  worker: zero disagreements with zero `compared` is no evidence. A vhost
+  that excludes the rule (or runs `critical_only`) compares nothing. The
+  Lua's own fallbacks (no line, not done, not loaded, a resumed POST) are in
+  `scripts/tests/cfm_waf_native_test.lua`. Stage 3 (`native`) is a reviewed
+  change after a canary's parity log; CFM's CI refuses `native` in phase 1.
 
 ## How a rule moves (CFM CLAUDE.md §1, "Moving edge Lua into cfm-edge")
 
@@ -471,7 +535,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | any | hot upgrade (USR2) | the new master loads the file at its own config load; old workers keep their set until they drain |
 
 **Downgrade.** On a cfm-edge older than the engine, the directive is unknown
-and `-t` fails. Run `cfm edge waf native off` (it removes the drop-in)
+and `-t` fails. Run `cfm edge waf off` (it removes the drop-in)
 before installing the older package, as with `cfm edge body off` before an
 older cfm-edge (`docs/edge-body-facts.md`).
 
@@ -487,8 +551,8 @@ So the edge's start path removes CFM's `cfm-waf.conf` when the binary lacks
 `cfm-edge-listen-v6.sh` or a twin of it, the way `cfm edge body default`
 removes its drop-in on a binary without `ngx_cfm`.
 
-**Kill switches:** `cfm edge waf native off` removes the drop-in, and a
-single rule goes back with `source = lua` in `cfm_waf_config.lua`.
+**Kill switches:** `cfm edge waf off` removes the drop-in, and a single rule
+goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 
 ## Tests and gates (CLAUDE.md, both repos)
 

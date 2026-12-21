@@ -69,14 +69,14 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
+use cfm_certs::{BlobView, Index, MANIFEST_MAX, Manifest, parse_manifest};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
-    ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
-    ngx_pagesize, ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
-    ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
-    ngx_worker, openat, O_CLOEXEC, O_DIRECTORY, O_PATH,
+    NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, O_CLOEXEC, O_DIRECTORY, O_PATH, madvise,
+    ngx_add_timer, ngx_command_t, ngx_conf_t, ngx_current_msec, ngx_cycle_t, ngx_event_t,
+    ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t, ngx_pagesize, ngx_parse_size, ngx_parse_time,
+    ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t, ngx_shmtx_trylock, ngx_shmtx_unlock,
+    ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate, ngx_worker, openat,
 };
 use ngx::ngx_log_error;
 
@@ -155,6 +155,9 @@ pub struct MainConf {
     /// `shrink_hold=`: how long a shrunk complete dump is merged before it
     /// is taken (seconds; SHRINK_HOLD_DEFAULT when absent)
     pub shrink_hold: u64,
+    /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
+    /// the directive). Here because it is the module's one main conf.
+    pub waf: *mut cfm_waf::RuleSet,
 }
 
 impl Default for MainConf {
@@ -174,6 +177,7 @@ impl Default for MainConf {
             serve: false,
             blob: false,
             shrink_hold: SHRINK_HOLD_DEFAULT,
+            waf: ptr::null_mut(),
         }
     }
 }
@@ -465,10 +469,7 @@ pub unsafe extern "C" fn directive(
                 };
                 // seconds
                 let secs = ngx_parse_time(&mut x, 1);
-                if secs < 0
-                    || (secs as u64) < SHRINK_HOLD_MIN
-                    || (secs as u64) > SHRINK_HOLD_MAX
-                {
+                if secs < 0 || (secs as u64) < SHRINK_HOLD_MIN || (secs as u64) > SHRINK_HOLD_MAX {
                     return c"has an invalid shrink_hold= (1s to 1d)".as_ptr() as *mut c_char;
                 }
                 shrink_hold = secs as u64;
@@ -1079,7 +1080,10 @@ fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
     let raw = w.path.as_os_str().as_bytes();
     // an absolute path (the directive refuses any other): "/" at least
     let cut = raw.iter().rposition(|&c| c == b'/').unwrap_or(0);
-    let (dir, name) = (if cut == 0 { &b"/"[..] } else { &raw[..cut] }, &raw[cut + 1..]);
+    let (dir, name) = (
+        if cut == 0 { &b"/"[..] } else { &raw[..cut] },
+        &raw[cut + 1..],
+    );
     if name.is_empty() {
         return Err(ReadErr::Io("names a directory, not a file".into()));
     }
@@ -1090,7 +1094,9 @@ fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
         .custom_flags((O_PATH | O_DIRECTORY) as i32)
         .open(OsStr::from_bytes(dir))
         .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
-    let dm = d.metadata().map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
+    let dm = d
+        .metadata()
+        .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
     if dm.uid() != 0 && dm.uid() != w.owner {
         return Err(ReadErr::Io(format!(
             "its directory is owned by uid {}, not root or uid {}",
@@ -1158,7 +1164,10 @@ fn read_at(
         ));
     }
     if m.len() > max {
-        return Err(ReadErr::Refused(id, format!("{} bytes, over {}", m.len(), max)));
+        return Err(ReadErr::Refused(
+            id,
+            format!("{} bytes, over {}", m.len(), max),
+        ));
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);
     (&mut f)
@@ -1166,7 +1175,10 @@ fn read_at(
         .read_to_end(&mut bytes)
         .map_err(|e| ReadErr::Io(e.to_string()))?;
     if bytes.len() as u64 > max {
-        return Err(ReadErr::Refused(id, format!("grew past {} bytes while read", max)));
+        return Err(ReadErr::Refused(
+            id,
+            format!("grew past {} bytes while read", max),
+        ));
     }
     Ok(bytes)
 }
@@ -1240,7 +1252,12 @@ fn bind_manifest(w: &Worker, d: &File, json: &[u8]) -> Bind {
 ///   a blob that stays wrong (a writer's bug, a damaged file), at error;
 /// - `differs`: the manifest's bytes, but not a blob at its version;
 /// - `bad`: refused (trust checks) or not checkable.
-fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_bound_blob(
+    w: &Worker,
+    d: &File,
+    m: &Manifest,
+    mtext: &[u8],
+) -> Result<Vec<u8>, (&'static str, String)> {
     let Some((bsize, bsum)) = m.blob else {
         return Err(("noblob", String::new()));
     };
@@ -1254,16 +1271,23 @@ fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<V
     let ctime = |name: &CStr| -> Option<(i64, i64)> {
         let mut p = w.path.clone();
         p.set_file_name(OsStr::from_bytes(name.to_bytes()));
-        std::fs::symlink_metadata(&p).ok().map(|m| (m.ctime(), m.ctime_nsec()))
+        std::fs::symlink_metadata(&p)
+            .ok()
+            .map(|m| (m.ctime(), m.ctime_nsec()))
     };
     let not_its = |what: &str| -> (&'static str, String) {
         match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
             Ok(again) if again == mtext => match (ctime(BLOB_NAME), ctime(MANIFEST_NAME)) {
-                (Some(b), Some(m)) if b < m => ("mismatch", format!("{what}, older than its unchanged manifest")),
+                (Some(b), Some(m)) if b < m => (
+                    "mismatch",
+                    format!("{what}, older than its unchanged manifest"),
+                ),
                 _ => ("replaced", String::new()),
             },
             Ok(_) | Err(ReadErr::Absent | ReadErr::Moved) => ("replaced", String::new()),
-            Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => ("bad", format!("manifest, read again: {e}")),
+            Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => {
+                ("bad", format!("manifest, read again: {e}"))
+            }
         }
     };
     let b = match read_at(w, d, BLOB_NAME, None, INPUT_MAX) {
@@ -1281,14 +1305,25 @@ fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<V
     }
     match BlobView::open(&b) {
         Ok(v) if v.version() == m.version.as_slice() => Ok(b),
-        Ok(_) => Err(("differs", "the blob is not at the manifest's version".into())),
-        Err(e) => Err(("differs", format!("the manifest's blob does not open ({e:?})"))),
+        Ok(_) => Err((
+            "differs",
+            "the blob is not at the manifest's version".into(),
+        )),
+        Err(e) => Err((
+            "differs",
+            format!("the manifest's blob does not open ({e:?})"),
+        )),
     }
 }
 
 /// What in the manifest differs from this read: its version, `complete`,
 /// `ok` and `fail` (the bytes are compared apart).
-fn manifest_differs(m: &Manifest, st: &cfm_certs::BuildStats, version: &[u8], complete: bool) -> Vec<&'static str> {
+fn manifest_differs(
+    m: &Manifest,
+    st: &cfm_certs::BuildStats,
+    version: &[u8],
+    complete: bool,
+) -> Vec<&'static str> {
     let mut why = Vec::new();
     if m.version.as_slice() != version {
         why.push("version");
@@ -1307,7 +1342,13 @@ fn manifest_differs(m: &Manifest, st: &cfm_certs::BuildStats, version: &[u8], co
 
 /// The verdict once the daemon's blob is compared with this JSON's own
 /// encoding (`mine`, before any merge): `same`, or `differs` said at error.
-fn blob_verdict(log: *mut ngx_log_t, ver: &str, theirs: &[u8], mine: Option<&[u8]>, mut why: Vec<&'static str>) -> &'static str {
+fn blob_verdict(
+    log: *mut ngx_log_t,
+    ver: &str,
+    theirs: &[u8],
+    mine: Option<&[u8]>,
+    mut why: Vec<&'static str>,
+) -> &'static str {
     let Some(mine) = mine else {
         // this reader's own encoding failed: nothing to say of the daemon's
         ngx_log_error!(
@@ -1554,7 +1595,11 @@ fn from_blob(
         // quiet as in the compare; the next load reads both
         Err(("replaced", _)) => return None,
         Err((word, why)) => {
-            fallback(&if why.is_empty() { word.to_string() } else { format!("{word}: {why}") });
+            fallback(&if why.is_empty() {
+                word.to_string()
+            } else {
+                format!("{word}: {why}")
+            });
             return None;
         }
     };
@@ -1892,8 +1937,14 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 && let Some(cur) = trusted_current(w, h, active)
                 && let Ok(cv) = BlobView::open(cur)
             {
-                let any = failed.exact.iter().any(|n| !new.exact.contains_key(n) && cv.get(false, n).is_some())
-                    || failed.wild.iter().any(|n| !new.wild.contains_key(n) && cv.get(true, n).is_some());
+                let any = failed
+                    .exact
+                    .iter()
+                    .any(|n| !new.exact.contains_key(n) && cv.get(false, n).is_some())
+                    || failed
+                        .wild
+                        .iter()
+                        .any(|n| !new.wild.contains_key(n) && cv.get(true, n).is_some());
                 if any {
                     if let Some((theirs, why)) = pending.take() {
                         let mine = cfm_certs::encode(&new).ok();
@@ -1932,7 +1983,15 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // a complete dump that shrank is merged (the shrink guard), after
             // a reload too: the hold is kept with the zone
             let hold = complete
-                && shrink_held(w, h, log, &ver, new.exact.len() + new.wild.len(), active, reseed_why);
+                && shrink_held(
+                    w,
+                    h,
+                    log,
+                    &ver,
+                    new.exact.len() + new.wild.len(),
+                    active,
+                    reseed_why,
+                );
             // the daemon's blob is this dump's alone: compared before the merge
             if hold && let Some((theirs, why)) = pending.take() {
                 let mine = cfm_certs::encode(&new).ok();
@@ -1974,7 +2033,13 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             // a complete dump replaces: `ix` is this JSON's own index, and its
             // encoding the one the daemon's blob must equal
             if let Some((theirs, why)) = pending.take() {
-                side_word = blob_verdict(log, &ver, &theirs, blob.as_ref().ok().map(|b| b.as_slice()), why);
+                side_word = blob_verdict(
+                    log,
+                    &ver,
+                    &theirs,
+                    blob.as_ref().ok().map(|b| b.as_slice()),
+                    why,
+                );
             }
             let blob = match blob {
                 Ok(b) => b,
@@ -2172,7 +2237,8 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
             h.shrink_since.store(0, Ordering::Release);
         }
     }
-    h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
+    h.shrink_merged
+        .store(u32::from(mode == "merge_shrink"), Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind. After the data lock: a reader takes
     // `active` under it, so none is in (or can reach) the old half now; the

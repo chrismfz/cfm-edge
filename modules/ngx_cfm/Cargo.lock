@@ -81,6 +81,13 @@ name = "cfm-certs"
 version = "0.1.0"
 
 [[package]]
+name = "cfm-waf"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -208,6 +215,7 @@ version = "0.1.0"
 dependencies = [
  "cfm-body",
  "cfm-certs",
+ "cfm-waf",
  "ngx",
 ]
 

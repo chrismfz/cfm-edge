@@ -30,6 +30,7 @@
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
+#   make fuzz-waf     the same on cfm_waf (the native WAF's rules reader and matcher)
 #
 #   Every build has the Rust module ngx_cfm (modules/ngx_cfm, ROADMAP.md),
 #   off until a `cfm_body on` in the config.
@@ -113,7 +114,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-waf
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -137,11 +138,12 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
-	@# it is in this checkout (ngx_cfm + the cfm_body and cfm_certs crates it builds on).
+	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs and cfm_waf crates it builds on).
 	cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/
 	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	    --exclude=modules/cfm_certs/fuzz --exclude=modules/cfm_certs/tools --exclude=modules/cfm_certs/examples \
-	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
+	    --exclude=modules/cfm_waf/fuzz \
+	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec
@@ -307,6 +309,9 @@ fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per 
 
 fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump reader, shm blob and manifest; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_certs/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-dump blob manifest}" tools/fuzz-body.sh
+
+fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval}" tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist
