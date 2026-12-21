@@ -1,6 +1,6 @@
 #!/bin/sh
 # cfm-edge-certs-serve-guard.sh — on a DOWNGRADE of this package, remove a
-# `serve=` or `blob=` the older binary cannot read from the native
+# `serve=`, `blob=` or `parse=` the older binary cannot read from the native
 # certificate store's drop-in (ROADMAP §4, phases 3b and 3c).
 #
 # Installed as /usr/lib/cfm-edge/certs-serve-guard-<version>-<release>.sh:
@@ -19,7 +19,7 @@
 # (upgrade-restart.sh): without this, `serve=` fails that test, and every
 # reload, and the edge's next start.
 #
-# `remove` strips serve= and blob= whatever the binary: with no cfm-edge left, a later
+# `remove` strips serve=, blob= and parse= whatever the binary: with no cfm-edge left, a later
 # install of an older version would otherwise find it (the drop-in is not
 # the package's); a reinstall comes up in shadow, the safe direction.
 #
@@ -103,9 +103,10 @@ AWK_STRIP=$AWK_SPLIT'
             print c m }'
 
 # Each option the drop-in may carry, with the exported symbol that says a
-# binary reads it: serve= (3b, cfm_certs_serve_v1) and blob= (3c step 3,
-# cfm_certs_blob_v1). Each is judged on its own: a binary with the first and
-# not the second keeps serve= and loses blob=.
+# binary reads it: serve= (3b, cfm_certs_serve_v1), blob= (3c step 3,
+# cfm_certs_blob_v1) and parse= (a phase 4 prerequisite, cfm_certs_parse_v1).
+# Each is judged on its own: a binary with the first and not the second
+# keeps serve= and loses blob=.
 guard_one() {
     opt=$1
     SYMBOL=$2
@@ -145,7 +146,7 @@ guard_one() {
 
     dir=$(dirname "$DROPIN")
     tmp=$(mktemp "$dir/.cfm-certs.conf.pkg.XXXXXX" 2>/dev/null) || {
-        say "WARNING: $why, but $dir is not writable: $DROPIN keeps $opt= and every config test of an older cfm-edge FAILS; run cfm edge certs $opt off"
+        say "WARNING: $why, but $dir is not writable: $DROPIN keeps $opt= and every config test of an older cfm-edge FAILS; remove $opt= from it (cfm edge certs $opt off, where CFM has it)"
         return 0
     }
     if LC_ALL=C awk -v o="$opt" "$AWK_STRIP" "$DROPIN" >"$tmp" &&
@@ -155,11 +156,12 @@ guard_one() {
         say "WARNING: $why: removed $opt= from $DROPIN; $what"
     else
         rm -f "$tmp" 2>/dev/null
-        say "WARNING: $why, and $DROPIN could not be rewritten: it keeps $opt= and every config test of an older cfm-edge FAILS; run cfm edge certs $opt off"
+        say "WARNING: $why, and $DROPIN could not be rewritten: it keeps $opt= and every config test of an older cfm-edge FAILS; remove $opt= from it (cfm edge certs $opt off, where CFM has it)"
     fi
     return 0
 }
 
 guard_one serve cfm_certs_serve_v1 "the certificate store is back to shadow and serves nothing"
 guard_one blob cfm_certs_blob_v1 "the store loads by parsing the file again"
+guard_one parse cfm_certs_parse_v1 "the store no longer parses each pair at load"
 exit 0

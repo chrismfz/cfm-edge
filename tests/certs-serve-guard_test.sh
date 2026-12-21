@@ -85,6 +85,21 @@ got=$(run "$mid" package $'cfm_certs_shadow /d.jsonxblob=on;\n'; echo x)
 got=$(run "$both" remove "$in"; echo x)
 [ "${got%x}" = $'cfm_certs_shadow /d.json max=64m; # blob=on\n' ] || fail "remove: blob= kept: $(printf %q "${got%x}")"
 
+# parse= (every pair parsed at load) is judged on its own symbol,
+# cfm_certs_parse_v1
+all=$tmp/all-cfm-edge
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1 cfm_certs_blob_v1 cfm_certs_parse_v1' >"$all"
+in=$'cfm_certs_shadow /d.json serve=on blob=on parse=on max=64m;\n'
+got=$(run "$both" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json serve=on blob=on max=64m;\n' ] ||
+    fail "a binary without parse: $(printf %q "${got%x}")"
+grep -q 'removed parse=' "$tmp/out" || fail "no WARNING line for parse="
+grep -q 'removed blob=\|removed serve=' "$tmp/out" && fail "serve= or blob= removed by a binary that reads them"
+got=$(run "$all" package "$in"; echo x)
+[ "${got%x}" = "$in" ] || fail "a binary with parse changed $(printf %q "${got%x}")"
+got=$(run "$all" remove "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: parse= kept: $(printf %q "${got%x}")"
+
 # remove: serve= goes whatever the binary (none left, or this one)
 for b in "$new" "$tmp/absent"; do
     got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)
