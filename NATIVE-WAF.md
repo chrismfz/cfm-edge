@@ -570,6 +570,32 @@ logic of its own still needs a named check, so a cfm-edge release: 402, 403,
   `min(Content-Length, cap)` when the first byte arrives and freed once the
   line is computed. nginx's own body buffer is 1 MB, so this is not where a
   slow upload costs memory. Every target below is a view of it.
+- **`"scope": "whole"`: needles in the whole body, not 32 KB of it.** This is
+  what the streaming parser was built for (operator, 2026-12-22): 32 KB of
+  padding must not hide a marker. A leg with it reads its target to the
+  body's end:
+  - **What runs.** `pm` and `pm_all` on `raw`, `file` or `field`, matched as
+    the bytes stream past (one automaton for every whole-scope needle of the
+    loaded rules; its state is for the current part only). Nothing is kept,
+    so a 2 GB upload costs time, not memory. `lowercase` is the only
+    transform: the automaton ignores ASCII case.
+  - **Checks and `rx` past the capture** cannot see a whole part. They read
+    the bytes around a needle: `"around": <n>`, at most 1 KB on each side,
+    for the first 8 needle hits of a leg in a body. More hits than that put
+    the rule in `nr=`, never in "no match".
+  - **What is skipped, as the facts skip it:** a compressed archive past the
+    capture (its bytes match by chance). A script's name is always read. A
+    whole-scope needle has at least 5 bytes.
+  - **One hit per id still:** a match inside the window is reported before
+    one past it, whatever the legs' order, so a decoy past the window never
+    hides a decision.
+  - **Whose hit it is.** A rule with a Lua twin records a `past=1` hit as
+    418 / 419, or as a new held id ("The Lua side"): it must not arm its
+    twin's ban. A rule written for the whole body has no window, so its hit
+    is its own.
+  - **The limit:** a body the WAF does not read stays unread ("Why, and why
+    not"), and a JSON or percent-encoded spelling needs its own needle on
+    `raw`.
 - **Ranges, not `Facts.parts`.** The facts keep 256 parts and drop plain
   ones past that; 32 KB can hold about 600 parts, and thousands of
   urlencoded pairs. The scanner emits a separate list, a range for every
@@ -619,6 +645,24 @@ logic of its own still needs a named check, so a cfm-edge release: 402, 403,
   its own name then) and `php_opener_loose`.
 - **The per-request match budget.** Past it, the rules left go into `nr=`.
 
+**Reserved now, built with the first rule that asks.** The shape is fixed so
+that the format does not break later. Until CFM and the engine both read a
+field, a rule that uses it is not loaded:
+
+- **`rate`:** `{"hits": 5, "window": 60, "key": "client"}` (or
+  `client_host`). The engine only says that the rule matched; the Lua counts,
+  with what 501 and 512 use today (`cfm_shdict.incr`, `cfm_selfip.count_key`:
+  an IPv6 client is its /64). The engine needs no shared memory.
+- **`client`:** who sends it: `country`, `asn`, `fp`, `goodbot`, `cleared`,
+  `proxied`, each with a `not` form. The Lua knows these and applies them as
+  a gate on the hit. An unknown country or ASN matches neither form.
+- The Lua reads both fields from the rules file itself, and uses them only
+  when the file's sha256 is the `set` in the line.
+- **`file_sha256`:** a target, the hash of each file as PHP stores it,
+  computed while the bytes stream, against a list of known malware. The Lua
+  cannot: it never holds a large file whole. It costs nothing until a rule
+  reads it.
+
 **Not in engine 2:**
 
 - **`json`** is engine 3, a release of its own. The rules file's reader
@@ -630,6 +674,33 @@ logic of its own still needs a named check, so a cfm-edge release: 402, 403,
   native reader passes CFM's PHP oracle (`php_request_fields_oracle.py`).
 - **`sqli`, `xss`:** scorers, so named checks of phase 3's rules.
 - **`xml`, `weight`:** no rule asks for them.
+
+### What the Lua does today that phases 1 and 2 do not cover
+
+None of the 137 rules is out of a native engine's reach. Four things are not
+in the engine yet:
+
+1. **Requests without a body.** `$cfm_waf_hits` exists only for a body read
+   whole, and most URI, argument and header rules fire on a GET. Phase 3's
+   rules (`"phase": "request"`) answer in a variable of their own, computed
+   on its first read, before any body.
+2. **Counters:** 501, 512 and one check of 502. They move last, or stay: they
+   read no difficult bytes. `rate` says the same thing as data.
+3. **A body that was not read, or did not come through the filter.** Some CVE
+   rules fire *because* the body was not read (10022, 10028, 10035, 10042):
+   `body_status` gets `unread`, apart from `unparsed`. A POST put back by a
+   challenge resume needs the scan of a Lua buffer (stage 4's condition).
+4. **What only CFM knows:** 337 needs the trusted proxies and the peer
+   (`client`).
+
+**Phase 4's direction** (operator, 2026-12-22; still a later decision): Go
+writes the policy (modes, excludes, bans, alerts), the native side applies
+it, and the Lua between them goes. It is last: while one rule still decides
+in Lua, a split decision is two sources of truth.
+
+What neither side does today stays a separate decision: response
+inspection (CFM `docs/ROADMAP.md`, "Outbound response inspection"),
+decompressing a request body, and libinjection.
 
 ### The rule (CFM's rules file, rev 1)
 
@@ -701,7 +772,8 @@ and every disagreement in an expected class.
 1. **cfm-edge:** the scanner ("First, the scanner").
 2. **CFM:** the dead leg goes, `native_parse` learns `nr=`, the `waf on`
    rule, the schema test for `legs`.
-3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget.
+3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget; then
+   `scope: whole` and `around`, a PR of its own.
 4. **cfm-edge:** transforms, operators, `rx`.
 5. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
    release carries it all.
@@ -726,6 +798,10 @@ The CLAUDE.md gates in both repos, and:
   HTTP/3 frames; a part across the 2 KB line; a superglobal and an opener in
   different parts; a repeated and an empty Content-Type; `filename=""`;
   `cfm_body off` with the rule loaded (`nr=402`, 416 still answered);
+- `scope: whole`: a needle split across chunks at every offset, one that ends
+  exactly at the window, past it, at the body's last byte, and after 1 000
+  decoy parts; the same body fed whole and byte by byte gives the same line;
+- the scan's cost on 100 MB, with and without whole-scope rules;
 - the new rules file on an engine-1 binary: `cfm-conf.sh`, and Go tests on
   the exact engine-1 line and on a cut one;
 - the `NATIVE:` note, the doc's stage and the `edge-native/README.md` row;
