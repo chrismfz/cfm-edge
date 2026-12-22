@@ -574,21 +574,42 @@ Done (spec `--without-*`):
       checksum fails, a shrunk dump replaces (there is nothing trusted to
       merge into): one corrupt half during a lost mount would strip what the
       scan lost. Phase 4 must decide (keep serving the old generation, or
-      refuse the dump);
+      refuse the dump). **[decided 2026-12-22, operator]:** the dump is
+      taken (a trusted shrunk store beats one that failed its check: refusing
+      would leave a half lookups answer BAD_BLOB for, every name of the node
+      on nginx's default certificate in phase 4), the baseline and the hold
+      are kept for the next dump, and it is said at error once published
+      (`the blob before it failed its check`), whether an earlier check had
+      failed or the checksum fails at the load;
     - a new zone (a boot, an edge restart or hot upgrade, a `max=` change)
       has no baseline, so its first load takes any dump, as the Lua's fresh
       workers do; a boot is when a lost mount is likeliest. A baseline that
-      outlives the zone (on disk) is phase 4's;
+      outlives the zone (on disk) is phase 4's. **[decided 2026-12-22,
+      operator]:** the edge keeps none of its own; the daemon's `dump.json`
+      is the baseline across zones. A write that would lose more than
+      a third of the names keeps the lost ones' previous pairs in the file,
+      each until the daemon has missed it for an hour, next to everything
+      the scan found (CFM `snapshot_hold.go`), so a new zone reads a lost
+      mount's sites too, and their renewals are never held up by it. What it
+      does not cover: a loss of a third or less is written at once (with no
+      hold running), and so is any loss when the file is missing or
+      unreadable; a name another source still covers with a worse pair is
+      not missing; a mount away for longer than the hold is dropped. Not chosen: a last-good
+      blob kept by the edge (more code, and a second on-disk copy of every
+      private key, written by the worker user);
     - a merge the zone cannot take (over `max=`, a failed self-check) leaves
       the hold unended until the daemon writes a new file;
     - a reload that points `path=` at another file is still measured against
       the old file's baseline (rare; the operator's own change).
-    - the daemon itself refuses to write a `dump.json` that lost over a
-      third of its names until the file is an hour old (CFM
-      `snapshot.go`), while `/dumpall` serves its live index: the Lua sees a
-      shrink at once, the native store about an hour later, then holds
-      `shrink_hold=` more. Phase 4 takes a lasting shrink after ~2 h; the
-      operator's override then is a short `shrink_hold=` and a reload.
+    - the daemon keeps the lost names in `dump.json` itself for about one to
+      two hours (above), while `/dumpall` serves its live index: the Lua sees
+      a shrink at once, the native store when the daemon drops the names,
+      then holds them `shrink_hold=` more. Phase 4 takes a lasting shrink
+      after 2 to 3 h; the operator's override is
+      `CFM_SSLCOLLECTOR_FORCE_SNAPSHOT=1` for the daemon, and a short
+      `shrink_hold=` and a reload for the edge. A dump with held names has
+      a version of its own (`held-…`), never the index's, so 3b serves from
+      it only to a worker whose Lua store was seeded from the same file.
     A failed check's replace keeps the baseline and the hold (the shrunk
     file never becomes the baseline); a reload during a hold merges an
     incomplete file too (independent review, 2026-12-20). A JSON `null` or a number where the Lua reads a string is
@@ -1299,7 +1320,9 @@ Done (spec `--without-*`):
   `keep_old` native (done 2026-12-20; the load-time parse check behind
   `parse=on`, CFM's switch for it still to come), the shrink guard native (done 2026-12-20), and the
   freshness check of 3b kept as an `edge_health` alert (no Lua left to fall
-  back to). With it the edge stops asking the
+  back to; done 2026-12-21, CFM edge_health check L `certs-native-fresh`).
+  The two decisions above (a shrink with nothing trusted to merge into, the
+  baseline across zones) were made on 2026-12-22. With it the edge stops asking the
   daemon's socket for certificates: today every worker polls `/stats`
   every 10 s and fetches the whole `/dumpall` on each new version (earth:
   6 x 60 MB). The Lua store goes once every node runs a cfm-edge that

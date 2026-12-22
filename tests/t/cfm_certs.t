@@ -2378,3 +2378,104 @@ busy=0 bad=0 many=true generations>=3=true
 reader slot
 not zeroed yet
 not published:
+
+
+
+=== TEST 88: the shrink guard with a current half that fails its checksum: the shrunk dump is taken and said, and the baseline stays (the next shrunk dump is merged against it)
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s max=1m;
+--- user_files eval
+::files("dump.json" => $::DUMP2, "s.json" => $::SMALL, "s2.json" => $::SMALL =~ s/"v4"/"v6"/r)
+--- config eval
+my $loc = ::ren_loc([["s.json", "dump.json", 420]], [["s2.json", "dump.json", 420]]);
+# one byte of a certificate changed in the current half, in shared memory,
+# before the first rename: the checksum then fails at the next load
+my $hurt = 'ngx.sleep(1.5)
+            local hits = 0
+            local mem = assert(io.open("/proc/self/mem", "r+b"))
+            for l in io.lines("/proc/self/maps") do
+                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
+                if p == "rw-s" then
+                    a, b = tonumber(a, 16), tonumber(b, 16)
+                    assert(mem:seek("set", a))
+                    local s = mem:read(b - a) or ""
+                    local m = s:find("CFMCERT1", 1, true)
+                    if m then
+                        local at = assert(s:find("\\nA\\n", m, true))
+                        assert(mem:seek("set", a + at))
+                        assert(mem:write("X"))
+                        assert(mem:flush())
+                        hits = hits + 1
+                    end
+                end
+            end
+            mem:close()
+            assert(hits == 1, "halves found: " .. hits)
+            ngx.sleep(1.5)';
+$loc =~ s/ngx\.sleep\(1\.5\)/$hurt/;
+$loc
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 12
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v2 complete=1 mode=replace exact=3 wild=1 /,
+ qr/\[error\] .*ver=v4 gen=2 replaced the store with 1 names, the last taken 4: the blob before it failed its check/,
+ qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 /,
+ qr/ver=v6 holds 1 names, the last taken 4: merged, not replaced \(held 0s;/,
+ qr/loaded ver=v6 complete=1 mode=merge_shrink /]
+--- no_error_log
+ver=v4 holds
+[alert]
+
+
+
+=== TEST 89: the same with no baseline yet (only an incomplete dump so far): the store before it stands in as the baseline
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s max=1m;
+--- user_files eval
+::files("dump.json" => $::DUMP2 =~ s/"complete":true/"complete":false/r, "s.json" => $::SMALL, "s2.json" => $::SMALL =~ s/"v4"/"v6"/r)
+--- config eval
+my $loc = ::ren_loc([["s.json", "dump.json", 420]], [["s2.json", "dump.json", 420]]);
+# one byte of a certificate changed in the current half, in shared memory,
+# before the first rename: the checksum then fails at the next load
+my $hurt = 'ngx.sleep(1.5)
+            local hits = 0
+            local mem = assert(io.open("/proc/self/mem", "r+b"))
+            for l in io.lines("/proc/self/maps") do
+                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
+                if p == "rw-s" then
+                    a, b = tonumber(a, 16), tonumber(b, 16)
+                    assert(mem:seek("set", a))
+                    local s = mem:read(b - a) or ""
+                    local m = s:find("CFMCERT1", 1, true)
+                    if m then
+                        local at = assert(s:find("\\nA\\n", m, true))
+                        assert(mem:seek("set", a + at))
+                        assert(mem:write("X"))
+                        assert(mem:flush())
+                        hits = hits + 1
+                    end
+                end
+            end
+            mem:close()
+            assert(hits == 1, "halves found: " .. hits)
+            ngx.sleep(1.5)';
+$loc =~ s/ngx\.sleep\(1\.5\)/$hurt/;
+$loc
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 12
+--- wait: 3
+--- error_log eval
+[qr/loaded ver=v2 complete=0 mode=replace exact=3 wild=1 /,
+ qr/\[error\] .*ver=v4 gen=2 replaced the store with 1 names, the last taken 4: the blob before it failed its check/,
+ qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 /,
+ qr/ver=v6 holds 1 names, the last taken 4: merged, not replaced \(held 0s;/]
+--- no_error_log
+ver=v4 holds
+[alert]

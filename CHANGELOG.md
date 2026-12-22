@@ -9,6 +9,12 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Changed
+- **`cfm_certs_shadow`: a shrunk dump that replaces a store that failed its
+  check keeps the shrink guard's baseline, and is said at error.** With
+  nothing trusted to merge into, the dump is taken (the phase 4 decision of
+  2026-12-22, ROADMAP §4). The baseline was kept only when an earlier check
+  had failed, not when the checksum failed at the load itself. The new line
+  says `the blob before it failed its check`.
 - **`cfm_certs_lookup_v1` takes no lock (a phase 4 prerequisite, ROADMAP
   §4).** A handshake's lookup used to take the store's data lock, so a
   lookup that met another worker's lookup or a publish answered BUSY and
