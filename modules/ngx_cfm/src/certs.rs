@@ -2637,7 +2637,12 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // keeps the old baseline and hold, and is said
     if mode == "replace" {
         let n = (n_exact + n_wild) as u64;
-        let prev = h.taken_n.load(Ordering::Acquire);
+        // with no baseline yet the store before it stands in, as in
+        // `shrink_held` (its half is still whole here)
+        let prev = match h.taken_n.load(Ordering::Acquire) {
+            0 => current_names(w, h, active),
+            t => t,
+        };
         if shrunk(prev, n)
             && (reason == "check" || (active <= 1 && trusted_current(w, h, active).is_none()))
         {

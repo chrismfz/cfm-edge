@@ -593,7 +593,8 @@ Done (spec `--without-*`):
       mount's sites too, and their renewals are never held up by it. What it
       does not cover: a loss of a third or less is written at once (with no
       hold running), and so is any loss when the file is missing or
-      unreadable; a mount away for longer than the hold is dropped. Not chosen: a last-good
+      unreadable; a name another source still covers with a worse pair is
+      not missing; a mount away for longer than the hold is dropped. Not chosen: a last-good
       blob kept by the edge (more code, and a second on-disk copy of every
       private key, written by the worker user);
     - a merge the zone cannot take (over `max=`, a failed self-check) leaves
