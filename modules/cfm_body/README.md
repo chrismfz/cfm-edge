@@ -286,7 +286,8 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~12 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
+  most ~20 MB for the worst body known, which fills every place kept for
+  parts at once, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
 - No allocation per byte, and bounded state per part. The kept part list is
