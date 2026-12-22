@@ -55,7 +55,8 @@ reports:
 Which classes are scanned and which go to ClamAV is `Policy`, a table. It
 scans every class but compressed archives (zip, gzip, bzip2, xz, rar, 7z),
 whose bytes hide nothing readable. A form field is always scanned: its first
-bytes are the sender's, and `BZh` in front of a shell must not skip it. Images are scanned: a PNG or GIF with PHP
+bytes are the sender's, and `BZh` in front of a shell must not skip it. So is
+an archive from the point where the body's own delimiter stands inside it. Images are scanned: a PNG or GIF with PHP
 after its header is a known webshell shape.
 
 Three rules from the fleet's `kind=parts` reading (2026-12-15, 8 nodes) sit
@@ -146,7 +147,9 @@ a test in `tests/behaviour.rs`:
 Not mirrored: `max_input_vars`, a `max_file_uploads` other than the default,
 and `enable_post_data_reading`. `upload_max_filesize` cancels a file the same
 way as `MAX_FILE_SIZE`, at a limit only the host's PHP knows: a part hidden
-at that offset is not seen (the file around it is, whole). PHP 8.3.6 refuses a boundary over 5116 bytes
+at that offset is not listed (its name and extension are unknown to the
+rules), but its bytes are scanned as part of the file around it, an archive
+included: the body's own delimiter inside one ends the skip. PHP 8.3.6 refuses a boundary over 5116 bytes
 ("Boundary too large"; older PHP reads it, with a buffer that no longer holds
 a whole delimiter). This reads it as one that does, and looks for no parts in
 cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
@@ -266,9 +269,10 @@ Release build, one core, 8 KB chunks, per 1 MB body:
 | urlencoded, one 1 MB key (worst case) | ~7.8 ms |
 
 The cost of a hostile body, per byte against plain bytes (~5 ns; 2026-12-22):
-`&&&...` 25 ns (it was 98), `a&a&...` 23 (86), a multipart value of CRLFs 30
-(104), the same read twice (`MAX_FILE_SIZE`, above) 60. An urlencoded pair
-past `max_parts` that holds no marker is only counted.
+`&&&...` 22 ns (it was 98), `a&a&...` 17 (86), `a=<?=&...` 25 (50), a
+multipart value of CRLFs 17 to 30 (52 to 104), the same read twice
+(`MAX_FILE_SIZE`, above) twice that. An urlencoded pair past `max_parts` that
+will not be listed is only counted (`only_counted`).
 
 Urlencoded decodes byte by byte; that is the obvious place to make it
 faster. For scale, the Lua WAF averages 14 ms per cut body today. Speed is
@@ -281,7 +285,7 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~10 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
+  most ~7 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
 - No allocation per byte, and bounded state per part. The kept part list is

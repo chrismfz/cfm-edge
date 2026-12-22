@@ -943,3 +943,168 @@ fn a_boundary_longer_than_phps_buffer_ends() {
         }
     }
 }
+
+#[test]
+fn the_bodys_own_delimiter_inside_an_archive_ends_the_skip() {
+    // PHP's upload_max_filesize cancels a file where the edge cannot know, and
+    // PHP reads the part glued there: an archive's first bytes must not hide it
+    let mut c = b"PK\x03\x04".to_vec();
+    c.extend(b"-".repeat(3));
+    c.extend(vec![0u8; 40000]);
+    let body = |content: &[u8]| {
+        let mut b =
+            b"--b-b-c\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.zip\"\r\n\r\n"
+                .to_vec();
+        b.extend_from_slice(content);
+        b.extend_from_slice(b"\r\n--b-b-c--\r\n");
+        b
+    };
+    let ct = b"multipart/form-data; boundary=b-b-c";
+    let shell = b"\r\nContent-Disposition: form-data; name=\"h\"; filename=\"s.php\"\r\n\r\n<?php system($_GET[1]);";
+    // a prefix that repeats itself: the search must not lose the match
+    for lead in ["--b-b-c", "---b-b-c", "--b-b--b-b-c", "x--b--b-b-c"] {
+        let whole = body(&[&c[..], lead.as_bytes(), shell].concat());
+        let f = scan(ct, &whole);
+        let p = &f.parts[0];
+        assert!(p.scanned && f.past, "{lead}");
+        assert_eq!(hit_names(p), ["php_tag", "system", "sg_get"], "{lead}");
+        assert!(p
+            .hits
+            .iter()
+            .all(|h| h.past && whole[..h.raw_end as usize].len() as u64 == h.raw_end));
+        let tag = p.hits[0].raw_end as usize;
+        assert_eq!(
+            &whole[tag - 5..tag],
+            b"<?php",
+            "{lead}: the offset is the body's"
+        );
+        assert_eq!(
+            scan_chunks(ct, &whole.chunks(1).collect::<Vec<_>>()),
+            f,
+            "{lead}"
+        );
+        assert_eq!(
+            scan_chunks(ct, &whole.chunks(7).collect::<Vec<_>>()),
+            f,
+            "{lead}"
+        );
+    }
+    // an ordinary archive, PHP inside included, is skipped as before
+    let f = scan(ct, &body(&[&c[..], b"<?php system(1);--b-b-"].concat()));
+    assert!(!f.parts[0].scanned && f.parts[0].hits.is_empty() && !f.past);
+}
+
+#[test]
+fn spaces_in_front_of_a_name_hide_nothing() {
+    // PHP drops them, however many; 64 KB of them filled the buffer the name
+    // was kept in, the part had no key, and rule 419 did not read the file
+    let folded = " ".repeat(4000) + "\r\n";
+    let mut b = Vec::new();
+    for i in 0..300 {
+        b.extend(
+            format!("--b\r\nContent-Disposition: form-data; name=\"d{i}\"\r\n\r\n<?php\r\n")
+                .bytes(),
+        );
+    }
+    b.extend_from_slice(b"--b\r\nContent-Disposition: form-data; filename=\"s.php\"; name=\"");
+    b.extend(folded.repeat(18).bytes());
+    b.extend_from_slice(
+        b" up\"\r\nContent-Type: image/gif\r\n\r\nGIF89a<?php system($_GET[1]);\r\n--b--\r\n",
+    );
+    let f = scan(CT_B, &b);
+    let p = f.parts.iter().find(|p| p.file).expect("the file is listed");
+    assert!(p.rule419() && p.php_key.is_some());
+    let ue = [
+        &b" ".repeat(70000)[..],
+        b"t=PK%03%04",
+        &[b'A'; 600],
+        b"<?php system(1)",
+    ]
+    .concat();
+    let f = scan(b"application/x-www-form-urlencoded", &ue);
+    assert_eq!(hit_names(&f.parts[0]), ["php_tag", "system"]);
+    // but spaces in front are not nothing: ` MAX_FILE_SIZE` limits no file
+    for n in [1usize, 255, 256, 257, 5000] {
+        let name = " ".repeat(n) + "MAX_FILE_SIZE";
+        let b = String::from_utf8_lossy(&cut_form("9", 10238, HIDDEN)).replacen(
+            "MAX_FILE_SIZE",
+            &name,
+            1,
+        );
+        assert_eq!(scan(CT_B, b.as_bytes()).cancelled, 0, "{n}");
+    }
+}
+
+#[test]
+fn a_negative_limit_cancels_every_file() {
+    // strtoll: PHP compares signed, so -1 is under any size
+    for (limit, cut) in [
+        ("-1", 1),
+        (" -20000", 1),
+        ("- 1", 0),
+        ("+20000", 0),
+        ("-99999999999999999999", 1),
+    ] {
+        assert_eq!(
+            scan(CT_B, &cut_form(limit, 10238, HIDDEN)).cancelled,
+            cut,
+            "{limit}"
+        );
+    }
+}
+
+#[test]
+fn inside_parts_have_places_of_their_own() {
+    // PHP reads 4 files: two cancelled ones hide 3 and 2 that rule 419 blocks
+    // on, one more than there are places for; the file after them has its own
+    let hidden = "--b\r\nContent-Disposition: form-data; name=\"in\"; filename=\"s.php\"\r\nContent-Type: image/gif\r\n\r\n<?php 1;";
+    let mut b =
+        b"--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n1000\r\n".to_vec();
+    for inside in [3, 2] {
+        b.extend_from_slice(
+            b"--b\r\nContent-Disposition: form-data; name=\"o\"; filename=\"o\"\r\n\r\n",
+        );
+        b.extend(vec![b'x'; 10238]);
+        for _ in 0..inside {
+            b.extend_from_slice(hidden.as_bytes());
+            b.extend(vec![b'x'; 10238 - 8]);
+        }
+        b.extend_from_slice(b"\r\n");
+    }
+    b.extend(hidden.replace("\"in\"", "\"out\"").bytes());
+    b.extend_from_slice(b"\r\n--b--\r\n");
+    let limits = cfm_body::Limits {
+        max_parts: 0,
+        php_max_file_uploads: 4,
+        ..Default::default()
+    };
+    let mut s = cfm_body::Scanner::new(needles(), CT_B, limits, cfm_body::Policy::default());
+    s.feed(&b);
+    let f = s.finish();
+    let n = |name: &[u8]| f.parts.iter().filter(|p| p.name == name).count();
+    assert_eq!(
+        (n(b"in"), n(b"o"), n(b"out"), f.unkept_evidence),
+        (4, 2, 1, 1)
+    );
+}
+
+#[test]
+fn inside_is_said_of_the_last_part_too() {
+    // open at the body's end, and one PHP does not read when the readings meet
+    let mut b = cut_form("9", 10238, HIDDEN);
+    b.truncate(b.windows(11).position(|w| w == b"<?php syste").unwrap() + 20);
+    let f = scan(CT_B, &b);
+    assert!(f.parts.iter().any(|p| p.name == b"h" && p.inside && p.open));
+    let f = scan(
+        CT_B,
+        &cut_form(
+            "9",
+            10238,
+            "--b\r\nContent-Disposition: form-data; name=\"h\"; filename=\"\"\r\n\r\nq",
+        ),
+    );
+    assert!(f
+        .parts
+        .iter()
+        .any(|p| p.name == b"h" && p.inside && p.no_file));
+}

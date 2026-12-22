@@ -51,8 +51,8 @@ fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
 #[test]
 fn no_body_makes_the_scanner_hold_much() {
     // one test: the counter is the process's
-    // (3 KB a part that holds every marker there is, 3000 parts)
-    const MOST: usize = 12 << 20;
+    // (2 KB a part that holds every marker there is, 3000 parts)
+    const MOST: usize = 8 << 20;
     let mp = b"multipart/form-data; boundary=b";
     let ue = b"application/x-www-form-urlencoded";
     let long = "n".repeat(65000);
@@ -71,6 +71,15 @@ fn no_body_makes_the_scanner_hold_much() {
             &format!("{}{}", "x".repeat(10238), inner.trim_end()),
         )
     };
+    // a file whose hidden file is cancelled in turn, a thousand times over
+    let one = part(&every, "s.gif", &every);
+    let one = &one[..one.len() - 2];
+    let mut chain = part("o", "o.gif", &"x".repeat(10238));
+    chain.truncate(chain.len() - 2);
+    for _ in 0..1000 {
+        chain.extend_from_slice(one);
+        chain.extend(vec![b'x'; 10238 - every.len()]);
+    }
     let cases: Vec<(&str, &[u8], &[u8], Vec<u8>, usize)> = vec![
         ("long names", mp, b"", part(&long, "s.php", evil), 1100),
         (
@@ -94,6 +103,18 @@ fn no_body_makes_the_scanner_hold_much() {
             mfs,
             glued(&every, &every),
             1500,
+        ),
+        (
+            "every marker, both quotas",
+            mp,
+            mfs,
+            [
+                &chain[..],
+                b"\r\n",
+                &part(&every, "s.gif", &every).repeat(300)[..],
+            ]
+            .concat(),
+            3,
         ),
         (
             "long urlencoded names",

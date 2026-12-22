@@ -40,9 +40,17 @@ Fixed / Hardened / Security / Removed**.
   listed part kept its whole name, up to 64 KB, for as long as the client kept
   the request open; a hundred such requests could exhaust a node's memory.
   Names are cut to 256 bytes: the same body holds under 1 MB.
-- **A body of tiny fields costs the scanner a quarter of the CPU.** `a&a&a&...`
-  took twenty times a plain byte's time, enough for ~80 Mbit/s to fill one
-  worker.
+- **A body of tiny fields costs the scanner a quarter of the CPU** (half when
+  each holds a marker). `a&a&a&...` took twenty times a plain byte's time,
+  enough for ~80 Mbit/s to fill one worker. The facts line of a body of
+  thousands of files no longer holds a worker for 40 ms.
+- **64 KB of spaces in front of a field name no longer hide a file from rule
+  419.** PHP drops them and saves the file; the scanner lost the name and
+  ranked the file behind a few hundred decoy fields.
+- **A shell glued into a file that looks like an archive is seen.** The scanner
+  skips archives; PHP may read a second file from inside one that is over its
+  own `upload_max_filesize`. The request's own boundary inside an archive now
+  ends the skip, so rule 418 sees the PHP after it.
 - **The body facts scan a text field that starts like an archive.** The first
   bytes of a zip, gzip or bzip2 in front of a shell made the scanner skip the
   field. Files that are archives are skipped as before.

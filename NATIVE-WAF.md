@@ -555,7 +555,8 @@ with a body), and `legit_archive_upload`. Then:
   name. **Done** (2026-12-22): the scanner reports the file whole, as before,
   and also the parts PHP finds inside it. 402 is out of its reach (the resume
   point is past 2 KB). `upload_max_filesize` cuts a file the same way at a
-  limit the edge does not know: open. So is a form field glued into a file PHP
+  limit the edge does not know: the part PHP finds there is not listed, but
+  its bytes are scanned as the outer file's, an archive's too (`Glue`). So is a form field glued into a file PHP
   skips (`modules/cfm_body/README.md`, "Known gap"): 418 only logs fields, but
   it must close before a rule on the `field` target enforces.
 - **A field is never skipped as an archive.** The policy skips compressed

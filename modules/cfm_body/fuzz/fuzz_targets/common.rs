@@ -188,7 +188,8 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     // and the room holds its compact token: one is all the rule needs
     let r0: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rank() == 0).collect();
     if let Some(min) = r0.iter().map(|p| p.token_compact().len()).min() {
-        if min < room {
+        // (summary_max gives a rank up after LINE_MISSES that do not fit)
+        if min < room && r0.len() <= cfm_body::LINE_MISSES {
             assert!(
                 f.parts.iter().zip(&kept).any(|(p, k)| k.is_some() && p.rank() == 0),
                 "no rank-0 part in the line though one fits"
@@ -200,6 +201,14 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             continue;
         }
         let r = p.rank();
+        let group = |q: &cfm_body::Part| q.rank() == r && q.inside == p.inside;
+        let missed = f.parts.iter().zip(&kept)
+            .take_while(|(q, _)| !std::ptr::eq(*q, p))
+            .filter(|(q, k)| k.is_none() && group(q))
+            .count();
+        if missed >= cfm_body::LINE_MISSES {
+            continue;
+        }
         let before: usize = f.parts.iter().zip(&kept)
             .filter(|(q, k)| k.is_some() && q.rank() <= r)
             .map(|(_, k)| k.unwrap() + 1)
