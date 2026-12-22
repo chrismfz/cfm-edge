@@ -47,6 +47,10 @@ Fixed / Hardened / Security / Removed**.
 - **64 KB of spaces in front of a field name no longer hide a file from rule
   419.** PHP drops them and saves the file; the scanner lost the name and
   ranked the file behind a few hundred decoy fields.
+- **Decoy files no longer push a shell off the facts line.** 19 odd-looking
+  uploads in front of one with PHP past 32 KB filled the 4 KB line, and rule
+  418's block became a log line. The files 418 blocks on are now written
+  first, after those of 419.
 - **A shell glued into a file that looks like an archive is seen.** The scanner
   skips archives; PHP may read a second file from inside one that is over its
   own `upload_max_filesize`. The request's own boundary inside an archive now

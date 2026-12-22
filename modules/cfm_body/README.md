@@ -56,7 +56,8 @@ Which classes are scanned and which go to ClamAV is `Policy`, a table. It
 scans every class but compressed archives (zip, gzip, bzip2, xz, rar, 7z),
 whose bytes hide nothing readable. A form field is always scanned: its first
 bytes are the sender's, and `BZh` in front of a shell must not skip it. So is
-an archive from the point where the body's own delimiter stands inside it. Images are scanned: a PNG or GIF with PHP
+an archive from the point where the body's own delimiter stands inside it, and
+from there a bare `<?=` counts in an image too. Images are scanned: a PNG or GIF with PHP
 after its header is a known webshell shape.
 
 Three rules from the fleet's `kind=parts` reading (2026-12-15, 8 nodes) sit
@@ -271,7 +272,7 @@ Release build, one core, 8 KB chunks, per 1 MB body:
 The cost of a hostile body, per byte against plain bytes (~5 ns; 2026-12-22):
 `&&&...` 22 ns (it was 98), `a&a&...` 17 (86), `a=<?=&...` 25 (50), a
 multipart value of CRLFs 17 to 30 (52 to 104), the same read twice
-(`MAX_FILE_SIZE`, above) twice that. An urlencoded pair past `max_parts` that
+(`MAX_FILE_SIZE`, above) twice that, an image of CRLFs 25 to 40. An urlencoded pair past `max_parts` that
 will not be listed is only counted (`only_counted`).
 
 Urlencoded decodes byte by byte; that is the obvious place to make it
@@ -285,7 +286,7 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~7 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
+  most ~12 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
 - No allocation per byte, and bounded state per part. The kept part list is
@@ -299,8 +300,12 @@ not the reason for this crate; reading the whole body is.
   can); 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to
   `Limits::max_evidence_parts` (32); 3, other evidence, up to 16. Past those it is counted (`Facts::unkept_evidence`).
-  A part found only inside a cancelled file (`Part::inside`) is counted
-  apart and written after the others of its rank, so it displaces none.
+  Within rank 1 the files CFM's rule 418 blocks on come first
+  (`cfm_body::rule418`, run against `tests/fixtures/rule418.txt`, which CFM's
+  Lua wrote): 19 odd-looking files with long tokens once pushed a shell off
+  the line, and its block became a log line. A part found only inside a
+  cancelled file (`Part::inside`) is counted apart and written after the
+  others of its place, so it displaces none.
   Padding a body with hundreds of plain fields, or with cheap evidence the
   rules ignore (`a=$_SERVER`), must not hide a shell after them.
 - `Facts::summary_max` fits the summary line into a budget (ngx_cfm's 4 KB)

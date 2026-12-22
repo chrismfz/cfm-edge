@@ -51,8 +51,8 @@ fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
 #[test]
 fn no_body_makes_the_scanner_hold_much() {
     // one test: the counter is the process's
-    // (2 KB a part that holds every marker there is, 3000 parts)
-    const MOST: usize = 8 << 20;
+    // (4 KB a part that holds every marker there is, 3000 parts)
+    const MOST: usize = 13 << 20;
     let mp = b"multipart/form-data; boundary=b";
     let ue = b"application/x-www-form-urlencoded";
     let long = "n".repeat(65000);
@@ -71,9 +71,12 @@ fn no_body_makes_the_scanner_hold_much() {
             &format!("{}{}", "x".repeat(10238), inner.trim_end()),
         )
     };
+    // ... with a 256-byte file name and a type that is not UTF-8
+    let wide = part(&every, &format!("{}.gif", "n".repeat(300)), &every);
+    let at = wide.windows(9).position(|w| w == b"image/gif").unwrap();
+    let wide = [&wide[..at], &[0xff; 256], &wide[at + 9..]].concat();
     // a file whose hidden file is cancelled in turn, a thousand times over
-    let one = part(&every, "s.gif", &every);
-    let one = &one[..one.len() - 2];
+    let one = &wide[..wide.len() - 2];
     let mut chain = part("o", "o.gif", &"x".repeat(10238));
     chain.truncate(chain.len() - 2);
     for _ in 0..1000 {
@@ -108,12 +111,7 @@ fn no_body_makes_the_scanner_hold_much() {
             "every marker, both quotas",
             mp,
             mfs,
-            [
-                &chain[..],
-                b"\r\n",
-                &part(&every, "s.gif", &every).repeat(300)[..],
-            ]
-            .concat(),
+            [&chain[..], b"\r\n", &wide.repeat(300)[..]].concat(),
             3,
         ),
         (

@@ -237,6 +237,27 @@ impl Part {
         rule419(self.class.name(), self.ext.as_deref(), self.mismatch, &hits)
     }
 
+    /// CFM's rule 418 blocks on this part (`rule418`), a file part only.
+    pub fn rule418(&self) -> bool {
+        if !self.file || !self.hits.iter().any(|h| h.past) {
+            return false;
+        }
+        let hits: Vec<&str> = self.hits.iter().map(|h| h.name()).collect();
+        rule418(self.class.name(), &hits)
+    }
+
+    /// Where the part stands among those of its rank: first the files rule 418
+    /// blocks on (rank 1 also holds files that only look odd, and 19 of those
+    /// with long tokens once pushed a shell off the line), then the rest; and
+    /// in each, the parts found `inside` a cancelled file last.
+    fn place(&self, rank: u8) -> usize {
+        match rank {
+            0 => usize::from(self.inside),
+            1 => 2 + usize::from(!self.rule418()) * 2 + usize::from(self.inside),
+            r => 4 + r as usize, // 6 to 9
+        }
+    }
+
     fn php_evidence(&self) -> bool {
         let names = || self.hits.iter().map(|h| h.name());
         names().any(php_context) || (names().any(php_call) && names().any(|n| n.starts_with("sg_")))
@@ -462,12 +483,16 @@ impl Facts {
         let compact = whole(&|i| ranks[i] <= 1, room.saturating_sub(1)).is_none();
         let mut out: Vec<Option<String>> = vec![None; self.parts.len()];
         let mut used = 0usize;
-        for (r, inside) in (0..6u8).flat_map(|r| [(r, false), (r, true)]) {
+        let places: Vec<usize> = (self.parts.iter().zip(&ranks))
+            .map(|(p, &r)| p.place(r))
+            .collect();
+        for place in 0..10 {
             let mut missed = 0;
             for (i, p) in self.parts.iter().enumerate() {
-                if ranks[i] != r || p.inside != inside {
+                if places[i] != place {
                     continue;
                 }
+                let r = ranks[i];
                 if missed == LINE_MISSES || used + LINE_TOKEN_MIN >= room {
                     break;
                 }
@@ -525,8 +550,8 @@ impl Facts {
     }
 }
 
-/// Tokens of one rank that did not fit before `summary_max` stops trying the
-/// rest of that rank.
+/// Tokens of one place (`Part::place`) that did not fit before `summary_max`
+/// stops trying the rest of it.
 pub const LINE_MISSES: usize = 64;
 /// No token is shorter (`f::-:-:xz:0`).
 const LINE_TOKEN_MIN: usize = 11;
@@ -605,21 +630,39 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
     if mismatch && ext.and_then(magic::ext_group) == Some(magic::Group::Script) {
         return true;
     }
-    const BINARY: &[&str] = &[
-        "jpeg", "png", "gif", "webp", "tiff", "ico", "pdf", "heif_mp4", "riff", "mkv", "mp3",
-        "ogg", "flac", "ole", "rtf",
-    ];
     if !BINARY.contains(&class) {
         return false;
     }
     let call = hits.iter().any(|n| php_call(n));
     let sg = hits.iter().any(|n| n.starts_with("sg_"));
-    let echo_ok = call || sg;
-    let context = hits.iter().any(|n| {
+    binary_context(hits) || (call && sg)
+}
+
+/// CFM's rule 418 on one file part with a marker past the window, the condition
+/// it blocks on (`detect_body_facts_past` and `body_facts_past_enforced`):
+/// a PHP context marker, in a binary part not the short tag, and `<?=` only
+/// next to a call or a superglobal. The class and the markers as on the line.
+pub fn rule418(class: &str, hits: &[&str]) -> bool {
+    let binary = BINARY.contains(&class) || matches!(class, "bin" | "elf" | "exe");
+    if !binary {
+        return hits.iter().any(|n| php_context(n));
+    }
+    binary_context(hits)
+}
+
+/// The classes a PHP marker has no business in (CFM `BF_BINARY_CLASS`).
+const BINARY: &[&str] = &[
+    "jpeg", "png", "gif", "webp", "tiff", "ico", "pdf", "heif_mp4", "riff", "mkv", "mp3", "ogg",
+    "flac", "ole", "rtf",
+];
+
+// A PHP context marker that counts among binary bytes.
+fn binary_context(hits: &[&str]) -> bool {
+    let echo_ok = hits.iter().any(|n| php_call(n) || n.starts_with("sg_"));
+    hits.iter().any(|n| {
         let echo = matches!(*n, "php_echo" | "php_echo_pct");
         *n != "php_short" && php_context(n) && (!echo || echo_ok)
-    });
-    context || (call && sg)
+    })
 }
 
 /// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`), listed as the Lua
@@ -706,10 +749,11 @@ struct Sink {
 }
 
 /// The body's delimiter (`--boundary`), searched in the files whose bytes are
-/// not scanned (archives). No sender's own delimiter stands inside a file it
+/// not scanned (archives) or not fully believed (`weak_off`: images, where a
+/// bare `<?=` is chance). No sender's own delimiter stands inside a file it
 /// sends; one that does is there for PHP, which reads on from inside a file
 /// that `MAX_FILE_SIZE` or its own `upload_max_filesize` cancels. From there on
-/// the file is scanned like any other, so an archive's first bytes hide nothing.
+/// the file is scanned like text, so an archive's first bytes hide nothing.
 /// (The search starts after the MAGIC_LEN bytes that name the class; PHP reads
 /// on from byte 10238 at the earliest.)
 struct Glue {
@@ -849,9 +893,8 @@ pub struct Scanner<'a> {
     totals: [u32; markers::COUNT],
     st: State,
     glue: Option<Box<Glue>>,
-    /// Parts kept past `max_parts`: by rank (0 to 3), then `inside` ones of
-    /// rank 0 and 1.
-    extra: [usize; 6],
+    /// Parts kept past `max_parts`, by `Part::place`.
+    extra: [usize; 10],
     /// The sink of the last pair `only_counted` dropped, for the next one, and
     /// the buffer its name was in.
     spare: Option<Box<Sink>>,
@@ -915,7 +958,7 @@ impl<'a> Scanner<'a> {
             totals: [0; markers::COUNT],
             st,
             glue,
-            extra: [0; 6],
+            extra: [0; 10],
             spare: None,
             spare_name: Vec::new(),
         };
@@ -1034,7 +1077,7 @@ impl<'a> Scanner<'a> {
                 s.part.php_key = key_of(&name).then(Vec::new);
                 self.decide(s);
             }
-            if s.part.size >= MAGIC_LEN as u64 || self.room_for(s.part.rank(), false) {
+            if s.part.size >= MAGIC_LEN as u64 || self.room_for(&s.part).is_some() {
                 s.part.set_name(&name, self.limits.max_name);
                 return false;
             }
@@ -1056,15 +1099,17 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    // Whether a part of this rank is still listed past `max_parts`.
-    fn room_for(&self, rank: u8, inside: bool) -> bool {
+    // The place (`Part::place`) a part is still listed at past `max_parts`.
+    fn room_for(&self, part: &Part) -> Option<usize> {
+        let rank = part.rank();
         let most = match rank {
             0 | 1 => self.limits.php_max_file_uploads as usize,
             2 => self.limits.max_evidence_parts,
             3 => self.limits.max_evidence_parts / 2,
-            _ => return false,
+            _ => return None,
         };
-        self.extra[slot(rank, inside)] < most
+        let place = part.place(rank);
+        (self.extra[place] < most).then_some(place)
     }
 
     // List a part, or count it past the caps.
@@ -1080,9 +1125,8 @@ impl<'a> Scanner<'a> {
         // after each MAX_FILE_SIZE cut can add its own: bounded here too, and
         // counted apart, rank 0 from 1 as well, so no decoy displaces a part
         // the rule blocks on)
-        let (rank, inside) = (part.rank(), part.inside);
-        if self.room_for(rank, inside) {
-            self.extra[slot(rank, inside)] += 1;
+        if let Some(place) = self.room_for(&part) {
+            self.extra[place] += 1;
             self.facts.parts.push(part);
         } else if part.evidence() {
             self.facts.unkept_evidence += 1;
@@ -1219,12 +1263,17 @@ impl<'a> Scanner<'a> {
         if !bytes.is_empty() {
             let mut dec_base = s.part.size;
             s.part.size += bytes.len() as u64;
-            if s.matcher.is_none() && s.part.file {
+            if s.part.file && (s.matcher.is_none() || s.weak_off) {
                 let at = self.glue.as_ref().and_then(|g| g.find(&mut s.glued, bytes));
                 if let Some(at) = at {
+                    let (before, after) = bytes.split_at(at);
+                    if s.matcher.is_some() {
+                        self.match_bytes(&mut s, before, dec_base, raw_base);
+                    }
                     s.part.scanned = true;
-                    s.matcher = Some(Matcher::new(self.needles));
-                    bytes = &bytes[at..];
+                    s.weak_off = false;
+                    s.matcher.get_or_insert_with(|| Matcher::new(self.needles));
+                    bytes = after;
                     dec_base += at as u64;
                     raw_base += at as u64;
                 }
@@ -1776,7 +1825,11 @@ impl Mp {
         let cd = std::mem::take(&mut self.cd);
         let max_name = sc.limits.max_name;
         let max_uploads = sc.limits.php_max_file_uploads;
-        let ct = Some(media_type(&self.ct)).filter(|t| !t.is_empty());
+        let mut ct = media_type(&self.ct);
+        while ct.len() > 256 {
+            ct.pop(); // bytes that are not UTF-8 became three each
+        }
+        let ct = Some(ct).filter(|t| !t.is_empty());
         if cd.filename.is_none() && cd.name.is_some() {
             let name = cd.name.unwrap_or_default();
             let p = sc.open_part(raw_start);
@@ -1984,11 +2037,13 @@ struct Cd {
     brackets_ok: bool,
     filename: Option<Vec<u8>>,
     names: Names,
+    blank: bool, // see spare_space
 }
 
 impl Default for Cd {
     fn default() -> Cd {
         Cd {
+            blank: false,
             lead: true,
             quote: None,
             bs: false,
@@ -2015,11 +2070,16 @@ impl Default for Cd {
 
 const VAL_MAX: usize = 65536;
 
-/// A space that adds nothing to a name kept so far: PHP drops the ones in
-/// front, however many, and 64 KB of them must not fill the buffer and hide the
-/// name behind them. 256 are kept, so `  MAX_FILE_SIZE` is still another name.
-fn spare_space(name: &[u8], b: u8) -> bool {
-    b == b' ' && name.len() == 256 && name.iter().all(|&c| c == b' ')
+/// How many of the spaces in front of a name are kept. PHP drops them, however
+/// many: 64 KB of them must not fill the buffer and hide the name behind them.
+/// Some are, so `  MAX_FILE_SIZE` is still another name.
+const LEAD_SPACES: usize = 256;
+
+/// Whether the byte is a space in front of a name that has enough of them.
+/// `blank`: the name so far is spaces only (kept here, one test a byte).
+fn spare_space(name: &[u8], blank: &mut bool, b: u8) -> bool {
+    *blank = b == b' ' && (name.is_empty() || *blank);
+    *blank && name.len() >= LEAD_SPACES
 }
 
 impl Cd {
@@ -2178,7 +2238,7 @@ impl Cd {
                 self.br_bad = true;
             }
         }
-        if self.which == 1 && spare_space(&self.val, b) {
+        if self.which == 1 && spare_space(&self.val, &mut self.blank, b) {
             return;
         }
         if self.val.len() < VAL_MAX {
@@ -2272,14 +2332,6 @@ fn ext_of(name: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(e).to_ascii_lowercase())
 }
 
-// Where `Scanner::extra` counts a part of this rank.
-fn slot(rank: u8, inside: bool) -> usize {
-    match rank {
-        0 | 1 if inside => 4 + rank as usize,
-        r => (r as usize).min(3),
-    }
-}
-
 // Whether PHP registers anything under the name (`php_key` is not None).
 fn key_of(name: &[u8]) -> bool {
     matches!(name.iter().find(|&&c| c != b' '), Some(&c) if c != b'[' && c != 0)
@@ -2367,6 +2419,7 @@ struct Ue {
     // the scanner together (one call per byte moved the whole part each time)
     run: Vec<u8>,
     run_raw: u64,
+    blank: bool, // see spare_space
 }
 
 impl Ue {
@@ -2381,6 +2434,7 @@ impl Ue {
             started: false,
             run: Vec::new(),
             run_raw: 0,
+            blank: false,
         }
     }
 
@@ -2459,7 +2513,7 @@ impl Ue {
                 // php_key needs the name: kept up to 64 KB to bound memory;
                 // its markers are found over all of it
                 self.names.feed(sc.needles, &[b]);
-                if self.name.len() < VAL_MAX && !spare_space(&self.name, b) {
+                if !spare_space(&self.name, &mut self.blank, b) && self.name.len() < VAL_MAX {
                     self.name.push(b);
                 }
             }

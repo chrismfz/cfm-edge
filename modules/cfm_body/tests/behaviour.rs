@@ -1108,3 +1108,113 @@ fn inside_is_said_of_the_last_part_too() {
         .iter()
         .any(|p| p.name == b"h" && p.inside && p.no_file));
 }
+
+/// `n` files that look odd and block nothing, their tokens long, then `last`.
+fn after_decoys(n: usize, last: &[u8]) -> cfm_body::Facts {
+    let mut b = Vec::new();
+    for i in 0..n {
+        b.extend(format!("--b\r\nContent-Disposition: form-data; name=\"a_long_field_name_{i:030}\"; filename=\"a.abcdefghijklmnop\"\r\nContent-Type: {}\r\n\r\n\0\0\0\x18ftypmp42", "t".repeat(70)).bytes());
+        b.extend(vec![b'x'; 34000 / n]);
+        b.extend_from_slice(b"eval( assert( base64_decode gzinflate str_rot13 create_function shell_exec passthru( system( union select information_schema\r\n");
+    }
+    b.extend_from_slice(last);
+    b.extend_from_slice(b"\r\n--b--\r\n");
+    let limits = cfm_body::Limits {
+        php_max_file_uploads: 1000,
+        ..Default::default()
+    };
+    let mut s = cfm_body::Scanner::new(needles(), CT_B, limits, cfm_body::Policy::default());
+    s.feed(&b);
+    s.finish()
+}
+
+#[test]
+fn odd_files_do_not_push_a_file_rule_418_blocks_on_off_the_line() {
+    let shell = b"--b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\n\r\n<?php system($_GET[1]); ?>";
+    for n in [1, 19, 120, 900] {
+        let f = after_decoys(n, shell);
+        let line = f.summary_max(4096);
+        assert!(f.parts.last().unwrap().rule418());
+        let t = line
+            .split(' ')
+            .find(|t| t.starts_with("F:up:.php:"))
+            .unwrap_or_else(|| panic!("{n}: {line}"));
+        assert!(t.contains("php_tag") && t.contains("past_php_tag"), "{t}");
+        assert_eq!(n >= 19, line.contains(" drop="), "{n}: {line}");
+    }
+}
+
+#[test]
+fn the_line_gives_a_rank_up_after_enough_that_do_not_fit() {
+    // plain evidence, not a rule's: 64 long tokens are tried, not 900
+    let small = b"--b\r\nContent-Disposition: form-data; name=\"s\"; filename=\"s\"\r\n\r\n$_GET";
+    let listed = |n| after_decoys(n, small).summary_max(4096).contains(" F:s:-:");
+    let fit = after_decoys(900, small)
+        .summary_max(4096)
+        .matches(" F:")
+        .count();
+    assert!(
+        listed(fit + cfm_body::LINE_MISSES - 1) && !listed(fit + cfm_body::LINE_MISSES + 8),
+        "{fit}"
+    );
+}
+
+#[test]
+fn a_short_echo_after_the_delimiter_in_a_binary_file_counts() {
+    // a bare `<?=` among binary bytes is chance, but not in the part PHP finds
+    // behind the body's own delimiter
+    for (magic, name) in [
+        (&b"PK\x03\x04"[..], "a.zip"),
+        (b"GIF89a", "a.gif"),
+        (b"\xff\xd8\xff", "a.jpg"),
+        (b"%PDF-1.4", "a.pdf"),
+    ] {
+        for code in ["<?=/**/`$_GET[1]`?>", "<?=[$_GET[0]($_GET[1])]?>"] {
+            let mut c = magic.to_vec();
+            c.extend(vec![1u8; 40000]);
+            c.extend(format!("--b\r\nContent-Disposition: form-data; name=\"h\"; filename=\"s.php\"\r\n\r\n{code}").bytes());
+            let f = scan(CT_B, &[format!("--b\r\nContent-Disposition: form-data; name=\"u\"; filename=\"{name}\"\r\n\r\n").as_bytes(), &c, b"\r\n--b--"].concat());
+            let p = &f.parts[0];
+            assert!(
+                p.rule418() || p.rule419(),
+                "{name} {code}: {:?}",
+                hit_names(p)
+            );
+        }
+    }
+    // before the delimiter it stays chance, once and at the right place
+    let mut c = b"GIF89a".to_vec();
+    c.extend(vec![1u8; 600]);
+    c.extend_from_slice(b"<?=\x02 --b<?php --b<?=");
+    let head = b"--b\r\nContent-Disposition: form-data; name=\"u\"; filename=\"a.gif\"\r\n\r\n";
+    let whole = [&head[..], &c, b"\r\n--b--"].concat();
+    let f = scan(CT_B, &whole);
+    assert_eq!(hit_names(&f.parts[0]), ["php_tag", "php_echo"]);
+    for h in &f.parts[0].hits {
+        let end = h.raw_end as usize;
+        let n = if h.name() == "php_tag" {
+            &b"<?php"[..]
+        } else {
+            b"<?="
+        };
+        assert_eq!((&whole[end - n.len()..end], h.count), (n, 1));
+        assert_eq!(h.first_end + head.len() as u64, h.raw_end);
+    }
+    assert_eq!(scan_chunks(CT_B, &whole.chunks(1).collect::<Vec<_>>()), f);
+}
+
+#[test]
+fn a_marker_in_escapes_is_placed_where_the_body_has_it() {
+    let b = b"a=xy%3C%3fph%70+%73ystem(1)&b=%3C?php";
+    let f = scan(b"application/x-www-form-urlencoded", b);
+    let at = |p: usize, n: &str| f.parts[p].hits.iter().find(|h| h.name() == n).unwrap();
+    assert_eq!(
+        (at(0, "php_tag").raw_end, at(0, "php_tag").first_end),
+        (15, 7)
+    );
+    assert_eq!(
+        (at(0, "system").raw_end, at(0, "system").first_end),
+        (25, 15)
+    );
+    assert_eq!(at(1, "php_tag").raw_end, b.len() as u64);
+}

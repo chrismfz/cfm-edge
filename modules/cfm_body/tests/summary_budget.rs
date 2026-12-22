@@ -277,7 +277,9 @@ fn decoys_past_max_parts_do_not_take_the_shells_slot() {
 fn twenty_files_with_long_tokens_all_fit() {
     // 19 decoy files whose tokens are as long as a sender can make them (a
     // 40-byte name, a 60-byte type, every marker), the shell as the 20th,
-    // and 200 evidence fields in front: every file PHP stores is in the line
+    // and 200 evidence fields in front: here all 20 files fit (they need not:
+    // files with an extension of 16 letters are longer, and then the ones a
+    // rule blocks on come first)
     let every: Vec<u8> = cfm_body::markers::NEEDLES
         .iter()
         .flat_map(|(_, n)| [n.as_bytes(), b" "].concat())
