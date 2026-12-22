@@ -94,6 +94,12 @@ pub fn check_past(f: &cfm_body::Facts) {
                 p.token()
             );
         }
+        // ... and some past_ entry whenever the part has one: without it rule
+        // 418 only logs (review 2026-12-22: the ninth marker was the past one)
+        let c = p.token_compact();
+        let past = c.split('!').nth(1).is_some_and(|m| m.split('+').any(|n| n.starts_with("past_")));
+        assert_eq!(past, p.hits.iter().any(|h| h.past), "compact {c:?} of {:?}", p.token());
+        assert!(!p.rule418() || token_rule418(&c), "compact {c:?} is not 418's: {:?}", p.token());
     }
 }
 
@@ -143,7 +149,8 @@ pub fn check_summary(s: &str, bytes: u64) {
 /// the line without its tail), each a part's own token or its compact one, in
 /// body order; `drop=` the kept parts left out, `hidden=` those with evidence
 /// plus the unkept ones; and a part with evidence is dropped only when it did
-/// not fit after every kept part of its rank or a lower one (Part::rank).
+/// not fit after every kept part of its rank or a lower one (Part::rank), the
+/// first file rule 418 blocks on aside.
 pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let full = f.summary();
     let s = f.summary_max(max);
@@ -200,6 +207,21 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             );
         }
     }
+    // ... and so is a file rule 418 blocks on, after one of those: a vhost may
+    // exclude 419, and its files must not have taken the room (2026-12-22)
+    let longest = |of: &dyn Fn(&cfm_body::Part) -> bool| {
+        f.parts.iter().zip(&kept).filter(|(p, _)| of(p)).filter_map(|(_, k)| *k).max().map_or(0, |n| n + 1)
+    };
+    let r418: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rule418() && p.rank() <= 1).collect();
+    if let Some(min) = r418.iter().map(|p| p.token_compact().len()).min() {
+        if longest(&|p| p.rank() == 0) + min < room && r418.len() <= cfm_body::LINE_MISSES {
+            assert!(
+                f.parts.iter().zip(&kept).any(|(p, k)| k.is_some() && p.rank() <= 1 && p.rule418()),
+                "no file rule 418 blocks on in the line though one fits"
+            );
+        }
+    }
+    let one418 = longest(&|p| p.rank() == 1 && p.rule418());
     for (p, k) in f.parts.iter().zip(&kept) {
         if k.is_some() || !p.evidence() {
             continue;
@@ -216,7 +238,9 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
         let before: usize = f.parts.iter().zip(&kept)
             .filter(|(q, k)| k.is_some() && q.rank() <= r)
             .map(|(_, k)| k.unwrap() + 1)
-            .sum();
+            .sum::<usize>()
+            // the one file of rule 418's written ahead of the rest of rank 0
+            + if r == 0 { one418 } else { 0 };
         let len = if r <= 1 { p.token_compact().len().min(p.token().len()) } else { p.token().len() };
         assert!(before + len + 1 > room, "rank {r} {:?} dropped with room left", p.token());
     }

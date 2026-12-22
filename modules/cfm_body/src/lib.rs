@@ -273,9 +273,10 @@ impl Part {
     /// the name cut to 16 bytes, no declared type (the rules read `~mm`,
     /// not the type), no name markers, and at most 8 content markers, PHP
     /// context first, then calls, then superglobals, and at most three
-    /// `past_` entries for the markers kept. Bounded (~250 bytes); with more
-    /// files than fit in 4 KB, rank 0 (the files rule 419 blocks on) goes
-    /// first, and one of them is all the rule needs.
+    /// `past_` entries for the markers kept, at least one when the part has
+    /// any. Bounded (~250 bytes); with more files than fit in 4 KB, one that
+    /// rule 419 blocks on and one that rule 418 does go first
+    /// (`Facts::summary_max`): one is all each rule needs.
     pub fn token_compact(&self) -> String {
         let names: Vec<&'static str> = self.hits.iter().map(|h| h.name()).collect();
         let mut hits: Vec<&'static str> = Vec::new();
@@ -326,6 +327,15 @@ impl Part {
                 if ok {
                     take(n);
                 }
+            }
+        }
+        // Rule 418 blocks on a file only with some marker past the window: when
+        // the eight kept all stand within it, one that does not takes the last
+        // slot (what rule 419 needs sits in the first three; 2026-12-22 review).
+        if !hits.iter().any(|n| past(n)) {
+            if let Some(n) = names.iter().copied().find(|n| past(n)) {
+                hits.truncate(7);
+                hits.push(n);
             }
         }
         let mut s = format!(
@@ -479,32 +489,52 @@ impl Facts {
         // ranks 0 and 1 (the files PHP reads): whole tokens when they all fit,
         // compact ones otherwise, rank 0 (the files rule 419 blocks on) first,
         // so a sender's long decoy tokens cannot push a shell out: the first
-        // compact token always fits
+        // compact tokens always fit
         let compact = whole(&|i| ranks[i] <= 1, room.saturating_sub(1)).is_none();
         let mut out: Vec<Option<String>> = vec![None; self.parts.len()];
-        let mut used = 0usize;
+        let used = std::cell::Cell::new(0usize);
+        // write the part's token, if it fits
+        let put = |i: usize, out: &mut [Option<String>]| -> bool {
+            let t = if ranks[i] <= 1 && compact {
+                self.parts[i].token_compact()
+            } else {
+                part_tok(&self.parts[i])
+            };
+            let fits = used.get() + t.len() < room;
+            if fits {
+                used.set(used.get() + t.len() + 1);
+                out[i] = Some(t);
+            }
+            fits
+        };
+        // First one file for each rule that blocks on one. A vhost may exclude
+        // rule 419, and then the files it blocks on, ranked first, must not
+        // have pushed out the one rule 418 blocks on (2026-12-22 review). A
+        // decoy that qualifies for a rule blocks the request itself.
+        for rule in [Part::rule419, Part::rule418] {
+            let of = |i: &usize| ranks[*i] <= 1 && rule(&self.parts[*i]);
+            let all = 0..self.parts.len();
+            if all.clone().any(|i| out[i].is_some() && of(&i)) {
+                continue;
+            }
+            // the parts found `inside` a cancelled file last, as below
+            let (sent, inside): (Vec<usize>, Vec<usize>) =
+                all.filter(of).partition(|&i| !self.parts[i].inside);
+            (sent.into_iter().chain(inside).take(LINE_MISSES)).any(|i| put(i, &mut out));
+        }
         let places: Vec<usize> = (self.parts.iter().zip(&ranks))
             .map(|(p, &r)| p.place(r))
             .collect();
         for place in 0..10 {
             let mut missed = 0;
-            for (i, p) in self.parts.iter().enumerate() {
-                if places[i] != place {
+            for i in 0..self.parts.len() {
+                if places[i] != place || out[i].is_some() {
                     continue;
                 }
-                let r = ranks[i];
-                if missed == LINE_MISSES || used + LINE_TOKEN_MIN >= room {
+                if missed == LINE_MISSES || used.get() + LINE_TOKEN_MIN >= room {
                     break;
                 }
-                let t = if r <= 1 && compact {
-                    p.token_compact()
-                } else {
-                    part_tok(p)
-                };
-                if used + t.len() < room {
-                    used += t.len() + 1;
-                    out[i] = Some(t);
-                } else {
+                if !put(i, &mut out) {
                     missed += 1;
                 }
             }

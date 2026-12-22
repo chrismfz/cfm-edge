@@ -47,7 +47,8 @@ reports:
   `past_` on the kept parts is unknown, not clean. A reader older than this
   takes `past_*` for unknown markers and reads the rest as before; a compact
   token keeps at most three, for the markers it kept, and keeps a past one
-  of each kind (PHP context, call, superglobal) before an earlier one;
+  of each kind (PHP context, call, superglobal) before an earlier one, and
+  always one when the part has any: rule 418 blocks on a file only with one;
 - **names**: a part's field name, filename and Content-Type, and an
   urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
   the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.
@@ -316,9 +317,10 @@ not the reason for this crate; reading the whole body is.
   (`Part::token_compact`: name cut to 16 bytes, no declared type, 8
   markers at most, ~190 bytes) when they do not all fit whole, so the 20
   files of PHP's default always fit; with more (a host that raised
-  `max_file_uploads`), rank 0 goes first, and one part the rule blocks on
-  is all it needs (the fuzz target checks that one is always kept when
-  its compact token fits). The kept parts stay in body
+  `max_file_uploads`), one file of rank 0 goes first, then one that rule 418
+  blocks on, then the rest by rank. One is all each rule needs, and a vhost
+  that excludes 419 still has 418's (the fuzz target checks that one of each
+  is always kept when its compact token fits). The kept parts stay in body
   order, and the line ends with `drop=<kept parts left out of the line>
   hidden=<parts with evidence not in the line: those dropped plus
   Facts::unkept_evidence>`. Cutting the line at 4 KB instead let ~100
