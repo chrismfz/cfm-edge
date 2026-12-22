@@ -225,7 +225,6 @@ exclusion):
     `validate_utf8`, `validate_urlenc`, `byte_range`, `sqli`, `xss`.
   - `pm` is "any of the needles", with one Aho-Corasick automaton per target
     and transform list. `check` names a named check.
-  - `"negate": true` inverts one operator.
   - `"negate": true` inverts one operator. `pm` is a substring match on
     the transformed value (Lua's `has`), not a token match.
   - `rx` is `regex::bytes` with `(?-u)`, ASCII case folding to match Lua's
@@ -291,8 +290,8 @@ exclusion):
   its twin, and the parity stage records that as expected, not as a native
   bug.
 - **Bounds.** The existing caps apply (parts, 1000 files, line length), plus
-  a per-request match budget. Past the budget, `body_status = budget` and
-  the hit line says `budget=1`. (`partial=1` keeps its meaning in the facts:
+  a per-request match budget. Past the budget, the rules left are
+  named in `nr=` (engine 2). (`partial=1` keeps its meaning in the facts:
   the client cut the body short.)
 - **The window is configuration, not a constant.** `past` is measured
   against the Lua's `waf_body_max_len` (`CFM_WAF_BODY_MAX_LEN`, 32 KB by
@@ -314,7 +313,7 @@ exclusion):
   - `t` / `k` are the target and its name, percent-escaped.
   - `o` is the offset.
   - `past=1` is a match that ended past 32 KB.
-  - An empty variable, a missing `done=1`, `budget=1` or the facts'
+  - An empty variable, a missing `done=1`, `nr=` or the facts'
     `partial=1` means **not reported**, never clean.
   - Evidence bytes go to a separate, opt-in `$cfm_waf_evidence` (≤ 200
     escaped bytes), so they never inflate every log line.
@@ -346,7 +345,7 @@ notifier, `waf_security` and tenants see no difference.
 
 Whatever the switch says, the Lua twin runs instead when:
 - the variable is absent or not `done=1`: an older cfm-edge, no directive,
-  `cfm_body off`, a body not read, `budget=1`, or the facts' `partial=1`;
+  `cfm_body off`, a body not read, `nr=`, or the facts' `partial=1`;
 - the rule is not confirmed loaded (above);
 - **the body was put back by a challenge resume** (`cfm_resumed_post`,
   `ngx.req.set_body_data`). That body never passed nginx's body filter, so
@@ -361,6 +360,10 @@ already exists:
 - 419 blocks webshells past it;
 - both have their ban held (`HoldAutoblock`, `RULE_418` / `RULE_419 = 0`)
   and run in the late group.
+
+**Changed 2026-12-22:** the rest of this part is the first plan. A past hit
+gets a new held id at logonly, not 418 or 419, whose own filters it would
+skip ("Phase 2, step 1", `scope: whole`).
 
 A native hit with `past=1` is therefore recorded **as 418 or 419** (by its
 family), in the late group, under their modes, and never under the matching
@@ -412,8 +415,8 @@ difference is the smaller step, kept for the phase that needs more):
   2026-12-21):** it skipped any `multipart/` label, while PHP leaves the raw
   body in `php://input` whenever it does not parse multipart itself
   (measured on virgo: `multipart/mixed` / `related` passed every rule; an
-  empty first Content-Type line, or no boundary, passed 416 and only 402's
-  32 KB window caught it). The Lua now reads every body, a `multipart/*`
+  empty first Content-Type line, or no boundary, passed 416 and only 402,
+  which reads the body's first 2 KB, caught it). The Lua now reads every body, a `multipart/*`
   media type is its own `_MULTIPART` leg at `logonly` through a burn-in, and
   the rules file's rev 2 drops the gate, so the shadow stays like for
   like.
@@ -449,7 +452,7 @@ difference is the smaller step, kept for the phase that needs more):
 4. **The Lua goes.** Three conditions:
    - every node runs a cfm-edge that loads that rule's kind;
    - the resume path has a native answer;
-   - `budget=1` has a native answer.
+   - `nr=` has a native answer.
 
    The same change writes the rule's record in CFM's `edge-native/NNNN-name/`:
    the removed Lua verbatim, what the native rule does, the rollback and the
@@ -477,10 +480,10 @@ difference is the smaller step, kept for the phase that needs more):
     from the whole body: it is chosen to prove the plumbing (load, hits,
     `record()` at its position, fallbacks, parity) on the smallest twin, at
     `block` and armed with a clean record. The WebDAV gate stays in Lua.
-  - 402 comes next, not first. It reads the whole lowercased 32 KB window,
-    text fields included, and has three tags (`UPLOAD_PHP_TAG`,
-    `UPLOAD_JSP_TAG`, `UPLOAD_PHP_SUPERGLOBAL`, the last a named check), so
-    its twin is larger. 402 is where the coverage gain is.
+  - 402 comes next, not first. It has more legs and tags, so its twin is
+    larger (its plan: "Phase 2, step 1" below). This plan first said it
+    reads the whole 32 KB window; it reads the first 2 KB
+    (`max_scan_len`), so its gain is the move, not coverage.
   - Gates: fuzz (`make fuzz-waf`, like `fuzz-body`), ASan, Test::Nginx cases
     for the inputs curl cannot send, and a canary.
 - **Phase 2: the body rules.** Each one goes through shadow → compare →
@@ -496,6 +499,382 @@ difference is the smaller step, kept for the phase that needs more):
   CFM's oracle fixture. It is the largest phase, and the scored rules (SQLi,
   XSS) may stay in Lua longest.
 - **Phase 4 (a decision, later):** the decisions themselves.
+
+## Phase 2, step 1: engine 2 and rule 402 (plan, 2026-12-22)
+
+Reviewed twice on 2026-12-22, each time by a new reader against the code;
+what they changed is in the text. The second review's rule: "not reported" is
+safe only where a Lua twin reads the same bytes, so whole-scope rules and
+rules without a twin have conditions of their own.
+
+### What 402 does (`detect_upload_content`, `cfm_waf_detectors.lua`)
+
+The Lua gates stay in the Lua: the rule's mode, `body_inspect_ok` (a POST
+with a body), and `legit_archive_upload`. Then:
+
+- **The gate.** The lowercased Content-Type (the first non-empty line) must
+  contain `multipart/form-data`: a substring, not the media type.
+- **The bytes.** `b` is the body's first `max_scan_len` raw bytes (2048),
+  lowercased: part headers, field names and text fields included. It is
+  not the 32 KB window: a past-2 KB PHP file is rule 415's (files whole)
+  and the facts' (418 / 419).
+- **The legs.** They run in order, and the first that matches gives the
+  tag:
+  1. `UPLOAD_PHP_TAG`: `<?php` in `b`, or `has_php_short_echo(b)` (a `<?=`
+     followed by a PHP expression: a parser of about 200 lines with memos).
+  2. `UPLOAD_JSP_TAG`: `<jsp:` in `b`.
+  3. `UPLOAD_PHP_SUPERGLOBAL`: in one file part (`php_file_parts`), cut at
+     2048 raw bytes and lowercased, a request superglobal (`$_get`,
+     `$_post`, `$_request`, `$_files`, `$_server`, `$_cookie`) and a PHP
+     opener: `php_open_tag_loose` (any `<?` but an inert XML-style PI) or
+     `<script language=php`.
+  4. `UPLOAD_IMAGEMAGICK_MVG`: `push graphic-context` in `b`.
+  5. `UPLOAD_IMAGEMAGICK_URL`: `<image` + whitespace, plus `url%(`. **Dead
+     since it was written:** `has` is a plain find, so it matches only the
+     literal text `url%(`, never `url(`. Repairing it would block, and ban
+     (402 is armed), every SVG with an `<image>` and a `fill="url(#…)"`. CFM
+     drops the leg in its own change, before 402 enters shadow.
+- **Two other callers.** The simple-file-list and SP Page Builder CVE rules
+  call `detect_upload_content` too, so its Lua cannot go with 402 alone.
+
+### First, the scanner (its own PR, before engine 2)
+
+- **The Content-Type PHP sees.** `ngx_cfm` gives the scanner the first
+  Content-Type line only. Apache joins repeated lines with `, `, and the Lua
+  does the same (`php_content_type`). With `multipart/form-data` first and
+  `multipart/form-data; boundary=X` second, the Lua finds the file and the
+  scanner says `no_boundary`, no file part (both run, 2026-12-22). The body
+  facts are live, so this already weakens 418 and 419, which enforce on
+  file parts. The scanner gets the joined, non-empty lines.
+- **`MAX_FILE_SIZE`.** PHP cancels an upload past that field's value and
+  resumes reading inside it (at byte 10 238 of the file on PHP 8.3.6), so a
+  part hidden there is registered. The Lua over-reads on purpose; the
+  scanner misses the part, so 419, which is live, misses a hidden script
+  name. This PR models it. 402 is out of its reach (the resume point is
+  past 2 KB).
+- **A field is never skipped as an archive.** The policy skips compressed
+  classes by their first bytes, which the sender picks: `BZh` or `PK\x03\x04`
+  in front of 40 KB of padding and a shell gives no marker in a text field
+  (run, 2026-12-22). The skip stays for files without a script's name only.
+- **The oracle compares bytes.** Today it compares keys, sizes and a
+  `<?php` mark, for one Content-Type line. It gets a hash of every uploaded
+  file against the scanner's slice, array elements included, and cases for
+  a repeated and an empty Content-Type, `MAX_FILE_SIZE`, `filename=""` and
+  files past `max_file_uploads`.
+
+### Engine 2
+
+Engine 2 carries the targets, transforms and operators the phase-2 body
+rules read, and those the schema reserved for rules that do not exist yet
+(operator, 2026-12-21). The rules still move one at a time.
+
+**What this buys, exactly.** A rule made of needles and patterns needs no new
+engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
+and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
+is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 402, 403,
+404, 412, 415, 431 (a backreference), 433 (`%b`), 435, 436 and 439.
+
+- **One capture: the body's first bytes, as many as the largest `head` or
+  `raw_max` of a loaded rule** (at most the window, 32 KB: what the Lua
+  reads now). For 402 it is 2 KB per request in flight. It grows with the
+  body up to that cap, and is freed once the line is computed, or in the log
+  phase. nginx's own body buffer is 1 MB, so this is not where a
+  slow upload costs memory. Every target below is a view of it.
+- **`"scope": "whole"`: needles in the whole body, not 32 KB of it.** This is
+  what the streaming parser was built for (operator, 2026-12-22): 32 KB of
+  padding must not hide a marker.
+  - **What runs:** `pm` and `pm_all` on `raw`, `file` or `field`, matched as
+    the bytes stream past. There are two streams: `raw` over the raw bytes,
+    and `file` / `field` over each part's decoded bytes. Nothing is kept, so
+    a 2 GB upload costs time, not memory, and no number of decoy hits
+    exhausts anything: the scan has no hit limit.
+  - **What it requires:** `lowercase` as the only transform (the automaton
+    ignores ASCII case, and 438 is case-sensitive on purpose), needles of at
+    least 5 bytes, and no `negate`. So `<?=` past the window stays with
+    418 / 419.
+  - **Checks and `rx` do not run past the capture** in engine 2. Reading the
+    bytes around a needle there comes with the first rule that needs it. Its
+    design must hold against decoys: every needle hit is checked as it
+    streams, with a byte budget and no cap on the count.
+  - **The automaton is bounded** at load (states and memory): a rule that
+    would pass the bound is not loaded. 1 000 needles take about 9 MB (run).
+  - **An in-window match and a past one are two answers.** The line carries at
+    most one token of each for an id: the first leg, in order, that matches
+    inside the window, and apart from it the first that matches past it. A
+    decoy on either side hides nothing on the other.
+  - **A past hit never uses its rule's id** when the rule has a twin: it would
+    arm the twin's ban. Nor does it become a plain 418, which blocks only PHP
+    context in a file and spares code editors' saves. It gets a new held id,
+    logonly first. Today's Lua ignores `past=` and would treat such a hit as
+    402's own (run), so CFM learns it before any rule uses this scope.
+  - **The limits, written down:**
+    - a compressed archive under a name that is not a script's is skipped;
+    - a body the WAF does not read stays unread;
+    - a body read only because its location buffers it (over 1 MB, or without
+      a Content-Length, off the path allowlist) is in burn-in: its hits are
+      logonly unless the rule is in `BURNIN_ENFORCE_IDS`. Each whole-scope
+      rule that goes to block decides that entry in the same change;
+    - a JSON or percent-encoded spelling needs its own needle on `raw`.
+- **Ranges, not `Facts.parts`.** The facts keep 256 parts and drop plain
+  ones past that; 32 KB can hold about 600 parts, and thousands of
+  urlencoded pairs. The scanner emits a separate list, a range for every
+  part and field that starts inside the capture, bounded by the capture
+  alone.
+- **A part target needs `cfm_body on`.** Where it is off, the engine does
+  not run the parser: `cfm edge body off` is the parser's kill switch and
+  stays one. The rule is then not reported (next point), and `body_status`
+  keeps its meaning.
+- **`nr=<id>,<id>`: rules not reported on this request.** It follows `done=1`,
+  only when there is one, and names each rule whose `when` matched but whose
+  input the engine did not have: `cfm_body` off, the budget spent, a target
+  that could not be read. The Lua decides those, and only those.
+  - Legs keep their order: a match before the first unreadable leg is a hit;
+    an unreadable leg before any match is `nr=`. An id is never both.
+  - It replaces the planned `budget=1`.
+  - `native_parse` is strict, so CFM learns the token first, with its own
+    count in the parity summary; an older CFM reads such a line as
+    `malformed`, and its Lua decides every rule on that request (safe).
+- **Targets:**
+  - `raw`: the body's first `head` raw bytes (`head` is required, but with
+    `scope: whole`).
+  - `file`: the content of each file part PHP stores. `raw_max: <n>` keeps
+    only the bytes that lie in the body's first `n` raw bytes.
+  - `field`: each text field PHP registers, a multipart part without a
+    filename or an urlencoded pair, its value as PHP decodes it; `part:
+    name` reads the name. A decoded copy is bounded by the capture.
+  - `file_name` (the basename PHP stores) and `file_ct` (the declared
+    type), and a `class` / `class_not` filter on `file`, per part (the magic
+    class). It is not `when.class`: a class belongs to a part, not to the
+    request.
+  - A leg's operators hold within **one** part: a superglobal in one file
+    and a `<?` in another do not match. `o=` is the raw body offset.
+- **`legs`: an ordered list, the first that matches wins.** Each leg has its
+  own `tag`, `where`, `tf`, `match`, `head` and `raw_max`; a rule with
+  `legs` has none of those itself. The line keeps one hit per id, as
+  `native_parse` requires. A check inside a leg returns no suffix: the leg's
+  tag stands.
+- **Transforms with a Lua twin:** `lua_normalize` (`normalize()`: `%xx`
+  decoded twice, no `+`, lowercased; 404 and 439 use it), `lua_base64`
+  (`ngx.decode_base64`, which refuses what PHP's `base64_decode` skips, so
+  it is not "as PHP reads it"), `json_unescape_ascii`, `remove_sql_comments`.
+- **Transforms with Coraza's meaning:** `html_entity`, `remove_nulls`,
+  `compress_ws`, `cmdline`, `escape_seq` (`\xNN` and its kind; Coraza's
+  `hexDecode` is something else).
+- **Operators:** `rx` (`regex::bytes`, `(?-u)`, linear time, with explicit
+  `size_limit` and `dfa_size_limit`: its cache is per pattern and per
+  worker; a new crate through a reviewed `Cargo.lock` diff), `prefix`,
+  `suffix`, `byte_range`, `validate_utf8`, `validate_urlenc`, `multi`.
+- **402's two checks:** `php_short_echo` (`has_php_short_echo(b)`; 415
+  calls the same function with `open_tag`, which reads differently, and gets
+  its own name then) and `php_opener_loose`.
+- **The per-request match budget** bounds the work inside the capture. Rules
+  run in the file's order, so CFM puts its block rules first; the ones left
+  go into `nr=`.
+- **The engine's number goes up by one with each release that adds a target,
+  a transform, a check or an operator.** `engine_min` names the release.
+
+**Reserved now, built with the first rule that asks.** The shape is fixed so
+that the format does not break later. Until CFM and the engine both read a
+field, a rule that uses it is not loaded:
+
+- **`rate`:** `{"hits": 5, "window": 60, "key": "client"}` (or
+  `client_host`). The engine only says that the rule matched; the Lua counts,
+  with what 501 and 512 use today (`cfm_shdict.incr`, `cfm_selfip.count_key`:
+  an IPv6 client is its /64). Shadow counts under keys of its own, or it
+  would feed the live counters. No count runs in the burn-in pass or under
+  `critical_only`, as today.
+- **`client`:** `country`, `cleared` (it passed a challenge) and `proxied`,
+  each with a `not` form; the Lua applies them as a gate on the hit. An
+  unknown country matches neither form. `asn` and `goodbot` need a source
+  first: at the edge the Lua knows neither (the daemon does). **No
+  fingerprint:** CFM's rule is that only the operator's own policy enforces
+  on one (CFM CLAUDE.md §6).
+- **The Lua gets both from the loaded set, by FFI,** never by reading the file
+  again: a worker that respawns during an upgrade would pair an old set with
+  a new file. A gate the Lua cannot read means the hit is not reported, never
+  an ungated hit.
+- **`file_sha256`:** a target, the hash of each file as PHP stores it,
+  computed while the bytes stream, against a list of known malware. The Lua
+  cannot: it never holds a large file whole. It costs nothing until a rule
+  reads it.
+
+**Not in engine 2:**
+
+- **`json`** is a later engine, a release of its own. The rules file's reader
+  cannot serve: it refuses floats and stops at depth 16, where PHP's
+  `json_decode` takes 512. It needs a reader with PHP's semantics, tested
+  against PHP. A JSON body larger than the capture is `nr=`, never
+  `malformed`: a block-editor save is often over 32 KB.
+- **`uri`, `query`, `args*`, `cookie`, a wider `header`:** phase 3, once the
+  native reader passes CFM's PHP oracle (`php_request_fields_oracle.py`).
+- **`sqli`, `xss`:** scorers, so named checks of phase 3's rules.
+- **`xml`, `weight`:** no rule asks for them.
+
+### Rules without a twin
+
+A rule written for the native engine alone has nothing behind it when the
+engine does not answer: the WAF drop-in off, `cfm_body` off, an older engine,
+`nr=`, or a POST put back by a challenge resume, which the sender can choose.
+Until all of these hold, every rule in the file has a Lua twin, and CFM's CI
+refuses one without:
+
+- CFM has a reader for such rules: mode, family, position, early or late;
+- the resumed body is scanned too (an FFI call on the Lua's buffer);
+- `nr=` for such a rule is an event of its own, never silence;
+- `edge_health` names a node that did not load it.
+
+Then it still starts at logonly, as every CFM rule does.
+
+### What the Lua does today that phases 1 and 2 do not cover
+
+None of the 137 rules is out of a native engine's reach, as long as these
+become targets or stay gates in the Lua:
+
+1. **Requests without a body.** `$cfm_waf_hits` exists only for a body read
+   whole, and most URI, argument and header rules fire on a GET. Phase 3's
+   rules (`"phase": "headers"`) answer in a variable of their own.
+2. **Counters:** 501, 512 and one check of 502. They move last, or stay: they
+   read no difficult bytes. `rate` says the same thing as data.
+3. **A body that was not read, was cut, or is too big.** 10022, 10028, 10034,
+   10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
+   `body_len` and an `unread` status, read in the phase-3 variable after the
+   Lua has decided whether to read the body.
+4. **A POST put back by a challenge resume** (above).
+5. **Another rule's answer or mode:** 417 runs when 404 did not hit; 512 reads
+   511's mode and excludes. The Lua keeps the order.
+6. **What only CFM or the host knows:** 337's trusted proxies and peer, the
+   Jetpack ranges (501, 510–512), cPanel's own config (302, 415, 416), and
+   whether the location streams the body (10022).
+
+**Phase 4's direction** (operator, 2026-12-22; still a later decision): Go
+writes the policy (modes, excludes, bans, alerts), the native side applies
+it, and the Lua between them goes. It is last: while one rule still decides
+in Lua, a split decision is two sources of truth.
+
+What neither side does today stays a separate decision: response
+inspection (CFM `docs/ROADMAP.md`, "Outbound response inspection"),
+decompressing a request body, and libinjection.
+
+### The rule (CFM's rules file, rev 1)
+
+```json
+{"id": 402, "name": "rule_upload_content",
+ "description": "PHP, JSP or ImageMagick MVG code in the first 2 KB of a multipart upload",
+ "rev": 1, "engine_min": 2, "tags": ["WAF_UPLOAD_CONTENT"], "phase": "body",
+ "when": {"method": ["POST"], "ct": ["multipart/form-data"]},
+ "legs": [
+  {"tag": "UPLOAD_PHP_TAG", "where": [{"t": "raw"}], "head": 2048,
+   "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php"]}]},
+  {"tag": "UPLOAD_PHP_TAG", "where": [{"t": "raw"}], "head": 2048,
+   "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_echo"}]},
+  {"tag": "UPLOAD_JSP_TAG", "where": [{"t": "raw"}], "head": 2048,
+   "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<jsp:"]}]},
+  {"tag": "UPLOAD_PHP_SUPERGLOBAL", "where": [{"t": "file"}], "raw_max": 2048,
+   "tf": ["lowercase"],
+   "match": [{"op": "pm", "v": ["$_get", "$_post", "$_request", "$_files", "$_server", "$_cookie"]},
+             {"op": "check", "v": "php_opener_loose"}]},
+  {"tag": "UPLOAD_IMAGEMAGICK_MVG", "where": [{"t": "raw"}], "head": 2048,
+   "tf": ["lowercase"], "match": [{"op": "pm", "v": ["push graphic-context"]}]}]}
+```
+
+CFM's CI pins `head` and `raw_max` to the Lua's `max_scan_len`, and both to
+at most `waf_body_max_len`. An operator who changes either gets parity lines
+for that reason.
+
+### Compatibility
+
+- **An engine-1 edge names the wrong reason.** It checks for unknown fields
+  before `engine_min`, so 402 is left out as `402:rule%3A%20unknown%20field%20legs`
+  (run, 2026-12-22), not as `engine_min`. Nothing breaks at run time (416
+  stays loaded, the Lua decides 402), but `cfm edge waf on` would refuse on
+  every node that still runs engine 1.
+- **So CFM decides from its own file, not from the engine's text.** `waf on`
+  reads `engine=N` and each rule's `engine_min`, and accepts a rule left out
+  only when its `engine_min` is above `N`: `loaded=` must be the number of the
+  file's rules with `engine_min` ≤ `N`, and none of those may be listed. That
+  holds when nginx cuts a long line (about 45 rules left out fill it). CFM's
+  CI caps `engine_min` at the newest
+  released engine, so a typo cannot hide a rule. `cfm-conf.sh` uses the same
+  test. A CFM upgrade loads a new file through the deploy's reload, not
+  through `waf on`, so `edge_health` runs it too.
+- **Engine 2 reads `engine_min` first,** so a later engine's rule names
+  itself.
+- **Never a new top-level key in the rules file.** Engine 1 loads no rule at
+  all then, 416 included.
+
+### Where the twins can disagree
+
+The Lua logs its own reason (`why=`) with a 402 disagreement: a line with
+only a host and a URI cannot be judged. The classes:
+
+- **Lua hit, native miss: a part PHP does not store.** `php_file_parts`
+  also returns a part with `filename=""`, one whose name PHP skips, files
+  past `max_file_uploads`, the joined readings, and parts of a body whose
+  media type is not multipart but carries a `boundary=`. Expected: PHP
+  writes no file.
+- **Native hit, Lua miss:** the Lua's loop stops at the first file part past
+  2 KB, so it may not reach a joined reading. And a Content-Type past
+  `max_header_lines` is absent from the Lua's header table.
+- **Anything else is a bug** in a check or in the scanner, and stops the
+  promotion.
+
+Stage 1 only (`native_source[402] = "shadow"`). 402 is block and armed, so
+stage 3 waits for a week of fleet parity in which:
+
+- only requests that pass 402's Content-Type gate count as `compared`;
+- the summary says `both_hit`, `lua_only` and `native_only`: two misses are no
+  evidence that a hit agrees (416's `agree` so far is almost all misses);
+- each leg has agreeing hits, from the fleet or from a replay of real samples
+  through both engines;
+- every disagreement is in an expected class.
+
+### The PRs, in order
+
+1. **cfm-edge:** the scanner ("First, the scanner"), and `cfm-conf.sh`'s
+   tolerance test.
+2. **CFM:** the dead leg goes; `native_parse` learns `nr=` and `past=`, and
+   the new summary counts; the `waf on` rule and its `edge_health` twin; the
+   schema test for `legs`, which refuses `scope: whole` and a rule without a
+   twin until their readers exist.
+3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget.
+4. **cfm-edge:** transforms, operators, `rx`.
+5. **cfm-edge:** `scope: whole`.
+6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
+   release carries it all, and a release cut earlier is still an engine 1.
+   Its tests run against PR 7's branch of CFM.
+7. **CFM:** rule 402 in the rules file and in shadow, canary first.
+8. **CFM:** the first whole-scope rule, its held id at logonly.
+
+Then 415 and the others, one at a time; `json` when its reader is ready.
+
+### Gates
+
+The CLAUDE.md gates in both repos, and:
+
+- `make fuzz-body` (the scanner changes), `make fuzz-waf` with `legs` and
+  every target, ASan;
+- a differential fuzz of each check and Lua-twin transform against LuaJIT.
+  Random bytes almost never spell `<?=`, so it builds inputs from a token
+  dictionary and fails below a floor of positive answers. It fails, not
+  skips, without CFM's checkout;
+- the same fixture in CFM's CI, so a change to a twinned Lua function fails
+  there and not months later;
+- Coraza's own test vectors for the transforms and operators with its
+  meaning;
+- Test::Nginx: each leg; a part split across chunks and across HTTP/2 and
+  HTTP/3 frames (HTTP/3 in `smoke.sh`, where curl has it); a part across the
+  2 KB line; a superglobal and an opener in different parts; a repeated and an empty Content-Type; `filename=""`;
+  `cfm_body off` with the rule loaded (`nr=402`, 416 still answered);
+- `scope: whole`: a needle split across chunks at every offset, one that ends
+  exactly at the window, past it, at the body's last byte, and after 1 000
+  decoy parts; the same body fed whole and byte by byte gives the same line;
+- the scan's cost on 100 MB of a plain file and of `a=&` pairs (35 M fields,
+  4.5 s in today's scanner), with and without whole-scope rules;
+- Go tests on the exact line an engine-1 binary prints for the new rules
+  file, whole and cut;
+- the `NATIVE:` note, the doc's stage and the `edge-native/README.md` row;
+- the adversarial and independent reviews of each PR;
+- a canary, with the scanner's `us=` and the workers' RSS before and after.
 
 ## What other WAFs have, and what we take (2026-12-21)
 
@@ -574,7 +953,7 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 - `make package deb test-nginx CFM_EDGE_ASAN=1`;
 - `cfm-conf.sh` with the rules file;
 - Test::Nginx cases: off costs nothing, a bad file loads nothing and the edge
-  starts, `not_loaded=` (and the `engine_min` exception), `budget=1`, an
+  starts, `not_loaded=` (and the `engine_min` exception), `nr=`, an
   urlencoded body's `raw_head`, HTTP/2 and HTTP/3 bodies;
 - `make test-all`;
 - two reviews (the author's and an independent one), then a canary.
@@ -590,7 +969,7 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 - the deploy test for the rules file (`not_loaded=` fails it), and
   `check_package_proxy_config_deploy.sh`;
 - Lua tests that the twin runs for a resumed POST, a rule not loaded, a
-  foreign `set` and `budget=1`;
+  foreign `set` and `nr=`;
 - a Lua test that a burn-in body records its hits only in the second pass.
 
 ## Costs and risks
