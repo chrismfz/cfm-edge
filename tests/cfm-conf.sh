@@ -107,7 +107,7 @@ if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"
 # CFM config without that include could never turn the module on: fail. A
 # binary without the module fails too.
 NGX_CFM=0
-if ! "$BIN" -V 2>&1 | grep -q 'modules/ngx_cfm'; then
+if ! grep -q 'modules/ngx_cfm' <<<"$("$BIN" -V 2>&1)"; then
     bad "the binary has no ngx_cfm (every build has it)"
 else
     NGX_CFM=1

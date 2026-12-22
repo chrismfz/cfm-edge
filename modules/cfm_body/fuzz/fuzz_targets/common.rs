@@ -183,12 +183,17 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             let t = if listed.contains(&p.token().as_str()) { p.token() } else { p.token_compact() };
             assert!(token_rule419(&t), "a rank-0 token rule 419 no longer blocks on: {t:?}");
         }
+        if k.is_some() && p.rule418() {
+            let t = if listed.contains(&p.token().as_str()) { p.token() } else { p.token_compact() };
+            assert!(token_rule418(&t), "a token rule 418 no longer blocks on: {t:?}");
+        }
     }
     // a part rule 419 blocks on (rank 0) is in the line whenever there is one
     // and the room holds its compact token: one is all the rule needs
     let r0: Vec<&cfm_body::Part> = f.parts.iter().filter(|p| p.rank() == 0).collect();
     if let Some(min) = r0.iter().map(|p| p.token_compact().len()).min() {
-        if min < room {
+        // (summary_max gives a rank up after LINE_MISSES that do not fit)
+        if min < room && r0.len() <= cfm_body::LINE_MISSES {
             assert!(
                 f.parts.iter().zip(&kept).any(|(p, k)| k.is_some() && p.rank() == 0),
                 "no rank-0 part in the line though one fits"
@@ -200,6 +205,14 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             continue;
         }
         let r = p.rank();
+        let group = |q: &cfm_body::Part| q.rank() == r && q.inside == p.inside && q.rule418() == p.rule418();
+        let missed = f.parts.iter().zip(&kept)
+            .take_while(|(q, _)| !std::ptr::eq(*q, p))
+            .filter(|(q, k)| k.is_none() && group(q))
+            .count();
+        if missed >= cfm_body::LINE_MISSES {
+            continue;
+        }
         let before: usize = f.parts.iter().zip(&kept)
             .filter(|(q, k)| k.is_some() && q.rank() <= r)
             .map(|(_, k)| k.unwrap() + 1)
@@ -215,14 +228,26 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
 /// `~av` in that order, then `!name:` and the content markers), run through
 /// rule 419. Unreadable is false: a token Lua cannot read blocks nothing.
 pub fn token_rule419(t: &str) -> bool {
+    token_read(t).is_some_and(|(class, ext, mm, hits)| cfm_body::rule419(class, ext, mm, &hits))
+}
+
+/// The same for rule 418's block: a file with a `past_` marker.
+pub fn token_rule418(t: &str) -> bool {
+    t.starts_with("F:")
+        && token_read(t).is_some_and(|(class, _, _, hits)| {
+            hits.iter().any(|h| h.starts_with("past_")) && cfm_body::rule418(class, &hits)
+        })
+}
+
+fn token_read(t: &str) -> Option<(&str, Option<&str>, bool, Vec<&str>)> {
     let f: Vec<&str> = t.splitn(6, ':').collect();
     if f.len() < 6 || !(f[0] == "F" || f[0] == "f") {
-        return false;
+        return None;
     }
     let last = f[5];
     let digits = last.bytes().take_while(|c| c.is_ascii_digit()).count();
     if digits == 0 {
-        return false;
+        return None;
     }
     let mut rest = &last[digits..];
     if let Some(r) = rest.strip_prefix('+') {
@@ -238,5 +263,5 @@ pub fn token_rule419(t: &str) -> bool {
     let body = rest.split("!name:").next().unwrap();
     let hits: Vec<&str> = body.strip_prefix('!').map(|h| h.split('+').filter(|m| !m.is_empty()).collect()).unwrap_or_default();
     let ext = if f[2] == "-" { None } else { f[2].get(1..) };
-    cfm_body::rule419(f[4], ext, mm, &hits)
+    Some((f[4], ext, mm, hits))
 }

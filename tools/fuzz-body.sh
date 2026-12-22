@@ -71,7 +71,7 @@ for t in $TARGETS; do
     "$OUT/bin/$t" -runs=0 -artifact_prefix="$art/" "$FUZZ_DIR/regressions" >"$OUT/$t.regressions.log" 2>&1 \
         || { echo "FAIL  $t: a regression input fails again (log: $OUT/$t.regressions.log)" >&2; fail=1; continue; }
     echo "==> $t: ${SECONDS_PER}s x $JOBS workers"
-    (cd "$art" && "$OUT/bin/$t" "$corpus" -max_total_time="$SECONDS_PER" -max_len=16384 \
+    (cd "$art" && "$OUT/bin/$t" "$corpus" -max_total_time="$SECONDS_PER" -max_len=24576 \
         -jobs="$JOBS" -workers="$JOBS" -artifact_prefix="$art/" >"$OUT/$t.log" 2>&1) || true
     found="$(find "$art" -maxdepth 1 -type f \( -name 'crash-*' -o -name 'leak-*' \
         -o -name 'timeout-*' -o -name 'oom-*' \) -printf '%f ' | head -c 300)"

@@ -93,10 +93,21 @@ fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
 
+/// `scan`, the parts' names not cut: PHP's keys are compared whole.
+fn scan_whole_names(ct: &[u8], body: &[u8]) -> cfm_body::Facts {
+    let limits = cfm_body::Limits {
+        max_name: 1 << 20,
+        ..Default::default()
+    };
+    let mut s = cfm_body::Scanner::new(needles(), ct, limits, Default::default());
+    s.feed(body);
+    s.finish()
+}
+
 /// What the scanner says PHP registers. Sizes only where they are knowable
 /// from a single, bracket-free, valid-UTF-8 key: the rest is compared by key.
 fn ours(ct: &[u8], body: &[u8]) -> Seen {
-    let f = scan(ct, body);
+    let f = scan_whole_names(ct, body);
     let (mut post, mut files, mut marked) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for p in &f.parts {
         let Some(k) = p.php_key.clone() else { continue };
@@ -126,6 +137,19 @@ fn ours(ct: &[u8], body: &[u8]) -> Seen {
         }
     }
     (post, files, marked)
+}
+
+/// Every part (file, key, size) the scanner reports, the key as `norm` has it.
+fn all_parts(ct: &[u8], body: &[u8]) -> Vec<(bool, String, i64)> {
+    let f = scan_whole_names(ct, body);
+    let mut out = Vec::new();
+    for p in &f.parts {
+        let Some(k) = p.php_key.clone() else { continue };
+        let n = if p.php_array { -1 } else { p.size as i64 };
+        let k = norm(BTreeMap::from([(k, n)])).into_iter().next().unwrap().0;
+        out.push((p.file, k, n));
+    }
+    out
 }
 
 // The keys json_encode may have rewritten (invalid UTF-8) are compared after
@@ -271,6 +295,126 @@ fn long_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
+/// MAX_FILE_SIZE cancels a file in the middle, and PHP looks for the next part
+/// from there: parts glued to the file's bytes at, around and past every offset
+/// PHP can resume from.
+fn cut_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let ct = b"multipart/form-data; boundary=b".to_vec();
+    let field = |n: &str, v: &str| {
+        format!("--b\r\nContent-Disposition: form-data; name=\"{n}\"\r\n\r\n{v}\r\n").into_bytes()
+    };
+    let big = |n: &str| {
+        format!("--b\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"{n}.bin\"\r\n\r\n")
+            .into_bytes()
+    };
+    let hidden: &[&[u8]] = &[
+        b"--b\r\nContent-Disposition: form-data; name=\"hid\"; filename=\"s.php\"\r\n\r\n<?php system($_GET[1]);",
+        b"--b\nContent-Disposition: form-data; name=\"hid\"\n\n<?php 1;",
+        // no blank line: the next part's header lines are this one's
+        b"--b\r\nContent-Disposition: form-data; name=\"hid\"; filename=\"s.php\"",
+        b"--b\r\nX: y\r\n\r\nno disposition",
+        b"--b\r\nContent-Disposition: form-data; name=\"hid\"; filename=\"\"\r\n\r\nq",
+        b"--b\r\nContent-Disposition: form-data\r\n\r\ngarbled",
+        b"--b\0zz\r\nContent-Disposition: form-data; name=\"hid\"\r\n\r\nv",
+    ];
+    let mut out = Vec::new();
+    let mut push = |mfs: &str, name: &str, fill: &[u8], at: usize, h: &[u8]| {
+        let mut v = field(name, mfs);
+        v.extend(big("big"));
+        let mut c: Vec<u8> = fill.iter().copied().cycle().take(at).collect();
+        c.extend_from_slice(h);
+        v.extend(c);
+        v.extend_from_slice(b"\r\n");
+        v.extend(big("next"));
+        v.extend_from_slice(b"<?php 2;\r\n");
+        v.extend(field("tail", "x"));
+        v.extend_from_slice(b"--b--\r\n");
+        out.push((ct.clone(), v));
+    };
+    for h in hidden {
+        for at in [
+            5118, 5119, 5120, 10237, 10238, 10239, 10240, 15357, 15358, 20478,
+        ] {
+            push("1000", "MAX_FILE_SIZE", b"x", at, h);
+        }
+    }
+    // what the number is, and where it moves the point (read n + 1)
+    for (mfs, at) in [
+        ("0", 10238),
+        ("", 10238),
+        ("-1", 10238),
+        (" +5118", 10238),
+        ("5119", 10238),
+        ("5119", 15357),
+        ("5120junk", 15357),
+        ("0000000000000000000000010238", 20476),
+        ("99999999999999999999999", 10238),
+        ("0x10", 10238),
+        ("1e9", 10238),
+    ] {
+        push(mfs, "MAX_FILE_SIZE", b"x", at, hidden[0]);
+        push(mfs, "max_file_size", b"x", at, hidden[0]);
+    }
+    push("1", "MAX_FILE_SIZE ", b"x", 10238, hidden[0]);
+    // the start of a delimiter at the end of PHP's buffer moves the reads
+    for fill in [
+        &b"\r\n--x"[..],
+        b"\n",
+        b"\r",
+        b"\r\n",
+        b"\n-",
+        b"xxxxxxxxxxx\r\n--",
+    ] {
+        for at in 10216..10242 {
+            push("1000", "MAX_FILE_SIZE", fill, at, hidden[0]);
+        }
+    }
+    // the longest boundary whose cuts are modelled, and the start of it at the
+    // end of PHP's buffer
+    let long = "q".repeat(5114);
+    let long_ct = format!("multipart/form-data; boundary={long}").into_bytes();
+    let mut longs = Vec::new();
+    for at in [10236usize, 10237, 10238, 10239] {
+        for edge in ["", "\r\n--qq", "\n--qqq"] {
+            let mut c = vec![b'x'; 5120 - edge.len()];
+            c.extend_from_slice(edge.as_bytes());
+            c.resize(at, b'x');
+            let b = [
+                format!("--{long}\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n9\r\n--{long}\r\nContent-Disposition: form-data; name=\"big\"; filename=\"b\"\r\n\r\n").as_bytes(),
+                &c,
+                format!("--{long}\r\nContent-Disposition: form-data; name=\"hid\"; filename=\"s.php\"\r\n\r\n<?php 1;\r\n--{long}--\r\n").as_bytes(),
+            ]
+            .concat();
+            longs.push((long_ct.clone(), b));
+        }
+    }
+    // twice: a second cut file after the readings met again, a cut in the
+    // hidden part itself, and a hidden MAX_FILE_SIZE
+    for limit in ["10", "0", "6000"] {
+        for at in [10238, 15357] {
+            let mut v = field("MAX_FILE_SIZE", "1000");
+            v.extend(big("one"));
+            v.extend(vec![b'x'; 10238]);
+            v.extend(field("MAX_FILE_SIZE", limit));
+            v.extend(big("two"));
+            v.extend(vec![b'y'; at]);
+            v.extend_from_slice(hidden[0]);
+            v.extend_from_slice(b"\r\n--b--\r\n");
+            out.push((ct.clone(), v));
+            let mut v = field("MAX_FILE_SIZE", "1000");
+            v.extend(big("one"));
+            v.extend(vec![b'x'; 10238]);
+            v.extend(big("two"));
+            v.extend(vec![b'y'; at]);
+            v.extend_from_slice(hidden[0]);
+            v.extend_from_slice(b"\r\n--b--\r\n");
+            out.push((ct.clone(), v));
+        }
+    }
+    out.extend(longs);
+    out
+}
+
 fn cases() -> Vec<(Vec<u8>, Vec<u8>)> {
     let b = b"multipart/form-data; boundary=b".to_vec();
     let mut v: Vec<(Vec<u8>, Vec<u8>)> = vec![
@@ -292,6 +436,7 @@ fn cases() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"application/x-www-form-urlencoded".to_vec(), b"a=1&code=%3C%3Fph%70+sys%74em(1)&x&=nameless&p%5B%5D=%zz%4&+.lead=1&a%00b=2&dot.ted=3".to_vec()),
     ];
     v.extend(long_cases());
+    v.extend(cut_cases());
     // mutations of every case: a byte inserted, deleted or changed
     let seeds = v.len();
     let n: usize = std::env::var("CFM_BODY_PHP_N")
@@ -342,7 +487,24 @@ fn keys_and_sizes_match_php() {
         // PHP 8.3 with the 2024 fix refuses a boundary over 5116 bytes (older
         // ones read it): there the scanner reading more is fine
         let refused = cfm_body::boundary_of(ct).is_some_and(|b| b.len() > 5116);
-        if (!refused && (pp != op || pf != of)) || !hidden.is_empty() {
+        // a file MAX_FILE_SIZE cancels is still reported whole, next to what PHP
+        // reads instead: there every part of PHP's must be one of ours
+        let limited = scan(ct, body)
+            .parts
+            .iter()
+            .any(|p| !p.file && p.name.eq_ignore_ascii_case(b"max_file_size"));
+        let differs = if limited {
+            let all = all_parts(ct, body);
+            pp.iter()
+                .any(|(k, n)| !all.contains(&(false, k.clone(), *n)))
+                || pf.iter().any(|(k, n)| {
+                    !all.iter()
+                        .any(|(f, o, m)| *f && o == k && (*n == -2 || m == n))
+                })
+        } else {
+            pp != op || pf != of
+        };
+        if (!refused && differs) || !hidden.is_empty() {
             let shown = String::from_utf8_lossy(&body[..body.len().min(600)]).into_owned();
             bad.push(format!("case {i} ct={:?} len={} {shown:?}\n php  post={pp:?} files={pf:?} marked={pm:?}\n ours post={op:?} files={of:?} marked={om:?}",
                              String::from_utf8_lossy(ct), body.len()));

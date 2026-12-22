@@ -44,8 +44,8 @@ pub struct Limits {
     /// `max_evidence_parts` more.
     pub max_parts: usize,
     /// Parts with evidence kept past `max_parts` (`Part::rank`): a file PHP
-    /// reads with evidence (ranks 0 and 1, at most `php_max_file_uploads`)
-    /// always; a part with PHP in it (rank 2) up to this many; other evidence
+    /// reads with evidence (ranks 0 and 1) up to `php_max_file_uploads` each,
+    /// which only the parts found in cancelled files can pass; a part with PHP in it (rank 2) up to this many; other evidence
     /// (rank 3) up to half of it. Padding a body with hundreds of plain fields, or
     /// with evidence the rules do not act on, must not hide a shell after
     /// them. Past their caps they are counted (`Facts::unkept_evidence`).
@@ -145,7 +145,8 @@ pub struct Part {
     /// The field name as sent (decoded for urlencoded), cut at `max_name`.
     pub name: Vec<u8>,
     /// The name PHP registers at the top level (`$_POST` / `$_FILES` key);
-    /// None when PHP registers nothing (an empty name).
+    /// None when PHP registers nothing (an empty name). Cut at `max_name` as
+    /// `name` is: thousands of parts may be kept, and a name may be 64 KB.
     pub php_key: Option<Vec<u8>>,
     /// PHP registers it as an array (`a[]`, `a[x]`): read from the whole
     /// name, not the cut `name`.
@@ -166,6 +167,9 @@ pub struct Part {
     pub raw_start: u64,
     /// The scan ended inside it (no closing delimiter).
     pub open: bool,
+    /// Found only where PHP reads on inside a file MAX_FILE_SIZE cancelled:
+    /// it comes after the others of its rank, so it displaces none of them.
+    pub inside: bool,
     /// The extension (first) or declared type promises a group its bytes are
     /// not: a binary one (a `.jpg` that is a zip), or a script's (a `.php`
     /// that is a JPEG).
@@ -191,8 +195,9 @@ impl Part {
     /// request (`rule419`): one such part in the facts is enough, and a
     /// decoy that also qualifies blocks the request itself. 1: any other
     /// file PHP reads (`php_key`, not empty) with evidence. PHP reads at
-    /// most `php_max_file_uploads` files, so ranks 0 and 1 are bounded
-    /// whatever the sender does. 2: PHP context in the content (an opening
+    /// most `php_max_file_uploads` files, and the parts found in files that
+    /// MAX_FILE_SIZE cancels are kept up to as many of each rank, so ranks 0
+    /// and 1 are bounded whatever the sender does. 2: PHP context in the content (an opening
     /// tag, the short tag, a webshell's name) or a call next to a request
     /// superglobal, what rule 418 reads. 3: other evidence (a lone
     /// `$_SERVER`, `base64_decode`, a name marker, `~mm` on a non-script).
@@ -230,6 +235,27 @@ impl Part {
         }
         let hits: Vec<&str> = self.hits.iter().map(|h| h.name()).collect();
         rule419(self.class.name(), self.ext.as_deref(), self.mismatch, &hits)
+    }
+
+    /// CFM's rule 418 blocks on this part (`rule418`), a file part only.
+    pub fn rule418(&self) -> bool {
+        if !self.file || !self.hits.iter().any(|h| h.past) {
+            return false;
+        }
+        let hits: Vec<&str> = self.hits.iter().map(|h| h.name()).collect();
+        rule418(self.class.name(), &hits)
+    }
+
+    /// Where the part stands among those of its rank: first the files rule 418
+    /// blocks on (rank 1 also holds files that only look odd, and 19 of those
+    /// with long tokens once pushed a shell off the line), then the rest; and
+    /// in each, the parts found `inside` a cancelled file last.
+    fn place(&self, rank: u8) -> usize {
+        match rank {
+            0 => usize::from(self.inside),
+            1 => 2 + usize::from(!self.rule418()) * 2 + usize::from(self.inside),
+            r => 4 + r as usize, // 6 to 9
+        }
     }
 
     fn php_evidence(&self) -> bool {
@@ -333,6 +359,12 @@ impl Part {
         s
     }
 
+    fn set_name(&mut self, name: &[u8], max: usize) {
+        self.php_key = kept_key(name, max);
+        self.php_array = php_is_array(name);
+        self.name = name[..name.len().min(max)].to_vec();
+    }
+
     fn new(raw_start: u64) -> Part {
         Part {
             file: false,
@@ -347,6 +379,7 @@ impl Part {
             size: 0,
             raw_start,
             open: false,
+            inside: false,
             mismatch: false,
             scanned: false,
             clamav: false,
@@ -381,6 +414,9 @@ pub struct Facts {
     pub totals: Vec<(u16, u32)>,
     /// Some marker ended past `Limits::window` in the raw body.
     pub past: bool,
+    /// Files PHP cancelled at MAX_FILE_SIZE and read on from (`Mp::alt`): the
+    /// parts it finds there are listed next to the whole file. Not on the line.
+    pub cancelled: u32,
     /// Parts with evidence past both `max_parts` and `max_evidence_parts`:
     /// counted, not kept (a summary reports them in `hidden=`).
     pub unkept_evidence: u64,
@@ -409,46 +445,67 @@ impl Facts {
     /// `shell.php` sent as an image out of the line, where CFM's rules, which
     /// read only the parts the line lists, never saw it.
     pub fn summary_max(&self, max: usize) -> String {
-        let toks: Vec<String> = self.parts.iter().map(part_tok).collect();
+        // The parts are up to thousands and the line holds dozens: a token is
+        // built only while it may still be written (building them all took a
+        // worker 40 ms at a time, 2026-12-22 review).
         let head = self.head();
-        let full = head.len() + toks.iter().map(|t| t.len() + 1).sum::<usize>();
-        if full <= max && self.unkept_evidence == 0 {
-            let mut s = head;
-            for t in &toks {
-                s.push(' ');
-                s.push_str(t);
+        // whole tokens of the given parts, unless together they pass `room`
+        let whole = |of: &dyn Fn(usize) -> bool, room: usize| -> Option<Vec<(usize, String)>> {
+            let (mut out, mut used) = (Vec::new(), 0);
+            for (i, p) in self.parts.iter().enumerate().filter(|(i, _)| of(*i)) {
+                let t = part_tok(p);
+                used += t.len() + 1;
+                if used > room {
+                    return None;
+                }
+                out.push((i, t));
             }
-            return s;
+            Some(out)
+        };
+        if self.unkept_evidence == 0 && head.len() <= max {
+            if let Some(toks) = whole(&|_| true, max - head.len()) {
+                let mut s = head;
+                for (_, t) in &toks {
+                    s.push(' ');
+                    s.push_str(t);
+                }
+                return s;
+            }
         }
         // room for " drop=<u64> hidden=<u64>"
         const RESERVE: usize = " drop= hidden=".len() + 2 * 20;
         let room = max.saturating_sub(head.len() + RESERVE);
         let ranks: Vec<u8> = self.parts.iter().map(Part::rank).collect();
-        // ranks 0 and 1 (the files PHP reads, php_max_file_uploads at most):
-        // whole tokens when they all fit, compact ones otherwise, rank 0 (the
-        // files rule 419 blocks on) first, so a sender's long decoy tokens
-        // cannot push a shell out: the first compact token always fits
-        let r0_full: usize = toks
-            .iter()
-            .zip(&ranks)
-            .filter(|(_, &r)| r <= 1)
-            .map(|(t, _)| t.len() + 1)
-            .sum();
-        let mut out: Vec<Option<String>> = vec![None; toks.len()];
+        // ranks 0 and 1 (the files PHP reads): whole tokens when they all fit,
+        // compact ones otherwise, rank 0 (the files rule 419 blocks on) first,
+        // so a sender's long decoy tokens cannot push a shell out: the first
+        // compact token always fits
+        let compact = whole(&|i| ranks[i] <= 1, room.saturating_sub(1)).is_none();
+        let mut out: Vec<Option<String>> = vec![None; self.parts.len()];
         let mut used = 0usize;
-        for r in 0..6u8 {
+        let places: Vec<usize> = (self.parts.iter().zip(&ranks))
+            .map(|(p, &r)| p.place(r))
+            .collect();
+        for place in 0..10 {
+            let mut missed = 0;
             for (i, p) in self.parts.iter().enumerate() {
-                if ranks[i] != r {
+                if places[i] != place {
                     continue;
                 }
-                let t = if r <= 1 && r0_full >= room {
+                let r = ranks[i];
+                if missed == LINE_MISSES || used + LINE_TOKEN_MIN >= room {
+                    break;
+                }
+                let t = if r <= 1 && compact {
                     p.token_compact()
                 } else {
-                    toks[i].clone()
+                    part_tok(p)
                 };
                 if used + t.len() < room {
                     used += t.len() + 1;
                     out[i] = Some(t);
+                } else {
+                    missed += 1;
                 }
             }
         }
@@ -492,6 +549,12 @@ impl Facts {
         )
     }
 }
+
+/// Tokens of one place (`Part::place`) that did not fit before `summary_max`
+/// stops trying the rest of it.
+pub const LINE_MISSES: usize = 64;
+/// No token is shorter (`f::-:-:xz:0`).
+const LINE_TOKEN_MIN: usize = 11;
 
 /// One part's summary token.
 fn part_tok(p: &Part) -> String {
@@ -567,21 +630,39 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
     if mismatch && ext.and_then(magic::ext_group) == Some(magic::Group::Script) {
         return true;
     }
-    const BINARY: &[&str] = &[
-        "jpeg", "png", "gif", "webp", "tiff", "ico", "pdf", "heif_mp4", "riff", "mkv", "mp3",
-        "ogg", "flac", "ole", "rtf",
-    ];
     if !BINARY.contains(&class) {
         return false;
     }
     let call = hits.iter().any(|n| php_call(n));
     let sg = hits.iter().any(|n| n.starts_with("sg_"));
-    let echo_ok = call || sg;
-    let context = hits.iter().any(|n| {
+    binary_context(hits) || (call && sg)
+}
+
+/// CFM's rule 418 on one file part with a marker past the window, the condition
+/// it blocks on (`detect_body_facts_past` and `body_facts_past_enforced`):
+/// a PHP context marker, in a binary part not the short tag, and `<?=` only
+/// next to a call or a superglobal. The class and the markers as on the line.
+pub fn rule418(class: &str, hits: &[&str]) -> bool {
+    let binary = BINARY.contains(&class) || matches!(class, "bin" | "elf" | "exe");
+    if !binary {
+        return hits.iter().any(|n| php_context(n));
+    }
+    binary_context(hits)
+}
+
+/// The classes a PHP marker has no business in (CFM `BF_BINARY_CLASS`).
+const BINARY: &[&str] = &[
+    "jpeg", "png", "gif", "webp", "tiff", "ico", "pdf", "heif_mp4", "riff", "mkv", "mp3", "ogg",
+    "flac", "ole", "rtf",
+];
+
+// A PHP context marker that counts among binary bytes.
+fn binary_context(hits: &[&str]) -> bool {
+    let echo_ok = hits.iter().any(|n| php_call(n) || n.starts_with("sg_"));
+    hits.iter().any(|n| {
         let echo = matches!(*n, "php_echo" | "php_echo_pct");
         *n != "php_short" && php_context(n) && (!echo || echo_ok)
-    });
-    context || (call && sg)
+    })
 }
 
 /// Rule 418's PHP context markers (CFM `BF_PHP_CONTEXT`), listed as the Lua
@@ -650,6 +731,8 @@ fn tok_n(b: &[u8], max: usize) -> String {
 // ── the content sink: class, markers, size of the part being read ──────────
 
 struct Sink {
+    /// The field is MAX_FILE_SIZE: its value, as PHP reads the number.
+    num: Option<Strtoll>,
     part: Part,
     head: Vec<u8>,
     head_raw: Vec<u64>, // the raw offset of each head byte (urlencoded: of its last raw byte)
@@ -657,17 +740,132 @@ struct Sink {
     matcher: Option<Matcher>,
     /// A binary part with no script name: a bare `<?=` is chance bytes here.
     weak_off: bool,
+    /// In a file that is not scanned: how much of the body's own delimiter the
+    /// bytes so far end with (`Glue`).
+    glued: usize,
+    /// The name of an urlencoded pair past `max_parts`, not yet worked out:
+    /// most such pairs hold nothing and are only counted.
+    pending_name: Option<Vec<u8>>,
+}
+
+/// The body's delimiter (`--boundary`), searched in the files whose bytes are
+/// not scanned (archives) or not fully believed (`weak_off`: images, where a
+/// bare `<?=` is chance). No sender's own delimiter stands inside a file it
+/// sends; one that does is there for PHP, which reads on from inside a file
+/// that `MAX_FILE_SIZE` or its own `upload_max_filesize` cancels. From there on
+/// the file is scanned like text, so an archive's first bytes hide nothing.
+/// (The search starts after the MAGIC_LEN bytes that name the class; PHP reads
+/// on from byte 10238 at the earliest.)
+struct Glue {
+    delim: Vec<u8>,
+    /// Knuth-Morris-Pratt: on a mismatch after k bytes, how many still match.
+    back: Vec<u32>,
+}
+
+impl Glue {
+    fn new(boundary: &[u8]) -> Glue {
+        let delim = [b"--", boundary].concat();
+        let mut back = vec![0u32; delim.len()];
+        let mut k = 0usize;
+        for i in 1..delim.len() {
+            while k > 0 && delim[i] != delim[k] {
+                k = back[k - 1] as usize;
+            }
+            if delim[i] == delim[k] {
+                k += 1;
+            }
+            back[i] = k as u32;
+        }
+        Glue { delim, back }
+    }
+
+    /// The offset after the delimiter in `bytes`, `k` bytes of it matched
+    /// before; `k` is left at what `bytes` ends with.
+    fn find(&self, k: &mut usize, bytes: &[u8]) -> Option<usize> {
+        let mut i = 0;
+        while i < bytes.len() {
+            if *k == 0 {
+                i += memchr::memchr(b'-', &bytes[i..])?;
+            }
+            while *k > 0 && bytes[i] != self.delim[*k] {
+                *k = self.back[*k - 1] as usize;
+            }
+            if bytes[i] == self.delim[*k] {
+                *k += 1;
+            }
+            i += 1;
+            if *k == self.delim.len() {
+                *k = 0;
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+/// C's strtoll(value, NULL, 10) on a value read in pieces: white space, one
+/// sign, digits, saturating.
+#[derive(Default)]
+struct Strtoll {
+    st: u8, // 0 white space, 1 digits, 2 done
+    neg: bool,
+    v: i64,
+}
+
+impl Strtoll {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.st == 2 {
+                return;
+            }
+            match b {
+                b'0'..=b'9' => {
+                    self.st = 1;
+                    let d = i64::from(b - b'0');
+                    self.v = self.v.saturating_mul(10);
+                    self.v = if self.neg {
+                        self.v.saturating_sub(d)
+                    } else {
+                        self.v.saturating_add(d)
+                    };
+                }
+                b'+' | b'-' if self.st == 0 => {
+                    self.st = 1;
+                    self.neg = b == b'-';
+                }
+                _ if self.st == 0 && is_space(b) => {}
+                _ => self.st = 2,
+            }
+        }
+    }
 }
 
 impl Sink {
+    // As new, the buffers' memory kept.
+    fn reset(&mut self, raw_start: u64) {
+        let mut head = std::mem::take(&mut self.head);
+        let mut head_raw = std::mem::take(&mut self.head_raw);
+        let mut hits = std::mem::take(&mut self.part.hits);
+        head.clear();
+        head_raw.clear();
+        hits.clear();
+        *self = Sink::new(raw_start);
+        self.head = head;
+        self.head_raw = head_raw;
+        self.part.hits = hits;
+    }
+
     fn new(raw_start: u64) -> Sink {
         Sink {
+            num: None,
             part: Part::new(raw_start),
             head: Vec::new(),
             head_raw: Vec::new(),
             decided: false,
             matcher: None,
             weak_off: false,
+            glued: 0,
+            pending_name: None,
         }
     }
 }
@@ -679,11 +877,28 @@ pub struct Scanner<'a> {
     policy: Policy,
     facts: Facts,
     raw_pos: u64,
-    sink: Option<Sink>,
+    // boxed: a content byte run takes it out and puts it back
+    sink: Option<Box<Sink>>,
+    /// The part being read by PHP's reading after a MAX_FILE_SIZE cut
+    /// (`Mp::alt`), swapped with `sink` while that one runs.
+    alt_sink: Option<Box<Sink>>,
+    /// The parts both readings ended since they last stood at the same byte,
+    /// with where: kept in that order (the first reading's before PHP's at the
+    /// same byte), so the facts never depend on how the body was cut.
+    held: Vec<(u64, bool, Part)>,
+    hold: bool,
+    in_alt: bool,
+    /// The raw offset the running reading stands at, when it ends a part.
+    pos: u64,
     totals: [u32; markers::COUNT],
     st: State,
-    /// Parts kept past `max_parts` at rank 1 and 2.
-    extra: [usize; 2],
+    glue: Option<Box<Glue>>,
+    /// Parts kept past `max_parts`, by `Part::place`.
+    extra: [usize; 10],
+    /// The sink of the last pair `only_counted` dropped, for the next one, and
+    /// the buffer its name was in.
+    spare: Option<Box<Sink>>,
+    spare_name: Vec<u8>,
 }
 
 enum State {
@@ -701,9 +916,13 @@ impl<'a> Scanner<'a> {
         policy: Policy,
     ) -> Scanner<'a> {
         let ct = sapi_media_type(content_type);
+        let mut glue = None;
         let (enc, st) = if ct == b"multipart/form-data" {
             match boundary_of(content_type) {
-                Some(b) => (Encoding::Multipart, State::Mp(Box::new(Mp::new(b)))),
+                Some(b) => {
+                    glue = (b.len() <= MAX_BOUNDARY).then(|| Box::new(Glue::new(&b)));
+                    (Encoding::Multipart, State::Mp(Box::new(Mp::new(b))))
+                }
                 None => (Encoding::Multipart, State::Raw),
             }
         } else if ct == b"application/x-www-form-urlencoded" {
@@ -727,12 +946,21 @@ impl<'a> Scanner<'a> {
                 totals: Vec::new(),
                 past: false,
                 unkept_evidence: 0,
+                cancelled: 0,
             },
             raw_pos: 0,
             sink: None,
+            alt_sink: None,
+            held: Vec::new(),
+            hold: false,
+            in_alt: false,
+            pos: 0,
             totals: [0; markers::COUNT],
             st,
-            extra: [0; 2],
+            glue,
+            extra: [0; 10],
+            spare: None,
+            spare_name: Vec::new(),
         };
         if matches!(sc.st, State::Raw) {
             if enc == Encoding::Multipart {
@@ -785,16 +1013,27 @@ impl<'a> Scanner<'a> {
             self.close_part(s, false);
         }
         self.facts.n_parts += 1;
-        self.sink = Some(Sink::new(raw_start));
-        &mut self.sink.as_mut().unwrap().part
+        let sink = match self.spare.take() {
+            Some(mut s) => {
+                s.reset(raw_start);
+                s
+            }
+            None => Box::new(Sink::new(raw_start)),
+        };
+        &mut self.sink.insert(sink).part
     }
 
-    fn close_part(&mut self, mut s: Sink, open: bool) {
+    fn close_part(&mut self, mut s: Box<Sink>, open: bool) {
+        if self.only_counted(&mut s) {
+            self.spare = Some(s);
+            return;
+        }
         if !s.decided {
             self.decide(&mut s);
         }
         let p = &mut s.part;
         p.open = open;
+        p.inside = self.in_alt;
         let by_ext = p.ext.as_deref().and_then(magic::ext_group);
         let by_ct = p.ct.as_deref().and_then(magic::ct_group);
         if let Some(w) = by_ext.or(by_ct) {
@@ -812,25 +1051,84 @@ impl<'a> Scanner<'a> {
         {
             p.mismatch = true;
         }
+        if self.hold {
+            self.held.push((self.pos, self.in_alt, s.part));
+        } else {
+            self.keep(s.part);
+        }
+    }
+
+    // An urlencoded pair past `max_parts` that will not be listed: one with no
+    // marker in it, or one more when the places for such evidence are taken
+    // (the pairs that do not reach here are listed or were long). It is only
+    // counted, without the work of saying what it is: a body of `a&a&...` or
+    // `a=<?=&...` is millions of these.
+    fn only_counted(&mut self, s: &mut Sink) -> bool {
+        let Some(name) = s.pending_name.take() else {
+            return false;
+        };
+        let mut evidence = s.decided || !s.part.name_hits.is_empty();
+        if !evidence && !s.head.is_empty() {
+            Matcher::new(self.needles).feed(self.needles, &s.head, |_, _| evidence = true);
+        }
+        if evidence {
+            if !s.decided {
+                // what `decide` asks of the key is whether there is one
+                s.part.php_key = key_of(&name).then(Vec::new);
+                self.decide(s);
+            }
+            if s.part.size >= MAGIC_LEN as u64 || self.room_for(&s.part).is_some() {
+                s.part.set_name(&name, self.limits.max_name);
+                return false;
+            }
+            if s.part.evidence() {
+                self.facts.unkept_evidence += 1;
+            }
+        }
+        self.spare_name = name;
+        true
+    }
+
+    // Both readings stand at the same byte: keep what they ended on the way.
+    fn release(&mut self) {
+        self.hold = false;
+        let mut held = std::mem::take(&mut self.held);
+        held.sort_by_key(|h| (h.0, h.1)); // stable: each reading's own order stays
+        for (_, _, p) in held {
+            self.keep(p);
+        }
+    }
+
+    // The place (`Part::place`) a part is still listed at past `max_parts`.
+    fn room_for(&self, part: &Part) -> Option<usize> {
+        let rank = part.rank();
+        let most = match rank {
+            0 | 1 => self.limits.php_max_file_uploads as usize,
+            2 => self.limits.max_evidence_parts,
+            3 => self.limits.max_evidence_parts / 2,
+            _ => return None,
+        };
+        let place = part.place(rank);
+        (self.extra[place] < most).then_some(place)
+    }
+
+    // List a part, or count it past the caps.
+    fn keep(&mut self, mut part: Part) {
+        part.hits.shrink_to_fit();
+        part.name_hits.shrink_to_fit();
         if self.facts.parts.len() < self.limits.max_parts {
-            self.facts.parts.push(s.part);
+            self.facts.parts.push(part);
             return;
         }
         // past the cap: what the rules read first, decoys last (Part::rank)
-        let keep = match s.part.rank() {
-            0 | 1 => true,
-            2 => self.extra[0] < self.limits.max_evidence_parts,
-            3 => self.extra[1] < self.limits.max_evidence_parts / 2,
-            _ => false,
-        };
-        if keep {
-            match s.part.rank() {
-                2 => self.extra[0] += 1,
-                3 => self.extra[1] += 1,
-                _ => {}
-            }
-            self.facts.parts.push(s.part);
-        } else if s.part.evidence() {
+        // (files PHP reads are at most php_max_file_uploads, but one reading
+        // after each MAX_FILE_SIZE cut can add its own: bounded here too, and
+        // counted apart, rank 0 from 1 as well, so no decoy displaces a part
+        // the rule blocks on)
+        if let Some(place) = self.room_for(&part) {
+            self.extra[place] += 1;
+            self.facts.parts.push(part);
+        } else if part.evidence() {
             self.facts.unkept_evidence += 1;
         }
     }
@@ -839,6 +1137,9 @@ impl<'a> Scanner<'a> {
     // policy and replay the head through the matcher.
     fn decide(&mut self, s: &mut Sink) {
         s.decided = true;
+        if let Some(name) = s.pending_name.take() {
+            s.part.set_name(&name, self.limits.max_name);
+        }
         s.part.class = magic::classify(&s.head);
         s.part.scanned = self.policy.scan.contains(&s.part.class);
         s.part.clamav = self.policy.clamav.contains(&s.part.class);
@@ -852,6 +1153,13 @@ impl<'a> Scanner<'a> {
             s.part.scanned = true;
             s.part.clamav = true;
         }
+        // A form field is text to the application, whatever its first bytes
+        // say, and they are the sender's: `BZh` or `PK\x03\x04` in front of a
+        // shell must not read as an archive to skip. (`file` parts and a raw
+        // body keep the skip: real archives are sent there.)
+        if !s.part.file && s.part.php_key.is_some() {
+            s.part.scanned = true;
+        }
         // In a known binary format a bare `<?=` is a chance match: there it
         // counts only verified (PHP follows it); the strong markers
         // (`<?php`, `system(`, ...) still count as they are, an image magic
@@ -863,13 +1171,18 @@ impl<'a> Scanner<'a> {
             s.matcher = Some(Matcher::new(self.needles));
             let head = std::mem::take(&mut s.head);
             let raw = std::mem::take(&mut s.head_raw);
-            for (j, &b) in head.iter().enumerate() {
-                self.match_bytes(
-                    s,
-                    &[b],
-                    j as u64,
-                    raw.get(j).copied().unwrap_or(s.part.raw_start),
-                );
+            // in runs that are contiguous in the body (an escape ends one)
+            let mut from = 0;
+            for j in 1..=head.len() {
+                if j == head.len() || raw[j] != raw[j - 1] + 1 {
+                    self.match_bytes(s, &head[from..j], from as u64, raw[from]);
+                    from = j;
+                }
+            }
+            if s.part.size < MAGIC_LEN as u64 {
+                // the part ended: the buffers may serve the next one
+                (s.head, s.head_raw) = (head, raw);
+                return;
             }
         }
         s.head = Vec::new();
@@ -930,6 +1243,9 @@ impl<'a> Scanner<'a> {
         let Some(mut s) = self.sink.take() else {
             return;
         };
+        if let Some(n) = s.num.as_mut() {
+            n.feed(bytes);
+        }
         let mut bytes = bytes;
         let mut raw_base = raw_base;
         if !s.decided {
@@ -945,8 +1261,23 @@ impl<'a> Scanner<'a> {
             }
         }
         if !bytes.is_empty() {
-            let dec_base = s.part.size;
+            let mut dec_base = s.part.size;
             s.part.size += bytes.len() as u64;
+            if s.part.file && (s.matcher.is_none() || s.weak_off) {
+                let at = self.glue.as_ref().and_then(|g| g.find(&mut s.glued, bytes));
+                if let Some(at) = at {
+                    let (before, after) = bytes.split_at(at);
+                    if s.matcher.is_some() {
+                        self.match_bytes(&mut s, before, dec_base, raw_base);
+                    }
+                    s.part.scanned = true;
+                    s.weak_off = false;
+                    s.matcher.get_or_insert_with(|| Matcher::new(self.needles));
+                    bytes = after;
+                    dec_base += at as u64;
+                    raw_base += at as u64;
+                }
+            }
             if s.matcher.is_some() {
                 self.match_bytes(&mut s, bytes, dec_base, raw_base);
             }
@@ -1040,7 +1371,41 @@ pub fn boundary_of(ct: &[u8]) -> Option<Vec<u8>> {
 //   filename is not read (UPLOAD_ERR_NO_FILE);
 // * the content ends at the first "\n--boundary" (a prefix: "\n--boundaryX"
 //   ends it too), or at the end of the body when its last bytes are the start
-//   of one; the CR before it is not content.
+//   of one; the CR before it is not content;
+// * a field named MAX_FILE_SIZE (any case; its strtoll, the last one sent)
+//   bounds every file after it. A file past the bound is cancelled in the
+//   middle: PHP takes one more read, then looks for a line that equals
+//   "--boundary" FROM THERE, so one glued to the file's bytes with no LF before
+//   it, which ends nobody's content, starts a part. `Reads` finds that point,
+//   and `Mp::alt` reads on from it as PHP does, until a delimiter line is a
+//   part's start to both readings.
+//
+// The first reading goes on too: the cancelled file is still reported whole.
+// Both are reported, so a wrong guess about the cut hides nothing (another
+// origin, an extension that reads uploads itself). upload_max_filesize cuts a
+// file the same way, at a limit the edge does not know: the part PHP finds is
+// not listed there, but its bytes are scanned as the file's (`Glue`).
+
+/// PHP reads a file in pieces: a buffer filled to 5120 bytes (FILLUNIT), of
+/// which one read takes at most 5119, and none of what may be the start of a
+/// delimiter at the buffer's end (nor a CR in front of that).
+const FILLUNIT: u64 = 5120;
+
+/// The longest boundary for which that holds. PHP's buffer is the boundary's
+/// length + 6 when that is more than 5120, and then what a read finds in it
+/// depends on every line before. Nobody sends one (RFC 2046: at most 70
+/// bytes), and CFM's rule 10033 refuses it: no second reading there.
+const MAX_BOUNDARY: usize = FILLUNIT as usize - 6;
+
+/// Where PHP stops reading a file that MAX_FILE_SIZE cancels.
+#[derive(Clone, Copy)]
+struct Reads {
+    /// Raw offset of the read's first byte.
+    at: u64,
+    /// Bytes PHP wrote so far.
+    total: i64,
+    cancelled: bool,
+}
 
 enum MpState {
     /// Lines until one equals the delimiter.
@@ -1079,6 +1444,18 @@ struct Mp {
     anon: u32,
     skip: bool,
     uploads: u32,
+    /// MAX_FILE_SIZE as the last such field gave it; 0: none.
+    max_file_size: i64,
+    /// The file being read, while MAX_FILE_SIZE may cancel it.
+    reads: Option<Reads>,
+    /// The raw offset after the last line that started a part.
+    part_at: u64,
+    /// The last content byte before the current read's end.
+    last: u8,
+    /// PHP's own reading, since it cancelled a file this one reads whole.
+    alt: Option<Box<Mp>>,
+    /// This is that reading.
+    is_alt: bool,
 }
 
 impl Mp {
@@ -1101,7 +1478,59 @@ impl Mp {
             anon: 0,
             skip: false,
             uploads: 0,
+            max_file_size: 0,
+            reads: None,
+            part_at: 0,
+            last: 0,
+            alt: None,
+            is_alt: false,
         }
+    }
+
+    // PHP's reading from the point where it cancelled this one's file.
+    fn fork(&self) -> Mp {
+        Mp {
+            delim: self.delim.clone(),
+            nl_delim: self.nl_delim.clone(),
+            bufsize: self.bufsize,
+            anon: self.anon,
+            skip: self.skip,
+            uploads: self.uploads,
+            max_file_size: self.max_file_size,
+            is_alt: true,
+            ..Mp::new(Vec::new())
+        }
+    }
+
+    /// One of PHP's reads of the current file is complete: `end` is the raw
+    /// offset of its buffer's end, `m` how much of a delimiter the buffer ends
+    /// with, `cr` whether a CR stands in front of that. The offset PHP looks
+    /// for the next part from, when this read was the one after the cancel.
+    fn read_done(&mut self, end: u64, m: usize, cr: bool) -> Option<u64> {
+        let r = self.reads.as_mut()?;
+        let next = match m {
+            0 => end - 1,
+            m => end - m as u64 - u64::from(cr),
+        };
+        if next <= r.at {
+            // A read that takes nothing: PHP ends the file there. Only a
+            // boundary longer than `MAX_BOUNDARY` can do it, and those
+            // are not read this way; without this the loop would never end.
+            self.reads = None;
+            return None;
+        }
+        if r.cancelled {
+            self.reads = None;
+            return Some(next);
+        }
+        let n = next.saturating_sub(r.at) as i64;
+        if r.total.saturating_add(n) > self.max_file_size {
+            r.cancelled = true;
+        } else {
+            r.total += n;
+        }
+        r.at = next;
+        None
     }
 
     /// Take bytes of the current line from `rest`: Some(lf) when the line is
@@ -1122,21 +1551,128 @@ impl Mp {
     fn feed(&mut self, sc: &mut Scanner, chunk: &[u8], base: u64) {
         let mut i = 0;
         while i < chunk.len() {
+            let (from, had) = (i, self.alt.is_some());
+            sc.hold = had;
+            // two readings: in slices, so the parts held between them are few
+            let to = if had {
+                (i + 65536).min(chunk.len())
+            } else {
+                chunk.len()
+            };
+            i += self.run(sc, &chunk[i..to], base + i as u64);
+            if !had {
+                continue; // one reading, or PHP's just started, at `i`
+            }
+            let Some(mut alt) = self.alt.take() else {
+                continue;
+            };
+            alt.run_alt(sc, &chunk[from..i], base + from as u64);
+            sc.release();
+            if self.part_at == base + i as u64 && alt.part_at == self.part_at {
+                // The same line starts a part to both: one reading again. What
+                // PHP counted differently is kept only where that reads more
+                // files: a wrong guess about the cut must not stop the reading
+                // of a real one. (The price: when PHP does skip the files that
+                // follow, a form field glued into one of them is not listed.)
+                self.max_file_size = alt.max_file_size;
+                self.anon = alt.anon;
+                self.uploads = self.uploads.min(alt.uploads);
+                self.skip &= alt.skip;
+                // a part whose content PHP does not read is still open
+                if let Some(s) = sc.alt_sink.take() {
+                    sc.in_alt = true;
+                    sc.close_part(s, false);
+                    sc.in_alt = false;
+                }
+            } else {
+                self.alt = Some(alt);
+            }
+        }
+    }
+
+    // Run PHP's reading with its own part, and the first one's facts kept.
+    fn run_alt(&mut self, sc: &mut Scanner, bytes: &[u8], base: u64) {
+        let kept = (sc.facts.closed, sc.facts.garbled, sc.facts.skipped);
+        std::mem::swap(&mut sc.sink, &mut sc.alt_sink);
+        sc.in_alt = true;
+        let mut i = 0;
+        while i < bytes.len() {
+            i += self.run(sc, &bytes[i..], base + i as u64);
+        }
+        sc.in_alt = false;
+        std::mem::swap(&mut sc.sink, &mut sc.alt_sink);
+        (sc.facts.closed, sc.facts.garbled, sc.facts.skipped) = kept;
+    }
+
+    // PHP cancelled the current file and reads on at raw offset `at`: the
+    // bytes from there to `end` are the last content byte, or a CR and the
+    // start of a delimiter.
+    fn cancelled(&mut self, sc: &mut Scanner, at: u64, m: usize, cr: bool) {
+        let mut back = Vec::with_capacity(m + 1);
+        if m == 0 {
+            back.push(self.last);
+        } else {
+            if cr {
+                back.push(b'\r');
+            }
+            back.extend_from_slice(&self.nl_delim[..m]);
+        }
+        if self.is_alt {
+            sc.end_part();
+            self.line.clear();
+            self.st = MpState::Seek;
+            self.run(sc, &back, at);
+        } else if self.alt.is_none() {
+            sc.facts.cancelled += 1;
+            let mut alt = Box::new(self.fork());
+            alt.run_alt(sc, &back, at);
+            self.alt = Some(alt);
+        }
+    }
+
+    /// Read on; the bytes read. Less than all of `chunk` when another reading
+    /// must catch up: PHP's started here, or a line started a part while it
+    /// runs.
+    fn run(&mut self, sc: &mut Scanner, chunk: &[u8], base: u64) -> usize {
+        let mut i = 0;
+        while i < chunk.len() {
+            // the end of PHP's buffer in a file MAX_FILE_SIZE may cancel
+            let mut room = chunk.len() - i;
+            if let (Some(r), MpState::Content { m, cr }) = (self.reads, &self.st) {
+                let (end, pos) = (r.at + FILLUNIT, base + i as u64);
+                if pos >= end {
+                    let (m, cr) = (*m, *cr);
+                    sc.pos = pos;
+                    if let Some(at) = self.read_done(pos, m, cr) {
+                        self.cancelled(sc, at, m, cr);
+                        if self.alt.is_some() {
+                            return i;
+                        }
+                    }
+                    continue;
+                }
+                room = room.min((end - pos) as usize);
+                self.last = chunk[i + room - 1];
+            }
             match &mut self.st {
                 MpState::Seek => {
                     let (n, done) = self.take_line(&chunk[i..]);
                     i += n;
                     if let Some(lf) = done {
                         let line = std::mem::take(&mut self.line);
-                        self.seek_line(sc, c_line(&line, lf));
+                        self.seek_line(sc, c_line(&line, lf), base + i as u64);
                         self.line = line;
                         self.line.clear();
+                        if self.alt.is_some() && self.part_at == base + i as u64 {
+                            return i;
+                        }
                     }
                 }
                 MpState::Headers => {
                     let (n, done) = self.take_line(&chunk[i..]);
                     i += n;
                     if let Some(lf) = done {
+                        sc.pos = base + i as u64;
                         let line = std::mem::take(&mut self.line);
                         self.header_line(sc, c_line(&line, lf), base + i as u64);
                         self.line = line;
@@ -1150,11 +1686,11 @@ impl Mp {
                 MpState::Content { m, cr } => {
                     if *m == 0 {
                         // fast path: everything up to the next LF is content
-                        let rest = &chunk[i..];
+                        let rest = &chunk[i..i + room];
                         match memchr::memchr(b'\n', rest) {
                             None => {
                                 Mp::emit(sc, rest, base + i as u64, cr);
-                                i = chunk.len();
+                                i += rest.len();
                             }
                             Some(p) => {
                                 Mp::emit(sc, &rest[..p], base + i as u64, cr);
@@ -1171,6 +1707,11 @@ impl Mp {
                         if k + 1 == self.nl_delim.len() {
                             // the part ended; the held CR was the line end's.
                             // The rest of this line is find_boundary's.
+                            if let Some(n) = sc.sink.as_ref().and_then(|s| s.num.as_ref()) {
+                                self.max_file_size = n.v;
+                            }
+                            sc.pos = base + i as u64;
+                            self.reads = None;
                             sc.end_part();
                             self.line.clear();
                             self.line.extend_from_slice(&self.delim);
@@ -1190,10 +1731,13 @@ impl Mp {
                 }
             }
         }
+        i
     }
 
-    fn seek_line(&mut self, sc: &mut Scanner, line: &[u8]) {
+    // `next` is the raw offset after the line.
+    fn seek_line(&mut self, sc: &mut Scanner, line: &[u8], next: u64) {
         if line == &self.delim[..] {
+            self.part_at = next;
             sc.facts.closed = false;
             self.cur = Cur::None;
             self.cd_seen = false;
@@ -1281,15 +1825,24 @@ impl Mp {
         let cd = std::mem::take(&mut self.cd);
         let max_name = sc.limits.max_name;
         let max_uploads = sc.limits.php_max_file_uploads;
-        let ct = Some(media_type(&self.ct)).filter(|t| !t.is_empty());
+        let mut ct = media_type(&self.ct);
+        while ct.len() > 256 {
+            ct.pop(); // bytes that are not UTF-8 became three each
+        }
+        let ct = Some(ct).filter(|t| !t.is_empty());
         if cd.filename.is_none() && cd.name.is_some() {
             let name = cd.name.unwrap_or_default();
             let p = sc.open_part(raw_start);
             p.ct = ct;
-            p.php_key = php_key(&name);
+            p.php_key = kept_key(&name, max_name);
             p.php_array = php_is_array(&name);
             p.name = name[..name.len().min(max_name)].to_vec();
             p.name_hits = cd.names.hits;
+            if name.eq_ignore_ascii_case(b"MAX_FILE_SIZE") {
+                if let Some(s) = sc.sink.as_mut() {
+                    s.num = Some(Strtoll::default());
+                }
+            }
             self.st = MpState::Content { m: 0, cr: false };
             return;
         }
@@ -1297,9 +1850,13 @@ impl Mp {
             self.skip = true;
         }
         let Some(f) = cd.filename else {
+            self.st = MpState::Tail;
+            if self.is_alt {
+                sc.end_part(); // one PHP does not read may still be open
+                return; // PHP reads no further; the first reading does
+            }
             sc.facts.garbled = true;
             sc.open_part(raw_start).name_hits = cd.names.hits;
-            self.st = MpState::Tail;
             return;
         };
         let (name, brackets_ok) = match cd.name {
@@ -1316,7 +1873,11 @@ impl Mp {
         let p = sc.open_part(raw_start);
         p.file = true;
         p.ct = ct;
-        p.php_key = if self.skip { None } else { php_key(&name) };
+        p.php_key = if self.skip {
+            None
+        } else {
+            kept_key(&name, max_name)
+        };
         p.php_array = php_is_array(&name);
         p.name = name[..name.len().min(max_name)].to_vec();
         p.no_file = f.is_empty();
@@ -1330,6 +1891,14 @@ impl Mp {
             self.st = MpState::Seek;
         } else {
             self.uploads += 1;
+            let may_cut = self.max_file_size != 0
+                && self.alt.is_none()
+                && self.delim.len() - 2 <= MAX_BOUNDARY;
+            self.reads = may_cut.then_some(Reads {
+                at: raw_start,
+                total: 0,
+                cancelled: false,
+            });
             self.st = MpState::Content { m: 0, cr: false };
         }
     }
@@ -1353,6 +1922,19 @@ impl Mp {
     }
 
     fn finish(&mut self, sc: &mut Scanner) {
+        if let Some(mut alt) = self.alt.take() {
+            let kept = (sc.facts.closed, sc.facts.garbled, sc.facts.skipped);
+            std::mem::swap(&mut sc.sink, &mut sc.alt_sink);
+            sc.in_alt = true;
+            alt.finish(sc);
+            if let Some(s) = sc.sink.take() {
+                let open = matches!(alt.st, MpState::Content { .. });
+                sc.close_part(s, open);
+            }
+            sc.in_alt = false;
+            std::mem::swap(&mut sc.sink, &mut sc.alt_sink);
+            (sc.facts.closed, sc.facts.garbled, sc.facts.skipped) = kept;
+        }
         match &mut self.st {
             // PHP: the trailing start of a delimiter ends the content, and the
             // CR before it goes with it; a lone CR at the very end is content
@@ -1455,11 +2037,13 @@ struct Cd {
     brackets_ok: bool,
     filename: Option<Vec<u8>>,
     names: Names,
+    blank: bool, // see spare_space
 }
 
 impl Default for Cd {
     fn default() -> Cd {
         Cd {
+            blank: false,
             lead: true,
             quote: None,
             bs: false,
@@ -1485,6 +2069,18 @@ impl Default for Cd {
 }
 
 const VAL_MAX: usize = 65536;
+
+/// How many of the spaces in front of a name are kept. PHP drops them, however
+/// many: 64 KB of them must not fill the buffer and hide the name behind them.
+/// Some are, so `  MAX_FILE_SIZE` is still another name.
+const LEAD_SPACES: usize = 256;
+
+/// Whether the byte is a space in front of a name that has enough of them.
+/// `blank`: the name so far is spaces only (kept here, one test a byte).
+fn spare_space(name: &[u8], blank: &mut bool, b: u8) -> bool {
+    *blank = b == b' ' && (name.is_empty() || *blank);
+    *blank && name.len() >= LEAD_SPACES
+}
 
 impl Cd {
     fn feed(&mut self, n: &Needles, bytes: &[u8]) {
@@ -1642,6 +2238,9 @@ impl Cd {
                 self.br_bad = true;
             }
         }
+        if self.which == 1 && spare_space(&self.val, &mut self.blank, b) {
+            return;
+        }
         if self.val.len() < VAL_MAX {
             self.val.push(b);
         } else if self.which == 2 {
@@ -1733,6 +2332,17 @@ fn ext_of(name: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(e).to_ascii_lowercase())
 }
 
+// Whether PHP registers anything under the name (`php_key` is not None).
+fn key_of(name: &[u8]) -> bool {
+    matches!(name.iter().find(|&&c| c != b' '), Some(&c) if c != b'[' && c != 0)
+}
+
+// The key as a part keeps it.
+fn kept_key(name: &[u8], max: usize) -> Option<Vec<u8>> {
+    let k = php_key(name)?;
+    Some(k[..k.len().min(max)].to_vec())
+}
+
 /// The top-level key PHP registers for a variable name (main/php_variables.c
 /// php_register_variable_ex): cut at a NUL, leading spaces dropped, ' ' and
 /// '.' before the first '[' become '_'; a first '[' with no ']' after it
@@ -1809,6 +2419,7 @@ struct Ue {
     // the scanner together (one call per byte moved the whole part each time)
     run: Vec<u8>,
     run_raw: u64,
+    blank: bool, // see spare_space
 }
 
 impl Ue {
@@ -1823,6 +2434,7 @@ impl Ue {
             started: false,
             run: Vec::new(),
             run_raw: 0,
+            blank: false,
         }
     }
 
@@ -1860,14 +2472,8 @@ impl Ue {
                 }
                 b'=' if self.at == UeAt::Name => {
                     self.at = UeAt::Value;
-                    let max_name = sc.limits.max_name;
-                    let name = std::mem::take(&mut self.name);
-                    let hits = std::mem::take(&mut self.names.hits);
+                    self.name_done(sc);
                     if let Some(s) = sc.sink.as_mut() {
-                        s.part.php_key = php_key(&name);
-                        s.part.php_array = php_is_array(&name);
-                        s.part.name = name[..name.len().min(max_name)].to_vec();
-                        s.part.name_hits = hits;
                         s.part.raw_start = raw + 1;
                     }
                 }
@@ -1894,6 +2500,11 @@ impl Ue {
         self.name.clear();
         self.names = Names::default();
         sc.open_part(raw);
+        // the buffer of a pair that was only counted
+        if (1..=4096).contains(&sc.spare_name.capacity()) {
+            self.name = std::mem::take(&mut sc.spare_name);
+            self.name.clear();
+        }
     }
 
     fn out(&mut self, sc: &mut Scanner, b: u8, raw: u64) {
@@ -1902,7 +2513,7 @@ impl Ue {
                 // php_key needs the name: kept up to 64 KB to bound memory;
                 // its markers are found over all of it
                 self.names.feed(sc.needles, &[b]);
-                if self.name.len() < 65536 {
+                if !spare_space(&self.name, &mut self.blank, b) && self.name.len() < VAL_MAX {
                     self.name.push(b);
                 }
             }
@@ -1923,6 +2534,21 @@ impl Ue {
         }
     }
 
+    // The pair's name is complete.
+    fn name_done(&mut self, sc: &mut Scanner) {
+        let full = sc.facts.parts.len() >= sc.limits.max_parts;
+        let max_name = sc.limits.max_name;
+        let name = std::mem::take(&mut self.name);
+        let hits = std::mem::take(&mut self.names.hits);
+        let Some(s) = sc.sink.as_mut() else { return };
+        s.part.name_hits = hits;
+        if full {
+            s.pending_name = Some(name);
+        } else {
+            s.part.set_name(&name, max_name);
+        }
+    }
+
     fn end_field(&mut self, sc: &mut Scanner) {
         if self.pct > 0 {
             let held = self.pct;
@@ -1934,15 +2560,7 @@ impl Ue {
         }
         self.flush(sc);
         if self.at == UeAt::Name {
-            let max_name = sc.limits.max_name;
-            let name = std::mem::take(&mut self.name);
-            let hits = std::mem::take(&mut self.names.hits);
-            if let Some(s) = sc.sink.as_mut() {
-                s.part.php_key = php_key(&name);
-                s.part.php_array = php_is_array(&name);
-                s.part.name = name[..name.len().min(max_name)].to_vec();
-                s.part.name_hits = hits;
-            }
+            self.name_done(sc);
         }
     }
 

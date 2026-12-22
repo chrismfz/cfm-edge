@@ -54,7 +54,10 @@ reports:
 
 Which classes are scanned and which go to ClamAV is `Policy`, a table. It
 scans every class but compressed archives (zip, gzip, bzip2, xz, rar, 7z),
-whose bytes hide nothing readable. Images are scanned: a PNG or GIF with PHP
+whose bytes hide nothing readable. A form field is always scanned: its first
+bytes are the sender's, and `BZh` in front of a shell must not skip it. So is
+an archive from the point where the body's own delimiter stands inside it, and
+from there a bare `<?=` counts in an image too. Images are scanned: a PNG or GIF with PHP
 after its header is a known webshell shape.
 
 Three rules from the fleet's `kind=parts` reading (2026-12-15, 8 nodes) sit
@@ -127,7 +130,15 @@ a test in `tests/behaviour.rs`:
   - a file whose filename is empty is not read (`no_file`);
   - after `max_file_uploads` (PHP's default 20, `Limits::php_max_file_uploads`)
     files, every later file is skipped unread: its content is not a part, and
-    a delimiter inside it starts the next one.
+    a delimiter inside it starts the next one;
+  - a file over the form's `MAX_FILE_SIZE` field is cancelled in the middle.
+    PHP reads files 5119 bytes at a time; it takes one more read, then looks
+    for a delimiter line from there. So `--boundary` glued to the file's
+    bytes, with no line end before it, starts a part if it stands exactly
+    there. Both readings are reported: the file whole, as another origin
+    would keep it, and the parts PHP finds inside it (`Facts::cancelled`
+    counts such files; it is not on the summary line). They are read side by
+    side until one delimiter line starts a part to both.
 - Keys (`php_key`, from `php_register_variable_ex`):
   - the name is cut at a NUL and leading spaces are dropped;
   - ` ` and `.` become `_` before the first `[`;
@@ -135,14 +146,25 @@ a test in `tests/behaviour.rs`:
     after it.
 
 Not mirrored: `max_input_vars`, a `max_file_uploads` other than the default,
-and `enable_post_data_reading`. PHP 8.3.6 refuses a boundary over 5116 bytes
-("Boundary too large"; older PHP reads it); this reads it, so it scans more,
-never less.
+and `enable_post_data_reading`. `upload_max_filesize` cancels a file the same
+way as `MAX_FILE_SIZE`, at a limit only the host's PHP knows: a part hidden
+at that offset is not listed (its name and extension are unknown to the
+rules), but its bytes are scanned as part of the file around it, an archive
+included: the body's own delimiter inside one ends the skip. PHP 8.3.6 refuses a boundary over 5116 bytes
+("Boundary too large"; older PHP reads it, with a buffer that no longer holds
+a whole delimiter). This reads it as one that does, and looks for no parts in
+cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
+
+Known gap, form fields only: after a file PHP skips (a name whose brackets do
+not close, or past its own `max_file_uploads`, 20 unless raised, where this
+reads 1000), PHP looks for a delimiter inside that file's bytes. A field glued
+into a file there is read as the file's content: its markers are the file's.
 
 ## Tests
 
 ```sh
 cargo test                       # behaviour, chunk invariance, robustness
+                                 # (this and the next: make test-rust, and CI)
 CFM_BODY_PHP=1 cargo test --release --test php_diff
 CFM_BODY_PHP=1 CFM_BODY_PHP_N=60000 CFM_BODY_PHP_SEED=11 cargo test --release --test php_diff
 cargo run --release --example bench
@@ -163,7 +185,9 @@ cargo run --example facts -- 'multipart/form-data; boundary=b' body.bin
   `php_tag` here (more is allowed). The cases include the shapes an adversarial review found:
   lines around 5120 bytes, 70 headers, 9 KB of headers, 21 files, the
   Content-Type and boundary variants. With `CFM_BODY_PHP=1` set, a missing
-  `php` fails the test; it never skips. Measured against PHP 8.3.6 on
+  `php` fails the test; it never skips. In a body with a `MAX_FILE_SIZE`
+  field every part PHP registers must be one of ours (more is allowed: the
+  cancelled file). Measured against PHP 8.3.6 on
   2026-12-14: 180,000 mutations over six seeds, zero differences.
 
 ## Fuzzing
@@ -245,6 +269,12 @@ Release build, one core, 8 KB chunks, per 1 MB body:
 | urlencoded, one value | ~6.7 ms |
 | urlencoded, one 1 MB key (worst case) | ~7.8 ms |
 
+The cost of a hostile body, per byte against plain bytes (~5 ns; 2026-12-22):
+`&&&...` 22 ns (it was 98), `a&a&...` 17 (86), `a=<?=&...` 25 (50), a
+multipart value of CRLFs 17 to 30 (52 to 104), the same read twice
+(`MAX_FILE_SIZE`, above) twice that, an image of CRLFs 25 to 40. An urlencoded pair past `max_parts` that
+will not be listed is only counted (`only_counted`).
+
 Urlencoded decodes byte by byte; that is the obvious place to make it
 faster. For scale, the Lua WAF averages 14 ms per cut body today. Speed is
 not the reason for this crate; reading the whole body is.
@@ -255,16 +285,27 @@ not the reason for this crate; reading the whole body is.
   functions are `unsafe extern "C"` with their contract written down.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
+- What one body makes it hold is bounded and small (`tests/memory.rs`: at
+  most ~12 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
+  millions of tiny pairs): a client can hold a request open for minutes, and
+  many at once. Everything a part keeps from the sender is cut (`max_name`).
 - No allocation per byte, and bounded state per part. The kept part list is
   capped (`Limits::max_parts`), but every part is still read and counted.
   Past the cap a part is kept by its rank (`Part::rank`, what CFM's rules
   read first): 0, a file PHP reads on which CFM's rule 419 blocks the
   request (`cfm_body::rule419`, a copy of the Lua run against the shared
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
-  (a marker, a name marker, `~mm`); both always (PHP reads at most
-  `php_max_file_uploads`); 2, PHP in the content (an opening tag, the short
+  (a marker, a name marker, `~mm`); up to `php_max_file_uploads` of each,
+  which PHP's own files never pass (only parts found in cancelled files
+  can); 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to
   `Limits::max_evidence_parts` (32); 3, other evidence, up to 16. Past those it is counted (`Facts::unkept_evidence`).
+  Within rank 1 the files CFM's rule 418 blocks on come first
+  (`cfm_body::rule418`, run against `tests/fixtures/rule418.txt`, which CFM's
+  Lua wrote): 19 odd-looking files with long tokens once pushed a shell off
+  the line, and its block became a log line. A part found only inside a
+  cancelled file (`Part::inside`) is counted apart and written after the
+  others of its place, so it displaces none.
   Padding a body with hundreds of plain fields, or with cheap evidence the
   rules ignore (`a=$_SERVER`), must not hide a shell after them.
 - `Facts::summary_max` fits the summary line into a budget (ngx_cfm's 4 KB)

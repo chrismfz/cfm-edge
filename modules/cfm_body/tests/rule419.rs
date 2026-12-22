@@ -37,3 +37,20 @@ fn rule419_matches_the_fixture() {
     }
     assert!(n >= 110, "the whole fixture was read ({n} rows)");
 }
+
+/// Rule 418's block, against what CFM's own Lua answered.
+#[test]
+fn rule418_matches_what_the_lua_answered() {
+    let mut n = 0;
+    for line in include_str!("fixtures/rule418.txt").lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split_whitespace().collect();
+        assert!(f.len() == 3 && matches!(f[2], "0" | "1"), "{line}");
+        let hits: Vec<&str> = f[1].split(',').collect();
+        assert_eq!(cfm_body::rule418(f[0], &hits), f[2] == "1", "{line}");
+        n += 1;
+    }
+    assert!(n >= 590, "the whole fixture was read ({n} rows)");
+}

@@ -29,7 +29,7 @@ ln -s "$BIN" "$W/bin/nginx"
 export PATH="$W/bin:$PATH"
 
 # ngx_cfm is in every build: cfm_body.t's cases always run.
-if ! "$BIN" -V 2>&1 | grep -q ngx_cfm; then
+if ! grep -q ngx_cfm <<<"$("$BIN" -V 2>&1)"; then
     echo "FAIL  the binary has no ngx_cfm (every build has it)" >&2; exit 1
 fi
 

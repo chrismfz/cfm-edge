@@ -31,9 +31,21 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck >/dev/null
       - run: make lint
 
+  # The body, WAF and certificate parsers' own tests, the scanner compared with
+  # a real PHP: the only place a wrong offset in PHP's reading shows.
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq php-cli >/dev/null
+      - name: the toolchain versions.env pins
+        run: . ./versions.env && rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - run: make test-rust
+
   # ONE rpm, built on EL8 (glibc 2.28 floor), shipped to every EL.
   build:
-    needs: lint
+    needs: [lint, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

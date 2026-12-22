@@ -37,6 +37,33 @@ Fixed / Hardened / Security / Removed**.
   boundary on a second line, was enough: PHP saved the file, and the facts
   said there was none. CFM's rule 419 then did not see it, and 418 could at
   most log it.
+- **The body facts see a file hidden behind `MAX_FILE_SIZE`.** PHP stops
+  reading a file over that form field's value and looks for the next part from
+  the middle of it, so a second file placed exactly there was saved by PHP and
+  was not in the facts (rules 418 and 419). The facts now list it next to the
+  file around it, which is still reported whole.
+- **One request can no longer make the body scanner hold ~80 MB.** Every
+  listed part kept its whole name, up to 64 KB, for as long as the client kept
+  the request open; a hundred such requests could exhaust a node's memory.
+  Names are cut to 256 bytes: the same body holds under 1 MB.
+- **A body of tiny fields costs the scanner a quarter of the CPU** (half when
+  each holds a marker). `a&a&a&...` took twenty times a plain byte's time,
+  enough for ~80 Mbit/s to fill one worker. The facts line of a body of
+  thousands of files no longer holds a worker for 40 ms.
+- **64 KB of spaces in front of a field name no longer hide a file from rule
+  419.** PHP drops them and saves the file; the scanner lost the name and
+  ranked the file behind a few hundred decoy fields.
+- **Decoy files no longer push a shell off the facts line.** 19 odd-looking
+  uploads in front of one with PHP past 32 KB filled the 4 KB line, and rule
+  418's block became a log line. The files 418 blocks on are now written
+  first, after those of 419.
+- **A shell glued into a file that looks like an archive is seen.** The scanner
+  skips archives; PHP may read a second file from inside one that is over its
+  own `upload_max_filesize`. The request's own boundary inside an archive now
+  ends the skip, so rule 418 sees the PHP after it.
+- **The body facts scan a text field that starts like an archive.** The first
+  bytes of a zip, gzip or bzip2 in front of a shell made the scanner skip the
+  field. Files that are archives are skipped as before.
 - **`cfm_certs_shadow`'s `loaded` line says `parse_ms=` on the blob path
   too.** Under `parse=on` a load that takes the daemon's blob parses its
   pairs as well, but its line said `parse_ms=-`, which reads as if the parse
