@@ -16,7 +16,9 @@
 # 18, 20 and 21 check that line. 22: a long line drops plain fields, not the
 # parts with evidence (a shell after 100 padding fields stays in it). 23-25:
 # cfm_body_max_uploads (a host whose PHP reads more than 20 files). 26: which
-# marker is past 32 KB (+past_<marker>, pm=1).
+# marker is past 32 KB (+past_<marker>, pm=1). 27-33: the Content-Type is
+# read as Apache hands it to PHP (lines joined, white space trimmed); 29 and
+# 30 are guards, true before that change too.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -505,5 +507,104 @@ my $b = "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php echo 1
 ok
 --- error_log eval
 [qr/facts=\[enc=mp bytes=\d+ n=1 closed=1 past=1 pm=1 f:t:-:-:php:\d+~av!php_tag\+system\+past_system us=\d+\]/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: the boundary on a second Content-Type line is PHP's boundary (Apache joins the lines)
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "multipart/form-data\r\nContent-Type: $::CT")
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 28: three lines, an empty one between: still joined, in order
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "multipart/form-data\r\nContent-Type:\r\nContent-Type: $::CT")
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 29: the first boundary wins, as PHP reads the joined value (guard: true before the join too)
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "$::CT\r\nContent-Type: multipart/form-data; boundary=other")
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 30: an empty first line: PHP parses no multipart, the body is one raw part (guard, as above)
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "\r\nContent-Type: $::CT")
+--- response_body
+ok
+--- error_log eval
+qr/facts=\[enc=raw /
+--- no_error_log
+[error]
+
+
+
+=== TEST 31: a tab after the boundary: Apache trims it, so PHP reads the file
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "$::CT\t")
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 32: tabs and spaces around each of two lines
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", $::BODY, ct => "\tmultipart/form-data \t\r\nContent-Type: \tboundary=$::B \t")
+--- response_body
+ok
+--- error_log eval
+::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: HTTP/2 keeps a trailing space in the value: trimmed too
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+{ local $::CT = "$::CT "; ::h2_post(100) }
+--- ignore_response
+--- abort
+--- timeout: 1
+--- error_log eval
+::line($::FACTS)
 --- no_error_log
 [error]

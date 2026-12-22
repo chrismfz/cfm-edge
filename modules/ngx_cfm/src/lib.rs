@@ -44,6 +44,7 @@ use core::ffi::{c_char, c_void};
 mod certs;
 mod waf;
 use core::ptr;
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -59,7 +60,7 @@ use ngx::ffi::{
     ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
     ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_request_body_filter_pt, ngx_http_request_t,
     ngx_http_top_request_body_filter, ngx_http_variable_value_t, ngx_int_t, ngx_module_t,
-    ngx_palloc, ngx_pool_cleanup_add, ngx_str_t, ngx_uint_t,
+    ngx_palloc, ngx_pool_cleanup_add, ngx_str_t, ngx_table_elt_t, ngx_uint_t,
 };
 use ngx::http::{
     HttpModule, HttpModuleLocationConf, HttpModuleMainConf, Merge, MergeConfigError,
@@ -542,6 +543,52 @@ unsafe fn ctx_of(r: *mut ngx_http_request_t) -> *mut Ctx {
     }
 }
 
+/// A header value without the spaces and tabs around it (HTTP's optional
+/// white space). nginx keeps a tab in HTTP/1, and both in HTTP/2 and HTTP/3.
+fn trim_ows(mut v: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] = v {
+        v = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = v {
+        v = rest;
+    }
+    v
+}
+
+/// The Content-Type as PHP sees it behind Apache, which trims each line and
+/// joins a repeated header with ", ", in order and the empty lines included
+/// (mod_php and PHP-FPM alike, measured). So a boundary with a tab after it,
+/// or on a second line, is PHP's boundary, and behind an empty first line PHP
+/// parses nothing. nginx keeps the first line and links the others to it.
+///
+/// # Safety
+/// `h` is null or a live request's `headers_in.content_type`.
+unsafe fn content_type<'a>(h: *const ngx_table_elt_t) -> Cow<'a, [u8]> {
+    // SAFETY: nginx's own header list, alive with the request
+    unsafe {
+        if h.is_null() {
+            return Cow::Borrowed(&[]);
+        }
+        let value = |h: *const ngx_table_elt_t| -> &'a [u8] {
+            let v = &(*h).value;
+            if v.data.is_null() || v.len == 0 {
+                &[]
+            } else {
+                trim_ows(core::slice::from_raw_parts(v.data, v.len))
+            }
+        };
+        let mut out = Cow::Borrowed(value(h));
+        let mut next = (*h).next;
+        while !next.is_null() {
+            let o = out.to_mut();
+            o.extend_from_slice(b", ");
+            o.extend_from_slice(value(next));
+            next = (*next).next;
+        }
+        out
+    }
+}
+
 unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_t) -> ngx_int_t {
     // SAFETY: nginx calls the filter with a live request and its chain; the
     // chain's buffers are read, never changed, and handed on unchanged
@@ -560,15 +607,11 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
             };
             let mut ctx = ctx_of(main);
             if ctx.is_null() {
-                let ct_h = (*main).headers_in.content_type;
-                let ct: &[u8] = if ct_h.is_null() || (*ct_h).value.data.is_null() {
-                    &[]
-                } else {
-                    core::slice::from_raw_parts((*ct_h).value.data, (*ct_h).value.len)
-                };
                 let t = Instant::now();
-                let scan =
-                    on.then(|| Box::new(Scanner::new(needles(), ct, limits, Policy::default())));
+                let scan = on.then(|| {
+                    let ct = content_type((*main).headers_in.content_type);
+                    Box::new(Scanner::new(needles(), &ct, limits, Policy::default()))
+                });
                 let c = Ctx {
                     scan,
                     line: Vec::new(),

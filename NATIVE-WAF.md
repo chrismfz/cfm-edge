@@ -539,13 +539,15 @@ with a body), and `legit_archive_upload`. Then:
 
 ### First, the scanner (its own PR, before engine 2)
 
-- **The Content-Type PHP sees.** `ngx_cfm` gives the scanner the first
-  Content-Type line only. Apache joins repeated lines with `, `, and the Lua
-  does the same (`php_content_type`). With `multipart/form-data` first and
-  `multipart/form-data; boundary=X` second, the Lua finds the file and the
-  scanner says `no_boundary`, no file part (both run, 2026-12-22). The body
-  facts are live, so this already weakens 418 and 419, which enforce on
-  file parts. The scanner gets the joined, non-empty lines.
+- **The Content-Type PHP sees** (done 2026-12-22, in the next build).
+  `ngx_cfm` gave the scanner the first Content-Type line as sent. Apache trims
+  spaces and tabs around each line and joins repeated lines with `, `, the
+  empty ones too (2.4 with mod_php and PHP-FPM, run). A boundary followed by
+  one tab, or on a second line, hid the file from the live body facts, so
+  from 419 and, but for a log line, from 418. The scanner now gets the
+  trimmed, joined value. The Lua trimmed no header either; fixed in CFM the
+  same day (cfm#2183). A `header` target must trim too: the engine reads
+  nginx's list as sent.
 - **`MAX_FILE_SIZE`.** PHP cancels an upload past that field's value and
   resumes reading inside it (at byte 10 238 of the file on PHP 8.3.6), so a
   part hidden there is registered. The Lua over-reads on purpose; the
@@ -810,7 +812,8 @@ only a host and a URI cannot be judged. The classes:
 - **Lua hit, native miss: a part PHP does not store.** `php_file_parts`
   also returns a part with `filename=""`, one whose name PHP skips, files
   past `max_file_uploads`, the joined readings, and parts of a body whose
-  media type is not multipart but carries a `boundary=`. Expected: PHP
+  media type is not multipart but carries a `boundary=`, or one behind an
+  empty first Content-Type line (the Lua drops empty lines). Expected: PHP
   writes no file.
 - **Native hit, Lua miss:** the Lua's loop stops at the first file part past
   2 KB, so it may not reach a joined reading. And a Content-Type past
