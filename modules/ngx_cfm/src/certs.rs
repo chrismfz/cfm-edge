@@ -75,6 +75,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use cfm_certs::readers::{self as rd, Readers};
+
+mod callback;
+
 use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
@@ -168,6 +171,11 @@ pub struct MainConf {
     /// name kept by keep_old); `cfm_certs_parse_v1` says the binary reads
     /// it. Off when absent.
     pub parse: bool,
+    /// `callback=on`: phase 4a (NATIVE-CERTS.md), the native store answers
+    /// a handshake before the Lua (`certs/callback.rs`). It implies
+    /// `parse=on`, and a pair whose key is not its certificate's is refused
+    /// at load too. Off when absent.
+    pub callback: bool,
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
@@ -191,6 +199,7 @@ impl Default for MainConf {
             blob: false,
             shrink_hold: SHRINK_HOLD_DEFAULT,
             parse: false,
+            callback: false,
             waf: ptr::null_mut(),
         }
     }
@@ -199,7 +208,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5438; // "CFMCERT8": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5439; // "CFMCERT9": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -291,6 +300,11 @@ struct Header {
     /// under, if any (`cfm_certs::readers`). The loader never writes or
     /// zeroes a half a slot names: a lookup takes no lock.
     readers: Readers,
+    /// The certificate callback's breaker (`certs/callback.rs`): not 0 = open,
+    /// the Lua serves everything; and when a worker last died in the callback
+    /// (monotonic seconds, 0: never). A reload clears both.
+    cb_off: AtomicU32,
+    cb_crash_at: AtomicU64,
 }
 
 /// The current half (0 or 1), or NONE.
@@ -312,7 +326,18 @@ fn cur_flags(h: &Header) -> u32 {
 const ID_LEN: usize = 7;
 
 /// Mixed into the content hashes of a load made with `parse=on`.
+/// (times the mode, `parse_mode`: 0 without it)
 const PARSE_SALT: u64 = 0x7061_7273_653d_6f6e; // "parse=on"
+
+/// What a load checks of each pair: 0 its shape, 1 that OpenSSL parses it
+/// (`parse=on`), 2 also that the key is the certificate's (`callback=on`).
+fn parse_mode(parse: bool, callback: bool) -> u32 {
+    match (parse, callback) {
+        (_, true) => 2,
+        (true, false) => 1,
+        (false, false) => 0,
+    }
+}
 
 const RESEED_NONE: u32 = 0;
 const RESEED_RELOAD: u32 = 1;
@@ -344,13 +369,13 @@ fn forget(h: &Header, why: u32) {
 ///   the next load replaces (`reason=reload`), even with an incomplete
 ///   dump. The content hash is kept, so the same content renamed in is
 ///   still not parsed again.
-fn on_reload(h: &Header, path: &[u8], parse: bool) {
+fn on_reload(h: &Header, path: &[u8], parse: u32) {
     let now = std::fs::symlink_metadata(OsStr::from_bytes(path))
         .ok()
         .map(|m| file_id(&m));
     let kept = cur_flags(h) & (LOOKUP_FLAG_MERGED | LOOKUP_FLAG_INCOMPLETE) == 0
         && h.kept_any.load(Ordering::Acquire) == 0
-        && h.parse_mode.load(Ordering::Acquire) == u32::from(parse)
+        && h.parse_mode.load(Ordering::Acquire) == parse
         && h.tried_loaded.load(Ordering::Acquire) != 0
         && now == Some(read_id(&h.tried_id));
     if !kept {
@@ -453,7 +478,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -480,6 +505,7 @@ pub unsafe extern "C" fn directive(
         let mut blob = false;
         let mut shrink_hold = SHRINK_HOLD_DEFAULT;
         let mut parse = false;
+        let mut callback = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -539,6 +565,10 @@ pub unsafe extern "C" fn directive(
                 parse = true;
             } else if s == b"parse=off" {
                 parse = false;
+            } else if s == b"callback=on" {
+                callback = true;
+            } else if s == b"callback=off" {
+                callback = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -591,6 +621,7 @@ pub unsafe extern "C" fn directive(
         mcf.blob = blob;
         mcf.shrink_hold = shrink_hold;
         mcf.parse = parse;
+        mcf.callback = callback;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -613,7 +644,10 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // paired with `settle` in the workers: the epoch is raised before the
     // header is read
     fence(Ordering::SeqCst);
-    on_reload(h, str_of(&mcf.path), mcf.parse);
+    on_reload(h, str_of(&mcf.path), parse_mode(mcf.parse, mcf.callback));
+    // a reload is what closes the callback's breaker
+    h.cb_off.store(0, Ordering::Release);
+    h.cb_crash_at.store(0, Ordering::Release);
 }
 
 /// The last epoch zone_init gave a configuration (in the master, which keeps
@@ -693,6 +727,8 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 kept_any: AtomicU32::new(0),
                 parse_mode: AtomicU32::new(0),
                 readers: Readers::default(),
+                cb_off: AtomicU32::new(0),
+                cb_crash_at: AtomicU64::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -755,6 +791,11 @@ struct Worker {
     /// process has parsed (`ParseCache`): a RefCell, `from_blob` holds only
     /// `&Worker`
     parse_on: bool,
+    /// `parse_mode` of this configuration
+    parse_mode: u32,
+    /// `callback=on` in this worker's configuration, and its state
+    callback: bool,
+    cb: RefCell<callback::Callback>,
     parsed: RefCell<ParseCache>,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
@@ -843,7 +884,10 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             serve: mcf.serve,
             blob_on: mcf.blob,
             shrink_hold: mcf.shrink_hold,
-            parse_on: mcf.parse,
+            parse_on: mcf.parse || mcf.callback,
+            parse_mode: parse_mode(mcf.parse, mcf.callback),
+            callback: mcf.callback,
+            cb: RefCell::new(callback::Callback::new()),
             parsed: RefCell::new(ParseCache::default()),
         });
         // this configuration's workers have started: older workers stop
@@ -854,6 +898,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         // (a worker that died, an old one that exited without giving it
         // back) is taken over; none left, or no start time: BUSY, said here
         w.slot_owner = own_owner();
+        // before the claim, which may take the slot of one that died
+        callback::fallen(h, log);
         w.slot = h.readers.claim(w.slot_owner, owner_dead);
         if w.slot.is_none() {
             ngx_log_error!(
@@ -899,6 +945,14 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
                 ""
             }
         );
+        if (*w).callback {
+            callback::install();
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_certs_callback: on: the native store answers a handshake first, the Lua what it passes"
+            );
+        }
     }
 }
 
@@ -1112,6 +1166,8 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         }
         unclaim(w);
     }
+    callback::fallen(h, log);
+    let mut on_disk = None;
     // lstat: a symlink is a change like any other, and is refused at open
     match std::fs::symlink_metadata(&w.path) {
         Err(e) => {
@@ -1134,6 +1190,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         Ok(m) => {
             w.stat_err = None;
             let id = file_id(&m);
+            on_disk = Some(id);
             if id != read_id(&h.tried_id) && now >= w.publish_retry_at && try_claim(w, log) {
                 // another worker may have just loaded it
                 if id != read_id(&h.tried_id) {
@@ -1145,6 +1202,12 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
                 unclaim(w);
             }
         }
+    }
+    if w.callback {
+        // a file that is not there is one the store cannot take either
+        let taken = on_disk.is_some_and(|id| id == read_id(&h.tried_id))
+            && h.tried_loaded.load(Ordering::Acquire) != 0;
+        callback::tick(w, taken, now, log);
     }
     let generation = cur_gen(h);
     if generation != 0
@@ -1516,7 +1579,16 @@ impl ParseCache {
 }
 
 impl Worker {
-    /// `pair_parses`, through the cache.
+    /// What `parse_mode` asks of a pair.
+    fn pair_ok(&self, cert: &[u8], key: &[u8]) -> bool {
+        if self.parse_mode >= 2 {
+            !cert.is_empty() && !key.is_empty() && callback::load_pair(cert, key).is_some()
+        } else {
+            pair_parses(cert, key)
+        }
+    }
+
+    /// `pair_ok`, through the cache.
     fn parses(&self, cert: &[u8], key: &[u8]) -> bool {
         let mut buf = Vec::with_capacity(16 + cert.len() + key.len());
         buf.extend_from_slice(&(cert.len() as u64).to_le_bytes());
@@ -1524,7 +1596,7 @@ impl Worker {
         buf.extend_from_slice(cert);
         buf.extend_from_slice(key);
         let Some(id) = sha256(&buf) else {
-            return pair_parses(cert, key);
+            return self.pair_ok(cert, key);
         };
         let mut c = self.parsed.borrow_mut();
         if let Some(&ok) = c.cur.get(&id) {
@@ -1532,7 +1604,7 @@ impl Worker {
         }
         let ok = match c.prev.get(&id) {
             Some(&ok) => ok,
-            None => pair_parses(cert, key),
+            None => self.pair_ok(cert, key),
         };
         c.cur.insert(id, ok);
         ok
@@ -2081,7 +2153,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let input_len = bytes.len() as u64;
     // the parse mode is part of what was loaded: the same content under the
     // other mode loads again (Header::parse_mode)
-    let input_sum = fnv64(&bytes) ^ if w.parse_on { PARSE_SALT } else { 0 };
+    let input_sum = fnv64(&bytes) ^ PARSE_SALT.wrapping_mul(u64::from(w.parse_mode));
     // the same content renamed in again (or only re-stamped): no parse
     if active != NONE
         && input_len == h.input_len.load(Ordering::Acquire)
@@ -2665,7 +2737,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     }
     h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
     h.kept_any.store(u32::from(kept > 0), Ordering::Release);
-    h.parse_mode.store(u32::from(w.parse_on), Ordering::Release);
+    h.parse_mode.store(w.parse_mode, Ordering::Release);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind, once the lookups still in it have
     // left (no new one enters it: they pin the new word). One that stays
@@ -2980,6 +3052,48 @@ pub unsafe extern "C" fn cfm_certs_lookup_v1(
     rc
 }
 
+/// The current blob, under the word pinned in this process's slot, or the
+/// lookup's result code: LOOKUP_EMPTY, LOOKUP_BAD_BLOB.
+///
+/// # Safety
+/// `state` is pinned (or names no half); the view lives until `unpin`.
+unsafe fn open_pinned<'a>(w: &'a Worker, h: &Header, state: u64) -> Result<BlobView<'a>, c_int> {
+    let active = rd::half(state);
+    if active > 1 {
+        return Err(LOOKUP_EMPTY);
+    }
+    let a = active as usize;
+    // the half's length was stored before the state named it, and is not
+    // changed while it is pinned
+    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
+    // SAFETY: the current half of this process's own mapping: written
+    // before the state named it, and neither written nor zeroed while this
+    // process's slot names it
+    let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
+    // the generation, the flags and the half are one word: one publish. A
+    // generation this process found good opens without the per-entry
+    // loops; one it found bad answers BAD_BLOB; any other gets the full
+    // check, which then decides (ROADMAP §4, 3b)
+    let generation = rd::generation(state);
+    if generation != 0 && generation == w.bad_gen.get() {
+        return Err(LOOKUP_BAD_BLOB);
+    }
+    let opened = if generation != 0 && generation == w.good_gen.get() {
+        BlobView::open_trusted(blob)
+    } else {
+        let full = BlobView::open(blob);
+        if generation != 0 {
+            if full.is_ok() {
+                w.good_gen.set(generation);
+            } else {
+                w.bad_gen.set(generation);
+            }
+        }
+        full
+    };
+    opened.map_err(|_| LOOKUP_BAD_BLOB)
+}
+
 /// `cfm_certs_lookup_v1` with `state` pinned in this process's slot.
 ///
 /// # Safety
@@ -2997,43 +3111,12 @@ unsafe fn lookup_pinned(
 ) -> c_int {
     let want_key = opts & LOOKUP_OPT_KEY != 0;
     let no_pem = opts & LOOKUP_OPT_NO_PEM != 0;
-    let active = rd::half(state);
-    if active > 1 {
-        return LOOKUP_EMPTY;
-    }
-    let a = active as usize;
-    // the half's length was stored before the state named it, and is not
-    // changed while it is pinned
-    let len = (h.len[a].load(Ordering::Acquire) as usize).min(w.max);
-    // SAFETY: the current half of this process's own mapping: written
-    // before the state named it, and neither written nor zeroed while this
-    // process's slot names it
-    let blob = unsafe { core::slice::from_raw_parts(w.buf[a] as *const u8, len) };
-    // the generation, the flags and the half are one word: one publish. A
-    // generation this process found good opens without the per-entry
-    // loops; one it found bad answers BAD_BLOB; any other gets the full
-    // check, which then decides (ROADMAP §4, 3b)
-    let generation = rd::generation(state);
-    if generation != 0 && generation == w.bad_gen.get() {
-        return LOOKUP_BAD_BLOB;
-    }
-    let opened = if generation != 0 && generation == w.good_gen.get() {
-        BlobView::open_trusted(blob)
-    } else {
-        let full = BlobView::open(blob);
-        if generation != 0 {
-            if full.is_ok() {
-                w.good_gen.set(generation);
-            } else {
-                w.bad_gen.set(generation);
-            }
-        }
-        full
+    // SAFETY: pinned, as above
+    let v = match unsafe { open_pinned(w, h, state) } {
+        Ok(v) => v,
+        Err(rc) => return rc,
     };
-    let Ok(v) = opened else {
-        return LOOKUP_BAD_BLOB;
-    };
-    out.generation = generation;
+    out.generation = rd::generation(state);
     out.flags = rd::flags(state);
     let ver = v.version();
     let hit = v

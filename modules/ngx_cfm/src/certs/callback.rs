@@ -1,0 +1,518 @@
+//! `callback=on` (NATIVE-CERTS.md, phase 4a): the native store answers a
+//! handshake first, and passes it to `ssl_certificate_by_lua` whenever it
+//! cannot or should not.
+//!
+//! The hook is a function pointer our patch adds to lua-nginx-module
+//! (`patches/lua-nginx-module/0002`): its certificate callback calls it
+//! before it touches the Lua. So it runs on exactly the servers the Lua
+//! block covers, TCP and QUIC, and only where one is configured. 1: the
+//! certificate is set, the Lua does not run. 0: passed, the Lua runs as if
+//! nothing had happened (the connection's certificates are as they were).
+//!
+//! It never waits and reads no file. The pair is parsed and set from the
+//! zone itself while this worker's slot pins the half (`cfm_certs::readers`),
+//! so no copy of a private key's PEM is made; the parsed objects are kept
+//! per worker (`Cache`).
+//!
+//! The breaker: a bug here that crashes on one certificate would kill worker
+//! after worker, for every site of the node. The worker marks its slot while
+//! it is in here; a mark whose process is gone is a worker that died in
+//! here. The second one within CRASH_WINDOW_SECS turns the hook off in every
+//! worker until a reload (`fallen`).
+
+use super::*;
+
+/// One handshake in this many is passed to the Lua on purpose, so its path
+/// keeps running for real and keeps comparing the two stores (3a / 3b).
+const SAMPLE: u64 = 64;
+/// Parsed pairs kept per worker (3b's NATIVE_CACHE_MAX); over it a pair is
+/// parsed for each handshake.
+const CACHE_MAX: usize = 4096;
+/// Two workers dead in the hook within this long turn it off.
+const CRASH_WINDOW_SECS: u64 = 600;
+/// A file not taken for this many intervals: the store is behind (5 minutes
+/// at the default interval).
+const BEHIND_INTERVALS: u64 = 30;
+/// The summary line, per worker.
+const SUMMARY_SECS: u64 = 600;
+/// Timings kept per summary.
+const TIMINGS: usize = 256;
+
+/// What became of a handshake; the counters' order in the summary line and
+/// in `cfm_certs_callback_stats_v1`. New ones go at the end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum Did {
+    /// the native pair was set
+    Set = 0,
+    /// passed on purpose, 1 in SAMPLE
+    Sample,
+    /// no pair for the name
+    Miss,
+    /// the client sent no name
+    NoSni,
+    /// no reader slot, or a publish storm
+    Busy,
+    /// nothing loaded
+    Empty,
+    /// the current blob failed its check
+    Bad,
+    /// the pair does not parse, or its key is not its certificate's
+    Pair,
+    /// OpenSSL refused the pair (its security level)
+    SetFail,
+    /// the store is behind its file
+    Behind,
+    /// the breaker is open
+    Off,
+}
+const N_DID: usize = 11;
+const DID_NAMES: [&str; N_DID] = [
+    "set", "sample", "miss", "nosni", "busy", "empty", "bad", "pair", "set_fail", "behind", "off",
+];
+
+unsafe extern "C" {
+    /// lua-nginx-module's pointer (patches/lua-nginx-module/0002). A build
+    /// without the patch does not link.
+    static mut ngx_http_lua_ssl_cert_hook: Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
+
+    fn SSL_get_servername(ssl: *const c_void, kind: c_int) -> *const c_char;
+    fn SSL_certs_clear(ssl: *mut c_void);
+    fn SSL_use_cert_and_key(ssl: *mut c_void, x: *mut c_void, k: *mut c_void, chain: *mut c_void, over: c_int) -> c_int;
+    fn SSL_get_SSL_CTX(ssl: *const c_void) -> *mut c_void;
+    fn SSL_CTX_get0_certificate(ctx: *const c_void) -> *mut c_void;
+    fn SSL_CTX_get0_privatekey(ctx: *const c_void) -> *mut c_void;
+    fn SSL_CTX_ctrl(ctx: *mut c_void, cmd: c_int, larg: core::ffi::c_long, parg: *mut c_void) -> core::ffi::c_long;
+    fn X509_check_private_key(x: *const c_void, k: *const c_void) -> c_int;
+    fn OPENSSL_sk_new_null() -> *mut c_void;
+    fn OPENSSL_sk_push(st: *mut c_void, p: *const c_void) -> c_int;
+    fn OPENSSL_sk_pop_free(st: *mut c_void, f: unsafe extern "C" fn(*mut c_void));
+}
+
+/// A parsed pair: this process's own references, which `SSL_use_cert_and_key`
+/// adds to, so dropping one never touches a live connection's.
+pub(super) struct PairObj {
+    x509: *mut c_void,
+    pkey: *mut c_void,
+    /// the certificates after the first, or null
+    chain: *mut c_void,
+}
+
+impl Drop for PairObj {
+    fn drop(&mut self) {
+        // SAFETY: references this object owns, each freed once (null is
+        // allowed by all three)
+        unsafe {
+            X509_free(self.x509);
+            EVP_PKEY_free(self.pkey);
+            OPENSSL_sk_pop_free(self.chain, X509_free);
+        }
+    }
+}
+
+/// Parses a pair as lua-nginx-module's `parse_pem_cert` and
+/// `parse_pem_priv_key` do, and checks that the key is the certificate's.
+/// Leaves nothing on OpenSSL's error queue.
+pub(super) fn load_pair(cert: &[u8], key: &[u8]) -> Option<PairObj> {
+    let mut o = PairObj {
+        x509: ptr::null_mut(),
+        pkey: ptr::null_mut(),
+        chain: ptr::null_mut(),
+    };
+    // SAFETY: OpenSSL's documented calls on BIOs freed here; everything read
+    // goes into `o` or is freed
+    let ok = unsafe {
+        ERR_clear_error();
+        let ok = (|| {
+            let bio = mem_bio(cert);
+            if bio.is_null() {
+                return false;
+            }
+            o.x509 = PEM_read_bio_X509_AUX(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+            let chain_ok = !o.x509.is_null()
+                && loop {
+                    let x = PEM_read_bio_X509(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+                    if x.is_null() {
+                        break pem_no_start_line(ERR_peek_last_error());
+                    }
+                    if o.chain.is_null() {
+                        o.chain = OPENSSL_sk_new_null();
+                    }
+                    if o.chain.is_null() || OPENSSL_sk_push(o.chain, x) <= 0 {
+                        X509_free(x);
+                        break false;
+                    }
+                };
+            BIO_free(bio);
+            if !chain_ok {
+                return false;
+            }
+            let bio = mem_bio(key);
+            if bio.is_null() {
+                return false;
+            }
+            o.pkey = PEM_read_bio_PrivateKey(bio, ptr::null_mut(), Some(no_password), ptr::null_mut());
+            BIO_free(bio);
+            !o.pkey.is_null() && X509_check_private_key(o.x509, o.pkey) == 1
+        })();
+        ERR_clear_error();
+        ok
+    };
+    ok.then_some(o)
+}
+
+type PairId = ([u8; 32], [u8; 32]);
+
+/// The parsed pairs of this worker. A pair is named by its content, so a new
+/// generation parses only what is new; its number in the blob is hashed once
+/// per generation. What the generation before the last used and this one did
+/// not is let go, in the timer (`trash`), never in a handshake.
+#[derive(Default)]
+struct Cache {
+    generation: u64,
+    ids: HashMap<usize, PairId>,
+    /// None: does not parse, or cannot be set
+    cur: HashMap<PairId, Option<PairObj>>,
+    prev: HashMap<PairId, Option<PairObj>>,
+    trash: Vec<HashMap<PairId, Option<PairObj>>>,
+}
+
+impl Cache {
+    fn turn(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.generation = generation;
+            self.ids.clear();
+            let old = core::mem::replace(&mut self.prev, core::mem::take(&mut self.cur));
+            if !old.is_empty() {
+                self.trash.push(old);
+            }
+        }
+    }
+}
+
+pub(super) struct Callback {
+    n: u64,
+    did: [u64; N_DID],
+    cache: Cache,
+    us: Vec<u32>,
+    us_seen: u64,
+    said_at: u64,
+    said: u64,
+    /// since when the store has not taken its file (monotonic seconds)
+    behind_since: Option<u64>,
+    behind: bool,
+}
+
+impl Callback {
+    pub(super) fn new() -> Self {
+        Callback {
+            n: 0,
+            did: [0; N_DID],
+            cache: Cache::default(),
+            us: Vec::with_capacity(TIMINGS),
+            us_seen: 0,
+            said_at: mono_secs(),
+            said: 0,
+            behind_since: None,
+            behind: false,
+        }
+    }
+}
+
+/// Puts the hook in place (a worker with `callback=on`).
+pub(super) fn install() {
+    // SAFETY: lua-nginx-module reads the pointer in this process's only
+    // thread, from its certificate callback
+    unsafe { ngx_http_lua_ssl_cert_hook = Some(hook) };
+}
+
+unsafe extern "C" fn hook(ssl: *mut c_void) -> c_int {
+    // SAFETY: this worker's own state, set once by init_worker in this thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if w.is_null() || ssl.is_null() {
+        return 0;
+    }
+    // SAFETY: the Worker lives for the worker's whole life; the timer's
+    // `&mut` is never held while a handshake runs (one thread)
+    let w = unsafe { &*w };
+    let t = Instant::now();
+    let Ok(mut cb) = w.cb.try_borrow_mut() else {
+        return 0;
+    };
+    // SAFETY: the handshake's SSL
+    let did = unsafe { answer(w, &mut cb, ssl) };
+    cb.did[did as usize] += 1;
+    if did != Did::Set {
+        return 0;
+    }
+    // the last TIMINGS of the window
+    let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
+    let at = (cb.us_seen % TIMINGS as u64) as usize;
+    cb.us_seen += 1;
+    if at < cb.us.len() {
+        cb.us[at] = us;
+    } else {
+        cb.us.push(us);
+    }
+    1
+}
+
+/// # Safety
+/// `ssl` is the connection whose certificate callback is running.
+unsafe fn answer(w: &Worker, cb: &mut Callback, ssl: *mut c_void) -> Did {
+    // SAFETY: the zone's header, mapped for this worker's life
+    let h = unsafe { &*w.header };
+    if h.cb_off.load(Ordering::Acquire) != 0 {
+        return Did::Off;
+    }
+    // SAFETY: OpenSSL's string, valid while the handshake is
+    let sni = unsafe { SSL_get_servername(ssl, 0) };
+    if sni.is_null() {
+        return Did::NoSni;
+    }
+    // SAFETY: as above, NUL-terminated
+    let sni = unsafe { CStr::from_ptr(sni) }.to_bytes();
+    if sni.is_empty() {
+        return Did::NoSni;
+    }
+    if cb.behind {
+        return Did::Behind;
+    }
+    cb.n += 1;
+    if cb.n.is_multiple_of(SAMPLE) {
+        return Did::Sample;
+    }
+    let Some(slot) = w.slot else {
+        return Did::Busy;
+    };
+    h.readers.enter(slot);
+    let did = match h.readers.pin(slot, &h.state) {
+        None => Did::Busy,
+        // SAFETY: the word is pinned until `unpin`
+        Some(state) => unsafe { set_pinned(w, h, state, &mut cb.cache, sni, ssl) },
+    };
+    h.readers.unpin(slot);
+    h.readers.leave(slot);
+    did
+}
+
+/// # Safety
+/// `state` is pinned in this process's slot; `ssl` as in `answer`.
+unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni: &[u8], ssl: *mut c_void) -> Did {
+    // SAFETY: pinned
+    let v = match unsafe { open_pinned(w, h, state) } {
+        Ok(v) => v,
+        Err(LOOKUP_EMPTY) => return Did::Empty,
+        Err(_) => return Did::Bad,
+    };
+    let Some((_, _, i)) = v.lookup_match(sni) else {
+        return Did::Miss;
+    };
+    let Some((cert, key)) = v.pair(i) else {
+        return Did::Bad;
+    };
+    cache.turn(rd::generation(state));
+    let id = match cache.ids.get(&i) {
+        Some(id) => *id,
+        None => {
+            let (Some(c), Some(k)) = (sha256(cert), sha256(key)) else {
+                return Did::Pair;
+            };
+            cache.ids.insert(i, (c, k));
+            (c, k)
+        }
+    };
+    if !cache.cur.contains_key(&id) {
+        let o = match cache.prev.remove(&id) {
+            Some(o) => o,
+            None => {
+                let o = load_pair(cert, key);
+                if o.is_none() {
+                    say(NGX_LOG_WARN, &format!("a pair does not parse, or its key is not its certificate's: passed to the Lua (sni={})", safe(sni)));
+                }
+                o
+            }
+        };
+        if cache.cur.len() >= CACHE_MAX {
+            // SAFETY: as below; the object goes at the end of this block
+            return match &o {
+                Some(p) => unsafe { put(ssl, p) },
+                None => Did::Pair,
+            };
+        }
+        cache.cur.insert(id, o);
+    }
+    let Some(Some(p)) = cache.cur.get(&id) else {
+        return Did::Pair;
+    };
+    // SAFETY: the handshake's SSL and a parsed pair
+    let did = unsafe { put(ssl, p) };
+    if did == Did::SetFail {
+        // it will not change its mind: this pair is the Lua's from here on
+        cache.cur.insert(id, None);
+        say(NGX_LOG_ERR, &format!("OpenSSL refuses a pair: passed to the Lua (sni={})", safe(sni)));
+    }
+    did
+}
+
+/// Sets the pair on the connection in place of the server's default. When
+/// OpenSSL refuses it, the default is put back: the Lua may have no pair for
+/// the name either, and a connection with none cannot finish.
+///
+/// # Safety
+/// `ssl` as in `answer`.
+unsafe fn put(ssl: *mut c_void, p: &PairObj) -> Did {
+    // SAFETY: documented calls on the handshake's SSL, in its certificate
+    // callback; every object set gets its own reference
+    unsafe {
+        // all of them, not only the slot this pair's key type goes to: a
+        // default RSA certificate left next to an ECDSA pair would be served
+        // to a client that prefers it
+        SSL_certs_clear(ssl);
+        if SSL_use_cert_and_key(ssl, p.x509, p.pkey, p.chain, 1) == 1 {
+            return Did::Set;
+        }
+        let ctx = SSL_get_SSL_CTX(ssl);
+        let mut chain: *mut c_void = ptr::null_mut();
+        const SSL_CTRL_GET_CHAIN_CERTS: c_int = 115;
+        SSL_CTX_ctrl(ctx, SSL_CTRL_GET_CHAIN_CERTS, 0, ptr::addr_of_mut!(chain).cast());
+        let (x, k) = (SSL_CTX_get0_certificate(ctx), SSL_CTX_get0_privatekey(ctx));
+        if !x.is_null() && !k.is_null() {
+            SSL_use_cert_and_key(ssl, x, k, chain, 1);
+        }
+        ERR_clear_error();
+        Did::SetFail
+    }
+}
+
+fn say(level: u32, msg: &str) {
+    // SAFETY: the worker's cycle log
+    let log = unsafe { (*ngx::ffi::ngx_cycle).log };
+    ngx_log_error!(level, log, "ngx_cfm: cfm_certs_callback: {}", msg);
+}
+
+/// Counts the workers that died in the hook, and opens the breaker at the
+/// second within CRASH_WINDOW_SECS. By every worker, at its start and at
+/// every tick; each mark is counted once.
+pub(super) fn fallen(h: &Header, log: *mut ngx_log_t) {
+    for _ in 0..h.readers.fallen(owner_dead) {
+        // 0 is "none yet": a clock that starts there counts from 1
+        let now = mono_secs().max(1);
+        let last = h.cb_crash_at.swap(now, Ordering::AcqRel);
+        if last != 0 && now.saturating_sub(last) <= CRASH_WINDOW_SECS {
+            if h.cb_off.swap(1, Ordering::AcqRel) == 0 {
+                ngx_log_error!(
+                    NGX_LOG_ERR,
+                    log,
+                    "ngx_cfm: cfm_certs_callback: OFF: two workers died in the native certificate callback within {}s; the Lua serves every certificate until a reload",
+                    CRASH_WINDOW_SECS
+                );
+            }
+        } else {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_callback: a worker died in the native certificate callback; another within {}s turns it off",
+                CRASH_WINDOW_SECS
+            );
+        }
+    }
+}
+
+/// The timer's part. `taken`: the store holds the file as it is now.
+pub(super) fn tick(w: &Worker, taken: bool, now: u64, log: *mut ngx_log_t) {
+    let mut cb = w.cb.borrow_mut();
+    let after = (w.interval as u64 / 1000).max(1) * BEHIND_INTERVALS;
+    let behind = if taken {
+        cb.behind_since = None;
+        false
+    } else {
+        let since = *cb.behind_since.get_or_insert(now);
+        now.saturating_sub(since) >= after
+    };
+    if behind != cb.behind {
+        cb.behind = behind;
+        if behind {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_callback: the store has not taken {} for {}s: the Lua serves until it does",
+                w.shown,
+                after
+            );
+        } else {
+            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: the store holds its file again: it answers first");
+        }
+    }
+    cb.cache.trash.clear();
+    if now.saturating_sub(cb.said_at) >= SUMMARY_SECS {
+        cb.said_at = now;
+        let total: u64 = cb.did.iter().sum();
+        if total != cb.said {
+            cb.said = total;
+            let mut us = core::mem::take(&mut cb.us);
+            us.sort_unstable();
+            let at = |p: usize| us.get((us.len() * p / 100).min(us.len().saturating_sub(1))).copied().unwrap_or(0);
+            let counts: Vec<String> = DID_NAMES.iter().zip(cb.did).map(|(n, c)| format!("{n}={c}")).collect();
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_callback: since start {} us={}/{} cache={}",
+                counts.join(" "),
+                at(50),
+                at(99),
+                cb.cache.cur.len()
+            );
+            us.clear();
+            cb.us = us;
+            cb.us_seen = 0;
+        }
+    }
+}
+
+/// Says that this binary reads `callback=` (phase 4a, NATIVE-CERTS.md):
+/// looked for by CFM's guards and the package's downgrade guard, as
+/// `cfm_certs_blob_v1`. 0 off (or outside a worker), 1 on, 2 on with the
+/// breaker open: the Lua serves everything.
+///
+/// # Safety
+/// To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_callback_v1() -> c_int {
+    // SAFETY: as in `hook`
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    // SAFETY: the Worker and the zone's header live for the worker's life
+    unsafe {
+        if w.is_null() || !(*w).callback {
+            0
+        } else if (*(*w).header).cb_off.load(Ordering::Acquire) != 0 {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+/// Copies up to `n` of this worker's counters (`Did`'s order) to `out`, and
+/// returns how many this binary has; 0 without `callback=on`.
+///
+/// # Safety
+/// `out` points to `n` writable u64. In a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_callback_stats_v1(out: *mut u64, n: usize) -> c_int {
+    // SAFETY: as in `hook`
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    // SAFETY: as above
+    if w.is_null() || out.is_null() || !unsafe { (*w).callback } {
+        return 0;
+    }
+    // SAFETY: as above
+    let Ok(cb) = (unsafe { (*w).cb.try_borrow() }) else {
+        return 0;
+    };
+    for (i, c) in cb.did.iter().enumerate().take(n) {
+        // SAFETY: i < n
+        unsafe { out.add(i).write(*c) };
+    }
+    N_DID as c_int
+}

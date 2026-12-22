@@ -1,0 +1,374 @@
+# callback=on (NATIVE-CERTS.md, phase 4a): the native store answers a
+# handshake before ssl_certificate_by_lua, and passes it when it cannot.
+#
+# Three certificates tell who answered: the store's (real.crt, or ec.crt with
+# its chain), the Lua's (lua.crt) and nginx's own default (default.crt). Each
+# case makes real handshakes with openssl s_client, in the background: a
+# handshake may land on the worker that waits for it.
+use Test::Nginx::Socket 'no_plan';
+use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
+
+master_on();
+workers(2);
+no_shuffle();
+repeat_each(1);
+no_long_string();
+$ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
+
+our $D = "$ENV{TEST_NGINX_CERT_DIR}";
+sub slurp { open(my $f, '<', "$D/$_[0]") or die "$_[0]: $!"; local $/; my $b = <$f>; $b =~ s/\n/\\n/g; $b }
+# a dump: name, certificate file, key file
+sub dump_of { my ($v, @e) = @_;
+    my @x; while (@e) { my ($n, $c, $k) = splice(@e, 0, 3);
+        push @x, sprintf('{"host":"%s","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}', $n, slurp($c), slurp($k)) }
+    '{"version":"' . $v . '","complete":true,"exact":[' . join(",", @x) . '],"wild":[]}' }
+our $ONE = dump_of("v1", "real.test", "real.crt", "real.key", "ec.test", "ec.chain.crt", "ec.key");
+
+# the store, the TLS server with all three, and lua.crt set as CFM's set_cert
+# does (clear, certificate, key), counted
+sub http { my ($opts, %o) = @_;
+    my $lua = $o{lua} // 'ngx.shared.n:incr("lua", 1, 0)
+            local ssl = require "ngx.ssl"
+            local function rd(f) local h = assert(io.open("' . $D . '/" .. f)); local b = h:read("*a"); h:close(); return b end
+            assert(ssl.clear_certs())
+            assert(ssl.set_cert(assert(ssl.parse_pem_cert(rd("lua.crt")))))
+            assert(ssl.set_priv_key(assert(ssl.parse_pem_priv_key(rd("lua.key")))))';
+    "lua_shared_dict n 1m;
+    cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s $opts;
+    ssl_session_cache off;
+    ssl_session_tickets off;
+    server {
+        listen 127.0.0.1:1995 ssl;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_certificate $D/default.crt;
+        ssl_certificate_key $D/default.key;
+        ssl_certificate_by_lua_block { $lua }
+        location / { return 200 ok; }
+    }" }
+
+# Lua for the test's own location: who(sni, args) = the CN served; sh(cmd)
+our $FNS = '
+            local D = "' . $D . '"
+            local n = 0
+            local function sh(cmd)
+                n = n + 1
+                local out = os.tmpname()
+                os.execute("{ (" .. cmd .. ") >" .. out .. " 2>&1 </dev/null; mv " .. out .. " " .. out .. ".d; } &")
+                for _ = 1, 100 do
+                    ngx.sleep(0.05)
+                    local f = io.open(out .. ".d")
+                    if f then local b = f:read("*a"); f:close(); os.remove(out .. ".d"); return (b:gsub("%s+$", "")) end
+                end
+                return "timeout"
+            end
+            local function who(sni, args)
+                return sh("timeout 4 openssl s_client -connect 127.0.0.1:1995 " ..
+                    (sni and ("-servername " .. sni) or "-noservername") .. " " .. (args or "") ..
+                    " 2>/dev/null | openssl x509 2>/dev/null -noout -subject -nameopt multiline | sed -n \"s/.*commonName *= //p\"")
+            end
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[
+                int cfm_certs_callback_v1(void);
+                int cfm_certs_callback_stats_v1(uint64_t *out, size_t n);
+                int kill(int pid, int sig);
+            ]])
+            local function put(from)
+                local fs = require("cfm_test_fs")
+                local dir = ngx.config.prefix() .. "html/"
+                assert(fs.chmod(dir .. from, 420) == 0)
+                assert(os.rename(dir .. from, dir .. "dump.json"))
+            end
+';
+sub loc { "location = /t { content_by_lua_block { $FNS ngx.sleep(2.5)\n$_[0] } }" }
+
+our $FS = <<'_EOC_';
+    init_by_lua_block {
+        package.loaded["cfm_test_fs"] = (function()
+            local ffi = require "ffi"
+            pcall(ffi.cdef, "int chmod(const char *path, unsigned int mode);")
+            return { chmod = ffi.C.chmod }
+        end)()
+    }
+_EOC_
+
+add_block_preprocessor(sub {
+    my $b = shift;
+    $b->set_value("http_config", $b->http_config . $::FS);
+    $b->set_value("request", "GET /t");
+    $b->set_value("timeout", 60) unless defined $b->timeout;
+});
+
+run_tests();
+
+__DATA__
+
+=== TEST 1: on: the store's pair is served, RSA and ECDSA, TLS 1.2 and 1.3, with the whole chain and nothing of the default certificate left; the Lua does not run
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            for _, a in ipairs { "-tls1_2", "-tls1_3" } do
+                ngx.say(who("real.test", a), " ", who("REAL.test.", a), " ", who("ec.test", a))
+            end
+            -- a client that takes only RSA finds none on an ECDSA name
+            ngx.say("[", who("ec.test", "-tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256"), "]")
+            local got = sh("timeout 4 openssl s_client -connect 127.0.0.1:1995 -servername ec.test -showcerts 2>/dev/null | sed -n '/BEGIN CERT/,/END CERT/p' | cmp - " .. D .. "/ec.chain.crt && echo same")
+            ngx.say("chain ", got)
+            ngx.say("lua ran ", ngx.shared.n:get("lua") or 0)
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+real.cn real.cn ec.cn
+real.cn real.cn ec.cn
+[]
+chain same
+lua ran 0
+--- error_log
+cfm_certs_callback: on: the native store answers a handshake first
+--- no_error_log
+[error]
+
+
+
+=== TEST 2: off (the default): the Lua answers everything
+--- http_config eval: ::http("parse=on")
+--- config eval
+::loc(q{
+            ngx.say(who("real.test"), " ", who("nope.test"), " callback=", ffi.C.cfm_certs_callback_v1())
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+lua.cn lua.cn callback=0
+--- no_error_log
+[error]
+cfm_certs_callback
+
+
+
+=== TEST 3: passed to the Lua: a name the store lacks, and no name at all
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            ngx.say(who("nope.test"), " ", who(nil), " ", who("real.test"), " lua ran ", ngx.shared.n:get("lua"))
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+lua.cn lua.cn real.cn lua ran 2
+--- no_error_log
+[error]
+
+
+
+=== TEST 4: passed to the Lua: an empty store
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{ ngx.say(who("real.test")) })
+--- response_body
+lua.cn
+--- no_error_log
+[error]
+
+
+
+=== TEST 5: a Lua that sets nothing after a pass leaves nginx's default certificate, as without the hook
+--- http_config eval: ::http("callback=on", lua => "return")
+--- config eval
+::loc(q{ ngx.say(who("nope.test"), " ", who("real.test")) })
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+default.cn real.cn
+--- no_error_log
+[error]
+
+
+
+=== TEST 6: a pair OpenSSL refuses (a 512-bit key, under the security level) is passed, once said, and the default is whole again for a Lua that sets nothing
+--- http_config eval: ::http("callback=on", lua => "return")
+--- config eval
+::loc(q{ ngx.say(who("weak.test"), " ", who("weak.test"), " ", who("weak.test"), " ", who("weak.test")) })
+--- user_files eval: ">>> dump.json\n" . ::dump_of("v1", "weak.test", "weak.crt", "weak.key")
+--- response_body
+default.cn default.cn default.cn default.cn
+--- error_log
+cfm_certs_callback: OpenSSL refuses a pair: passed to the Lua (sni=weak.test)
+
+
+
+=== TEST 7: a key that is not its certificate's is refused at load (callback=on), and the name keeps its pair; without callback= it is taken, as the Lua takes it
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            put("n.json")
+            ngx.sleep(2.5)
+            ngx.say(who("real.test"), " ", who("ec.test"))
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> n.json\n" . ::dump_of("v2", "real.test", "real.crt", "lua.key", "ec.test", "ec.chain.crt", "ec.key")
+--- response_body
+real.cn ec.cn
+--- error_log eval
+[qr/loaded ver=v2 complete=1 mode=replace exact=2 wild=0 ok=1 fail=1 .* kept=1 /]
+--- no_error_log
+passed to the Lua
+
+
+
+=== TEST 8: a new version is served to the next handshake
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            ngx.say(who("real.test"))
+            put("n.json")
+            ngx.sleep(2.5)
+            ngx.say(who("real.test"), " ", who("ec.test"))
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> n.json\n" . ::dump_of("v2", "real.test", "ec.chain.crt", "ec.key", "ec.test", "real.crt", "real.key")
+--- response_body
+real.cn
+ec.cn real.cn
+--- no_error_log
+[error]
+
+
+
+=== TEST 9: one handshake in 64 is the Lua's, on purpose
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            for _ = 1, 260 do
+                local s = ngx.socket.tcp()
+                assert(s:connect("127.0.0.1", 1995))
+                assert(s:sslhandshake(false, "real.test", false))
+                s:close()
+            end
+            local l = ngx.shared.n:get("lua") or 0
+            ngx.say(l == 3 or l == 4 or l)
+            local c = ffi.new("uint64_t[32]")
+            local k = ffi.C.cfm_certs_callback_stats_v1(c, 32)
+            local t = 0
+            for i = 0, k - 1 do t = t + tonumber(c[i]) end
+            ngx.say("counters=", k, " only set and sample: ", t == tonumber(c[0]) + tonumber(c[1]))
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+true
+counters=11 only set and sample: true
+--- no_error_log
+[error]
+
+
+
+=== TEST 10: a file the store does not take for 30 intervals: the Lua answers until it does
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            put("bad.json")
+            ngx.sleep(5)
+            ngx.say(who("real.test"))
+            ngx.sleep(29)
+            ngx.say(who("real.test"))
+            put("n.json")
+            ngx.sleep(2.5)
+            ngx.say(who("real.test"))
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> bad.json\n{\"version\":\n>>> n.json\n$::ONE"
+--- response_body
+real.cn
+lua.cn
+real.cn
+--- error_log
+cfm_certs_callback: the store has not taken
+cfm_certs_callback: the store holds its file again: it answers first
+--- timeout: 70
+
+
+
+=== TEST 11: the breaker: two workers dead in the callback turn it off in every worker, a reload turns it on again
+--- http_config eval: ::http("callback=on max=1m")
+--- config eval
+::loc(q{
+            -- the header in shared memory, by its magic and this worker's own
+            -- slot (its pid); a slot further on is made a dead process's,
+            -- marked as inside the callback
+            local mem = assert(io.open("/proc/self/mem", "r+b"))
+            local function le(v, k) local s = "" for _ = 1, k do s = s .. string.char(v % 256); v = math.floor(v / 256) end return s end
+            local at
+            for l in io.lines("/proc/self/maps") do
+                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
+                if p == "rw-s" then
+                    a, b = tonumber(a, 16), tonumber(b, 16)
+                    mem:seek("set", a)
+                    local s = mem:read(math.min(b - a, 1048576)) or ""
+                    local m = s:find("9TRECMFC", 1, true)
+                    local o = m and s:find(le(ngx.worker.pid(), 4), m, true)
+                    if o then at = a + o - 1 + 24 * 40 end
+                end
+            end
+            assert(at, "no slot found")
+            local function die()
+                mem:seek("set", at)
+                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), le(1, 8))
+                mem:flush()
+                ngx.sleep(1.5)
+            end
+            ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"))
+            die()
+            ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"))
+            die()
+            ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"), " ", who("real.test"), " ", who("real.test"))
+            local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid")); local pid = tonumber(f:read("*a")); f:close()
+            assert(ffi.C.kill(pid, 1) == 0)
+            ngx.sleep(2.5)
+            ngx.say(who("real.test"))
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+1 real.cn
+1 real.cn
+2 lua.cn lua.cn lua.cn
+real.cn
+--- error_log
+cfm_certs_callback: a worker died in the native certificate callback; another within 600s turns it off
+cfm_certs_callback: OFF: two workers died in the native certificate callback within 600s
+
+
+
+=== TEST 12: handshakes while the store changes again and again: every one gets the pair of its name
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{
+            local dir = ngx.config.prefix() .. "html/"
+            local b = { a = "", b = "" }
+            for k in pairs(b) do local f = assert(io.open(dir .. k .. ".json")); b[k] = f:read("*a"); f:close() end
+            local stop
+            local bad, good = 0, 0
+            local function client()
+                while not stop do
+                    local s = ngx.socket.tcp()
+                    if s:connect("127.0.0.1", 1995) then
+                        -- verified against real.crt's and ec's own roots
+                        local ok = s:sslhandshake(false, good % 2 == 0 and "real.test" or "ec.test", false)
+                        if ok ~= nil and ok ~= false then good = good + 1 else bad = bad + 1 end
+                        s:close()
+                    end
+                end
+            end
+            local th = {}
+            for i = 1, 6 do th[i] = ngx.thread.spawn(client) end
+            for i = 1, 8 do
+                local f = assert(io.open(dir .. "x.json", "w")); f:write((i % 2 == 0 and b.a or b.b):gsub("VER", "r" .. i), ""); f:close()
+                put("x.json")
+                ngx.sleep(1)
+            end
+            stop = true
+            for i = 1, 6 do ngx.thread.wait(th[i]) end
+            ngx.say("bad=", bad, " many=", good > 200, " ", who("real.test"), " ", who("ec.test"))
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> a.json\n" . ::dump_of("VER", "real.test", "real.crt", "real.key", "ec.test", "ec.chain.crt", "ec.key")
+  . "\n>>> b.json\n" . ::dump_of("VER", "ec.test", "ec.chain.crt", "ec.key", "real.test", "real.crt", "real.key", "more.test", "lua.crt", "lua.key")
+--- response_body
+bad=0 many=true real.cn ec.cn
+--- no_error_log
+[error]

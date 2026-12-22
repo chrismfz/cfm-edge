@@ -8,6 +8,16 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Added
+- **`cfm_certs_shadow ... callback=on`: the native certificate store answers
+  a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.
+  The Lua's store stays loaded and gets every handshake the native one
+  passes: 1 in 64 on purpose, an unknown name, an empty, damaged or outdated
+  store. Two workers dead in the native code within 10 minutes turn it off
+  until a reload. It also refuses at load a pair whose key is not its
+  certificate's. lua-nginx-module gets a second patch (the hook); the
+  package's downgrade guard removes `callback=` for an older cfm-edge.
+
 ### Changed
 - **`cfm_certs_shadow`: a shrunk dump that replaces a store that failed its
   check keeps the shrink guard's baseline, and is said at error.** With

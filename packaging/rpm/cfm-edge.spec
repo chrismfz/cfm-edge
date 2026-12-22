@@ -91,6 +91,7 @@ Patch5:         nginx-0005-no-pool.patch
 Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
 Patch7:         nginx-0007-header-names-variable.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
+Patch51:        lua-nginx-module-0002-ssl-cert-hook-before-the-lua.patch
 Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
@@ -180,6 +181,7 @@ popd
 
 pushd lua-nginx-module-%{lua_nginx_module_version}
 %patch -P 50 -p1
+%patch -P 51 -p1
 popd
 
 pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}
@@ -377,6 +379,8 @@ nm -D --defined-only "$bin" | grep -qw cfm_certs_serve_v1
 nm -D --defined-only "$bin" | grep -qw cfm_certs_blob_v1
 # and the one that says it reads parse= (every pair parsed at load)
 nm -D --defined-only "$bin" | grep -qw cfm_certs_parse_v1
+# and callback= (phase 4a, NATIVE-CERTS.md)
+nm -D --defined-only "$bin" | grep -qw cfm_certs_callback_v1
 # the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
 # and the loaded-rule question the Lua asks before it trusts a hit
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1

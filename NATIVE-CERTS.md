@@ -1,6 +1,7 @@
 # Native certificates: phase 4
 
-**Status: plan, 2026-12-22. No code yet.** The store itself (load, blob,
+**Status, 2026-12-22: plan approved by the operator; 4a in cfm-edge written
+(`callback=on`, off by default), CFM's switch to come.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -54,14 +55,14 @@ answers *done* (certificate set) or *pass* (the Lua runs, as today).
 
 ### One handshake
 1. No SNI: *pass* (today: the default certificate).
-2. Pin the current half, look the name up, copy the pair out, unpin. The
-   private key's copy is wiped after use.
+2. Pin the current half and look the name up. The pair is parsed from the
+   zone itself while pinned, so no copy of a private key's PEM is made.
 3. The parsed objects come from a per-worker cache, or are parsed now. Key:
    the pair's SHA-256, taken once per pair and version, so a new version
    costs no parsing for unchanged pairs. Bounded, as today's (4,096 pairs).
 4. Clear the default certificate, set certificate, chain and key in one
-   OpenSSL call. If the set fails after the clear, *pass*: the Lua clears and
-   sets its own.
+   OpenSSL call. If OpenSSL refuses the pair, the default certificate is put
+   back and the Lua gets it: it may have no pair for the name either.
 
 It never waits, never reads a file, and leaves no error on OpenSSL's queue.
 
@@ -69,8 +70,8 @@ It never waits, never reads a file, and leaves no error on OpenSSL's queue.
 - no name found (the Lua looks too: a miss must be a miss on both);
 - no reader slot, nothing loaded, or a blob that failed its check;
 - a pair that does not parse or set;
-- **the store is behind:** a newer file has been there for 5 minutes and was
-  not taken. A store that stopped loading must not serve old certificates
+- **the store is behind:** the file on disk has not been taken for 5 minutes
+  (30 intervals), or is gone. A store that stopped loading must not serve old certificates
   while the Lua has new ones;
 - **the breaker is open** (below);
 - 1 handshake in 64, on purpose: the Lua path keeps running for real and
@@ -82,7 +83,7 @@ workers would die and come back in a loop, for every site. Each worker marks
 its slot while it is inside the native callback. A worker that starts and
 finds a dead one's mark counts it in the zone; at the second within 10
 minutes native serving stops for the whole node, the Lua answers, and an
-`[alert]` says so. Only a reload closes it again.
+error line says so. Only a reload closes it again.
 
 ### New check at load
 A pair whose key does not match its certificate is refused like one that does
@@ -167,9 +168,10 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 
 Tests for 1: Test::Nginx for each reason to pass, the served certificate and
 chain byte for byte against the Lua's (RSA and ECDSA, TLS 1.2 and 1.3, QUIC),
-a new version in the middle of handshakes, a killed worker for the breaker, a
-lost hook patch; a fuzz target for the pair setter; ASan with thousands of
-handshakes over changing versions (the object cache's lifetimes). Two
+a new version in the middle of handshakes, a dead worker's mark for the
+breaker; ASan over the same cases (the object cache's lifetimes). A lost hook
+patch does not link. No fuzz target of its own: the bytes go through the
+store's readers, which have theirs, and OpenSSL's PEM reader. Two
 independent reviews, as for every `ngx_cfm` change.
 
 ## Decisions for the operator

@@ -100,6 +100,19 @@ got=$(run "$all" package "$in"; echo x)
 got=$(run "$all" remove "$in"; echo x)
 [ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: parse= kept: $(printf %q "${got%x}")"
 
+# callback= (phase 4a) on cfm_certs_callback_v1
+cb=$tmp/cb-cfm-edge
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1 cfm_certs_blob_v1 cfm_certs_parse_v1 cfm_certs_callback_v1' >"$cb"
+in=$'cfm_certs_shadow /d.json serve=on parse=on callback=on max=64m;\n'
+got=$(run "$all" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json serve=on parse=on max=64m;\n' ] ||
+    fail "a binary without callback: $(printf %q "${got%x}")"
+grep -q 'removed callback=' "$tmp/out" || fail "no WARNING line for callback="
+got=$(run "$cb" package "$in"; echo x)
+[ "${got%x}" = "$in" ] || fail "a binary with callback changed $(printf %q "${got%x}")"
+got=$(run "$cb" remove "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: callback= kept: $(printf %q "${got%x}")"
+
 # remove: serve= goes whatever the binary (none left, or this one)
 for b in "$new" "$tmp/absent"; do
     got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)
