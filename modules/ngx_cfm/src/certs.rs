@@ -306,8 +306,6 @@ struct Header {
     /// `callback=on` clears both, no other does.
     cb_off: AtomicU32,
     cb_crash_at: AtomicU64,
-    /// when the current half was published (monotonic seconds)
-    loaded_at: AtomicU64,
 }
 
 /// The current half (0 or 1), or NONE.
@@ -736,7 +734,6 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 readers: Readers::default(),
                 cb_off: AtomicU32::new(0),
                 cb_crash_at: AtomicU64::new(0),
-                loaded_at: AtomicU64::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -2704,7 +2701,6 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // seen by `readers_left` below, before the old half is zeroed. Only the
     // claim holder stores the state, so the load and store need no CAS.
     let generation = cur_gen(h) + 1;
-    h.loaded_at.store(mono_secs(), Ordering::Release);
     h.state.store(rd::pack(generation, flags, target as u32), Ordering::SeqCst);
     // the header's bookkeeping right after the flip, before the zeroing
     // below (milliseconds for tens of MB). An old worker past its last

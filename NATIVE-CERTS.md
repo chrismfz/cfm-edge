@@ -72,10 +72,12 @@ It never waits, never reads a file, and leaves no error on OpenSSL's queue.
 - no reader slot, nothing loaded, or a blob that failed its check;
 - a pair that does not parse or set;
 - **the store is behind:** the file on disk has not been taken for 5 minutes
-  (30 intervals), or is gone; or the Lua told the store
-  (`cfm_certs_callback_newest_v1`) that it has held another version for as
-  long: the daemon answers on its socket but cannot write the file. A
-  `held-` file differs by design and gets 2 h 10 min. A store that stopped loading must not serve old certificates
+  (30 intervals), or is gone; or the store has been at another
+  version than the daemon's current one for as long, and the Lua holds that
+  one: the daemon answers on its socket but cannot write the file. The Lua
+  says so with `cfm_certs_callback_current_v1`, at **every** poll of the daemon
+  that finds the worker at the daemon's version (a report counts for 60 s). A
+  `held-` file differs by design and never counts. A store that stopped loading must not serve old certificates
   while the Lua has new ones;
 - the certificate has expired;
 - **the breaker is open** (below);
@@ -89,7 +91,8 @@ its slot while it is inside the native callback. A worker that starts and
 finds a dead one's mark counts it in the zone; at the second within 10
 minutes native serving stops for the whole node, the Lua answers, and an
 error line says so. It stays open over reloads (earth has had 18 in a day,
-and each would cost two more workers); `native off`, then `on` closes it. It
+and each would cost two more workers); `native off`, then `on` closes it (so does a
+restart or a hot upgrade: a new zone). It
 does not see a crash after the callback returned (signing, sending), nor two
 that are more than 10 minutes apart: for those, worker exits are watched.
 
@@ -170,7 +173,7 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | # | Repo | What |
 |---|---|---|
 | 1 | cfm-edge | the hook patch, the callback, the object cache, the breaker, the key check, `callback=`, counters and log line |
-| 2 | cfm | the Lua tells its version (`cfm_certs_callback_newest_v1`) and, with `callback=on`, compares every handshake it gets; the daemon refuses a pair whose key is not its certificate's; `cfm edge certs native on\|off`, the guards, checks K and L, docs, the `NATIVE:` notes |
+| 2 | cfm | the Lua says at every poll that it holds the daemon's current version (`cfm_certs_callback_current_v1`) and, with `callback=on`, compares every handshake it gets; the daemon refuses a pair whose key is not its certificate's; `cfm edge certs native on\|off`, the guards, checks K and L, docs, the `NATIVE:` notes |
 | | | *canary 4a, all 8 nodes* |
 | 3 | cfm-edge | the cold start |
 | 4 | cfm | the Lua store not started, checks J and `/__ssl_debug` from the native store, the counts |

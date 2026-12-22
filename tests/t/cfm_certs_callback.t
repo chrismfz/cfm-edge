@@ -391,47 +391,69 @@ bad=0 many=true real.cn ec.cn
 
 
 
-=== TEST 13: a file the daemon no longer writes: the Lua said it holds another version, later than the store's load, and 30 intervals on it answers, until the store loads a newer file
+=== TEST 13: a file the daemon no longer writes: the Lua says at every poll that the daemon's version is another, and after 30 intervals it answers; the same old file written again changes nothing, the current one does
 --- http_config eval
 ::http("callback=on") . q{
     init_worker_by_lua_block {
-        ngx.timer.at(3, function()
-            local ffi = require "ffi"
-            ffi.cdef "int cfm_certs_callback_newest_v1(const char *ver, size_t n);"
-            ngx.log(ngx.WARN, "newest heard=", ffi.C.cfm_certs_callback_newest_v1("v1", 2))
-            ngx.sleep(8)
-            ffi.C.cfm_certs_callback_newest_v1("v2", 2)
-        end)
+        -- from the start: before the store's first load too
+        local ffi = require "ffi"
+        ffi.cdef "int cfm_certs_callback_current_v1(const char *ver, size_t n);"
+        local function say() ffi.C.cfm_certs_callback_current_v1("v2", 2) end
+        ngx.timer.at(0, say)
+        ngx.timer.every(1, say)
     }
 }
 --- config eval
 ::loc(q{
             ngx.sleep(6)
             ngx.say(who("real.test"))
-            ngx.sleep(35)
+            ngx.sleep(28)
+            ngx.say(who("real.test"), " ", who("real.test"))
+            put("same.json")
+            ngx.sleep(3)
             ngx.say(who("real.test"), " ", who("real.test"))
             put("n.json")
             ngx.sleep(3)
-            ngx.say(who("real.test"))
-            ngx.sleep(1)
-            ngx.say(who("real.test"))
+            ngx.say(who("real.test"), " ", who("real.test"))
 })
 --- user_files eval
-">>> dump.json\n$::ONE\n>>> n.json\n" . ::dump_of("held-v1", "real.test", "real.crt", "real.key")
+">>> dump.json\n$::ONE\n>>> same.json\n$::ONE \n>>> n.json\n" . ::dump_of("v2", "real.test", "real.crt", "real.key")
 --- response_body
 real.cn
 lua.cn lua.cn
-real.cn
-real.cn
+lua.cn lua.cn
+real.cn real.cn
 --- error_log
-newest heard=1
-cfm_certs_callback: the store is older than the Lua's
+cfm_certs_callback: the store is not at the daemon's current version
 cfm_certs_callback: the store is up to date again: it answers first
 --- timeout: 70
 
 
 
-=== TEST 14: an expired certificate is passed (the Lua may have a newer one)
+=== TEST 14: a held dump (names a scan lost, kept by the daemon) is not an old one, whatever the Lua's version
+--- http_config eval
+::http("callback=on") . q{
+    init_worker_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef "int cfm_certs_callback_current_v1(const char *ver, size_t n);"
+        ngx.timer.every(1, function() ffi.C.cfm_certs_callback_current_v1("v2", 2) end)
+    }
+}
+--- config eval
+::loc(q{
+            ngx.sleep(36)
+            ngx.say(who("real.test"), " ", who("real.test"))
+})
+--- user_files eval: ">>> dump.json\n" . ::dump_of("held-v1", "real.test", "real.crt", "real.key")
+--- response_body
+real.cn real.cn
+--- no_error_log
+cfm_certs_callback: the store is not
+--- timeout: 70
+
+
+
+=== TEST 15: an expired certificate is passed (the Lua may have a newer one)
 --- http_config eval: ::http("callback=on")
 --- config eval
 ::loc(q{ ngx.say(who("old.test"), " ", who("real.test")) })
@@ -444,7 +466,7 @@ lua.cn real.cn
 
 
 
-=== TEST 15: with two default certificates (RSA and ECDSA) a refused pair leaves both, a pair that is set leaves neither
+=== TEST 16: with two default certificates (RSA and ECDSA) a refused pair leaves both, a pair that is set leaves neither
 --- http_config eval
 ::http("callback=on", lua => "return", crt => "ssl_certificate $::D/ec.chain.crt; ssl_certificate_key $::D/ec.key;")
 --- config eval
@@ -461,7 +483,7 @@ default.cn ec.cn default.cn ec.cn
 
 
 
-=== TEST 16: a TLS 1.3 HelloRetryRequest (the hook runs for both hellos)
+=== TEST 17: a TLS 1.3 HelloRetryRequest (the hook runs for both hellos)
 --- http_config eval: ::http("callback=on", crt => "ssl_ecdh_curve X25519;")
 --- config eval
 ::loc(q{ ngx.say(who("real.test", "-tls1_3 -groups P-256:X25519"), " ", who("nope.test", "-tls1_3 -groups P-256:X25519")) })

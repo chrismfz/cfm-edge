@@ -18,7 +18,8 @@
 //! after worker, for every site of the node. The worker marks its slot while
 //! it is in here; a mark whose process is gone is a worker that died in
 //! here. The second one within CRASH_WINDOW_SECS turns the hook off in every
-//! worker (`fallen`), reloads included, until a reload without `callback=on`.
+//! worker (`fallen`), reloads included, until a reload without `callback=on` (or a
+//! new zone: a restart, a hot upgrade).
 //! It does not see a crash after the hook returned (signing, sending).
 
 use super::*;
@@ -35,10 +36,12 @@ const CRASH_WINDOW_SECS: u64 = 600;
 /// at the default interval).
 const BEHIND_INTERVALS: u64 = 30;
 /// The version of a dump in which the daemon holds names a scan lost
-/// (snapshot_hold.go in CFM): never the socket's, which the Lua has. The
-/// daemon ends a hold within two hours, so only then is it a stale file.
+/// (snapshot_hold.go in CFM): never the socket's, which the Lua has. It is
+/// no sign of an old file, however long it lasts: the Lua lacks the names it
+/// is there for. CFM's edge_health check L watches it.
 const HELD: &[u8] = b"held-";
-const HELD_SECS: u64 = 7200 + 600;
+/// How long the Lua's word on the daemon's current version counts.
+const CURRENT_SECS: u64 = 60;
 /// The summary line, per worker.
 const SUMMARY_SECS: u64 = 600;
 /// Timings kept per summary.
@@ -206,11 +209,11 @@ pub(super) struct Callback {
     said: u64,
     /// since when the store has not taken its file (monotonic seconds)
     behind_since: Option<u64>,
-    /// the newest version this worker's Lua holds
-    /// (`cfm_certs_callback_newest_v1`), when it got it, and since when the
-    /// store has not followed
-    newest: Vec<u8>,
-    newest_at: u64,
+    /// the daemon's current version, when this worker's Lua last said so
+    /// (`cfm_certs_callback_current_v1`), and since when the store has been
+    /// at another one
+    current: Vec<u8>,
+    current_at: u64,
     old_since: Option<u64>,
     behind: bool,
 }
@@ -226,8 +229,8 @@ impl Callback {
             said_at: mono_secs(),
             said: 0,
             behind_since: None,
-            newest: Vec::new(),
-            newest_at: 0,
+            current: Vec::new(),
+            current_at: 0,
             old_since: None,
             behind: false,
         }
@@ -337,6 +340,7 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni:
             (c, k)
         }
     };
+    let mut spare = None;
     if !cache.cur.contains_key(&id) {
         let o = match cache.prev.remove(&id) {
             Some(o) => o,
@@ -348,16 +352,14 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni:
                 o
             }
         };
-        // a pair that is no good is always remembered (it holds nothing)
-        if let Some(p) = &o
-            && cache.cur.len() >= CACHE_MAX
-        {
-            // SAFETY: as below; the object goes at the end of this block
-            return unsafe { put(ssl, p) };
+        if o.is_some() && cache.cur.len() >= CACHE_MAX {
+            // not kept: used for this handshake, and dropped
+            spare = o;
+        } else {
+            cache.cur.insert(id, o);
         }
-        cache.cur.insert(id, o);
     }
-    let Some(Some(p)) = cache.cur.get(&id) else {
+    let Some(p) = spare.as_ref().or_else(|| cache.cur.get(&id).and_then(Option::as_ref)) else {
         return Did::Pair;
     };
     // SAFETY: the object's certificate; the time is part of it
@@ -368,6 +370,7 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni:
     let did = unsafe { put(ssl, p) };
     if did == Did::SetFail {
         // it will not change its mind: this pair is the Lua's from here on
+        // (it holds nothing, so the cap does not count)
         cache.cur.insert(id, None);
         say(NGX_LOG_ERR, &format!("OpenSSL refuses a pair: passed to the Lua (sni={})", safe(sni)));
     }
@@ -442,23 +445,23 @@ fn lasted(bad: bool, since: &mut Option<u64>, now: u64, after: u64) -> bool {
     now.saturating_sub(*since.get_or_insert(now)) >= after
 }
 
-/// Whether the Lua got a version after the store's was published, and it is
-/// another one: the file is old, though the store holds it (the daemon could
-/// not write it; its socket answers). The other way round, a Lua that has not
-/// fetched yet, is no reason to leave the store. With the store's version.
-fn older(w: &Worker, h: &Header, cb: &Callback) -> (bool, bool) {
-    if cb.newest.is_empty() || cb.newest_at <= h.loaded_at.load(Ordering::Acquire) {
-        return (false, false);
+/// Whether the daemon's current version, which this worker's Lua holds, is
+/// another one than the store's: the file is old, though the store holds it
+/// (the daemon could not write it; its socket answers). With the daemon down
+/// nothing says what is current, and the store goes on.
+fn older(w: &Worker, h: &Header, cb: &Callback, now: u64) -> bool {
+    if cb.current.is_empty() || now.saturating_sub(cb.current_at) > CURRENT_SECS {
+        return false;
     }
     let Some(slot) = w.slot else {
-        return (false, false);
+        return false;
     };
     let r = match h.readers.pin(slot, &h.state) {
-        None => (false, false),
+        None => false,
         // SAFETY: pinned until `unpin`
         Some(state) => match unsafe { open_pinned(w, h, state) } {
-            Ok(v) => (v.version() != cb.newest.as_slice(), v.version().starts_with(HELD)),
-            Err(_) => (false, false),
+            Ok(v) => v.version() != cb.current.as_slice() && !v.version().starts_with(HELD),
+            Err(_) => false,
         },
     };
     h.readers.unpin(slot);
@@ -469,10 +472,10 @@ fn older(w: &Worker, h: &Header, cb: &Callback) -> (bool, bool) {
 pub(super) fn tick(w: &Worker, h: &Header, taken: bool, now: u64, log: *mut ngx_log_t) {
     let mut cb = w.cb.borrow_mut();
     let after = (w.interval as u64 / 1000).max(1) * BEHIND_INTERVALS;
-    let (old, held) = older(w, h, &cb);
+    let old = older(w, h, &cb, now);
     let cb = &mut *cb;
     let not_taken = lasted(!taken, &mut cb.behind_since, now, after);
-    let old = lasted(old, &mut cb.old_since, now, if held { HELD_SECS } else { after });
+    let old = lasted(old, &mut cb.old_since, now, after);
     let behind = not_taken || old;
     if behind != cb.behind {
         cb.behind = behind;
@@ -481,7 +484,7 @@ pub(super) fn tick(w: &Worker, h: &Header, taken: bool, now: u64, log: *mut ngx_
                 NGX_LOG_ERR,
                 log,
                 "ngx_cfm: cfm_certs_callback: the store {} {}: the Lua serves until it does",
-                if not_taken { "has not taken" } else { "is older than the Lua's, no newer dump came to" },
+                if not_taken { "has not taken" } else { "is not at the daemon's current version, which the Lua holds; no such dump came to" },
                 w.shown
             );
         } else {
@@ -542,16 +545,18 @@ pub unsafe extern "C" fn cfm_certs_callback_v1() -> c_int {
     }
 }
 
-/// CFM's Lua tells this worker which version of the certificates it holds,
-/// each time it takes one. The Lua gets them from the daemon's socket, so it
-/// has a renewal the daemon could not write to the file (a full disk): a
-/// store still at another version BEHIND_INTERVALS after that passes
-/// everything to it. 1: heard, 0: `callback=` is off.
+/// CFM's Lua says, at each poll of the daemon (every 10 s) that finds it so:
+/// this is the daemon's current version, and this worker holds it. The Lua
+/// gets the certificates from the daemon's socket, so it has a renewal the
+/// daemon could not write to the file (a full disk): a store at another
+/// version for BEHIND_INTERVALS passes everything to it. To be called at
+/// every such poll, not only for a new version: a report counts for
+/// CURRENT_SECS. 1: heard, 0: `callback=` is off.
 ///
 /// # Safety
 /// `ver` points to `n` bytes. In a worker's own thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_certs_callback_newest_v1(ver: *const u8, n: usize) -> c_int {
+pub unsafe extern "C" fn cfm_certs_callback_current_v1(ver: *const u8, n: usize) -> c_int {
     // SAFETY: as in `hook`
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     // SAFETY: as above
@@ -564,10 +569,9 @@ pub unsafe extern "C" fn cfm_certs_callback_newest_v1(ver: *const u8, n: usize) 
     };
     // SAFETY: the caller's n bytes
     let ver = unsafe { core::slice::from_raw_parts(ver, n) };
-    if cb.newest != ver {
-        cb.newest = ver.to_vec();
-        cb.newest_at = mono_secs();
-    }
+    cb.current.clear();
+    cb.current.extend_from_slice(ver);
+    cb.current_at = mono_secs();
     1
 }
 

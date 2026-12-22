@@ -195,9 +195,9 @@ lua-nginx-module), on the servers that have that block, and passes to the
 Lua: 1 in 64 on purpose, a name it lacks, a client with no name, no reader
 slot, an empty or damaged store, a pair that does not parse or that OpenSSL
 refuses, an expired certificate, a store that has not taken its file for 30
-intervals or is older than what the Lua holds for as long
-(`cfm_certs_callback_newest_v1(const char *ver, size_t n)`, which CFM's Lua
-is to call with each version it takes), and everything once the breaker is open (two workers dead in the callback within
+intervals or has been at another version than the daemon's current one for as
+long (`cfm_certs_callback_current_v1(const char *ver, size_t n)`, which CFM's
+Lua is to call at every poll that finds it at the daemon's version), and everything once the breaker is open (two workers dead in the callback within
 10 minutes; a reload with `callback=off`, then one with `callback=on`, closes
 it). It implies `parse=on`, and a pair whose key
 is not its certificate's is refused at load like one that does not parse.
