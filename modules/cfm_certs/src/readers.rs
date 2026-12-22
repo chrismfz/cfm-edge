@@ -261,10 +261,14 @@ impl Readers {
             .filter(|s| {
                 s.mark.load(Ordering::Acquire) != 0 && {
                     let o = s.owner.load(Ordering::Acquire);
+                    // the owner again after the mark is taken: a new one
+                    // may have claimed the slot and gone in meanwhile, and
+                    // its mark is no death (it only loses that one mark)
                     (o == 0 || dead(o))
                         && s.mark
                             .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
                             .is_ok()
+                        && s.owner.load(Ordering::Acquire) == o
                 }
             })
             .count()

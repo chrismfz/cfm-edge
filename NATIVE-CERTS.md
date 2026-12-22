@@ -60,9 +60,10 @@ answers *done* (certificate set) or *pass* (the Lua runs, as today).
 3. The parsed objects come from a per-worker cache, or are parsed now. Key:
    the pair's SHA-256, taken once per pair and version, so a new version
    costs no parsing for unchanged pairs. Bounded, as today's (4,096 pairs).
-4. Clear the default certificate, set certificate, chain and key in one
-   OpenSSL call. If OpenSSL refuses the pair, the default certificate is put
-   back and the Lua gets it: it may have no pair for the name either.
+4. Set certificate, chain and key in one OpenSSL call, clear every
+   certificate, set them again. The first call is where OpenSSL refuses a
+   pair, before it changes anything: the Lua then finds nginx's defaults
+   whole, as it may have no pair for the name either.
 
 It never waits, never reads a file, and leaves no error on OpenSSL's queue.
 
@@ -71,8 +72,12 @@ It never waits, never reads a file, and leaves no error on OpenSSL's queue.
 - no reader slot, nothing loaded, or a blob that failed its check;
 - a pair that does not parse or set;
 - **the store is behind:** the file on disk has not been taken for 5 minutes
-  (30 intervals), or is gone. A store that stopped loading must not serve old certificates
+  (30 intervals), or is gone; or the Lua told the store
+  (`cfm_certs_callback_newest_v1`) that it has held another version for as
+  long: the daemon answers on its socket but cannot write the file. A
+  `held-` file differs by design and gets 2 h 10 min. A store that stopped loading must not serve old certificates
   while the Lua has new ones;
+- the certificate has expired;
 - **the breaker is open** (below);
 - 1 handshake in 64, on purpose: the Lua path keeps running for real and
   keeps comparing both stores (3a / 3b), so the evidence does not stop.
@@ -83,12 +88,18 @@ workers would die and come back in a loop, for every site. Each worker marks
 its slot while it is inside the native callback. A worker that starts and
 finds a dead one's mark counts it in the zone; at the second within 10
 minutes native serving stops for the whole node, the Lua answers, and an
-error line says so. Only a reload closes it again.
+error line says so. It stays open over reloads (earth has had 18 in a day,
+and each would cost two more workers); `native off`, then `on` closes it. It
+does not see a crash after the callback returned (signing, sending), nor two
+that are more than 10 minutes apart: for those, worker exits are watched.
 
 ### New check at load
 A pair whose key does not match its certificate is refused like one that does
 not parse, and the name keeps its old pair. The Lua does not check this
-today, and with no Lua behind it nothing else would.
+today, and with no Lua behind it nothing else would. In 4a the Lua still
+takes such a pair, so the two stores differ for that name, and a handshake
+passed to the Lua fails, as it does today. So the daemon has to refuse it
+too, before the canary (item 2).
 
 ### The switch
 `callback=on` on the `cfm_certs_shadow` line, `cfm edge certs native on|off`
@@ -130,7 +141,7 @@ Only once all 8 nodes have run 4b for two weeks.
 
 | Failure | 4a | 4b |
 |---|---|---|
-| wrong pair for a name | 1 in 64 compared, `disagree` line, check J | check J |
+| wrong pair for a name | 1 in 64 compared (once CFM's Lua compares each handshake it is passed; today it samples 1 in 64 of those again), `disagree` line, check J | check J |
 | crash in the callback | breaker: the Lua serves | workers restart; `native off` |
 | store empty, damaged or behind | the Lua serves | old store stays; damaged: rebuilt at the next tick, default certificate until then; checks J and L |
 | daemon down | store stays as it is | the same |
@@ -159,7 +170,7 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | # | Repo | What |
 |---|---|---|
 | 1 | cfm-edge | the hook patch, the callback, the object cache, the breaker, the key check, `callback=`, counters and log line |
-| 2 | cfm | `cfm edge certs native on\|off`, the guards, checks K and L, docs, the `NATIVE:` notes |
+| 2 | cfm | the Lua tells its version (`cfm_certs_callback_newest_v1`) and, with `callback=on`, compares every handshake it gets; the daemon refuses a pair whose key is not its certificate's; `cfm edge certs native on\|off`, the guards, checks K and L, docs, the `NATIVE:` notes |
 | | | *canary 4a, all 8 nodes* |
 | 3 | cfm-edge | the cold start |
 | 4 | cfm | the Lua store not started, checks J and `/__ssl_debug` from the native store, the counts |
@@ -182,4 +193,5 @@ independent reviews, as for every `ngx_cfm` change.
 2. **Cold start: wait up to 3 s** for the first load instead of answering
    with the self-signed certificate. Recommended: a visitor waits half a
    second once, instead of seeing a certificate error.
-3. **The breaker** in 4a, off for good until a reload. Recommended.
+3. **The breaker** in 4a, off for good until switched off and on. Recommended.
+   (Approved as "until a reload"; the review found that too weak.)

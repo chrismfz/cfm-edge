@@ -194,9 +194,12 @@ a handshake before `ssl_certificate_by_lua` (a hook our patch adds to
 lua-nginx-module), on the servers that have that block, and passes to the
 Lua: 1 in 64 on purpose, a name it lacks, a client with no name, no reader
 slot, an empty or damaged store, a pair that does not parse or that OpenSSL
-refuses, a store that has not taken its file for 30 intervals, and
-everything once the breaker is open (two workers dead in the callback within
-10 minutes; a reload closes it). It implies `parse=on`, and a pair whose key
+refuses, an expired certificate, a store that has not taken its file for 30
+intervals or is older than what the Lua holds for as long
+(`cfm_certs_callback_newest_v1(const char *ver, size_t n)`, which CFM's Lua
+is to call with each version it takes), and everything once the breaker is open (two workers dead in the callback within
+10 minutes; a reload with `callback=off`, then one with `callback=on`, closes
+it). It implies `parse=on`, and a pair whose key
 is not its certificate's is refused at load like one that does not parse.
 Each worker's summary every 10 minutes: `cfm_certs_callback: since start
 set=… sample=… miss=… … us=<p50>/<p99> cache=<pairs>`, the counts since the

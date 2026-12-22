@@ -302,9 +302,12 @@ struct Header {
     readers: Readers,
     /// The certificate callback's breaker (`certs/callback.rs`): not 0 = open,
     /// the Lua serves everything; and when a worker last died in the callback
-    /// (monotonic seconds, 0: never). A reload clears both.
+    /// (monotonic seconds, 0: never). A reload to a configuration without
+    /// `callback=on` clears both, no other does.
     cb_off: AtomicU32,
     cb_crash_at: AtomicU64,
+    /// when the current half was published (monotonic seconds)
+    loaded_at: AtomicU64,
 }
 
 /// The current half (0 or 1), or NONE.
@@ -645,9 +648,13 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // header is read
     fence(Ordering::SeqCst);
     on_reload(h, str_of(&mcf.path), parse_mode(mcf.parse, mcf.callback));
-    // a reload is what closes the callback's breaker
-    h.cb_off.store(0, Ordering::Release);
-    h.cb_crash_at.store(0, Ordering::Release);
+    // the callback's breaker stays open over a reload (a busy node reloads
+    // many times a day, and each would cost it two more workers): a
+    // configuration without callback= closes it
+    if !mcf.callback {
+        h.cb_off.store(0, Ordering::Release);
+        h.cb_crash_at.store(0, Ordering::Release);
+    }
 }
 
 /// The last epoch zone_init gave a configuration (in the master, which keeps
@@ -729,6 +736,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 readers: Readers::default(),
                 cb_off: AtomicU32::new(0),
                 cb_crash_at: AtomicU64::new(0),
+                loaded_at: AtomicU64::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -1207,7 +1215,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         // a file that is not there is one the store cannot take either
         let taken = on_disk.is_some_and(|id| id == read_id(&h.tried_id))
             && h.tried_loaded.load(Ordering::Acquire) != 0;
-        callback::tick(w, taken, now, log);
+        callback::tick(w, h, taken, now, log);
     }
     let generation = cur_gen(h);
     if generation != 0
@@ -2376,9 +2384,14 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 ngx_log_error!(
                     NGX_LOG_WARN,
                     log,
-                    "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} entries refused, their pair does not parse (as the Lua's store_pair); {} names have no other entry: {}{}",
+                    "ngx_cfm: cfm_certs_shadow: ver={} parse=on: {} entries refused, their pair does not parse ({}); {} names have no other entry: {}{}",
                     ver,
                     n_unparsed,
+                    if w.parse_mode >= 2 {
+                        "as the Lua's store_pair, or the key is not the certificate's, which the Lua takes"
+                    } else {
+                        "as the Lua's store_pair"
+                    },
                     n_bad,
                     shown.join(" "),
                     if n_bad > 5 { " ..." } else { "" }
@@ -2691,6 +2704,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     // seen by `readers_left` below, before the old half is zeroed. Only the
     // claim holder stores the state, so the load and store need no CAS.
     let generation = cur_gen(h) + 1;
+    h.loaded_at.store(mono_secs(), Ordering::Release);
     h.state.store(rd::pack(generation, flags, target as u32), Ordering::SeqCst);
     // the header's bookkeeping right after the flip, before the zeroing
     // below (milliseconds for tens of MB). An old worker past its last

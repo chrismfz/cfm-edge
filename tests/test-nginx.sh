@@ -63,9 +63,12 @@ openssl pkey -in "$TEST_NGINX_CERT_DIR/test.key" -aes256 -passout pass:x \
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=ec.cn -keyout ec.key -out ec.csr
     openssl x509 -req -in ec.csr -CA ca.crt -CAkey ca.key -set_serial 2 -days 2 -out ec.crt
     cat ec.crt ca.crt >ec.chain.crt
+    # one that has expired
+    openssl req -newkey rsa:2048 -nodes -subj /CN=old.cn -keyout old.key -out old.csr
+    openssl x509 -req -in old.csr -signkey old.key -days -1 -out old.crt
     chmod 644 lua.key
 ) >/dev/null 2>&1
-for f in real.crt lua.key default.crt weak.key ec.chain.crt ec.key; do
+for f in real.crt lua.key default.crt weak.key ec.chain.crt ec.key old.crt; do
     [ -s "$TEST_NGINX_CERT_DIR/$f" ] || { echo "FAIL  the test certificates were not made ($f)" >&2; exit 1; }
 done
 

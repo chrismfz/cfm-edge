@@ -13,8 +13,8 @@ Fixed / Hardened / Security / Removed**.
   a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.
   The Lua's store stays loaded and gets every handshake the native one
   passes: 1 in 64 on purpose, an unknown name, an empty, damaged or outdated
-  store. Two workers dead in the native code within 10 minutes turn it off
-  until a reload. It also refuses at load a pair whose key is not its
+  store, an expired certificate. Two workers dead in the native code within
+  10 minutes turn it off until `callback=` is switched off and on. It also refuses at load a pair whose key is not its
   certificate's. lua-nginx-module gets a second patch (the hook); the
   package's downgrade guard removes `callback=` for an older cfm-edge.
 

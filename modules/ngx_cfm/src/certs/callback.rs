@@ -18,7 +18,8 @@
 //! after worker, for every site of the node. The worker marks its slot while
 //! it is in here; a mark whose process is gone is a worker that died in
 //! here. The second one within CRASH_WINDOW_SECS turns the hook off in every
-//! worker until a reload (`fallen`).
+//! worker (`fallen`), reloads included, until a reload without `callback=on`.
+//! It does not see a crash after the hook returned (signing, sending).
 
 use super::*;
 
@@ -33,6 +34,11 @@ const CRASH_WINDOW_SECS: u64 = 600;
 /// A file not taken for this many intervals: the store is behind (5 minutes
 /// at the default interval).
 const BEHIND_INTERVALS: u64 = 30;
+/// The version of a dump in which the daemon holds names a scan lost
+/// (snapshot_hold.go in CFM): never the socket's, which the Lua has. The
+/// daemon ends a hold within two hours, so only then is it a stale file.
+const HELD: &[u8] = b"held-";
+const HELD_SECS: u64 = 7200 + 600;
 /// The summary line, per worker.
 const SUMMARY_SECS: u64 = 600;
 /// Timings kept per summary.
@@ -65,10 +71,12 @@ enum Did {
     Behind,
     /// the breaker is open
     Off,
+    /// the certificate's time is over: the Lua may have a newer one
+    Expired,
 }
-const N_DID: usize = 11;
+const N_DID: usize = 12;
 const DID_NAMES: [&str; N_DID] = [
-    "set", "sample", "miss", "nosni", "busy", "empty", "bad", "pair", "set_fail", "behind", "off",
+    "set", "sample", "miss", "nosni", "busy", "empty", "bad", "pair", "set_fail", "behind", "off", "expired",
 ];
 
 unsafe extern "C" {
@@ -79,10 +87,8 @@ unsafe extern "C" {
     fn SSL_get_servername(ssl: *const c_void, kind: c_int) -> *const c_char;
     fn SSL_certs_clear(ssl: *mut c_void);
     fn SSL_use_cert_and_key(ssl: *mut c_void, x: *mut c_void, k: *mut c_void, chain: *mut c_void, over: c_int) -> c_int;
-    fn SSL_get_SSL_CTX(ssl: *const c_void) -> *mut c_void;
-    fn SSL_CTX_get0_certificate(ctx: *const c_void) -> *mut c_void;
-    fn SSL_CTX_get0_privatekey(ctx: *const c_void) -> *mut c_void;
-    fn SSL_CTX_ctrl(ctx: *mut c_void, cmd: c_int, larg: core::ffi::c_long, parg: *mut c_void) -> core::ffi::c_long;
+    fn X509_get0_notAfter(x: *const c_void) -> *const c_void;
+    fn X509_cmp_current_time(t: *const c_void) -> c_int;
     fn X509_check_private_key(x: *const c_void, k: *const c_void) -> c_int;
     fn OPENSSL_sk_new_null() -> *mut c_void;
     fn OPENSSL_sk_push(st: *mut c_void, p: *const c_void) -> c_int;
@@ -200,6 +206,12 @@ pub(super) struct Callback {
     said: u64,
     /// since when the store has not taken its file (monotonic seconds)
     behind_since: Option<u64>,
+    /// the newest version this worker's Lua holds
+    /// (`cfm_certs_callback_newest_v1`), when it got it, and since when the
+    /// store has not followed
+    newest: Vec<u8>,
+    newest_at: u64,
+    old_since: Option<u64>,
     behind: bool,
 }
 
@@ -214,6 +226,9 @@ impl Callback {
             said_at: mono_secs(),
             said: 0,
             behind_since: None,
+            newest: Vec::new(),
+            newest_at: 0,
+            old_since: None,
             behind: false,
         }
     }
@@ -333,18 +348,22 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni:
                 o
             }
         };
-        if cache.cur.len() >= CACHE_MAX {
+        // a pair that is no good is always remembered (it holds nothing)
+        if let Some(p) = &o
+            && cache.cur.len() >= CACHE_MAX
+        {
             // SAFETY: as below; the object goes at the end of this block
-            return match &o {
-                Some(p) => unsafe { put(ssl, p) },
-                None => Did::Pair,
-            };
+            return unsafe { put(ssl, p) };
         }
         cache.cur.insert(id, o);
     }
     let Some(Some(p)) = cache.cur.get(&id) else {
         return Did::Pair;
     };
+    // SAFETY: the object's certificate; the time is part of it
+    if unsafe { X509_cmp_current_time(X509_get0_notAfter(p.x509)) } < 0 {
+        return Did::Expired;
+    }
     // SAFETY: the handshake's SSL and a parsed pair
     let did = unsafe { put(ssl, p) };
     if did == Did::SetFail {
@@ -355,9 +374,7 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, cache: &mut Cache, sni:
     did
 }
 
-/// Sets the pair on the connection in place of the server's default. When
-/// OpenSSL refuses it, the default is put back: the Lua may have no pair for
-/// the name either, and a connection with none cannot finish.
+/// Sets the pair on the connection in place of the server's defaults.
 ///
 /// # Safety
 /// `ssl` as in `answer`.
@@ -365,20 +382,17 @@ unsafe fn put(ssl: *mut c_void, p: &PairObj) -> Did {
     // SAFETY: documented calls on the handshake's SSL, in its certificate
     // callback; every object set gets its own reference
     unsafe {
-        // all of them, not only the slot this pair's key type goes to: a
+        // Set twice, around the clear. The first is where OpenSSL refuses a
+        // pair, and it checks before it changes anything: the defaults are
+        // whole for the Lua, which may have no pair for the name either.
+        // Then all of them go, not only the slot of this pair's key type: a
         // default RSA certificate left next to an ECDSA pair would be served
-        // to a client that prefers it
-        SSL_certs_clear(ssl);
+        // to a client that prefers it. The second can only run out of memory.
         if SSL_use_cert_and_key(ssl, p.x509, p.pkey, p.chain, 1) == 1 {
-            return Did::Set;
-        }
-        let ctx = SSL_get_SSL_CTX(ssl);
-        let mut chain: *mut c_void = ptr::null_mut();
-        const SSL_CTRL_GET_CHAIN_CERTS: c_int = 115;
-        SSL_CTX_ctrl(ctx, SSL_CTRL_GET_CHAIN_CERTS, 0, ptr::addr_of_mut!(chain).cast());
-        let (x, k) = (SSL_CTX_get0_certificate(ctx), SSL_CTX_get0_privatekey(ctx));
-        if !x.is_null() && !k.is_null() {
-            SSL_use_cert_and_key(ssl, x, k, chain, 1);
+            SSL_certs_clear(ssl);
+            if SSL_use_cert_and_key(ssl, p.x509, p.pkey, p.chain, 1) == 1 {
+                return Did::Set;
+            }
         }
         ERR_clear_error();
         Did::SetFail
@@ -404,7 +418,7 @@ pub(super) fn fallen(h: &Header, log: *mut ngx_log_t) {
                 ngx_log_error!(
                     NGX_LOG_ERR,
                     log,
-                    "ngx_cfm: cfm_certs_callback: OFF: two workers died in the native certificate callback within {}s; the Lua serves every certificate until a reload",
+                    "ngx_cfm: cfm_certs_callback: OFF: two workers died in the native certificate callback within {}s; the Lua serves every certificate until callback= is turned off and on again",
                     CRASH_WINDOW_SECS
                 );
             }
@@ -419,30 +433,65 @@ pub(super) fn fallen(h: &Header, log: *mut ngx_log_t) {
     }
 }
 
+/// Whether `bad` has lasted for `after` seconds; `since` is its clock.
+fn lasted(bad: bool, since: &mut Option<u64>, now: u64, after: u64) -> bool {
+    if !bad {
+        *since = None;
+        return false;
+    }
+    now.saturating_sub(*since.get_or_insert(now)) >= after
+}
+
+/// Whether the Lua got a version after the store's was published, and it is
+/// another one: the file is old, though the store holds it (the daemon could
+/// not write it; its socket answers). The other way round, a Lua that has not
+/// fetched yet, is no reason to leave the store. With the store's version.
+fn older(w: &Worker, h: &Header, cb: &Callback) -> (bool, bool) {
+    if cb.newest.is_empty() || cb.newest_at <= h.loaded_at.load(Ordering::Acquire) {
+        return (false, false);
+    }
+    let Some(slot) = w.slot else {
+        return (false, false);
+    };
+    let r = match h.readers.pin(slot, &h.state) {
+        None => (false, false),
+        // SAFETY: pinned until `unpin`
+        Some(state) => match unsafe { open_pinned(w, h, state) } {
+            Ok(v) => (v.version() != cb.newest.as_slice(), v.version().starts_with(HELD)),
+            Err(_) => (false, false),
+        },
+    };
+    h.readers.unpin(slot);
+    r
+}
+
 /// The timer's part. `taken`: the store holds the file as it is now.
-pub(super) fn tick(w: &Worker, taken: bool, now: u64, log: *mut ngx_log_t) {
+pub(super) fn tick(w: &Worker, h: &Header, taken: bool, now: u64, log: *mut ngx_log_t) {
     let mut cb = w.cb.borrow_mut();
     let after = (w.interval as u64 / 1000).max(1) * BEHIND_INTERVALS;
-    let behind = if taken {
-        cb.behind_since = None;
-        false
-    } else {
-        let since = *cb.behind_since.get_or_insert(now);
-        now.saturating_sub(since) >= after
-    };
+    let (old, held) = older(w, h, &cb);
+    let cb = &mut *cb;
+    let not_taken = lasted(!taken, &mut cb.behind_since, now, after);
+    let old = lasted(old, &mut cb.old_since, now, if held { HELD_SECS } else { after });
+    let behind = not_taken || old;
     if behind != cb.behind {
         cb.behind = behind;
         if behind {
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
-                "ngx_cfm: cfm_certs_callback: the store has not taken {} for {}s: the Lua serves until it does",
-                w.shown,
-                after
+                "ngx_cfm: cfm_certs_callback: the store {} {}: the Lua serves until it does",
+                if not_taken { "has not taken" } else { "is older than the Lua's, no newer dump came to" },
+                w.shown
             );
         } else {
-            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: the store holds its file again: it answers first");
+            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: the store is up to date again: it answers first");
         }
+    }
+    // here too, so a worker without handshakes lets go of old pairs: a
+    // removed site's key is gone after two more versions
+    if rd::half(h.state.load(Ordering::Acquire)) <= 1 {
+        cb.cache.turn(cur_gen(h));
     }
     cb.cache.trash.clear();
     if now.saturating_sub(cb.said_at) >= SUMMARY_SECS {
@@ -491,6 +540,35 @@ pub unsafe extern "C" fn cfm_certs_callback_v1() -> c_int {
             1
         }
     }
+}
+
+/// CFM's Lua tells this worker which version of the certificates it holds,
+/// each time it takes one. The Lua gets them from the daemon's socket, so it
+/// has a renewal the daemon could not write to the file (a full disk): a
+/// store still at another version BEHIND_INTERVALS after that passes
+/// everything to it. 1: heard, 0: `callback=` is off.
+///
+/// # Safety
+/// `ver` points to `n` bytes. In a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_certs_callback_newest_v1(ver: *const u8, n: usize) -> c_int {
+    // SAFETY: as in `hook`
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    // SAFETY: as above
+    if w.is_null() || ver.is_null() || n == 0 || n > 256 || !unsafe { (*w).callback } {
+        return 0;
+    }
+    // SAFETY: as above
+    let Ok(mut cb) = (unsafe { (*w).cb.try_borrow_mut() }) else {
+        return 0;
+    };
+    // SAFETY: the caller's n bytes
+    let ver = unsafe { core::slice::from_raw_parts(ver, n) };
+    if cb.newest != ver {
+        cb.newest = ver.to_vec();
+        cb.newest_at = mono_secs();
+    }
+    1
 }
 
 /// Copies up to `n` of this worker's counters (`Did`'s order) to `out`, and

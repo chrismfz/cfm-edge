@@ -33,8 +33,10 @@ sub http { my ($opts, %o) = @_;
             assert(ssl.clear_certs())
             assert(ssl.set_cert(assert(ssl.parse_pem_cert(rd("lua.crt")))))
             assert(ssl.set_priv_key(assert(ssl.parse_pem_priv_key(rd("lua.key")))))';
+    my $dir = $o{dir} // "cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s $opts;";
+    my $crt = $o{crt} // "";
     "lua_shared_dict n 1m;
-    cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s $opts;
+    $dir
     ssl_session_cache off;
     ssl_session_tickets off;
     server {
@@ -42,6 +44,7 @@ sub http { my ($opts, %o) = @_;
         ssl_protocols TLSv1.2 TLSv1.3;
         ssl_certificate $D/default.crt;
         ssl_certificate_key $D/default.key;
+        $crt
         ssl_certificate_by_lua_block { $lua }
         location / { return 200 ok; }
     }" }
@@ -252,7 +255,7 @@ ec.cn real.cn
 --- user_files eval: ">>> dump.json\n$::ONE"
 --- response_body
 true
-counters=11 only set and sample: true
+counters=12 only set and sample: true
 --- no_error_log
 [error]
 
@@ -279,13 +282,13 @@ lua.cn
 real.cn
 --- error_log
 cfm_certs_callback: the store has not taken
-cfm_certs_callback: the store holds its file again: it answers first
+cfm_certs_callback: the store is up to date again: it answers first
 --- timeout: 70
 
 
 
-=== TEST 11: the breaker: two workers dead in the callback turn it off in every worker, a reload turns it on again
---- http_config eval: ::http("callback=on max=1m")
+=== TEST 11: the breaker: two workers dead in the callback turn it off in every worker and over a reload; a reload without callback=on and one with it turn it on again
+--- http_config eval: ::http("", dir => "include $ENV{TEST_NGINX_HTML_DIR}/drop.conf;")
 --- config eval
 ::loc(q{
             -- the header in shared memory, by its magic and this worker's own
@@ -318,16 +321,29 @@ cfm_certs_callback: the store holds its file again: it answers first
             die()
             ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"), " ", who("real.test"), " ", who("real.test"))
             local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid")); local pid = tonumber(f:read("*a")); f:close()
-            assert(ffi.C.kill(pid, 1) == 0)
-            ngx.sleep(2.5)
-            ngx.say(who("real.test"))
+            local function reload(opt)
+                if opt then
+                    local f = assert(io.open(ngx.config.prefix() .. "html/drop.conf", "r+")); local b = f:read("*a"); f:close()
+                    os.remove(ngx.config.prefix() .. "html/drop.conf")
+                    f = assert(io.open(ngx.config.prefix() .. "html/drop.conf", "w")); f:write((b:gsub("callback=%a+", "callback=" .. opt))); f:close()
+                end
+                assert(ffi.C.kill(pid, 1) == 0)
+                ngx.sleep(2.5)
+                ngx.say(opt or "same", " ", who("real.test"))
+            end
+            reload()
+            reload("off")
+            reload("on")
 })
---- user_files eval: ">>> dump.json\n$::ONE"
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> drop.conf\ncfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=1m callback=on;"
 --- response_body
 1 real.cn
 1 real.cn
 2 lua.cn lua.cn lua.cn
-real.cn
+same lua.cn
+off lua.cn
+on real.cn
 --- error_log
 cfm_certs_callback: a worker died in the native certificate callback; another within 600s turns it off
 cfm_certs_callback: OFF: two workers died in the native certificate callback within 600s
@@ -370,5 +386,87 @@ cfm_certs_callback: OFF: two workers died in the native certificate callback wit
   . "\n>>> b.json\n" . ::dump_of("VER", "ec.test", "ec.chain.crt", "ec.key", "real.test", "real.crt", "real.key", "more.test", "lua.crt", "lua.key")
 --- response_body
 bad=0 many=true real.cn ec.cn
+--- no_error_log
+[error]
+
+
+
+=== TEST 13: a file the daemon no longer writes: the Lua said it holds another version, later than the store's load, and 30 intervals on it answers, until the store loads a newer file
+--- http_config eval
+::http("callback=on") . q{
+    init_worker_by_lua_block {
+        ngx.timer.at(3, function()
+            local ffi = require "ffi"
+            ffi.cdef "int cfm_certs_callback_newest_v1(const char *ver, size_t n);"
+            ngx.log(ngx.WARN, "newest heard=", ffi.C.cfm_certs_callback_newest_v1("v1", 2))
+            ngx.sleep(8)
+            ffi.C.cfm_certs_callback_newest_v1("v2", 2)
+        end)
+    }
+}
+--- config eval
+::loc(q{
+            ngx.sleep(6)
+            ngx.say(who("real.test"))
+            ngx.sleep(35)
+            ngx.say(who("real.test"), " ", who("real.test"))
+            put("n.json")
+            ngx.sleep(3)
+            ngx.say(who("real.test"))
+            ngx.sleep(1)
+            ngx.say(who("real.test"))
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> n.json\n" . ::dump_of("held-v1", "real.test", "real.crt", "real.key")
+--- response_body
+real.cn
+lua.cn lua.cn
+real.cn
+real.cn
+--- error_log
+newest heard=1
+cfm_certs_callback: the store is older than the Lua's
+cfm_certs_callback: the store is up to date again: it answers first
+--- timeout: 70
+
+
+
+=== TEST 14: an expired certificate is passed (the Lua may have a newer one)
+--- http_config eval: ::http("callback=on")
+--- config eval
+::loc(q{ ngx.say(who("old.test"), " ", who("real.test")) })
+--- user_files eval
+">>> dump.json\n" . ::dump_of("v1", "old.test", "old.crt", "old.key", "real.test", "real.crt", "real.key")
+--- response_body
+lua.cn real.cn
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: with two default certificates (RSA and ECDSA) a refused pair leaves both, a pair that is set leaves neither
+--- http_config eval
+::http("callback=on", lua => "return", crt => "ssl_certificate $::D/ec.chain.crt; ssl_certificate_key $::D/ec.key;")
+--- config eval
+::loc(q{
+            local rsa, ec = "-tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256", "-tls1_2 -cipher ECDHE-ECDSA-AES128-GCM-SHA256"
+            ngx.say(who("weak.test", rsa), " ", who("weak.test", ec), " ", who("weak.test", rsa), " ", who("weak.test", ec))
+            ngx.say("[", who("real.test", rsa), "] [", who("real.test", ec), "]")
+})
+--- user_files eval
+">>> dump.json\n" . ::dump_of("v1", "weak.test", "weak.crt", "weak.key", "real.test", "real.crt", "real.key")
+--- response_body
+default.cn ec.cn default.cn ec.cn
+[real.cn] []
+
+
+
+=== TEST 16: a TLS 1.3 HelloRetryRequest (the hook runs for both hellos)
+--- http_config eval: ::http("callback=on", crt => "ssl_ecdh_curve X25519;")
+--- config eval
+::loc(q{ ngx.say(who("real.test", "-tls1_3 -groups P-256:X25519"), " ", who("nope.test", "-tls1_3 -groups P-256:X25519")) })
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+real.cn lua.cn
 --- no_error_log
 [error]

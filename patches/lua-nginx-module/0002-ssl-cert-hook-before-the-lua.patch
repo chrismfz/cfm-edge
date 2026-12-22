@@ -8,9 +8,9 @@ cannot chain to it from outside: OpenSSL has no getter for a certificate
 callback already set, and the Lua's own fails the handshake on a server
 without the block.
 
-So the Lua's callback calls a function pointer first, once per handshake
-(a later call for the same handshake finds entered_cert_handler set when the
-Lua ran). NULL, the default, changes nothing: ngx_cfm sets it in a worker
+So the Lua's callback calls a function pointer first. OpenSSL may call it
+twice in a handshake (TLS 1.3, HelloRetryRequest); once the Lua ran, a later
+call finds entered_cert_handler set and does not reach the hook. NULL, the default, changes nothing: ngx_cfm sets it in a worker
 whose configuration says callback=on, and does not link without this patch.
 
 --- a/src/ngx_http_lua_ssl_certby.c	2026-12-22 19:06:20.116326844 +0000
@@ -19,7 +19,7 @@ whose configuration says callback=on, and does not link without this patch.
  }
  
  
-+/* cfm-edge: called before the Lua for each handshake, when set (by ngx_cfm's
++/* cfm-edge: called before the Lua when set (by ngx_cfm's
 + * callback=on). 1: the certificate is set, the Lua does not run. 0: the Lua
 + * runs as without it. It must not yield. */
 +int (*ngx_http_lua_ssl_cert_hook)(ngx_ssl_conn_t *ssl_conn) = NULL;
