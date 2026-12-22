@@ -1308,7 +1308,9 @@ Done (spec `--without-*`):
   for the Lua (while it is the fallback) and, after phase 4, as the native
   store's own fallback. **Rollback at every step:** step 1 adds files
   nobody reads; step 2 only logs; step 3's switch off loads the JSON.
-  **Phase 4: the native store is the callback.** `ngx_cfm` installs its
+  **Phase 4: the native store is the callback.** The plan, and where it
+  differs from this first text (a stage with the Lua still behind it), is
+  `NATIVE-CERTS.md` (2026-12-22). `ngx_cfm` installs its
   own certificate callback and `ssl_certificate_by_lua` goes from CFM's
   config; nginx's default certificate is the last resort, as today
   (QUIC handshakes take the same callback). `ngx_cfm` runs after
