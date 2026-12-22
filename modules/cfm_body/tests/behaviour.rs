@@ -651,3 +651,295 @@ fn base64_php_opener_is_a_marker() {
         assert!(hit_names(&scan(MP, &body).parts[0]).is_empty());
     }
 }
+
+/// A form with MAX_FILE_SIZE = `limit` and one file of `at` filler bytes, then
+/// `inside`, then a field.
+fn cut_form(limit: &str, at: usize, inside: &str) -> Vec<u8> {
+    let mut b = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n{limit}\r\n\
+         --b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.jpg\"\r\n\r\n\u{0}\u{0}"
+    )
+    .into_bytes();
+    b.extend(vec![b'x'; at - 2]);
+    b.extend_from_slice(inside.as_bytes());
+    b.extend_from_slice(
+        b"\r\n--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nz\r\n--b--\r\n",
+    );
+    b
+}
+const HIDDEN: &str = "--b\r\nContent-Disposition: form-data; name=\"h\"; filename=\"s.php\"\r\n\
+                      Content-Type: image/gif\r\n\r\n<?php system($_GET[1]);";
+const CT_B: &[u8] = b"multipart/form-data; boundary=b";
+
+#[test]
+fn a_part_php_finds_inside_a_file_max_file_size_cancels() {
+    // PHP: 5119 bytes are over the limit, one more read, then it looks for a
+    // delimiter line: at byte 10238
+    let f = scan(CT_B, &cut_form("1000", 10238, HIDDEN));
+    assert_eq!(f.cancelled, 1);
+    let names: Vec<_> = f
+        .parts
+        .iter()
+        .map(|p| String::from_utf8_lossy(&p.name))
+        .collect();
+    assert_eq!(names, ["MAX_FILE_SIZE", "up", "h", "t"], "each part once");
+    let h = &f.parts[2];
+    assert!(h.file && h.mismatch && h.rule419(), "{h:?}");
+    assert_eq!(h.ext.as_deref(), Some("php"));
+    assert_eq!(hit_names(h), ["php_tag", "system", "sg_get"]);
+    // the file itself is still reported whole, as before
+    assert_eq!(f.parts[1].size, 10238 + HIDDEN.len() as u64);
+    assert_eq!(hit_names(&f.parts[1]), ["php_tag", "system", "sg_get"]);
+    assert!(f.closed && !f.garbled);
+}
+
+#[test]
+fn no_limit_or_another_offset_is_no_hidden_part() {
+    for (limit, at) in [
+        ("0", 10238),
+        ("", 10238),
+        ("1000", 10237),
+        ("1000", 10239),
+        ("20000", 10238),
+    ] {
+        let f = scan(CT_B, &cut_form(limit, at, HIDDEN));
+        assert_eq!(f.parts.len(), 3, "{limit} {at}");
+    }
+    // a form that simply sends a file over its limit: every part once
+    let f = scan(CT_B, &cut_form("1000", 40000, ""));
+    assert_eq!((f.cancelled, f.parts.len(), f.n_parts), (1, 3, 3));
+}
+
+#[test]
+fn decoys_in_cancelled_files_are_bounded_and_hide_no_shell() {
+    // every hidden file is itself cancelled and hides the next: three files with
+    // 90 each, all with evidence that blocks nothing, then a shell hidden in a
+    // fourth. More than the cap of 100 for such parts, in both ranks apart.
+    let file = b"--b\r\nContent-Disposition: form-data; name=\"d\"; filename=\"d.txt\"\r\n\r\n";
+    let quiet = "--b\r\nContent-Disposition: form-data; name=\"q\"; filename=\"q.txt\"\r\n\r\n";
+    let fill = |n: usize| vec![b'x'; n];
+    let mut b =
+        b"--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n1000\r\n".to_vec();
+    for _ in 0..3 {
+        b.extend_from_slice(file);
+        b.extend(fill(10238));
+        for _ in 0..90 {
+            b.extend_from_slice(quiet.as_bytes());
+            b.extend_from_slice(b"<?php 1;");
+            b.extend(fill(10238 - 8));
+        }
+        b.extend_from_slice(b"\r\n");
+    }
+    b.extend_from_slice(file);
+    b.extend(fill(10238));
+    b.extend_from_slice(HIDDEN.replace("\"h\"", "\"last\"").as_bytes());
+    b.extend_from_slice(b"\r\n--b--\r\n");
+    let limits = cfm_body::Limits {
+        max_parts: 16,
+        php_max_file_uploads: 100,
+        ..Default::default()
+    };
+    let mut s = cfm_body::Scanner::new(needles(), CT_B, limits, cfm_body::Policy::default());
+    s.feed(&b);
+    let f = s.finish();
+    assert_eq!(f.n_parts, 1 + 4 + 3 * 90 + 1);
+    assert!(f.parts.len() <= 16 + 3 * 100 + 48);
+    assert!(
+        f.unkept_evidence > 100,
+        "the cap was reached: {}",
+        f.unkept_evidence
+    );
+    assert!(f
+        .parts
+        .iter()
+        .any(|p| p.name == b"last" && p.inside && p.rule419()));
+    assert!(f.summary_max(4096).contains("F:last:.php"));
+}
+
+#[test]
+fn a_hidden_part_displaces_no_other_from_the_line() {
+    // 170 hidden files that rule 419 blocks on, then an ordinary one: the
+    // ordinary one is written first
+    let mut b = b"--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n1000\r\n\
+        --b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.txt\"\r\n\r\n"
+        .to_vec();
+    b.extend(vec![b'x'; 10238]);
+    for _ in 0..170 {
+        b.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"decoy\"; filename=\"a.php\"\r\nContent-Type: image/gif\r\n\r\n\xff\xd8\xff<?php ");
+        b.extend(vec![b'x'; 10238 - 9]);
+    }
+    b.extend_from_slice(b"\r\n--b\r\nContent-Disposition: form-data; name=\"real\"; filename=\"s.php\"\r\nContent-Type: image/gif\r\n\r\n<?php system($_GET[1]);\r\n--b--\r\n");
+    let limits = cfm_body::Limits {
+        php_max_file_uploads: 1000,
+        ..Default::default()
+    };
+    let mut s = cfm_body::Scanner::new(needles(), CT_B, limits, cfm_body::Policy::default());
+    s.feed(&b);
+    let line = s.finish().summary_max(4096);
+    assert!(
+        line.contains("F:real:.php") && line.contains("drop="),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_part_php_does_not_read_takes_no_bytes_of_a_garbled_one() {
+    // hidden: a file with an empty name, then garbled headers and PHP code
+    let hidden = "--b\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\nq\r\n\
+                  x--b\r\n";
+    let f = scan(CT_B, &cut_form("1000", 10238, hidden));
+    assert!(f.parts.iter().any(|p| p.name == b"none" && p.size == 0));
+    let mut c = vec![b'x'; 10238];
+    c.extend_from_slice(
+        b"--b\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\n\r\n",
+    );
+    c.extend(vec![b'y'; 5120]); // one line to PHP, so the next starts here
+    c.extend_from_slice(b"--b\r\nContent-Disposition: form-data; foo=1\r\n\r\n<?php system(1);");
+    let mut b = b"--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n9\r\n\
+        --b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a\"\r\n\r\n"
+        .to_vec();
+    b.extend(c);
+    b.extend_from_slice(b"\r\n--b--\r\n");
+    let f = scan(CT_B, &b);
+    let p = f.parts.iter().find(|p| p.name == b"none").unwrap();
+    assert!(p.size == 0 && p.hits.is_empty(), "{p:?}");
+}
+
+#[test]
+fn a_field_is_scanned_whatever_magic_it_starts_with() {
+    let shell = b"<?php system($_GET[1]);";
+    for magic in [
+        &b"PK\x03\x04"[..],
+        b"\x1f\x8b",
+        b"BZh",
+        b"\xfd7zXZ\0",
+        b"Rar!\x1a\x07",
+        b"7z\xbc\xaf\x27\x1c",
+    ] {
+        let v = [magic, &[b'A'; 40000], shell].concat();
+        let f = scan(MP, &mp_body(&[("t", None, None, &v)]));
+        assert_eq!(
+            hit_names(&f.parts[0]),
+            ["php_tag", "system", "sg_get"],
+            "{magic:?}"
+        );
+        assert!(f.past);
+        // a file keeps the skip: real archives are sent there
+        let f = scan(MP, &mp_body(&[("t", Some("a.zip"), None, &v)]));
+        assert!(!f.parts[0].scanned, "{magic:?}");
+    }
+    let mut ue = b"a=PK%03%04".to_vec();
+    ue.extend(vec![b'A'; 40000]);
+    ue.extend_from_slice(b"%3C?php+system($_GET[1])");
+    let f = scan(b"application/x-www-form-urlencoded", &ue);
+    assert_eq!(hit_names(&f.parts[0]), ["php_tag", "system", "sg_get"]);
+}
+
+/// `cut_form` with the file's bytes given: (parts, the names).
+fn cut_names(limit: &str, content: &[u8]) -> Vec<String> {
+    let mut b = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n{limit}\r\n\
+         --b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.jpg\"\r\n\r\n"
+    )
+    .into_bytes();
+    b.extend_from_slice(content);
+    b.extend_from_slice(b"\r\n--b--\r\n");
+    let f = scan(CT_B, &b);
+    f.parts[1..]
+        .iter()
+        .map(|p| String::from_utf8_lossy(&p.name).into_owned())
+        .collect()
+}
+
+#[test]
+fn the_start_of_a_delimiter_at_the_end_of_phps_buffer_moves_the_cut() {
+    // the first read stops before what may be a delimiter (and its CR), so the
+    // second ends earlier too: php -S agrees (tests/php_diff.rs)
+    for (edge, at) in [
+        ("\r\n-", 10236),
+        ("\n-", 10237),
+        ("\r\n", 10237),
+        ("\n", 10238),
+        ("\r", 10238),
+    ] {
+        let mut c = vec![b'x'; 5120 - edge.len()];
+        c.extend_from_slice(edge.as_bytes());
+        c.extend(vec![b'x'; 6000]);
+        for try_at in 10230..10242 {
+            let c = [&c[..try_at], HIDDEN.as_bytes()].concat();
+            let want: &[&str] = if try_at == at { &["up", "h"] } else { &["up"] };
+            assert_eq!(cut_names("1000", &c), want, "{edge:?} at {try_at}");
+        }
+    }
+}
+
+#[test]
+fn a_hidden_limit_bounds_the_files_after_it() {
+    let hidden = "--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n";
+    let file = "\r\n--b\r\nContent-Disposition: form-data; name=\"two\"; filename=\"q\"\r\n\r\n";
+    for (limit, want) in [("0", 3), ("99999999", 3), ("7", 4)] {
+        let c = [
+            &[b'x'; 10238][..],
+            hidden.as_bytes(),
+            limit.as_bytes(),
+            file.as_bytes(),
+            &[b'y'; 10238],
+            HIDDEN.as_bytes(),
+        ]
+        .concat();
+        let n = cut_names("1000", &c);
+        assert_eq!(n.len(), want, "{limit}: {n:?}");
+    }
+}
+
+#[test]
+fn a_hidden_part_never_stops_the_reading_of_a_later_file() {
+    // a name whose brackets do not close, and a file that fills
+    // max_file_uploads: PHP would skip the next file, but only if the cut is
+    // where we think it is
+    let last = b"\r\n--b\r\nContent-Disposition: form-data; name=\"last\"; filename=\"s.php\"\r\n\r\n\xff\xd8\xff<?php 1;";
+    for hidden in [
+        "name=\"bad[\"; filename=\"x\"",
+        "name=\"h\"; filename=\"x\"",
+    ] {
+        let hidden = format!("--b\r\nContent-Disposition: form-data; {hidden}\r\n\r\nq");
+        let mut b = cut_form("1000", 10238, &hidden);
+        b.truncate(b.len() - 9);
+        b.extend_from_slice(last);
+        b.extend_from_slice(b"\r\n--b--\r\n");
+        let limits = cfm_body::Limits {
+            php_max_file_uploads: 2,
+            ..Default::default()
+        };
+        let mut s = cfm_body::Scanner::new(needles(), CT_B, limits, cfm_body::Policy::default());
+        s.feed(&b);
+        let f = s.finish();
+        let p = f.parts.iter().find(|p| p.name == b"last").unwrap();
+        assert!(p.php_key.is_some() && p.rule419(), "{hidden}: {p:?}");
+    }
+}
+
+#[test]
+fn a_boundary_longer_than_phps_buffer_ends() {
+    // 5117 bytes and more: what fills PHP's whole buffer may be the start of a
+    // delimiter, and a read then takes nothing (the loop once never ended)
+    for len in [5113, 5114, 5115, 5116, 5117, 5118, 5119, 5120, 8000, 60000] {
+        let q = "q".repeat(len);
+        for front in ["", "\r"] {
+            for take in [5115usize, 5116, 5117, 5118, 5119, 5120, 9000] {
+                let mut b = format!(
+                    "--{q}\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n99999999\r\n\
+                     --{q}\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a\"\r\n\r\n{front}\n--"
+                )
+                .into_bytes();
+                b.extend(vec![b'q'; take.min(len - 1)]);
+                b.extend_from_slice(b"zz");
+                b.extend(vec![b'x'; 12000]);
+                b.extend(format!("\r\n--{q}--\r\n").bytes());
+                let ct = format!("multipart/form-data; boundary={q}");
+                let f = scan(ct.as_bytes(), &b);
+                assert_eq!((f.parts.len(), f.closed), (2, true), "{len} {take}");
+            }
+        }
+    }
+}

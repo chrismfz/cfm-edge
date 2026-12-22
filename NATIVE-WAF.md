@@ -552,12 +552,17 @@ with a body), and `legit_archive_upload`. Then:
   resumes reading inside it (at byte 10 238 of the file on PHP 8.3.6), so a
   part hidden there is registered. The Lua over-reads on purpose; the
   scanner misses the part, so 419, which is live, misses a hidden script
-  name. This PR models it. 402 is out of its reach (the resume point is
-  past 2 KB).
+  name. **Done** (2026-12-22): the scanner reports the file whole, as before,
+  and also the parts PHP finds inside it. 402 is out of its reach (the resume
+  point is past 2 KB). `upload_max_filesize` cuts a file the same way at a
+  limit the edge does not know: open. So is a form field glued into a file PHP
+  skips (`modules/cfm_body/README.md`, "Known gap"): 418 only logs fields, but
+  it must close before a rule on the `field` target enforces.
 - **A field is never skipped as an archive.** The policy skips compressed
   classes by their first bytes, which the sender picks: `BZh` or `PK\x03\x04`
   in front of 40 KB of padding and a shell gives no marker in a text field
-  (run, 2026-12-22). The skip stays for files without a script's name only.
+  (run, 2026-12-22). **Done:** the skip stays for files without a script's name
+  and for raw bodies.
 - **The oracle compares bytes.** Today it compares keys, sizes and a
   `<?php` mark, for one Content-Type line. It gets a hash of every uploaded
   file against the scanner's slice, array elements included, and cases for

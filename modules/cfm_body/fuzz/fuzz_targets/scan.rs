@@ -66,9 +66,14 @@ fuzz_target!(|data: &[u8]| {
 /// Past max_parts: the files PHP reads with evidence (ranks 0 and 1, at most
 /// php_max_file_uploads), and the rank-2 / rank-3 quotas.
 fn check_bounds(f: &Facts, l: &Limits) {
-    let bound = l.max_parts + l.php_max_file_uploads as usize + l.max_evidence_parts + l.max_evidence_parts / 2;
+    // a file cancelled at MAX_FILE_SIZE brings the parts PHP finds inside it
+    let most = l.php_max_file_uploads as usize;
+    let bound = l.max_parts + 3 * most + l.max_evidence_parts + l.max_evidence_parts / 2;
     assert!(f.parts.len() <= bound, "{} parts", f.parts.len());
-    assert!(f.parts.iter().filter(|p| p.rank() <= 1).count() <= l.php_max_file_uploads as usize);
+    if f.cancelled == 0 {
+        assert!(f.parts.len() <= bound - 2 * most, "{} parts", f.parts.len());
+        assert!(f.parts.iter().filter(|p| p.rank() <= 1).count() <= most);
+    }
     // the parts rule 419 blocks on rank first (cfm_body::rule419)
     assert!(f.parts.iter().all(|p| (p.rank() == 0) == (p.rank() <= 1 && p.rule419())));
 }

@@ -14,7 +14,9 @@
 # purpose. Commas: Test::Nginx rewrites log_path per case and splits on them.
 ASAN_DIR=""
 asan_setup() {
-    if "$1" -V 2>&1 | grep -q '(no pool)'; then
+    # not `-V | grep -q`: grep leaves at the first line, -V dies of SIGPIPE, and
+    # pipefail then says "no" (1 run in 3, measured 2026-12-22)
+    if grep -q '(no pool)' <<<"$("$1" -V 2>&1)"; then
         [ "${CFM_EDGE_ASAN:-0}" = 1 ] || { echo "FAIL  a no-pool binary without CFM_EDGE_ASAN=1" >&2; exit 1; }
         ASAN_DIR="$2/asan"
         mkdir -m 1777 "$ASAN_DIR"

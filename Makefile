@@ -114,7 +114,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-waf
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-waf test-rust
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -303,6 +303,12 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, certs-serve-gu
 	bash tests/certs-serve-guard_test.sh
 	bash tests/config-files_test.sh
 	python3 tests/check-deps_test.py
+
+test-rust: ## cargo test of the parsers (cfm_body against php -S too), with the host's cargo and php
+	command -v php >/dev/null || { echo "test-rust: needs php (the PHP the scanner is compared with)" >&2; exit 1; }
+	cd modules/cfm_body && CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
+	cd modules/cfm_waf && cargo test --locked --release
+	cd modules/cfm_certs && cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh

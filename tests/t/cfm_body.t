@@ -18,7 +18,9 @@
 # cfm_body_max_uploads (a host whose PHP reads more than 20 files). 26: which
 # marker is past 32 KB (+past_<marker>, pm=1). 27-33: the Content-Type is
 # read as Apache hands it to PHP (lines joined, white space trimmed); 29 and
-# 30 are guards, true before that change too.
+# 30 are guards, true before that change too. 34: a file PHP finds inside one
+# that MAX_FILE_SIZE cancels, over two client buffers. 35: a field that starts
+# like an archive is scanned.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -606,5 +608,40 @@ ok
 --- timeout: 1
 --- error_log eval
 ::line($::FACTS)
+--- no_error_log
+[error]
+
+
+
+=== TEST 34: a file hidden where PHP reads on after MAX_FILE_SIZE cancels one
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $b = "--XyZ\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n1000\r\n"
+  . "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.txt\"\r\n\r\n" . ("A" x 10238)
+  . "--XyZ\r\nContent-Disposition: form-data; name=\"h\"; filename=\"s.php\"\r\nContent-Type: image/gif\r\n\r\n"
+  . "<?php system(\$_GET[1]);\r\n--XyZ--\r\n";
+my $r = ::post("/up", $b);
+[ substr($r, 0, 6000), substr($r, 6000, 4450), substr($r, 10450) ]
+--- raw_request_middle_delay: 0.1
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=3 closed=1 past=0 .*F:up:\.txt:-:text:\d+!php_tag\+system\+sg_get F:h:\.php:image\/gif:php:23~mm~av!php_tag\+system\+sg_get/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 35: a text field that starts like a zip is scanned
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nPK\x03\x04"
+  . ("A" x 40000) . "<?php system(1);\r\n--XyZ--\r\n")
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=1 closed=1 past=1 pm=1 f:t:-:-:zip:\d+[^ ]*!php_tag\+system\+past_/]
 --- no_error_log
 [error]
