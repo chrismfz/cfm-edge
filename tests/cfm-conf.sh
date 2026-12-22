@@ -395,6 +395,13 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     cp -p "$R/lib/lua/sslcollector.lua" "$R/sslcollector.keep"
     sed -i 's/^function M\.set_cert()$/&\n  ngx.log(ngx.WARN, "4a: THE LUA RAN")/' "$R/lib/lua/sslcollector.lua"
     check "4a: the test's mark is in CFM's set_cert" grep -q '4a: THE LUA RAN' "$R/lib/lua/sslcollector.lua"
+    # the mark is seen while callback= is off, or its absence would say nothing
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+    sleep 3
+    ran0="$(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true)"
+    shake example.com 10 >/dev/null
+    ran="$(( $(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true) - ran0 ))"
+    check "4a: callback= off, the Lua runs for every handshake ($ran of 10)" test "$ran" = 10
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on blob=on parse=on callback=on;" >"$R/conf/cfm-certs.conf"
     check "4a: the drop-in with callback=on passes -t" "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload

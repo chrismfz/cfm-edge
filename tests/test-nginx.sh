@@ -65,9 +65,11 @@ openssl pkey -in "$TEST_NGINX_CERT_DIR/test.key" -aes256 -passout pass:x \
     cat ec.crt ca.crt >ec.chain.crt
     # one that has expired
     openssl req -newkey rsa:2048 -nodes -subj /CN=old.cn -keyout old.key -out old.csr
-    openssl x509 -req -in old.csr -signkey old.key -days -1 -out old.crt
+    # (OpenSSL 3.4 and later take the dates and refuse the negative days)
+    openssl x509 -req -in old.csr -signkey old.key -not_before 20200101000000Z -not_after 20200102000000Z -out old.crt ||
+        openssl x509 -req -in old.csr -signkey old.key -days -1 -out old.crt
     chmod 644 lua.key
-) >/dev/null 2>&1
+) >"$W/certs.log" 2>&1 || { cat "$W/certs.log" >&2; echo "FAIL  the test certificates were not made" >&2; exit 1; }
 for f in real.crt lua.key default.crt weak.key ec.chain.crt ec.key old.crt; do
     [ -s "$TEST_NGINX_CERT_DIR/$f" ] || { echo "FAIL  the test certificates were not made ($f)" >&2; exit 1; }
 done
