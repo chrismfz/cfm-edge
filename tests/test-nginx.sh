@@ -49,6 +49,31 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test.local \
 openssl pkey -in "$TEST_NGINX_CERT_DIR/test.key" -aes256 -passout pass:x \
     -out "$TEST_NGINX_CERT_DIR/test.enc.key" 2>/dev/null
 
+# cfm_certs_callback.t tells who answered a handshake by the name in the
+# certificate: the store's (real, ec with its chain, and one OpenSSL's
+# security level refuses), the Lua's, nginx's default. The Lua's is read by a
+# worker, so not root's alone.
+(
+    cd "$TEST_NGINX_CERT_DIR"
+    for n in real lua default; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$n.cn" -keyout $n.key -out $n.crt
+    done
+    openssl req -x509 -newkey rsa:512 -nodes -days 2 -subj /CN=weak.cn -keyout weak.key -out weak.crt
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ca.cn -keyout ca.key -out ca.crt
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=ec.cn -keyout ec.key -out ec.csr
+    openssl x509 -req -in ec.csr -CA ca.crt -CAkey ca.key -set_serial 2 -days 2 -out ec.crt
+    cat ec.crt ca.crt >ec.chain.crt
+    # one that has expired
+    openssl req -newkey rsa:2048 -nodes -subj /CN=old.cn -keyout old.key -out old.csr
+    # (OpenSSL 3.4 and later take the dates and refuse the negative days)
+    openssl x509 -req -in old.csr -signkey old.key -not_before 20200101000000Z -not_after 20200102000000Z -out old.crt ||
+        openssl x509 -req -in old.csr -signkey old.key -days -1 -out old.crt
+    chmod 644 lua.key
+) >"$W/certs.log" 2>&1 || { cat "$W/certs.log" >&2; echo "FAIL  the test certificates were not made" >&2; exit 1; }
+for f in real.crt lua.key default.crt weak.key ec.chain.crt ec.key old.crt; do
+    [ -s "$TEST_NGINX_CERT_DIR/$f" ] || { echo "FAIL  the test certificates were not made ($f)" >&2; exit 1; }
+done
+
 export TEST_NGINX_SERVROOT="$W/servroot"
 # As root, Test::Nginx runs the workers as nobody: give them the work dir.
 chmod 755 "$W"

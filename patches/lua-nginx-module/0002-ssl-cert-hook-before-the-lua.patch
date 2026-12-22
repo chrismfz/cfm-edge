@@ -1,0 +1,43 @@
+From: cfm-edge
+Subject: [PATCH] ssl_certificate_by_lua: a hook before the Lua
+
+ngx_cfm's native certificate store (NATIVE-CERTS.md, phase 4a) answers a
+handshake first and leaves to the Lua what it cannot answer. It has to run on
+exactly the servers and connections the Lua block covers, QUIC included, and
+cannot chain to it from outside: OpenSSL has no getter for a certificate
+callback already set, and the Lua's own fails the handshake on a server
+without the block.
+
+So the Lua's callback calls a function pointer first. OpenSSL may call it
+twice in a handshake (TLS 1.3, HelloRetryRequest); once the Lua ran, a later
+call finds entered_cert_handler set and does not reach the hook. NULL, the default, changes nothing: ngx_cfm sets it in a worker
+whose configuration says callback=on, and does not link without this patch.
+
+--- a/src/ngx_http_lua_ssl_certby.c	2026-12-22 19:06:20.116326844 +0000
++++ b/src/ngx_http_lua_ssl_certby.c	2026-12-22 19:06:20.409883020 +0000
+@@ -191,6 +191,12 @@
+ }
+ 
+ 
++/* cfm-edge: called before the Lua when set (by ngx_cfm's
++ * callback=on). 1: the certificate is set, the Lua does not run. 0: the Lua
++ * runs as without it. It must not yield. */
++int (*ngx_http_lua_ssl_cert_hook)(ngx_ssl_conn_t *ssl_conn) = NULL;
++
++
+ int
+ ngx_http_lua_ssl_cert_handler(ngx_ssl_conn_t *ssl_conn, void *data)
+ {
+@@ -229,6 +235,12 @@
+         return -1;
+     }
+ 
++    if (ngx_http_lua_ssl_cert_hook != NULL
++        && ngx_http_lua_ssl_cert_hook(ssl_conn) == 1)
++    {
++        return 1;
++    }
++
+     dd("first time");
+ 
+ #if (nginx_version < 1017009)

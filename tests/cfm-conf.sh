@@ -388,6 +388,47 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
         bash -c "grep -aE '3b serve=on native=[1-9][0-9]* .*set_fail=0' $R/logs/*.log >/dev/null"
     check "3b: no failed native set, no native serving turned off" \
         bash -c "! grep -aqE 'native set failed|native serving off' $R/logs/*.log"
+    # phase 4a (NATIVE-CERTS.md): callback=on, the native store answers
+    # before CFM's Lua, which here says each time it runs. 1 in 64 is the
+    # Lua's on purpose, so most and not all are native; over QUIC too, where
+    # this openssl has a client for it (3.2 or later)
+    cp -p "$R/lib/lua/sslcollector.lua" "$R/sslcollector.keep"
+    sed -i 's/^function M\.set_cert()$/&\n  ngx.log(ngx.WARN, "4a: THE LUA RAN")/' "$R/lib/lua/sslcollector.lua"
+    check "4a: the test's mark is in CFM's set_cert" grep -q '4a: THE LUA RAN' "$R/lib/lua/sslcollector.lua"
+    # the mark is seen while callback= is off, or its absence would say nothing
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+    sleep 3
+    ran0="$(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true)"
+    shake example.com 10 >/dev/null
+    ran="$(( $(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true) - ran0 ))"
+    check "4a: callback= off, the Lua runs for every handshake ($ran of 10)" test "$ran" = 10
+    echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s serve=on blob=on parse=on callback=on;" >"$R/conf/cfm-certs.conf"
+    check "4a: the drop-in with callback=on passes -t" "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+    sleep 4
+    ran0="$(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true)"
+    got4="$(shake example.com 80; shake www.example.com 80)"
+    write_dump "  "
+    sleep 3
+    got4="$got4"$'\n'"$(shake example.com 80)"
+    ran="$(( $(grep -ac '4a: THE LUA RAN' "$R"/logs/error.log || true) - ran0 ))"
+    n4="$(grep -cxF "$want" <<<"$got4" || true)"
+    echo "  4a    $n4/240 handshakes got the dump's certificate, the Lua ran for $ran"
+    check "4a: every handshake got the dump's certificate" test "$n4" = 240
+    check "4a: the native store answered (the Lua ran for at most 1 in 40)" test "$ran" -le 6
+    if [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; then
+        q=0
+        for _ in $(seq 1 10); do
+            f="$(timeout 5 openssl s_client -quic -alpn h3 -connect 127.0.0.1:9043 -servername example.com </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+            [ "$f" = "$want" ] && q=$((q + 1))
+        done
+        check "4a: QUIC handshakes got the dump's certificate ($q/10)" test "$q" = 10
+    else
+        echo "  note: this openssl has no QUIC client: 4a over QUIC not tried"
+    fi
+    check "4a: nothing refused, no worker lost, the breaker shut" \
+        bash -c "! grep -aqE 'cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|the store has not)' '$R'/logs/error.log"
+    mv "$R/sslcollector.keep" "$R/lib/lua/sslcollector.lua"
     # the switch off with the store loaded: the Lua serves, and the same
     # path runs in shadow on the (here: every) sampled handshake
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s;" >"$R/conf/cfm-certs.conf"

@@ -43,7 +43,9 @@ a canary**.
   of them alone: lua-resty-core refuses a lua-nginx-module it was not
   released with, and OpenResty CI-tests only their combination. A bump
   re-applies `patches/lua-nginx-module/0001` (the shdict incr fix) unless
-  upstream has it; `tests/t/shdict_incr.t` fails if it is lost.
+  upstream has it; `tests/t/shdict_incr.t` fails if it is lost. It
+  re-applies `0002` too (the hook `callback=on` answers handshakes from):
+  without it `ngx_cfm` does not link.
 - **The OpenSSL pin follows chrismfz/php.** Same 3.5 LTS line, so bump both
   together. It is static, so an OpenSSL CVE means a cfm-edge rebuild:
   check-deps reports it. It carries `patches/openssl/0001` (the raw
@@ -87,9 +89,9 @@ a canary**.
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. `cfm_certs_shadow` (the certificate store,
   ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
-  until its own reviewed phase: a wrong certificate breaks every site of a
-  node at once, so the Lua store and nginx's default certificate stay
-  behind it. Link `-static-libgcc` (the binary itself
+  of its own accord: a wrong certificate breaks every site of a node at once,
+  so each step (`serve=`, `callback=`; `NATIVE-CERTS.md`) is a switch, off by
+  default, with the Lua store and nginx's default certificate behind it. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
   workers.

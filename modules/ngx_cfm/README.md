@@ -90,7 +90,7 @@ runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -186,7 +186,25 @@ loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
 daemon's blob with a pair that does not parse is not used: the file is
 parsed. Not whether the key matches the certificate (the Lua does not check
 that either). An older cfm-edge refuses the parameter: the package's
-downgrade guard removes it. The zone's header is `CFMCERT7`.
+downgrade guard removes it. The zone's header is `CFMCERT9`.
+
+`callback=on` (off when absent; `cfm_certs_callback_v1()`: 0 off, 1 on, 2 on
+with the breaker open): phase 4a, `NATIVE-CERTS.md`. The native store answers
+a handshake before `ssl_certificate_by_lua` (a hook our patch adds to
+lua-nginx-module), on the servers that have that block, and passes to the
+Lua: 1 in 64 on purpose, a name it lacks, a client with no name, no reader
+slot, an empty or damaged store, a pair that does not parse or that OpenSSL
+refuses, an expired certificate, a store that has not taken its file for 30
+intervals or has been at another version than the daemon's current one for as
+long (`cfm_certs_callback_current_v1(const char *ver, size_t n)`, which CFM's
+Lua is to call at every poll that finds it at the daemon's version), and everything once the breaker is open (two workers dead in the callback within
+10 minutes; a reload with `callback=off`, then one with `callback=on`, closes
+it). It implies `parse=on`, and a pair whose key
+is not its certificate's is refused at load like one that does not parse.
+Each worker's summary every 10 minutes: `cfm_certs_callback: since start
+set=… sample=… miss=… … us=<p50>/<p99> cache=<pairs>`, the counts since the
+worker started, the times of the last 256 set, from the hook's first line.
+`cfm_certs_callback_stats_v1(uint64_t *out, size_t n)` gives the same counts.
 
 ## Build
 

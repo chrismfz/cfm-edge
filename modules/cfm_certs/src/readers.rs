@@ -37,7 +37,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Slots in a store's header: one per worker process, old workers draining
-/// after a reload included. 16 bytes each.
+/// after a reload included. 24 bytes each.
 pub const SLOTS: usize = 256;
 
 /// A state word's half when nothing is loaded.
@@ -84,6 +84,9 @@ pub const fn half(s: u64) -> u32 {
 pub struct Slot {
     pub owner: AtomicU64,
     pub pinned: AtomicU64,
+    /// 1 while the process is in the certificate callback (`enter`): a mark
+    /// whose process is gone is one that died there (`fallen`)
+    pub mark: AtomicU64,
 }
 
 /// The slots, in the store's header.
@@ -98,6 +101,7 @@ impl Default for Readers {
             slots: core::array::from_fn(|_| Slot {
                 owner: AtomicU64::new(0),
                 pinned: AtomicU64::new(0),
+                mark: AtomicU64::new(0),
             }),
         }
     }
@@ -165,6 +169,7 @@ impl Readers {
         for (i, s) in self.slots.iter().enumerate() {
             if s.owner.load(Ordering::Acquire) == owner {
                 s.pinned.store(0, Ordering::SeqCst);
+                s.mark.store(0, Ordering::Release);
                 return Some(i);
             }
         }
@@ -174,6 +179,7 @@ impl Readers {
                 .is_ok()
             {
                 s.pinned.store(0, Ordering::SeqCst);
+                s.mark.store(0, Ordering::Release);
                 return Some(i);
             }
         }
@@ -186,6 +192,7 @@ impl Readers {
                     .is_ok()
             {
                 s.pinned.store(0, Ordering::SeqCst);
+                s.mark.store(0, Ordering::Release);
                 return Some(i);
             }
         }
@@ -229,6 +236,44 @@ impl Readers {
         if let Some(s) = self.slots.get(i) {
             s.pinned.store(0, Ordering::Release);
         }
+    }
+
+    /// The process of slot `i` goes into code it may not come out of.
+    pub fn enter(&self, i: usize) {
+        if let Some(s) = self.slots.get(i) {
+            s.mark.store(1, Ordering::Release);
+        }
+    }
+
+    /// And is out again.
+    pub fn leave(&self, i: usize) {
+        if let Some(s) = self.slots.get(i) {
+            s.mark.store(0, Ordering::Release);
+        }
+    }
+
+    /// How many processes died between `enter` and `leave` since the last
+    /// call by anyone: each is counted once. Called before `claim`, which
+    /// may take a dead process's slot.
+    pub fn fallen(&self, dead: impl Fn(u64) -> bool) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| {
+                s.mark.load(Ordering::Acquire) != 0 && {
+                    let o = s.owner.load(Ordering::Acquire);
+                    // the owner again after the mark is taken: a new one
+                    // may have claimed the slot and gone in meanwhile, and
+                    // its mark is no death. That one mark is lost, and
+                    // with it the dead one's: one crash not counted, in a
+                    // window of nanoseconds, not one counted twice
+                    (o == 0 || dead(o))
+                        && s.mark
+                            .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        && s.owner.load(Ordering::Acquire) == o
+                }
+            })
+            .count()
     }
 
     /// The writer's side, after it changed the state (or before it writes
