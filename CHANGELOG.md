@@ -25,6 +25,12 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **The body facts read the Content-Type as PHP does behind Apache.** Apache
+  trims the white space around each line and joins repeated lines with `, `;
+  the scanner took the first line as sent. One tab after the boundary, or the
+  boundary on a second line, was enough: PHP saved the file, and the facts
+  said there was none. CFM's rule 419 then did not see it, and 418 could at
+  most log it.
 - **`cfm_certs_shadow`'s `loaded` line says `parse_ms=` on the blob path
   too.** Under `parse=on` a load that takes the daemon's blob parses its
   pairs as well, but its line said `parse_ms=-`, which reads as if the parse
