@@ -578,31 +578,37 @@ Done (spec `--without-*`):
       taken (a trusted shrunk store beats one that failed its check: refusing
       would leave a half lookups answer BAD_BLOB for, every name of the node
       on nginx's default certificate in phase 4), the baseline and the hold
-      are kept for the next dump, and it is said at error (`replaced anyway,
-      the current blob failed its check`; a half whose checksum fails says
-      `replaced instead of merged`);
+      are kept for the next dump, and it is said at error once published
+      (`the blob before it failed its check`), whether an earlier check had
+      failed or the checksum fails at the load;
     - a new zone (a boot, an edge restart or hot upgrade, a `max=` change)
       has no baseline, so its first load takes any dump, as the Lua's fresh
       workers do; a boot is when a lost mount is likeliest. A baseline that
       outlives the zone (on disk) is phase 4's. **[decided 2026-12-22,
       operator]:** the edge keeps none of its own; the daemon's `dump.json`
-      is the baseline across zones. Its shrink guard released on a file over
-      an hour old, so after a boot that followed downtime a scan that lost a
-      mount was written at once; it now runs on the daemon's own clock (an
-      hour from the first write it held back, CFM `snapshot.go`), so the
-      file a new zone reads is the last good one. Not chosen: a last-good
+      is the baseline across zones. A write that would lose more than
+      a third of the names keeps the lost ones' previous pairs in the file,
+      each until the daemon has missed it for an hour, next to everything
+      the scan found (CFM `snapshot_hold.go`), so a new zone reads a lost
+      mount's sites too, and their renewals are never held up by it. What it
+      does not cover: a loss of a third or less is written at once (with no
+      hold running), and so is any loss when the file is missing or
+      unreadable; a mount away for longer than the hold is dropped. Not chosen: a last-good
       blob kept by the edge (more code, and a second on-disk copy of every
       private key, written by the worker user);
     - a merge the zone cannot take (over `max=`, a failed self-check) leaves
       the hold unended until the daemon writes a new file;
     - a reload that points `path=` at another file is still measured against
       the old file's baseline (rare; the operator's own change).
-    - the daemon itself refuses to write a `dump.json` that lost over a
-      third of its names until the file is an hour old (CFM
-      `snapshot.go`), while `/dumpall` serves its live index: the Lua sees a
-      shrink at once, the native store about an hour later, then holds
-      `shrink_hold=` more. Phase 4 takes a lasting shrink after ~2 h; the
-      operator's override then is a short `shrink_hold=` and a reload.
+    - the daemon keeps the lost names in `dump.json` itself for about one to
+      two hours (above), while `/dumpall` serves its live index: the Lua sees
+      a shrink at once, the native store when the daemon drops the names,
+      then holds them `shrink_hold=` more. Phase 4 takes a lasting shrink
+      after 2 to 3 h; the operator's override is
+      `CFM_SSLCOLLECTOR_FORCE_SNAPSHOT=1` for the daemon, and a short
+      `shrink_hold=` and a reload for the edge. A dump with held names has
+      a version of its own (`held-…`), never the index's, so 3b serves from
+      it only to a worker whose Lua store was seeded from the same file.
     A failed check's replace keeps the baseline and the hold (the shrunk
     file never becomes the baseline); a reload during a hold merges an
     incomplete file too (independent review, 2026-12-20). A JSON `null` or a number where the Lua reads a string is

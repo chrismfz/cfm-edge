@@ -1750,11 +1750,11 @@ fn current_names(w: &Worker, h: &Header, active: u32) -> u64 {
 /// store (a merge never shrinks it, so every later dump would merge again);
 /// with none yet, the current store stands in, as in the Lua. The hold's
 /// start is kept with the zone, so a reload neither ends nor restarts it.
-/// Not after a failed check (`RESEED_CHECK`): the current half is not
-/// trusted to merge into, so the dump replaces, the baseline and any hold
-/// kept for the next dump (the phase 4 decision of 2026-12-22, ROADMAP §4:
-/// a trusted shrunk store beats an untrusted whole one), and a shrink
-/// taken that way is said at error. Under the claim; writes the hold's
+/// Not when the current half cannot be trusted to merge into (a failed
+/// check, `RESEED_CHECK`, or a checksum that fails now): the dump replaces,
+/// and the publish keeps the baseline and any hold and says so at error
+/// (the phase 4 decision of 2026-12-22, ROADMAP §4: a trusted shrunk store
+/// beats an untrusted whole one). Under the claim; writes the hold's
 /// start (a header write: the load's `settle` covers it).
 fn shrink_held(
     w: &Worker,
@@ -1765,21 +1765,7 @@ fn shrink_held(
     active: u32,
     reseed_why: u32,
 ) -> bool {
-    if reseed_why == RESEED_CHECK {
-        let prev = h.taken_n.load(Ordering::Acquire);
-        if prev != 0 && shrunk(prev, names as u64) {
-            ngx_log_error!(
-                NGX_LOG_ERR,
-                log,
-                "ngx_cfm: cfm_certs_shadow: ver={} holds {} names, the last taken {}: replaced anyway, the current blob failed its check (nothing trusted to merge into); the names it lacks get nginx's default certificate until a dump holds them again",
-                ver,
-                names,
-                prev
-            );
-        }
-        return false;
-    }
-    if active > 1 {
+    if reseed_why == RESEED_CHECK || active > 1 {
         return false;
     }
     let mut prev = h.taken_n.load(Ordering::Acquire);
@@ -1790,6 +1776,9 @@ fn shrink_held(
         if !stale(w, h) {
             h.shrink_since.store(0, Ordering::Release);
         }
+        return false;
+    }
+    if trusted_current(w, h, active).is_none() {
         return false;
     }
     let now = mono_secs().max(1);
@@ -2642,14 +2631,26 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.tried_loaded.store(1, Ordering::Release);
     h.reseed.store(RESEED_NONE, Ordering::Release);
     // a complete dump that replaced is the shrink guard's new baseline, and
-    // ends any hold
-    // (after a failed check, that replace takes the file whatever it holds:
-    // a file that is itself a shrink then keeps the old baseline and hold,
-    // any other is the new baseline as usual)
-    if complete && mode == "replace" {
+    // ends any hold. Not one that is itself a shrink and replaced only
+    // because the half before it could not be trusted (a failed check, or a
+    // checksum that fails: that half is still whole here, zeroed below): it
+    // keeps the old baseline and hold, and is said
+    if mode == "replace" {
         let n = (n_exact + n_wild) as u64;
         let prev = h.taken_n.load(Ordering::Acquire);
-        if reason != "check" || prev == 0 || !shrunk(prev, n) {
+        if shrunk(prev, n)
+            && (reason == "check" || (active <= 1 && trusted_current(w, h, active).is_none()))
+        {
+            ngx_log_error!(
+                NGX_LOG_ERR,
+                log,
+                "ngx_cfm: cfm_certs_shadow: ver={} gen={} replaced the store with {} names, the last taken {}: the blob before it failed its check, so there was nothing trusted to merge the missing names from",
+                ver,
+                generation,
+                n,
+                prev
+            );
+        } else if complete {
             h.taken_n.store(n, Ordering::Release);
             h.shrink_since.store(0, Ordering::Release);
         }
