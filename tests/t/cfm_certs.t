@@ -2432,7 +2432,7 @@ ver=v4 holds
 
 
 
-=== TEST 89: the same with no baseline yet (only an incomplete dump so far): the store before it stands in, and the loss is said
+=== TEST 89: the same with no baseline yet (only an incomplete dump so far): the store before it stands in as the baseline
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s max=1m;
 --- user_files eval
@@ -2474,7 +2474,8 @@ put
 --- error_log eval
 [qr/loaded ver=v2 complete=0 mode=replace exact=3 wild=1 /,
  qr/\[error\] .*ver=v4 gen=2 replaced the store with 1 names, the last taken 4: the blob before it failed its check/,
- qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 /]
+ qr/loaded ver=v4 complete=1 mode=replace exact=1 wild=0 /,
+ qr/ver=v6 holds 1 names, the last taken 4: merged, not replaced \(held 0s;/]
 --- no_error_log
 ver=v4 holds
 [alert]

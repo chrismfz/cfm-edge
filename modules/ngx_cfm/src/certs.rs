@@ -2655,6 +2655,9 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
                 n,
                 prev
             );
+            // the stand-in is the baseline now, or the next shrunk dump
+            // would be measured against this small store
+            h.taken_n.store(prev, Ordering::Release);
         } else if complete {
             h.taken_n.store(n, Ordering::Release);
             h.shrink_since.store(0, Ordering::Release);
