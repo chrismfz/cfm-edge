@@ -146,8 +146,9 @@ a test in `tests/behaviour.rs`:
   - a first `[` with no `]` after it becomes `_`, and so do ` `, `.` and `[`
     after it.
 
-Not mirrored: `max_input_vars`, a `max_file_uploads` other than the default,
-and `enable_post_data_reading`. `upload_max_filesize` cancels a file the same
+Not mirrored: `max_input_vars` and `enable_post_data_reading`.
+`max_file_uploads` is a parameter (`Limits::php_max_file_uploads`); the edge
+does not know the host's and reads every file. `upload_max_filesize` cancels a file the same
 way as `MAX_FILE_SIZE`, at a limit only the host's PHP knows: a part hidden
 at that offset is not listed (its name and extension are unknown to the
 rules), but its bytes are scanned as part of the file around it, an archive
@@ -290,7 +291,7 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~20 MB for the worst body known, which fills every place kept for
+  most ~12 MB for the worst body known, which fills every place kept for
   parts at once, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
@@ -301,7 +302,7 @@ not the reason for this crate; reading the whole body is.
   request (`cfm_body::rule419`, a copy of the Lua run against the shared
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
   (a marker, a name marker, `~mm`); up to `Limits::max_evidence_files`
-  (1000) of each, and the first
+  (500) in each of their places (`Part::place`), and the first
   file rule 418 blocks on even when files only 419 blocks on took the places
   of rank 0; 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to

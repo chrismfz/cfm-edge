@@ -64,16 +64,19 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
-/// Past max_parts: the files PHP reads with evidence (ranks 0 and 1, at most
-/// max_evidence_files per place), and the rank-2 / rank-3 quotas.
+/// Past max_parts: the files PHP reads with evidence (ranks 0 and 1), at most
+/// max_evidence_files in each of their places and one more that rule 418 blocks
+/// on, and the rank-2 / rank-3 quotas.
 fn check_bounds(f: &Facts, l: &Limits) {
-    // a file cancelled at MAX_FILE_SIZE brings the parts PHP finds inside it
-    let most = l.max_evidence_files.min(l.php_max_file_uploads as usize);
-    let bound = l.max_parts + 4 * most + l.max_evidence_parts + l.max_evidence_parts / 2;
+    let php = l.php_max_file_uploads as usize;
+    let most = l.max_evidence_files.min(php);
+    // three places, and three for the parts PHP finds inside files cancelled at
+    // MAX_FILE_SIZE; without those, PHP's own limit bounds them all
+    let files = if f.cancelled == 0 { (3 * most + 1).min(php) } else { 6 * most + 1 };
+    let bound = l.max_parts + files + l.max_evidence_parts + l.max_evidence_parts / 2;
     assert!(f.parts.len() <= bound, "{} parts", f.parts.len());
     if f.cancelled == 0 {
-        assert!(f.parts.len() <= bound - 3 * most, "{} parts", f.parts.len());
-        assert!(f.parts.iter().filter(|p| p.rank() <= 1).count() <= most);
+        assert!(f.parts.iter().filter(|p| p.rank() <= 1).count() <= php);
     }
     // the parts rule 419 blocks on rank first (cfm_body::rule419)
     assert!(f.parts.iter().all(|p| (p.rank() == 0) == (p.rank() <= 1 && p.rule419())));

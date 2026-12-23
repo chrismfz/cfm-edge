@@ -326,7 +326,8 @@ php-fpm pool or httpd `php_admin_value`, and also a directory's
 file PHP saves that the scanner skipped has no facts, so a shell in it
 would be invisible to rule 419; no host-wide value bounds what a tenant's
 directory allows, hence no limit by default. (Up to 2026-12 the default was
-1000.) Set the directive only where no PHP takes more. CFM writes nothing for
+1000.) Set the directive only where no PHP takes more; a block inside one that sets
+it can raise it to 1000, not back to no limit. CFM writes nothing for
 it. A cfm-edge older than the directive refuses it at `-t`. What is kept of a
 body stays bounded (`Limits::max_evidence_files`). Past a vhost's own limit
 the scanner reads files that vhost's PHP skips; a body where PHP could

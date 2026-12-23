@@ -18,8 +18,8 @@ Fixed / Hardened / Security / Removed**.
 - **The body facts cover every file of an upload.** The scanner read the first
   1000 files of a body; PHP's `max_file_uploads` is a directory's own to raise,
   so no number covers every site. `cfm_body_max_uploads` is now unset by
-  default (no limit); set, it works as before. What is kept in memory for a
-  request stays bounded.
+  default (no limit); set, it works as before. What a request can make the
+  scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Added
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers
@@ -245,7 +245,8 @@ Fixed / Hardened / Security / Removed**.
   window, which also checks the compact token keeps a past PHP-context
   marker.
 - **The body scanner reads up to 1000 files of one body
-  (`cfm_body_max_uploads <n>;`, default 1000).** It took PHP's default
+  (`cfm_body_max_uploads <n>;`, default 1000).** (Since then every file is
+  read by default: see Security above.) It took PHP's default
   `max_file_uploads` (20) and left every later file unread; a host that
   raised it (earth's ea-php82: 50) stores files the scanner never read, so
   a shell sent as the 25th file had no markers and no `~mm` in

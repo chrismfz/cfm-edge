@@ -44,7 +44,7 @@ pub struct Limits {
     /// `max_evidence_parts` more.
     pub max_parts: usize,
     /// Parts with evidence kept past `max_parts` (`Part::rank`): a file PHP
-    /// reads with evidence (ranks 0 and 1) up to `max_evidence_files` each;
+    /// reads with evidence (ranks 0 and 1) up to `max_evidence_files` a place;
     /// a part with PHP in it (rank 2) up to this many; other evidence
     /// (rank 3) up to half of it. Padding a body with hundreds of plain fields, or
     /// with evidence the rules do not act on, must not hide a shell after
@@ -79,7 +79,7 @@ impl Default for Limits {
         Limits {
             max_parts: 256,
             max_evidence_parts: 32,
-            max_evidence_files: 1000,
+            max_evidence_files: 500,
             php_max_file_uploads: 20,
             max_name: 256,
             window: 32768,
