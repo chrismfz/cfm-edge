@@ -885,6 +885,214 @@ The CLAUDE.md gates in both repos, and:
 - the adversarial and independent reviews of each PR;
 - a canary, with the scanner's `us=` and the workers' RSS before and after.
 
+## libinjection in shadow: `cfm_sqli_v1` (plan, 2026-12-22)
+
+SQL tokenizing for query values, per value, **recorded in a log line and
+nothing else**. No rule, no mode, no header, no push to the daemon. CFM's
+`docs/ROADMAP.md` §1 ("libinjection SQLi tokenizer") holds the case for it.
+
+**Status: on hold after step 0** (2026-12-22, below). Nothing is built, and
+steps 1 to 3 start only if the operator reopens it.
+
+### Is there still a gap?
+
+The case rested on 261 attack hits that reached the origin in 2.5 days
+(16–19 December). Most were a bareword before `UNION ALL SELECT`, which CFM's
+rule 334 has caught since 2026-12-21. **So that number is out of date and
+must not decide this.** What is known since then:
+
+| measured 2026-12-22, on a developer's machine | |
+|---|---|
+| public SQLi samples libinjection flags, sent as `?q=` to today's Lua WAF (6,000 sampled) | 86.6 % challenged or blocked, **803 (13.4 %) pass** |
+| what passes, mostly | `foo%') AND 1297=6180#`, `') OR (6368=9774)`, `')); IF((3730=3730),…`, `(SELECT COUNT(*) FROM GENERATE_SERIES(…))` |
+| ordinary values libinjection flags (BlazeHTTP's benign requests and libinjection's `false_positives.txt`) | 34 of 27,991 |
+
+The samples are mostly sqlmap's and say nothing about how often such a probe
+reaches a CFM node. Step 0 answers that.
+
+### Step 0: measure the gap again (CFM, no code in the edge)
+
+Run CFM's `scripts/waf_corpus/libinjection_scan/` on the 8 nodes, over logs
+written after rule 334 reached `challenge_v2` on each node, 3 days at least.
+It already separates what reached the origin (`O`) from what the edge
+answered (`E`); drop the excludes below, then read every `O` hit.
+
+- **Go on** when what is left is mostly attacks (5 to 1 or better) and comes
+  from at least 10 client and path pairs a week.
+- **Stop** otherwise: a few shapes go to rule 334, in Lua, in a day, and this
+  section gets a `[decided]` line instead of a C dependency.
+
+Both numbers are proposals (open question 1).
+
+**Result (2026-12-22): under the bar, so stop here**; the final word on the
+shadow is the operator's. Instead of waiting for new logs, CFM's `libinjection_scan/replay.sh`
+sent every flagged request of the kept logs that had reached the origin through
+the Lua WAF the node runs now, rule 334 included. 8 nodes, 3 to 7 days each,
+49.4 M requests with a query, 75.7 M values:
+
+| | flagged values |
+|---|---|
+| all | 12,785 |
+| reached the origin when logged | 612 |
+| left after the excludes below | 391 |
+| today's rules challenge or block | 348 |
+| **today's rules let through** | **43** |
+
+The 43 are 20 values of attacks (13 requests, 8 client and path pairs), 10
+ordinary values (10 requests: a WooCommerce `_category`, a booking form, a
+media link) and 13 from one client that sent the same
+`and sleep (…)` query to all 8 node hostnames, most likely a test of rule 334.
+So 1.3 attack requests to 1 ordinary one against the 5 asked for, and about 13
+pairs a week, just over the 10. What it would add fits a few shapes in rule
+334: `<path>' union select '<string>'`, `(select concat(…(case when`,
+`order by 9-- `, `(select 9*9)`, `1,concat(0x…`, `'x; or 1=1 and (<'">`.
+They were measured for false positives (none), and the operator decided the
+same day to leave rule 334 as it is: 9 requests in those logs do not justify it
+(CFM `docs/waf.md` "libinjection, replayed against today's rules").
+
+### Why a function, and not a rule of the engine
+
+The schema reserves `sqli` as an operator, but the engine answers only for a
+body that was read whole, and these attacks are in a GET's query. Query
+targets are phase 3, which decision 4 put off. An exported function that the
+Lua calls per value needs none of that:
+
+- CFM's `php_request_fields` already reads a query as PHP does, and has an
+  oracle;
+- an edge without the symbol answers "not reported", as with
+  `cfm_waf_loaded_v1`;
+- the same C code sits behind the engine's `sqli` operator later. Nothing here
+  is thrown away.
+
+### Step 1: cfm-edge
+
+- **The source.** The original C library, `libinjection/libinjection` v4.0.3,
+  commit `40946c5c6a0800a6d6c77d829635e66a6353a934`, BSD-3. The pin goes in
+  `versions.env`, the fetch in `fetch-sources.sh`, the update in
+  `check-deps.py`. Unmodified: a change would be a file in `patches/`. The
+  Rust port was measured and rejected (CFM
+  `scripts/waf_corpus/libinjection_bench/README.md`): it misses 1,771 of
+  80,891 samples the C code catches and is about 4 times slower.
+- **Only `libinjection_sqli.c`.** It builds alone, clean under nginx's
+  warnings with `-Werror`. The XSS half stays out: per value it added 3
+  attacks in 2.5 days fleet-wide.
+- **How it is built.** A small C addon, `modules/cfm_sqli` (`config` and
+  `cfm_sqli.c`), so it gets the package's hardening flags and the ASan build
+  gets it instrumented. No `cc` crate, no `unsafe` in `cfm_waf`.
+- **The ABI.**
+
+  ```c
+  /* 1 = SQLi, fp set; 0 = not; -1 = not checked (NULL, empty, too long). */
+  int cfm_sqli_v1(const unsigned char *s, size_t len, char fp[8]);
+  ```
+
+  `CFM_SQLI_MAX` is 8192 bytes, fixed in the wrapper. The library keeps no
+  writable state and does not allocate. `smoke.sh` and `%check` look for the
+  symbol and check one attack, one ordinary value and one over the limit.
+- **`assert`.** The library has five, and one that fails aborts the worker,
+  which any client could then repeat. They stay on in
+  the shipped build (no `-DNDEBUG` for this file): two of them guard
+  `pos -= 3` on an index the folding then writes through, where an aborted
+  worker is better than a write out of bounds. So a reachable `assert` is a
+  finding for the fuzzer, and it holds the release.
+- **Off costs nothing:** nothing calls the function until CFM's Lua does.
+
+**Gates:** `make fuzz-sqli` (libFuzzer, ASan and UBSan, exact-size buffers so
+an over-read shows; seeds from upstream's `data/` and `tests/`; failures kept
+in `fuzz/regressions/`); the ASan package through `test-nginx` and
+`cfm-conf`; a Test::Nginx case that calls the function through the FFI;
+two reviews. One hour of fuzzing without a finding before a canary. (ASan and
+UBSan were clean on 1.1 M values on 2026-12-22, which is a corpus, not a
+fuzzer.)
+
+### Step 2: CFM's Lua
+
+- **The switch.** `CFG.sqli_token_shadow`, default off, turned on per node.
+  Off, or without the symbol, no value is read.
+- **What it reads.** Each value of the query, once decoded, through
+  `php_request_fields("get", args, "", headers)`. No body, no names, no path.
+  (The Lua rules decode twice. A double-encoded payload is therefore theirs
+  only, and shows as a difference, not as a bug.)
+- **Skipped before the call:**
+  - paths `/__cfm_*` and `/cpsess<N>/`;
+  - a decoded value made only of `[A-Za-z0-9_.-]`: 65 % of the ordinary values
+    measured. Among 80,865 flagged samples it loses 3, two of them the
+    excluded `1c`;
+  - a value over 8192 bytes: counted as `long`, never cut and checked. Padding
+    past the limit is a bypass, to be decided before anything is enforced;
+  - past 128 values or 64 KB in one request: counted as `nr`.
+- **Fingerprints.** `1c` and `n)on)` are dropped (measured on the fleet: all
+  legitimate). `sos`, `s&s` and `1&1` are logged as `weak=1`: 17 of the 34
+  ordinary values flagged have one of them, against 13 of the 803 samples
+  the rules miss.
+- **Where.** At `::done::`, after 334–337, so the line can say what the rules
+  answered. It never calls `record()`. **This matters:** in `cfm.lua` a
+  logonly hit is not neutral. It keeps the request out of the micro cache and
+  sets `X-CFM-Action`, so a burn-in through `record()` would change what
+  visitors get.
+- **The lines**, limited as `native_decide`'s are (30 a minute per worker):
+
+  ```
+  [cfm_waf] kind=waf_sqli_shadow v=1 fp=s)&1o weak=0 param=q answered=- host=… uri=… request_id=…
+  [cfm_waf] kind=waf_sqli_shadow_summary v=1 window=300 requests= values= plain= long= nr= hits= weak= unanswered= no_ffi=
+  ```
+
+  `answered` is the headline rule and its action, or `-`. `param` is escaped
+  as `host` and `uri` are. The value is not logged: the access log has the
+  query, under the same `request_id`. `uri` is the path without the query. The
+  summary counts every hit, those past the line limit included; zero hits
+  with zero `values` is no evidence.
+
+**Gates:** Lua tests with a fake FFI (symbol missing, `-1`, each skip, each
+limit, `record()` never called, the response the same with and without a hit),
+the corpora with the switch on, a cost test for 1,000 pairs.
+
+**Cost.** The FFI call took 1.2 µs per value on average (Xeon E5-2640 v4,
+ordinary values up to 8 KB, all of them checked). Splitting and decoding the
+whole query in Lua comes on top and is not measured: today a request splits
+it only for a few wanted names. The canary reads it.
+
+### Step 3: canary, then a week on the fleet
+
+1. The new cfm-edge on one node with the switch off, 24 h.
+2. The switch on there, 48 h: worker CPU and request time against the two days
+   before. Back to off above 2 % more worker CPU (open question 2).
+3. All nodes, 7 days. Every unanswered hit is read and marked attack or
+   legitimate, weak ones apart. The earlier estimate was about 7 legitimate
+   requests a day fleet-wide.
+
+**Rollback:** the switch, at a reload. Going back to an older cfm-edge needs
+nothing: the symbol is gone and the Lua reports `no_ffi`.
+
+### After the week (a decision, not part of this plan)
+
+- **A rule:** id 338, `rule_sqli_token`, family `WAF_SQLI_TOKEN` of its own,
+  with no block rule in it, so `waf_security` arms nothing. At `logonly`
+  first, then `challenge_v2` if the week's legitimate hits have excludes that
+  hold. Any `block` is a separate decision with its ban held: the scanners
+  share Greek home addresses.
+- **Body fields**, through `cfm_body`'s fields and the engine's `sqli`
+  operator. They carry SQL consoles and code snippets, so they need a burn-in
+  of their own.
+- **Removal**, if the week shows nothing the rules lack: the switch, the addon
+  and the pin go. A C parser nobody uses is attack surface.
+
+No `edge-native/` record and no `NATIVE:` note: no Lua moves.
+
+### The PRs, in order
+
+1. CFM: step 0's measurement in `docs/waf.md` (written 2026-12-22). The rest
+   is on hold.
+2. cfm-edge: the pin, the addon, the fuzz target, the tests.
+3. CFM: the shadow in Lua, off by default, `docs/waf.md`.
+4. CFM: the week's reading, and the decision.
+
+### Open questions (operator)
+
+1. Step 0's thresholds: 5 to 1, and 10 client and path pairs a week.
+2. The canary's CPU limit: 2 %.
+3. Which node is the canary.
+
 ## What other WAFs have, and what we take (2026-12-21)
 
 The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
@@ -909,7 +1117,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | Capability | Their name | CFM Lua today | Here |
 |---|---|---|---|
 | Per-target exclusions | `ctl:ruleRemoveTargetById` | host / path + rule id | in Lua, from the hit's `t` / `k` |
-| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; shadow only; a new C dependency to justify |
+| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow is planned but on hold ("libinjection in shadow"); `xss` not planned |
 | Encoding validators | `@validateUtf8Encoding`, `@validateUrlEncoding`, `@validateByteRange` | 611 (off), 601 | ops reserved |
 | JSON / XML bodies as args | `requestBodyProcessor=JSON/XML` | readers for one rule each | `json` / `xml` targets reserved; JSON as PHP's `json_decode` reads it, with an oracle |
 | Response inspection | phases 3 / 4, `RESPONSE_BODY` | none | `phase: response` reserved; logonly at most, and it must cost nothing when off |

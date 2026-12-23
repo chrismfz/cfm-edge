@@ -277,7 +277,8 @@ already include:
 
 **The native WAF engine** (the WAF's matching moved out of Lua into
 `ngx_cfm`, rules as data shipped by CFM, decisions stay in Lua): plan in
-`NATIVE-WAF.md`, approved by the operator 2026-12-21; phase 1 next.
+`NATIVE-WAF.md`, approved by the operator 2026-12-21; phase 1 built, phase 2
+planned there.
 
 Done (spec `--without-*`):
 - auth_basic, fastcgi, uwsgi, scgi, grpc, memcached, ssi, autoindex,
