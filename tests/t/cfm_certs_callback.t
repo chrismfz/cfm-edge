@@ -28,6 +28,7 @@ our $ONE = dump_of("v1", "real.test", "real.crt", "real.key", "ec.test", "ec.cha
 # does (clear, certificate, key), counted
 sub http { my ($opts, %o) = @_;
     my $lua = $o{lua} // 'ngx.shared.n:incr("lua", 1, 0)
+            ngx.shared.n:set("sample", require("cfm_test_sample")())
             local ssl = require "ngx.ssl"
             local function rd(f) local h = assert(io.open("' . $D . '/" .. f)); local b = h:read("*a"); h:close(); return b end
             assert(ssl.clear_certs())
@@ -86,12 +87,82 @@ our $FNS = '
 ';
 sub loc { "location = /t { content_by_lua_block { $FNS ngx.sleep(2.5)\n$_[0] } }" }
 
+# Lua: hurt() damages the store's blob in shared memory (its magic). The write
+# comes last, after the search
+our $HURT = q{
+            local function hurt()
+                local mem, hits, at = assert(io.open("/proc/self/mem", "r+b")), 0, nil
+                for l in io.lines("/proc/self/maps") do
+                    local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
+                    if p == "rw-s" then
+                        a, b = tonumber(a, 16), tonumber(b, 16)
+                        assert(mem:seek("set", a))
+                        local m = (mem:read(b - a) or ""):find("CFMCERT1", 1, true)
+                        if m then
+                            at = a + m - 1
+                            hits = hits + 1
+                        end
+                    end
+                end
+                assert(hits == 1, "halves found: " .. hits)
+                assert(mem:seek("set", at)); assert(mem:write("X")); assert(mem:flush())
+                mem:close()
+            end
+};
+
+# Lua: die() makes a worker dead in the callback (the breaker's cases)
+our $DIE = q{
+            -- the header in shared memory, by its magic and this worker's own
+            -- slot: its owner word, the pid and the start time (the pid's
+            -- four bytes alone are also found in a length or a time before
+            -- the slots); a slot further on is made a dead process's, marked
+            -- as inside the callback
+            local mem = assert(io.open("/proc/self/mem", "r+b"))
+            local function le(v, k) local s = "" for _ = 1, k do s = s .. string.char(v % 256); v = math.floor(v / 256) end return s end
+            local stat = assert(io.open("/proc/self/stat")):read("*a"):match("^.*%) (.*)$")
+            local start = tonumber((stat:gsub("%S+ ", "", 19):match("^%d+")))
+            local owner = le(ngx.worker.pid(), 4) .. le(start, 4)
+            local at
+            for l in io.lines("/proc/self/maps") do
+                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
+                if p == "rw-s" then
+                    a, b = tonumber(a, 16), tonumber(b, 16)
+                    mem:seek("set", a)
+                    local s = mem:read(math.min(b - a, 1048576)) or ""
+                    local m = s:find("9TRECMFC", 1, true)
+                    local o = m and s:find(owner, m, true)
+                    if o then at = a + o - 1 + 24 * 40 end
+                end
+            end
+            assert(at, "no slot found")
+            local function die()
+                mem:seek("set", at)
+                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), le(1, 8))
+                mem:flush()
+                ngx.sleep(1.5)
+            end
+};
+
 our $FS = <<'_EOC_';
     init_by_lua_block {
         package.loaded["cfm_test_fs"] = (function()
             local ffi = require "ffi"
             pcall(ffi.cdef, "int chmod(const char *path, unsigned int mode);")
             return { chmod = ffi.C.chmod }
+        end)()
+        -- asked by the Lua that answers a handshake: was it passed on purpose
+        -- (the store's 1 in 64)? The hook ran just before, in this worker, and
+        -- every sample comes here: then this worker's Sample counter is up
+        package.loaded["cfm_test_sample"] = (function()
+            local ffi = require "ffi"
+            ffi.cdef "int cfm_certs_callback_stats_v1(uint64_t *out, size_t n);"
+            local c, last = ffi.new("uint64_t[2]"), 0
+            return function()
+                if ffi.C.cfm_certs_callback_stats_v1(c, 2) < 2 then return false end
+                local was = last
+                last = tonumber(c[1])
+                return last == was + 1
+            end
         end)()
     }
 _EOC_
@@ -292,31 +363,7 @@ cfm_certs_callback: the store is up to date again: it answers first
 === TEST 11: the breaker: two workers dead in the callback turn it off in every worker and over a reload; a reload without callback=on and one with it turn it on again
 --- http_config eval: ::http("", dir => "include $ENV{TEST_NGINX_HTML_DIR}/drop.conf;")
 --- config eval
-::loc(q{
-            -- the header in shared memory, by its magic and this worker's own
-            -- slot (its pid); a slot further on is made a dead process's,
-            -- marked as inside the callback
-            local mem = assert(io.open("/proc/self/mem", "r+b"))
-            local function le(v, k) local s = "" for _ = 1, k do s = s .. string.char(v % 256); v = math.floor(v / 256) end return s end
-            local at
-            for l in io.lines("/proc/self/maps") do
-                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
-                if p == "rw-s" then
-                    a, b = tonumber(a, 16), tonumber(b, 16)
-                    mem:seek("set", a)
-                    local s = mem:read(math.min(b - a, 1048576)) or ""
-                    local m = s:find("9TRECMFC", 1, true)
-                    local o = m and s:find(le(ngx.worker.pid(), 4), m, true)
-                    if o then at = a + o - 1 + 24 * 40 end
-                end
-            end
-            assert(at, "no slot found")
-            local function die()
-                mem:seek("set", at)
-                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), le(1, 8))
-                mem:flush()
-                ngx.sleep(1.5)
-            end
+::loc($::DIE . q{
             ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"))
             die()
             ngx.say(ffi.C.cfm_certs_callback_v1(), " ", who("real.test"))
@@ -381,11 +428,24 @@ cfm_certs_callback: OFF: two workers died in the native certificate callback wit
             end
             stop = true
             for i = 1, 6 do ngx.thread.wait(th[i]) end
-            ngx.say("bad=", bad, " many=", good > 200, " ", who("real.test"), " ", who("ec.test"))
+            -- after so many handshakes the next may be the one in 64 that is
+            -- the Lua's on purpose: that one, and no other answer of the
+            -- Lua's, is asked again. Each of the two workers counts its own,
+            -- so of three in a row one is not a sample
+            local function own(name)
+                local cn
+                for _ = 1, 3 do
+                    ngx.shared.n:delete("sample")
+                    cn = who(name)
+                    if cn ~= "lua.cn" or not ngx.shared.n:get("sample") then break end
+                end
+                return cn
+            end
+            ngx.say("bad=", bad, " many=", good > 200, " ", own("real.test"), " ", own("ec.test"))
 })
 --- user_files eval
 ">>> dump.json\n$::ONE\n>>> a.json\n" . ::dump_of("VER", "real.test", "real.crt", "real.key", "ec.test", "ec.chain.crt", "ec.key")
-  . "\n>>> b.json\n" . ::dump_of("VER", "ec.test", "ec.chain.crt", "ec.key", "real.test", "real.crt", "real.key", "more.test", "lua.crt", "lua.key")
+  . "\n>>> b.json\n" . ::dump_of("VER", "ec.test", "ec.chain.crt", "ec.key", "real.test", "real.crt", "real.key", "more.test", "test.crt", "test.key")
 --- response_body
 bad=0 many=true real.cn ec.cn
 --- no_error_log
@@ -601,33 +661,26 @@ back: alone=1 real.cn
 
 
 === TEST 21: alone=on: a damaged blob is loaded again at the next tick; with no file to load it from, the Lua's store is needed after 3 intervals
---- http_config eval: ::http("callback=on alone=on")
---- config eval
-::loc(q{
-            local function hurt()
-                local mem, hits = assert(io.open("/proc/self/mem", "r+b")), 0
-                for l in io.lines("/proc/self/maps") do
-                    local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
-                    if p == "rw-s" then
-                        a, b = tonumber(a, 16), tonumber(b, 16)
-                        assert(mem:seek("set", a))
-                        local m = (mem:read(b - a) or ""):find("CFMCERT1", 1, true)
-                        if m then
-                            assert(mem:seek("set", a + m - 1)); assert(mem:write("X")); assert(mem:flush())
-                            hits = hits + 1
-                        end
-                    end
-                end
-                mem:close()
-                assert(hits == 1, "halves found: " .. hits)
+--- http_config eval
+# The first damage is done by the handshake that is to meet it, in its
+# ClientHello, just before the store is asked: damage done earlier may be
+# mended by a tick (each looks at the store) before the handshake comes.
+::http("callback=on alone=on", crt => "ssl_client_hello_by_lua_block { $::HURT
+            if ngx.shared.n:get('hurt') then
+                ngx.shared.n:delete('hurt')
+                hurt()
+                ngx.shared.n:incr('hurts', 1, 0)
             end
+        }")
+--- config eval
+::loc($::HURT . q{
             local function most(name) -- until a worker's handshake mends it
                 for _ = 1, 60 do if who("real.test") == name then return name end end
                 return "never"
             end
             ngx.say(who("real.test"))
-            hurt()
-            ngx.say(who("real.test"), " ", most("real.cn"), " alone=", ffi.C.cfm_certs_alone_v1())
+            ngx.shared.n:set("hurt", true)
+            ngx.say(who("real.test"), " hurts=", ngx.shared.n:get("hurts"), " ", most("real.cn"), " alone=", ffi.C.cfm_certs_alone_v1())
             ngx.sleep(2)
             os.remove(ngx.config.prefix() .. "html/dump.json")
             hurt()
@@ -645,7 +698,7 @@ back: alone=1 real.cn
 --- user_files eval: ">>> dump.json\n$::ONE"
 --- response_body
 real.cn
-lua.cn real.cn alone=1
+lua.cn hurts=1 real.cn alone=1
 alone=4 lua.cn waited true
 --- error_log
 check FAILED
@@ -670,31 +723,7 @@ alone=on does nothing without callback=on
 === TEST 23: alone=on: the breaker wakes the Lua's store, over a reload too
 --- http_config eval: ::http("", dir => "include $ENV{TEST_NGINX_HTML_DIR}/drop.conf;")
 --- config eval
-"location = /a { content_by_lua_block { pcall(require('ffi').cdef, 'int cfm_certs_alone_v1(void);'); ngx.print(ngx.worker.pid(), ' ', require('ffi').C.cfm_certs_alone_v1()) } }\n" . ::loc(q{
-            -- the header in shared memory, by its magic and this worker's own
-            -- slot (its pid); a slot further on is made a dead process's,
-            -- marked as inside the callback
-            local mem = assert(io.open("/proc/self/mem", "r+b"))
-            local function le(v, k) local s = "" for _ = 1, k do s = s .. string.char(v % 256); v = math.floor(v / 256) end return s end
-            local at
-            for l in io.lines("/proc/self/maps") do
-                local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
-                if p == "rw-s" then
-                    a, b = tonumber(a, 16), tonumber(b, 16)
-                    mem:seek("set", a)
-                    local s = mem:read(math.min(b - a, 1048576)) or ""
-                    local m = s:find("9TRECMFC", 1, true)
-                    local o = m and s:find(le(ngx.worker.pid(), 4), m, true)
-                    if o then at = a + o - 1 + 24 * 40 end
-                end
-            end
-            assert(at, "no slot found")
-            local function die()
-                mem:seek("set", at)
-                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), le(1, 8))
-                mem:flush()
-                ngx.sleep(1.5)
-            end
+"location = /a { content_by_lua_block { pcall(require('ffi').cdef, 'int cfm_certs_alone_v1(void);'); ngx.print(ngx.worker.pid(), ' ', require('ffi').C.cfm_certs_alone_v1()) } }\n" . ::loc($::DIE . q{
             ngx.say(ffi.C.cfm_certs_alone_v1(), " ", who("real.test"))
             die()
             die()
