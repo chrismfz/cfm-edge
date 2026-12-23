@@ -156,7 +156,7 @@ included: the body's own delimiter inside one ends the skip. PHP 8.3.6 refuses a
 a whole delimiter). This reads it as one that does, and looks for no parts in
 cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
 
-Known gap, form fields only: after a file PHP skips (a name whose brackets do
+A known gap: after a file PHP skips (a name whose brackets do
 not close, or past its own `max_file_uploads`, 20 unless raised, where this
 reads 1000), PHP looks for a delimiter inside that file's bytes. A field glued
 into a file there is read as the file's content: its markers are the file's.

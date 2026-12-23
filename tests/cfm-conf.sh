@@ -188,7 +188,7 @@ if [ -n "${WAF_RULES:-}" ]; then
     # The line `cfm edge waf on` reads: every rule CFM ships loads here, but
     # one whose engine_min is above this binary's engine (a CFM newer than
     # this cfm-edge: expected, its Lua decides). waf-tolerance.sh.
-    wl="$(grep -o 'ngx_cfm: cfm_waf_rules .*' "$R/t.out" | head -1)"
+    wl="$(grep -o 'ngx_cfm: cfm_waf_rules .*' "$R/t.out" | head -1 || true)"
     echo "  ${wl:-no load line}"
     if wl_bad="$(waf_tolerance "$R/conf/cfm-waf.rules" "$wl")"; then
         ok "native WAF: -t prints the load line, every rule of CFM's file this engine is for loaded"

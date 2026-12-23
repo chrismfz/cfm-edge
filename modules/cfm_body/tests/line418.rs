@@ -353,10 +353,15 @@ fn files_419_blocks_on_do_not_take_the_last_place_of_one_418_blocks_on() {
         php_max_file_uploads: 20,
         ..Limits::default()
     };
-    let f = facts(&[&b, &shell, &shell], limits);
+    // one PHP does not store (its name) is not the file the rule needs
+    let unstored = file("[x]", "shell.php", "image/gif", b"<?php system($_GET[1]);");
+    let f = facts(&[&b, &unstored, &shell, &shell], limits);
     let hidden = f.unkept_evidence;
-    let shells = f.parts.iter().filter(|p| p.rule418()).count();
-    let decoys = f.parts.iter().filter(|p| p.rule419() && !p.rule418());
+    let not_read = f.parts.iter().find(|p| p.name == b"[x]").unwrap();
+    assert!(not_read.rule418() && not_read.rank() == 2);
+    let shells = f.parts.iter().filter(|p| p.rank() <= 1 && p.rule418());
+    let shells = shells.count();
+    let decoys = (f.parts.iter()).filter(|p| p.rank() == 0 && !p.rule418());
     assert_eq!((decoys.count(), shells), (20, 1), "{}", f.summary());
     // one is all the rule needs: the second is counted
     assert!(hidden >= 1);
