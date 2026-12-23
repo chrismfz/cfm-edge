@@ -136,8 +136,8 @@ fn both_readings_of_a_cancelled_file() {
     // the same list, however the body came
     let whole = ranges(&b, u64::MAX).ranges;
     for n in [1, 7, 100, 4096, 10260, 10290] {
-        let mut s = Scanner::new(needles(), CT, Limits::default(), Policy::default())
-            .with_ranges(u64::MAX);
+        let mut s =
+            Scanner::new(needles(), CT, Limits::default(), Policy::default()).with_ranges(u64::MAX);
         for c in b.chunks(n) {
             s.feed(c);
         }
