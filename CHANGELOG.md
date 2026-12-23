@@ -41,6 +41,12 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **`cfm_certs_shadow`: no more false `pid N has held the claim over 300s:
+  nothing loads until it lets go`.** Two short collisions with the same
+  worker, ten minutes apart, were counted as one long hold (seen on virgo,
+  2026-12-23; the worker was idle and the store loaded normally). Now only a
+  worker that is in the way at every check for 5 minutes is reported. Only
+  the message was wrong: nothing about loading or serving changes.
 - **The body facts read the Content-Type as PHP does behind Apache.** Apache
   trims the white space around each line and joins repeated lines with `, `;
   the scanner took the first line as sent. One tab after the boundary, or the
