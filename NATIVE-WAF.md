@@ -889,9 +889,10 @@ What the text above left open:
 - **A part counts from where its content starts:** one whose content starts
   past the bytes a rule reads is past its window with its names, however early
   its header stands. `scope: whole` (PR 5) is for what must not have a window.
-- **Parts PHP may read otherwise are not read:** on a `glued=1` body
-  (`modules/cfm_body/README.md`) the rules on parts are in `nr=`, and so is one
-  on `body_status` when the Content-Type changed after the body was read.
+- **Parts PHP may read otherwise:** on a `glued=1` body
+  (`modules/cfm_body/README.md`) a hit in a part listed counts, and a rule on
+  parts without one is in `nr=`. So is one on `body_status` when the
+  Content-Type changed after the body was read.
 - **Headers are trimmed** (spaces and tabs, as Apache and the Lua do), for
   `when.ct` too; `Content-Length` and `Transfer-Encoding` are read as sent, as
   in the Lua.

@@ -73,6 +73,14 @@ fuzz_target!(|data: &[u8]| {
     };
     let (hits, nr) = set().eval(&req);
     assert!(nr.is_empty());
+    if let Body::Parts(p) = req.body {
+        // parts PHP may read otherwise: no other hit, and every rule that
+        // hits no more, or that found nothing in them, is not reported
+        let (some, nr) = set().eval(&Request { body: Body::SomeParts(p), ..req });
+        assert!(some.iter().all(|h| hits.contains(h) && !nr.contains(&h.id)));
+        assert!(hits.iter().all(|h| some.contains(h) || nr.contains(&h.id)));
+        assert_eq!(some.len() + nr.len(), set().rules.len());
+    }
     let line = set().line(&req);
     assert!(line.is_ascii() && !line.contains('\n'));
     for h in &hits {

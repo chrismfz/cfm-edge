@@ -544,6 +544,13 @@ fn part_targets() {
     assert_eq!(hits(&neg, &q), "7:T;t=file;k=up;o=21;past=0");
     assert_eq!(hits(&neg, &mp(b"", Body::Parts(&[]))), "");
     assert_eq!(hits(&neg, &mp(b"", Body::Other)), "");
+    // parts PHP may read otherwise: a hit in one counts, none is not reported
+    let some = |v: &str| {
+        let m = format!(r#"{{"op": "pm", "v": "{v}"}}"#);
+        hits(&t(r#"{"t": "file"}"#, &m), &mp(b, Body::SomeParts(&ps)))
+    };
+    assert_eq!(some("hello"), r(r#"{"t": "file"}"#, "hello"));
+    assert_eq!(some("zz"), "nr=7");
 }
 
 #[test]

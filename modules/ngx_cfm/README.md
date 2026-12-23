@@ -73,8 +73,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   reported, never clean.
 - **`nr=`: not reported.** The rule applies to the request (`when`), but the
   engine did not have what it reads: a file or a field with `cfm_body` off, a
-  Content-Type changed after the body came, parts PHP may read otherwise
-  (`glued=1`), or the request's budget spent
+  Content-Type changed after the body came, no hit in parts PHP may read
+  otherwise (`glued=1`), or the request's budget spent
   (4 MB of matching, about 5 to 10 ms at worst). Its Lua twin decides. A rule is
   never in `nr=` and hit.
 - **Per request** it keeps the body's first bytes, in the same body filter as

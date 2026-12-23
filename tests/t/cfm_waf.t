@@ -476,7 +476,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 90004:NAME;t=file_name;k=up;o=@{[index($b, qq(
 
 
 
-=== TEST 23: the part PHP finds inside a file MAX_FILE_SIZE cancels
+=== TEST 23: the part PHP finds inside a file MAX_FILE_SIZE cancels (glued=1: a hit counts, a miss is nr=)
 --- http_config eval: $::BodyOn
 --- config eval: $::Config
 --- user_files eval
@@ -486,7 +486,7 @@ my $b = ::mp(['MAX_FILE_SIZE', undef, '9'], ['up', 'a.jpg', $::HIDES]);
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['MAX_FILE_SIZE', undef, '9'], ['up', 'a.jpg', $::HIDES]);
-qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=h;o=@{[index($b, q(inside))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402,90003,90004 90005:HIDDEN;t=file;k=h;o=@{[index($b, q(inside))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -662,7 +662,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90002\]\n\z/
 
 
 
-=== TEST 33: parts PHP may read otherwise (glued=1): nr=, never a miss
+=== TEST 33: parts PHP may read otherwise (glued=1), and no hit in the ones listed: nr=, never a miss
 --- http_config eval: $::BodyOn
 --- config eval: $::Config
 --- user_files eval

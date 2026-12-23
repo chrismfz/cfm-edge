@@ -140,12 +140,12 @@ pub fn status_of(facts: Option<&cfm_body::Facts>) -> BodyStatus {
 
 /// What a body is to PHP, once it was read whole.
 pub enum Read {
-    /// not parsed (`cfm_body` off), its parts were not asked for, or they may
-    /// not be the ones PHP reads
+    /// not parsed (`cfm_body` off), or its parts were not asked for
     No,
     Other,
     Form,
-    Parts(Vec<cfm_body::Range>),
+    /// and whether PHP may read others (`Facts::glued`)
+    Parts(Vec<cfm_body::Range>, bool),
 }
 
 /// What is kept of one request's body for the rules.
@@ -167,7 +167,7 @@ impl Capture {
         let (needs, ct) = unsafe {
             (
                 set.needs(str_of(&(*r).method_name), &headers(r)),
-                crate::content_type((*r).headers_in.content_type).into_owned(),
+                crate::content_type(r).into_owned(),
             )
         };
         Capture {
@@ -209,9 +209,8 @@ impl Capture {
         self.status = status_of(Some(facts));
         self.read = match facts.enc {
             cfm_body::Encoding::Urlencoded => Read::Form,
-            // glued: PHP may read other parts than the ones listed
-            cfm_body::Encoding::Multipart if self.needs.parts && !facts.glued => {
-                Read::Parts(core::mem::take(&mut facts.ranges))
+            cfm_body::Encoding::Multipart if self.needs.parts => {
+                Read::Parts(core::mem::take(&mut facts.ranges), facts.glued)
             }
             cfm_body::Encoding::Multipart => Read::No,
             _ => Read::Other,
@@ -224,7 +223,7 @@ impl Capture {
     /// `r` is a live main request.
     pub unsafe fn line(&self, set: &RuleSet, r: *mut ngx_http_request_t) -> Vec<u8> {
         let parts: Vec<Part> = match &self.read {
-            Read::Parts(v) => v
+            Read::Parts(v, _) => v
                 .iter()
                 .map(|p| Part {
                     file: p.file,
@@ -243,7 +242,7 @@ impl Capture {
             (
                 str_of(&(*r).method_name),
                 headers(r),
-                crate::content_type((*r).headers_in.content_type),
+                crate::content_type(r),
             )
         };
         // the Lua changed it since: the origin reads another body than the
@@ -259,7 +258,8 @@ impl Capture {
                 Read::No => Body::Unread,
                 Read::Other => Body::Other,
                 Read::Form => Body::Form,
-                Read::Parts(_) => Body::Parts(&parts),
+                Read::Parts(_, true) => Body::SomeParts(&parts),
+                Read::Parts(_, false) => Body::Parts(&parts),
             },
             body_status: if same {
                 self.status
@@ -277,6 +277,16 @@ impl Capture {
 /// `r` is a live request, and the slices are used only while it is.
 unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
     let mut hs = Vec::new();
+    // SAFETY: as above
+    unsafe { each_header(r, |k, v| hs.push((k, v))) };
+    hs
+}
+
+/// The same, one call a line.
+///
+/// # Safety
+/// As [`headers`].
+pub unsafe fn each_header<'a>(r: *mut ngx_http_request_t, mut f: impl FnMut(&'a [u8], &'a [u8])) {
     // SAFETY: the request's header list, alive with it
     unsafe {
         let mut part = &raw const (*r).headers_in.headers.part;
@@ -293,12 +303,11 @@ unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
                     }
                     core::slice::from_raw_parts(s.data, s.len)
                 };
-                hs.push((of(&h.key), of(&h.value)));
+                f(of(&h.key), of(&h.value));
             }
             part = (*part).next;
         }
     }
-    hs
 }
 
 /// The engine's version: a binary that has this symbol runs the native WAF

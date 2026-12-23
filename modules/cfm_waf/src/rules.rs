@@ -146,6 +146,9 @@ pub enum Body<'a> {
     Form,
     /// Multipart: every part that starts in `Request::raw`, by offset.
     Parts(&'a [Part<'a>]),
+    /// Multipart that PHP may read otherwise (`cfm_body`'s `glued`): a hit in
+    /// a part listed counts, none is not reported.
+    SomeParts(&'a [Part<'a>]),
 }
 
 /// What the engine reads of one request.
@@ -1299,7 +1302,7 @@ impl<'a> Run<'_, 'a> {
             Body::Unread => Ans::Unread,
             Body::Other => Ans::No,
             _ if !self.has(c.parts_upto) => Ans::Unread,
-            Body::Parts(ps) => {
+            Body::Parts(ps) | Body::SomeParts(ps) => {
                 for p in ps.iter().filter(|p| p.start < c.parts_upto) {
                     if !self.pay(STEP) {
                         return Ans::Unread;
@@ -1339,7 +1342,10 @@ impl<'a> Run<'_, 'a> {
                         a => return a,
                     }
                 }
-                Ans::No
+                match self.req.body {
+                    Body::SomeParts(_) => Ans::Unread,
+                    _ => Ans::No,
+                }
             }
             Body::Form => {
                 let names = matches!(t, Target::FieldName);
