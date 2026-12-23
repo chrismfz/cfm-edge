@@ -859,7 +859,8 @@ stage 3 waits for a week of fleet parity in which:
    the new summary counts; the `waf on` rule and its `edge_health` twin; the
    schema test for `legs`, which refuses `scope: whole` and a rule without a
    twin until their readers exist.
-3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget.
+3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget. **Done**
+   (2026-12-23); "As built" below.
 4. **cfm-edge:** transforms, operators, `rx`.
 5. **cfm-edge:** `scope: whole`.
 6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
@@ -869,6 +870,30 @@ stage 3 waits for a week of fleet parity in which:
 8. **CFM:** the first whole-scope rule, its held id at logonly.
 
 Then 415 and the others, one at a time; `json` when its reader is ready.
+
+### As built (PR 3)
+
+What the text above left open:
+
+- **The capture is per request:** as many bytes as the rules read whose `when`
+  matches when the body starts. A rule whose `when` matches only later (the Lua
+  changed a header) finds too few bytes of a longer body and is `nr=`.
+- **Multipart ranges come from the scanner** (`Scanner::with_ranges`,
+  `Facts::ranges`): the parts PHP registers, with whole names, both readings of
+  a file cancelled at `MAX_FILE_SIZE`. **An urlencoded body has no list:** the
+  engine walks the captured bytes (`cfm_waf/src/form.rs`), one pair at a time,
+  only for a rule that reads fields. A test compares it with the scanner.
+- **A target with a list of values and no value matches nothing,** a negated
+  operator included: "no file holds X" is not a hit when there is no file. (An
+  absent header stays the empty string.)
+- **`head`, `raw_max`:** `raw` and `raw_max` past the `window` are refused at
+  load, as is a part without `raw_max` when the window is over 1 MB. `raw_max`
+  is for the part targets only. `head` counts bytes of the value.
+- **The budget is 4 MB** of bytes read by transforms and operators (rule 402's
+  shape: about 10 KB); 300 hostile rules cost 5 to 10 ms, the rest in `nr=`.
+  137 rules that each read a whole 32 KB would spend it: weigh it again when
+  the block rules move.
+- **A name's hit** is `t=field_name`, `file_name` or `file_ct`.
 
 ### Gates
 

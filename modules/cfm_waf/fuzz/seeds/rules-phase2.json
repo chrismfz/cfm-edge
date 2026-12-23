@@ -1,0 +1,12 @@
+{"version": 1, "engine_min": 1, "window": 512, "rules": [
+ {"id": 402, "name": "rule_upload_content", "rev": 1, "when": {"method": ["POST"], "ct": ["multipart/form-data"]}, "legs": [
+  {"tag": "PHP_TAG", "where": [{"t": "raw"}], "head": 64, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php"]}]},
+  {"tag": "SUPERGLOBAL", "where": [{"t": "file"}], "raw_max": 200, "tf": ["lowercase"],
+   "match": [{"op": "pm", "v": ["$_get", "$_post"]}, {"op": "pm", "v": ["<?"]}]},
+  {"tag": "MVG", "where": [{"t": "raw"}], "head": 300, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["push"]}]}]},
+ {"id": 90001, "tag": "FIELD", "where": [{"t": "field"}, {"t": "field", "part": "name"}], "tf": ["lowercase"], "match": [{"op": "pm_all", "v": ["a", "aa", "x"]}]},
+ {"id": 90002, "tag": "FILE", "where": [{"t": "file", "class_not": ["zip", "text"]}, {"t": "file_name"}, {"t": "file_ct"}], "head": 9,
+  "match": [{"op": "pm", "v": ["php"]}, {"op": "eq", "v": ["php"], "negate": true}]},
+ {"id": 90003, "tag": "ALL", "where": [{"t": "file", "class": ["php", "gif"]}], "match": [{"op": "check", "v": "php_file_start"}],
+  "all_of": [{"where": [{"t": "field"}], "head": 4, "match": [{"op": "pm", "v": ["on"]}]}]}
+]}

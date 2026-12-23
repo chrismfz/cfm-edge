@@ -438,12 +438,11 @@ struct Ctx {
     scan: Option<Box<Scanner<'static>>>,
     line: Vec<u8>,
     us: u64,
-    /// cfm_waf_rules: the body's first bytes (at most cfm_waf::RAW_HEAD),
-    /// kept only when the configuration loaded a rule
-    head: Option<Vec<u8>>,
+    /// cfm_waf_rules: what its rules read of the body, only when the
+    /// configuration loaded one, and until `hits` is computed
+    waf: Option<Box<waf::Capture>>,
     /// the body was read whole (its last buffer came), so the WAF may answer
     complete: bool,
-    status: cfm_waf::BodyStatus,
     /// `$cfm_waf_hits`, computed on its first read
     hits: Option<Vec<u8>>,
 }
@@ -461,8 +460,10 @@ impl Ctx {
         }
         let Some(s) = self.scan.take() else { return };
         let t = Instant::now();
-        let facts = s.finish();
-        self.status = waf::status_of(Some(&facts));
+        let mut facts = s.finish();
+        if let Some(w) = self.waf.as_mut().filter(|_| !partial) {
+            w.facts(&mut facts);
+        }
         self.us += t.elapsed().as_micros() as u64;
         let mut line = String::new();
         if partial {
@@ -597,8 +598,8 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
         let main = (*r).main;
         let lcf = Module::location_conf(&*main);
         let on = lcf.is_some_and(|c| c.body == 1);
-        let waf_on = waf::active(Module::main_conf(&*main)).is_some();
-        if on || waf_on {
+        let set = waf::active(Module::main_conf(&*main));
+        if on || set.is_some() {
             let limits = Limits {
                 php_max_file_uploads: lcf
                     .map(|c| c.max_uploads)
@@ -609,17 +610,19 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
             let mut ctx = ctx_of(main);
             if ctx.is_null() {
                 let t = Instant::now();
+                let waf = set.map(|s| Box::new(waf::Capture::new(s, main)));
+                let upto = waf.as_ref().map_or(0, |w| w.ranges());
                 let scan = on.then(|| {
                     let ct = content_type((*main).headers_in.content_type);
-                    Box::new(Scanner::new(needles(), &ct, limits, Policy::default()))
+                    let s = Scanner::new(needles(), &ct, limits, Policy::default());
+                    Box::new(s.with_ranges(upto))
                 });
                 let c = Ctx {
                     scan,
                     line: Vec::new(),
                     us: 0,
-                    head: waf_on.then(|| Vec::with_capacity(cfm_waf::RAW_HEAD)),
+                    waf,
                     complete: false,
-                    status: cfm_waf::BodyStatus::Unparsed,
                     hits: None,
                 };
                 ctx = new_ctx(main, c);
@@ -629,7 +632,7 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                 (*ctx).us += t.elapsed().as_micros() as u64;
             }
             let c = &mut *ctx;
-            if !c.complete && (c.scan.is_some() || c.head.is_some()) {
+            if !c.complete && (c.scan.is_some() || c.waf.is_some()) {
                 let t = Instant::now();
                 let mut last = false;
                 let mut p = cl;
@@ -644,9 +647,8 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                             if let Some(s) = c.scan.as_mut() {
                                 s.feed(data);
                             }
-                            if let Some(h) = c.head.as_mut() {
-                                let room = cfm_waf::RAW_HEAD - h.len();
-                                h.extend_from_slice(&data[..room.min(data.len())]);
+                            if let Some(w) = c.waf.as_mut() {
+                                w.feed(data);
                             }
                         }
                         if (*b).last_buf() != 0 {
@@ -686,14 +688,14 @@ unsafe extern "C" fn hits_variable(
             return Status::NGX_OK.into();
         };
         let c = &mut *ctx;
-        let Some(head) = c.head.as_ref().filter(|_| c.complete) else {
+        if c.complete && c.hits.is_none() {
+            // the bytes kept for it are not needed again
+            c.hits = c.waf.take().map(|w| w.line(set, (*r).main));
+        }
+        let Some(line) = c.hits.as_deref() else {
             v.set_not_found(1);
             return Status::NGX_OK.into();
         };
-        if c.hits.is_none() {
-            c.hits = Some(waf::line(set, (*r).main, head, c.status));
-        }
-        let line = c.hits.as_deref().unwrap_or(&[]);
         v.set_valid(1);
         v.set_no_cacheable(1);
         v.set_not_found(0);
@@ -712,6 +714,9 @@ unsafe extern "C" fn log_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
             let ctx = ctx_of(r);
             if !ctx.is_null() {
                 (*ctx).finish(true);
+                if !(*ctx).complete {
+                    (*ctx).waf = None;
+                }
             }
         }
     }

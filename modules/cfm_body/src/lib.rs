@@ -446,6 +446,32 @@ pub struct Facts {
     /// Parts with evidence past both `max_parts` and `max_evidence_parts`:
     /// counted, not kept (a summary reports them in `hidden=`).
     pub unkept_evidence: u64,
+    /// The parts PHP registers that start in the body's first bytes, by offset
+    /// (`Scanner::with_ranges`; empty without it). Not on the line.
+    pub ranges: Vec<Range>,
+}
+
+/// One multipart part PHP registers, for a reader that keeps the body's first
+/// bytes (the WAF engine's targets): every such part, not the `max_parts` the
+/// facts list, with its names whole. Its content is the raw bytes `start..end`
+/// of the body, for a multipart body changes none.
+///
+/// Like the facts, it holds what either reading of a file cancelled at
+/// `MAX_FILE_SIZE` finds: the file whole, and the parts PHP reads inside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Range {
+    /// A file PHP stores; else a text field.
+    pub file: bool,
+    /// The field's name as sent (a file sent without one: PHP's number).
+    pub name: Vec<u8>,
+    /// A file's name as PHP stores it, whole.
+    pub filename: Vec<u8>,
+    /// A file's declared type as PHP stores it: as sent, up to a `;` (its
+    /// first 256 bytes).
+    pub ct: Vec<u8>,
+    pub class: Class,
+    pub start: u64,
+    pub end: u64,
 }
 
 impl Facts {
@@ -793,6 +819,8 @@ struct Sink {
     /// The name of an urlencoded pair past `max_parts`, not yet worked out:
     /// most such pairs hold nothing and are only counted.
     pending_name: Option<Vec<u8>>,
+    /// What `Facts::ranges` will say of it (`class` and `end` when it closes).
+    range: Option<Box<Range>>,
 }
 
 /// The body's delimiter (`--boundary`), searched in every file. No sender's own
@@ -973,6 +1001,7 @@ impl Sink {
             weak_off: false,
             glue_at: GlueAt::default(),
             pending_name: None,
+            range: None,
         }
     }
 }
@@ -1008,6 +1037,8 @@ pub struct Scanner<'a> {
     /// the buffer its name was in.
     spare: Option<Box<Sink>>,
     spare_name: Vec<u8>,
+    /// `with_ranges`: 0 without it.
+    ranges_upto: u64,
 }
 
 enum State {
@@ -1057,6 +1088,7 @@ impl<'a> Scanner<'a> {
                 unkept_evidence: 0,
                 cancelled: 0,
                 glued: false,
+                ranges: Vec::new(),
             },
             raw_pos: 0,
             sink: None,
@@ -1072,6 +1104,7 @@ impl<'a> Scanner<'a> {
             has418: false,
             spare: None,
             spare_name: Vec::new(),
+            ranges_upto: 0,
         };
         if matches!(sc.st, State::Raw) {
             if enc == Encoding::Multipart {
@@ -1108,6 +1141,9 @@ impl<'a> Scanner<'a> {
             let open = matches!(&st, State::Mp(m) if matches!(m.st, MpState::Content { .. }));
             self.close_part(s, open);
         }
+        // the two readings of a cancelled file close their parts in turns that
+        // depend on the chunks
+        self.facts.ranges.sort_by_key(|r| (r.start, r.end));
         self.facts.totals = self
             .totals
             .iter()
@@ -1147,6 +1183,11 @@ impl<'a> Scanner<'a> {
         let p = &mut s.part;
         p.open = open;
         p.inside = self.in_alt;
+        if let Some(mut r) = s.range.take() {
+            r.class = p.class;
+            r.end = r.start + p.size;
+            self.facts.ranges.push(*r);
+        }
         let by_ext = p.ext.as_deref().and_then(magic::ext_group);
         let by_ct = p.ct.as_deref().and_then(magic::ct_group);
         if let Some(w) = by_ext.or(by_ct) {
@@ -1230,6 +1271,33 @@ impl<'a> Scanner<'a> {
         // they are taken (2026-12-23 review). One is all the rule needs.
         let first418 = rank == 0 && !self.has418 && part.rule418();
         (self.extra[place] < most || first418).then_some(place)
+    }
+
+    /// Also report the range of every multipart part PHP registers whose
+    /// content starts in the body's first `upto` bytes (`Facts::ranges`). Their
+    /// headers stand in those bytes too, so the list is bounded by them.
+    pub fn with_ranges(mut self, upto: u64) -> Self {
+        self.ranges_upto = upto;
+        self
+    }
+
+    // The part just opened is one PHP registers.
+    fn range(&mut self, start: u64, file: bool, name: &[u8], filename: &[u8], ct: &[u8]) {
+        if start >= self.ranges_upto {
+            return;
+        }
+        if let Some(s) = self.sink.as_mut() {
+            let ct = &ct[..memchr::memchr(b';', ct).unwrap_or(ct.len())];
+            s.range = Some(Box::new(Range {
+                file,
+                name: name.to_vec(),
+                filename: filename.to_vec(),
+                ct: if file { ct.to_vec() } else { Vec::new() },
+                class: Class::Empty,
+                start,
+                end: start,
+            }));
+        }
     }
 
     // List a part, or count it past the caps.
@@ -1996,6 +2064,9 @@ impl Mp {
             p.php_array = php_is_array(&name);
             p.name = name[..name.len().min(max_name)].to_vec();
             p.name_hits = cd.names.hits;
+            if p.php_key.is_some() {
+                sc.range(raw_start, false, &name, b"", b"");
+            }
             if name.eq_ignore_ascii_case(b"MAX_FILE_SIZE") {
                 if let Some(s) = sc.sink.as_mut() {
                     s.num = Some(Strtoll::default());
@@ -2050,6 +2121,9 @@ impl Mp {
             self.skipped = (!f.is_empty()).then(Default::default);
         } else {
             self.uploads += 1;
+            if key_of(&name) {
+                sc.range(raw_start, true, &name, &base, &self.ct);
+            }
             let may_cut = self.max_file_size != 0
                 && self.alt.is_none()
                 && self.delim.len() - 2 <= MAX_BOUNDARY;

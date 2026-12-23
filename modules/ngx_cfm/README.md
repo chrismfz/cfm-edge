@@ -45,7 +45,7 @@ variable is for an access log (shadow) until the facts are trusted.
   not in it, dropped or never kept>` (`cfm_body` `summary_max`,
   `Part::rank`). Only a head longer than 4 KB would still be cut (`cut=1`).
 
-## The native WAF engine (`cfm_waf_rules`, phase 1)
+## The native WAF engine (`cfm_waf_rules`)
 
 `cfm_waf_rules <absolute path>;` (http block) loads CFM's rules file with
 the [`cfm_waf`](../cfm_waf/src/lib.rs) crate and answers `$cfm_waf_hits`
@@ -63,14 +63,25 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
   unknown `version` or a newer `engine_min` loads no rule and does not fail
   `-t`. A rule this engine cannot run is left out; the rest load.
-- **The line.** `v=1 set=<12 hex> done=1` and one
-  `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit. No line
-  ("not found") for a body not read, cut short, or without a loaded rule:
-  not reported, never clean.
-- **Per request** it keeps the body's first 256 raw bytes (`raw_head`, in
-  the same body filter as `cfm_body`) and evaluates on the variable's first
-  read. With `cfm_body on` too, `body_status` reads the facts (`malformed`
-  for a multipart body without a boundary); without it, `unparsed`.
+- **The line.** `v=1 set=<12 hex> done=1`, then `nr=<id>,…` when a rule's
+  input was missing, and one
+  `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit (`o=`: the
+  offset in the raw body; a hit on a name says where its part's content
+  starts). `k=` is the field's name, at most 64 bytes of it. No line ("not
+  found") for a body not read, cut short, or without a loaded rule: not
+  reported, never clean.
+- **`nr=`: not reported.** The rule applies to the request (`when`), but the
+  engine did not have what it reads: a file or a field with `cfm_body` off, a
+  Content-Type changed after the body came, or the request's budget spent
+  (4 MB of matching, 5 to 10 ms at worst). Its Lua twin decides. A rule is
+  never in `nr=` and hit.
+- **Per request** it keeps the body's first bytes, in the same body filter as
+  `cfm_body`: as many as the rules that the request's method and Content-Type
+  let run read (256 for 416; at most `window`), freed once the line is made.
+  It evaluates on the variable's first read. The parts are the scanner's
+  (`Facts::ranges`), so a rule on a file or a field needs `cfm_body on`; so
+  does `body_status` (`malformed` for a multipart body without a boundary;
+  `unparsed` without it).
 - **FFI** (exported, `-Wl,-E`): `int cfm_waf_v1(void)` is the engine
   version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
   unsigned id)` is 1 only for this worker's own set and a loaded id. The Lua
@@ -79,13 +90,16 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).
 
-Engine 1 implements the targets `raw_head`, `header`, `body_status`, the
+The engine implements the targets `raw_head`, `header`, `body_status`, `raw`
+(with `head`), `file` (with `class` / `class_not`), `field` (with `part`),
+`file_name` and `file_ct` (the last four with `raw_max`), `legs`, the
 transforms `php` and `lowercase`, the operators `pm`, `pm_all`, `eq`,
 `check` (one check: `php_file_start`, rule 416's twin) with `negate`, and
 `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
-schema is reserved: a rule that uses it is left out. A change to `cfm_waf`
+schema is reserved: a rule that uses it is left out. It says `engine=1` until
+the last piece of engine 2 is in (NATIVE-WAF.md, "The PRs, in order"). A change to `cfm_waf`
 runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
@@ -287,7 +301,9 @@ redirect and an `ngx.exec`, all with one facts line; cut bodies; `past=1`;
 urlencoded; `log_by_lua` reading the line. `tests/t/cfm_waf.t` does the
 same for `cfm_waf_rules`: rule 416 through `raw_head` (octet-stream,
 urlencoded, chunked), a multipart body, a cut body, a GET, a bad, missing
-and partly unloadable file, the FFI, and `body_status` with `cfm_body on`.
+and partly unloadable file, the FFI, `body_status` with `cfm_body on`, and
+the body targets with rule 402's shape (legs, `nr=`, small chunks, HTTP/2
+frames, the 2 KB line).
 
 ## Turning it on
 
