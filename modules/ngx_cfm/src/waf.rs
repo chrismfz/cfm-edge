@@ -140,7 +140,8 @@ pub fn status_of(facts: Option<&cfm_body::Facts>) -> BodyStatus {
 
 /// What a body is to PHP, once it was read whole.
 pub enum Read {
-    /// not parsed (`cfm_body` off), or its parts were not asked for
+    /// not parsed (`cfm_body` off), its parts were not asked for, or they may
+    /// not be the ones PHP reads
     No,
     Other,
     Form,
@@ -208,7 +209,8 @@ impl Capture {
         self.status = status_of(Some(facts));
         self.read = match facts.enc {
             cfm_body::Encoding::Urlencoded => Read::Form,
-            cfm_body::Encoding::Multipart if self.needs.parts => {
+            // glued: PHP may read other parts than the ones listed
+            cfm_body::Encoding::Multipart if self.needs.parts && !facts.glued => {
                 Read::Parts(core::mem::take(&mut facts.ranges))
             }
             cfm_body::Encoding::Multipart => Read::No,
@@ -262,7 +264,7 @@ impl Capture {
             body_status: if same {
                 self.status
             } else {
-                BodyStatus::Unparsed
+                BodyStatus::Unread
             },
         };
         set.line(&req).into_bytes()

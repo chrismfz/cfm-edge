@@ -447,7 +447,8 @@ pub struct Facts {
     /// counted, not kept (a summary reports them in `hidden=`).
     pub unkept_evidence: u64,
     /// The parts PHP registers that start in the body's first bytes, by offset
-    /// (`Scanner::with_ranges`; empty without it). Not on the line.
+    /// (`Scanner::with_ranges`; empty without it). Not on the line. With `glued`
+    /// PHP may read others.
     pub ranges: Vec<Range>,
 }
 
@@ -465,7 +466,8 @@ const CT_FACTS: usize = 256;
 pub struct Range {
     /// A file PHP stores; else a text field.
     pub file: bool,
-    /// The field's name as sent (a file sent without one: PHP's number).
+    /// The field's name as sent (a file sent without one: PHP's number). Whole,
+    /// like the file's, up to the 64 KB the scanner reads of any name.
     pub name: Vec<u8>,
     /// A file's name as PHP stores it, whole.
     pub filename: Vec<u8>,

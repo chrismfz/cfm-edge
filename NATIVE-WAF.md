@@ -886,6 +886,12 @@ What the text above left open:
   engine walks the captured bytes (`cfm_waf/src/form.rs`), one pair at a time,
   only for a rule that reads fields. A test compares it with the scanner. A
   name cut where the bytes read end is no name; a value is read up to there.
+- **A part counts from where its content starts:** one whose content starts
+  past the bytes a rule reads is past its window with its names, however early
+  its header stands. `scope: whole` (PR 5) is for what must not have a window.
+- **Parts PHP may read otherwise are not read:** on a `glued=1` body
+  (`modules/cfm_body/README.md`) the rules on parts are in `nr=`, and so is one
+  on `body_status` when the Content-Type changed after the body was read.
 - **Headers are trimmed** (spaces and tabs, as Apache and the Lua do), for
   `when.ct` too; `Content-Length` and `Transfer-Encoding` are read as sent, as
   in the Lua.
@@ -899,10 +905,13 @@ What the text above left open:
 - **The budget is 4 MB** of bytes read by transforms and operators (rule 402's
   shape: about 10 KB); 300 hostile rules cost 5 to 10 ms, the rest in `nr=`.
   137 rules that each read a whole 32 KB would spend it: weigh it again when
-  the block rules move. `when.ct` is outside it: every rule's strings are
+  the block rules move. Looking a header up is paid for too. `when.ct` is
+  outside it: every rule's strings are
   searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
-- **A file's needles are at most 1 MB together** (the rule past it is left
-  out): that much loads in 24 MB and 0.1 s, so no file exhausts a `-t`.
+- **What a file may cost to load:** 1 MB of strings to compare with, and 64 MB
+  of automata made of them (16 MB of the fast kind, then the compact one). A
+  rule past either is left out. The worst file found takes 37 MB and 0.4 s, so
+  none exhausts a `-t`.
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
   packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
 - **A name's hit** is `t=field_name`, `file_name` or `file_ct`.

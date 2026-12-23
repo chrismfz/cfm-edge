@@ -60,12 +60,18 @@ const MAX_ALL_OF: usize = 8;
 const MAX_LEGS: usize = 16;
 const MAX_NEEDLES: usize = 1024;
 const MAX_NEEDLE: usize = 1024;
-/// The needles of one file, together: an automaton takes many times its
-/// needles' bytes, and a file must not exhaust the memory of a `-t`.
+/// What one file may cost to load, so that none exhausts the memory of a `-t`:
+/// its needles (every string a rule compares with) ...
 const MAX_NEEDLE_BYTES: usize = 1 << 20;
-/// Past this many bytes of needles, the compact automaton: the fast one (a
-/// DFA) of 100 KB takes 50 MB.
+/// ... and the automata made of them, which take up to a thousand times their
+/// needles' bytes.
+const MAX_AUTOMATA: usize = 64 << 20;
+/// The part of it for the fast kind (a DFA, 0.1 to 1 KB a needle byte), and the
+/// needles one may have; past either, the compact kind.
+const MAX_DFA: usize = 16 << 20;
 const DFA_NEEDLE_BYTES: usize = 4096;
+/// What an automaton takes beside what it says it does.
+const AUTOMATON: usize = 2048;
 const MAX_TAG: usize = 64;
 const MAX_HEADER_NAME: usize = 64;
 const MAX_NAME: usize = 64;
@@ -98,6 +104,8 @@ pub enum BodyStatus {
     Malformed,
     Unparsed,
     Budget,
+    /// The scanner read another body than the origin will: not reported.
+    Unread,
 }
 
 impl BodyStatus {
@@ -107,6 +115,7 @@ impl BodyStatus {
             BodyStatus::Malformed => "malformed",
             BodyStatus::Unparsed => "unparsed",
             BodyStatus::Budget => "budget",
+            BodyStatus::Unread => "unread",
         }
     }
 }
@@ -513,24 +522,53 @@ fn tfs(v: Option<&Value>) -> R<Vec<Tf>> {
 /// What a file's rules share while they load.
 struct Env {
     window: u64,
-    /// of `MAX_NEEDLE_BYTES`
-    left: Cell<usize>,
+    /// of `MAX_NEEDLE_BYTES`, `MAX_AUTOMATA` and `MAX_DFA`
+    needles: Cell<usize>,
+    automata: Cell<usize>,
+    dfa: Cell<usize>,
+}
+
+/// Take `n` of what is left; false, and nothing taken, when there is less.
+fn take(left: &Cell<usize>, n: usize) -> bool {
+    let l = left.get().checked_sub(n);
+    l.map(|l| left.set(l)).is_some()
+}
+
+/// Strings a rule compares with, counted.
+fn needles(v: &Value, what: &str, max: usize, len: usize, env: &Env) -> R<Vec<Vec<u8>>> {
+    let s = strings(v, what, max, len)?;
+    if !take(&env.needles, s.iter().map(Vec::len).sum()) {
+        return Err(format!(
+            "{what}: the file's strings pass {MAX_NEEDLE_BYTES} bytes"
+        ));
+    }
+    Ok(s)
 }
 
 fn automaton(needles: &[Vec<u8>], env: &Env) -> R<AhoCorasick> {
-    let n: usize = needles.iter().map(Vec::len).sum();
-    match env.left.get().checked_sub(n) {
-        Some(l) => env.left.set(l),
-        None => {
-            return Err(format!(
-                "pm: the file's needles pass {MAX_NEEDLE_BYTES} bytes"
-            ))
+    let build = |kind| {
+        AhoCorasickBuilder::new()
+            .kind(kind)
+            .build(needles)
+            .map(|a| (a.memory_usage() + AUTOMATON, a))
+            .map_err(|e| format!("pm: {e}"))
+    };
+    if needles.iter().map(Vec::len).sum::<usize>() <= DFA_NEEDLE_BYTES && env.dfa.get() > 0 {
+        let (n, a) = build(None)?;
+        if n <= env.dfa.get() && take(&env.automata, n) {
+            take(&env.dfa, n);
+            return Ok(a);
         }
+        // the first that does not fit ends it: no more are tried for nothing
+        env.dfa.set(0);
     }
-    AhoCorasickBuilder::new()
-        .kind((n > DFA_NEEDLE_BYTES).then_some(AhoCorasickKind::ContiguousNFA))
-        .build(needles)
-        .map_err(|e| format!("pm: {e}"))
+    let (n, a) = build(Some(AhoCorasickKind::ContiguousNFA))?;
+    if !take(&env.automata, n) {
+        return Err(format!(
+            "pm: the file's rules pass {MAX_AUTOMATA} bytes of memory"
+        ));
+    }
+    Ok(a)
 }
 
 fn op(v: &Value, env: &Env) -> R<Op> {
@@ -544,17 +582,17 @@ fn op(v: &Value, env: &Env) -> R<Op> {
     let val = get(&m, "v").ok_or("match: no v")?;
     let kind = match name {
         "pm" => OpKind::Pm(automaton(
-            &strings(val, "pm", MAX_NEEDLES, MAX_NEEDLE)?,
+            &needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?,
             env,
         )?),
         "pm_all" => {
-            let n = strings(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE)?;
+            let n = needles(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE, env)?;
             let mut d = n.clone();
             d.sort();
             d.dedup();
             OpKind::PmAll(automaton(&d, env)?, d.len())
         }
-        "eq" => OpKind::Eq(strings(val, "eq", MAX_NEEDLES, MAX_NEEDLE)?),
+        "eq" => OpKind::Eq(needles(val, "eq", MAX_NEEDLES, MAX_NEEDLE, env)?),
         "check" => {
             let c = string(val, "check")?;
             OpKind::Check(checks::lookup(c).ok_or(format!("check: unknown {c}"))?)
@@ -814,7 +852,7 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         }
         if let Some(x) = get(&wm, "ct") {
             cts = Some(
-                strings(x, "when.ct", 64, 256)?
+                needles(x, "when.ct", 64, 256, env)?
                     .into_iter()
                     .map(|s| s.to_ascii_lowercase())
                     .collect(),
@@ -911,7 +949,9 @@ impl RuleSet {
         };
         let env = Env {
             window,
-            left: Cell::new(MAX_NEEDLE_BYTES),
+            needles: Cell::new(MAX_NEEDLE_BYTES),
+            automata: Cell::new(MAX_AUTOMATA),
+            dfa: Cell::new(MAX_DFA),
         };
         for (i, v) in rules.iter().enumerate() {
             let name = match v {
@@ -948,14 +988,14 @@ impl RuleSet {
                 }
             }
         }
-        if let Err(e) = set.index_cts() {
+        if let Err(e) = set.index_cts(&env) {
             return RuleSet::empty(sha, e);
         }
         set
     }
 
     /// One automaton for every rule's `when.ct`.
-    fn index_cts(&mut self) -> R<()> {
+    fn index_cts(&mut self, env: &Env) -> R<()> {
         let mut all: Vec<Vec<u8>> = self
             .rules
             .iter()
@@ -971,10 +1011,7 @@ impl RuleSet {
                 .map(|v| v.iter().filter_map(of).collect());
         }
         if !all.is_empty() {
-            let ac = AhoCorasickBuilder::new()
-                .kind(Some(AhoCorasickKind::ContiguousNFA))
-                .build(&all)
-                .map_err(|e| format!("when.ct: {e}"))?;
+            let ac = automaton(&all, env).map_err(|e| format!("when.ct: {e}"))?;
             self.cts = Some(Cts { ac, n: all.len() });
         }
         Ok(())
@@ -1070,6 +1107,7 @@ impl RuleSet {
         let run = Run {
             req,
             lower: OnceCell::new(),
+            headers: OnceCell::new(),
             left: Cell::new(budget),
             spent: Cell::new(false),
         };
@@ -1148,6 +1186,8 @@ struct Run<'r, 'a> {
     req: &'r Request<'a>,
     /// `Request::raw`, lowercased
     lower: OnceCell<Vec<u8>>,
+    /// what looking one header up costs
+    headers: OnceCell<usize>,
     left: Cell<usize>,
     spent: Cell<bool>,
 }
@@ -1160,6 +1200,16 @@ impl<'a> Run<'_, 'a> {
             None => self.spent.set(true),
         }
         !self.spent.get()
+    }
+
+    /// One look at the header list: its lines, and the white space around a
+    /// value, which is at most the value.
+    fn pay_headers(&self) -> bool {
+        let n = self.headers.get_or_init(|| {
+            let blank = |v: &[u8]| v.len() - trim_ows(v).len();
+            self.req.headers.iter().map(|(_, v)| 2 + blank(v)).sum()
+        });
+        self.pay(*n)
     }
 
     /// Whether the body's first `n` bytes are here, or the whole body.
@@ -1222,6 +1272,7 @@ impl<'a> Run<'_, 'a> {
                 Target::RawHead => one(&req.raw[..req.raw.len().min(RAW_HEAD)], Some(0)),
                 Target::Raw if !self.has(c.raw_upto) => Ans::Unread,
                 Target::Raw => one(&req.raw[..req.raw.len().min(c.raw_upto)], Some(0)),
+                Target::Header(_) if !self.pay_headers() => Ans::Unread,
                 Target::Header(n) => match one(first_header(req.headers, n), None) {
                     Ans::Hit(mut m) => {
                         m.key = Some(n.clone());
@@ -1229,6 +1280,7 @@ impl<'a> Run<'_, 'a> {
                     }
                     a => a,
                 },
+                Target::BodyStatus if req.body_status == BodyStatus::Unread => Ans::Unread,
                 Target::BodyStatus => one(req.body_status.as_str().as_bytes(), None),
                 _ => self.parts(c, t),
             };

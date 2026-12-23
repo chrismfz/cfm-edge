@@ -842,7 +842,7 @@ fn needles_are_bounded() {
         set.not_loaded,
         [(
             "3".to_string(),
-            "pm: the file's needles pass 1048576 bytes".to_string()
+            "pm: the file's strings pass 1048576 bytes".to_string()
         )]
     );
     // a window over the most a rule may keep: a part needs a raw_max
@@ -853,4 +853,74 @@ fn needles_are_bounded() {
         RuleSet::load(f.as_bytes()).is_loaded(1)
     };
     assert!(!r("") && r(r#", "raw_max": 1048576"#));
+}
+
+/// ... and so is the memory of what is made of them, whatever their shape.
+#[test]
+fn matchers_are_bounded() {
+    let rules = |n: u32, ops: usize, needles: usize, len: usize| {
+        let mut x = 0x9E3779B97F4A7C15u64;
+        let mut needle = || {
+            let mut s = String::new();
+            while s.len() < len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.push(
+                    char::from_u32(0x21 + (x % 0x700) as u32)
+                        .filter(|c| *c != '"' && *c != '\\')
+                        .unwrap_or('_'),
+                );
+            }
+            format!("\"{s}\"")
+        };
+        let v: Vec<String> = (1..=n)
+            .map(|id| {
+                let m: Vec<String> = (0..ops)
+                    .map(|_| {
+                        let v: Vec<String> = (0..needles).map(|_| needle()).collect();
+                        format!(r#"{{"op": "pm", "v": [{}]}}"#, v.join(","))
+                    })
+                    .collect();
+                format!(
+                    r#"{{"id": {id}, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{}]}}"#,
+                    m.join(",")
+                )
+            })
+            .collect();
+        RuleSet::load(file(&v.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes())
+    };
+    // CFM's whole WAF and more, in needles of its size: all of it
+    assert!(rules(400, 2, 20, 12).not_loaded.is_empty());
+    // a file of nothing but short needles, over and over: the start of it
+    let set = rules(300, 1, 1000, 2);
+    assert!(set.is_loaded(1) && !set.is_loaded(300));
+    let why = &set.not_loaded.last().unwrap().1;
+    assert_eq!(why, "pm: the file's rules pass 67108864 bytes of memory");
+}
+
+/// Looking a header up is paid for, its white space too.
+#[test]
+fn header_lookups_are_paid() {
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "header", "key": "x-a"}], "match": [{"op": "pm", "v": "zz"}]}"#,
+    );
+    let tabs = [b'\t'; 1000];
+    let hs: [(&[u8], &[u8]); 3] = [(b"A", b"b"), (b"X-A", &tabs), (b"X-A", b"abc")];
+    let q = Request {
+        headers: &hs,
+        ..req(b"POST", &[], b"")
+    };
+    assert_eq!(cost(&set, &q), 3 * 2 + 1000 + 16 + 3);
+}
+
+#[test]
+fn a_body_status_not_known_is_unread() {
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "body_status"}], "match": [{"op": "eq", "v": "malformed"}]}"#,
+    );
+    let mut q = req(b"POST", CT_MP, b"x");
+    assert_eq!(hits(&set, &q), "");
+    q.body_status = BodyStatus::Unread;
+    assert_eq!(hits(&set, &q), "nr=7");
 }

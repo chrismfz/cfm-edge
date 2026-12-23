@@ -561,7 +561,8 @@ fn trim_ows(mut v: &[u8]) -> &[u8] {
 /// joins a repeated header with ", ", in order and the empty lines included
 /// (mod_php and PHP-FPM alike, measured). So a boundary with a tab after it,
 /// or on a second line, is PHP's boundary, and behind an empty first line PHP
-/// parses nothing. nginx keeps the first line and links the others to it.
+/// parses nothing. nginx keeps the first line and links the others to it; a
+/// line the Lua removed (`hash` 0) is not one any more.
 ///
 /// # Safety
 /// `h` is null or a live request's `headers_in.content_type`.
@@ -579,15 +580,22 @@ unsafe fn content_type<'a>(h: *const ngx_table_elt_t) -> Cow<'a, [u8]> {
                 trim_ows(core::slice::from_raw_parts(v.data, v.len))
             }
         };
-        let mut out = Cow::Borrowed(value(h));
-        let mut next = (*h).next;
-        while !next.is_null() {
-            let o = out.to_mut();
-            o.extend_from_slice(b", ");
-            o.extend_from_slice(value(next));
-            next = (*next).next;
+        let mut out: Option<Cow<'a, [u8]>> = None;
+        let mut line = h;
+        while !line.is_null() {
+            if (*line).hash != 0 {
+                match &mut out {
+                    None => out = Some(Cow::Borrowed(value(line))),
+                    Some(o) => {
+                        let o = o.to_mut();
+                        o.extend_from_slice(b", ");
+                        o.extend_from_slice(value(line));
+                    }
+                }
+            }
+            line = (*line).next;
         }
-        out
+        out.unwrap_or_default()
     }
 }
 
