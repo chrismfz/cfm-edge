@@ -9,12 +9,14 @@
 #![forbid(unsafe_code)]
 
 pub mod blob;
+pub mod claim;
 pub mod index;
 pub mod json;
 pub mod manifest;
 pub mod readers;
 
 pub use blob::{encode, BlobError, BlobView};
+pub use claim::ClaimWait;
 pub use index::{lookup_order, normalize_name, BuildStats, Checked, Failed, Index, Pair, SNI_MAX};
 pub use json::{parse_dump, Dump, Entry, Error, Limits};
 pub use manifest::{parse_manifest, Manifest, MANIFEST_MAX};

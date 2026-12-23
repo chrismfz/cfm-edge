@@ -407,7 +407,9 @@ Done (spec `--without-*`):
     holding it (`ngx_unlock_mutexes`), so no process ever guesses whether a
     holder is alive: tried, never waited on, held by the one worker that
     reads, parses and writes the idle half, and by a check. A claim held
-    5 min is reported. A lookup takes no lock (2026-12-21, a phase 4
+    5 min is reported, counted over consecutive ticks refused by the same
+    holder (`cfm_certs::claim`); a worker wedged in the parse is first met
+    at the 10-minute recheck, so after up to ~15 min. A lookup takes no lock (2026-12-21, a phase 4
     prerequisite; `cfm_certs::readers`):
     - the store's state is one word: the generation, the current blob's
       flags and the current half, stored once at the flip, so a lookup

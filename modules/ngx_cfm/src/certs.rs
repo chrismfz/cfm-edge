@@ -78,7 +78,7 @@ use cfm_certs::readers::{self as rd, Readers};
 
 mod callback;
 
-use cfm_certs::{parse_manifest, BlobView, Index, Manifest, MANIFEST_MAX};
+use cfm_certs::{parse_manifest, BlobView, ClaimWait, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
@@ -768,8 +768,8 @@ struct Worker {
     stat_err: Option<(String, u64)>,
     /// the last read error (an I/O error is retried every tick, said hourly)
     read_err: Option<(String, u64)>,
-    /// the holder seen on a busy lock and since when; whether it was said
-    busy: Option<(u64, u64, bool)>,
+    /// the hold this worker's tries of the claim are refused by
+    busy: ClaimWait,
     /// the zone's epoch when this worker started (see Header::epoch)
     epoch: u64,
     /// publishes given up in a row on a reader in the idle half, when to try a load
@@ -878,7 +878,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             checked_at: 0,
             stat_err: None,
             read_err: None,
-            busy: None,
+            busy: ClaimWait::default(),
             epoch: mcf.epoch,
             publish_fails: 0,
             publish_retry_at: 0,
@@ -983,6 +983,7 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
             return;
         }
         run(w, h, log);
+        w.busy.tick_end();
         ngx_add_timer(ev, w.interval);
     }
 }
@@ -1018,32 +1019,26 @@ fn write_id(a: &[AtomicU64; ID_LEN], v: [u64; ID_LEN]) {
 /// The claim: the claim zone's slab mutex, tried once, never waited on.
 /// Nothing allocates from that zone, so only this module takes it; the
 /// master frees it when a worker dies holding it. A holder that keeps it
-/// LOCK_STALE_SECS (a worker stuck in a load) is reported once.
+/// LOCK_STALE_SECS (a worker stuck in a load) is reported once: one that
+/// refused this worker at every tick since (`cfm_certs::ClaimWait`).
 fn try_claim(w: &mut Worker, log: *mut ngx_log_t) -> bool {
     // SAFETY: the claim zone's slab pool, mapped for this worker's whole life
     unsafe {
         let mtx = ptr::addr_of_mut!((*w.claim_sp).mutex);
         if ngx_shmtx_trylock(mtx) != 0 {
-            w.busy = None;
+            w.busy.taken();
             return true;
         }
         let lockp = (*mtx).lock;
         let holder = if lockp.is_null() { 0 } else { *lockp };
-        let now = mono_secs();
-        match &mut w.busy {
-            Some((who, since, said)) if *who == holder => {
-                if !*said && now.saturating_sub(*since) > LOCK_STALE_SECS {
-                    *said = true;
-                    ngx_log_error!(
-                        NGX_LOG_WARN,
-                        log,
-                        "ngx_cfm: cfm_certs_shadow: pid {} has held the claim over {}s: nothing loads until it lets go",
-                        holder,
-                        LOCK_STALE_SECS
-                    );
-                }
-            }
-            _ => w.busy = Some((holder, now, false)),
+        if w.busy.refused(holder, mono_secs(), LOCK_STALE_SECS) {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: pid {} has held the claim over {}s: nothing loads until it lets go",
+                holder,
+                LOCK_STALE_SECS
+            );
         }
         false
     }
