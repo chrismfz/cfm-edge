@@ -454,7 +454,7 @@ pub struct Facts {
 /// One multipart part PHP registers, for a reader that keeps the body's first
 /// bytes (the WAF engine's targets): every such part, not the `max_parts` the
 /// facts list, with its names whole. Its content is the raw bytes `start..end`
-/// of the body, for a multipart body changes none.
+/// of the body: PHP decodes nothing in a multipart part.
 ///
 /// Like the facts, it holds what either reading of a file cancelled at
 /// `MAX_FILE_SIZE` finds: the file whole, and the parts PHP reads inside it.

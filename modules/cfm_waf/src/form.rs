@@ -1,6 +1,6 @@
 //! An urlencoded body's pairs, read from the bytes the engine keeps, as PHP
 //! reads them (main/php_variables.c `php_default_treat_data`, `php_url_decode`;
-//! `cfm_body`'s reader is the same one, streaming, and `tests/form.rs` compares
+//! `cfm_body`'s reader is the same one, streaming, and `tests/scanner.rs` compares
 //! the two): split at `&`; a pair is name `=` value at the first `=`, no `=` an
 //! empty value; both decoded: `+` is a space, `%XX` (two hex digits) a byte, any
 //! other `%` stays; an empty name registers nothing.
