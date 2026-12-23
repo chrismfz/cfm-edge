@@ -542,9 +542,7 @@ with a body), and `legit_archive_upload`. Then:
 
 ### First, the scanner (its own PR, before engine 2)
 
-**Done** (cfm-edge#104 and the change after it, 2026-12-22), but for the known
-gap named under `MAX_FILE_SIZE` and one more change to how files PHP cuts
-short are read, which comes before engine 2. What the review of #104 left for the second
+**Done** (cfm-edge#104, #107 and the change after them, 2026-12-23). What the review of #104 left for the second
 change, now in: a compact token keeps a marker past the window when its part
 has one, and the facts line holds one file rule 418 blocks on next to the ones
 of rule 419, which a vhost may exclude; the first file 418 blocks on is listed
@@ -568,9 +566,10 @@ which tokens the line keeps, so an older CFM reads it as before.
   and also the parts PHP finds inside it. 402 is out of its reach (the resume
   point is past 2 KB). `upload_max_filesize` cuts a file the same way at a
   limit the edge does not know: the part PHP finds there is not listed, but
-  its bytes are scanned as the outer file's, an archive's too (`Glue`). So is a form field glued into a file PHP
-  skips (`modules/cfm_body/README.md`, "Known gap"): 418 only logs fields, but
-  it must close before a rule on the `field` target enforces.
+  its bytes are scanned as the outer file's, an archive's too (`Glue`). So is a
+  form field glued into a file PHP skips. **Done** (2026-12-23): a body where
+  that can happen is marked, `glued=1`, and CFM's rule 420 refuses it
+  (`modules/cfm_body/README.md`, "Not mirrored").
 - **A field is never skipped as an archive.** The policy skips compressed
   classes by their first bytes, which the sender picks: `BZh` or `PK\x03\x04`
   in front of 40 KB of padding and a shell gives no marker in a text field
@@ -855,8 +854,7 @@ stage 3 waits for a week of fleet parity in which:
 ### The PRs, in order
 
 1. **cfm-edge:** the scanner ("First, the scanner"), and `cfm-conf.sh`'s
-   tolerance test. **Done** (2026-12-22, two changes), but for the one named
-   there.
+   tolerance test. **Done** (2026-12-22 and 12-23, three changes).
 2. **CFM:** the dead leg goes; `native_parse` learns `nr=` and `past=`, and
    the new summary counts; the `waf on` rule and its `edge_health` twin; the
    schema test for `legs`, which refuses `scope: whole` and a rule without a

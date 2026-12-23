@@ -20,7 +20,8 @@
 # read as Apache hands it to PHP (lines joined, white space trimmed); 29 and
 # 30 are guards, true before that change too. 34: a file PHP finds inside one
 # that MAX_FILE_SIZE cancels, over two client buffers. 35: a field that starts
-# like an archive is scanned.
+# like an archive is scanned. 36: the body's own delimiter inside a file, over
+# two client buffers (glued=1); 37: at a line's start it is not inside one.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -643,5 +644,38 @@ ok
 ok
 --- error_log eval
 [qr/facts=\[enc=mp bytes=\d+ n=1 closed=1 past=1 pm=1 f:t:-:-:zip:\d+[^ ]*!php_tag\+system\+past_/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 36: the body's own delimiter inside a file, cut by the client: glued=1
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $r = ::post("/up", "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\n"
+  . ("A" x 9000) . "--XyZ\r\nmore\r\n--XyZ--\r\n");
+my $at = index($r, "A--XyZ") + 4;
+[ substr($r, 0, $at), substr($r, $at) ]
+--- raw_request_middle_delay: 0.1
+--- response_body
+ok
+--- error_log eval
+::line("enc=mp bytes=9091 n=1 closed=1 past=0 glued=1 F:f:.txt:-:text:9011")
+--- no_error_log
+[error]
+
+
+
+=== TEST 37: a delimiter at a line's start ends the file: nothing glued
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+::post("/up", "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\n"
+  . ("A" x 900) . "\r\n--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nx\r\n--XyZ--\r\n")
+--- response_body
+ok
+--- error_log eval
+::line("enc=mp bytes=1034 n=2 closed=1 past=0 F:f:.txt:-:text:900 f:t:-:-:text:1")
 --- no_error_log
 [error]

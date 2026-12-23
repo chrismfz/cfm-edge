@@ -427,6 +427,11 @@ pub struct Facts {
     /// Files PHP cancelled at MAX_FILE_SIZE and read on from (`Mp::alt`): the
     /// parts it finds there are listed next to the whole file. Not on the line.
     pub cancelled: u32,
+    /// The body's own delimiter stands inside a file, as a line PHP takes for a
+    /// part's start when it cancels that file there (`Glue`), whatever its
+    /// limits: what follows may be other parts to PHP than the ones listed.
+    /// ` glued=1` in the summary's head.
+    pub glued: bool,
     /// Parts with evidence past both `max_parts` and `max_evidence_parts`:
     /// counted, not kept (a summary reports them in `hidden=`).
     pub unkept_evidence: u64,
@@ -569,13 +574,14 @@ impl Facts {
         // (`+past_<marker>`); a part without one has none past (2026-12-20).
         // Only on past=1 lines: the others have nothing to mark.
         format!(
-            "enc={} bytes={} n={} closed={} past={}{}",
+            "enc={} bytes={} n={} closed={} past={}{}{}",
             enc,
             self.bytes,
             self.n_parts,
             self.closed as u8,
             self.past as u8,
-            if self.past { " pm=1" } else { "" }
+            if self.past { " pm=1" } else { "" },
+            if self.glued { " glued=1" } else { "" }
         )
     }
 }
@@ -770,26 +776,43 @@ struct Sink {
     matcher: Option<Matcher>,
     /// A binary part with no script name: a bare `<?=` is chance bytes here.
     weak_off: bool,
-    /// In a file that is not scanned: how much of the body's own delimiter the
-    /// bytes so far end with (`Glue`).
-    glued: usize,
+    /// In a file: how much of the body's own delimiter the bytes so far end
+    /// with (`Glue`).
+    glue_at: GlueAt,
     /// The name of an urlencoded pair past `max_parts`, not yet worked out:
     /// most such pairs hold nothing and are only counted.
     pending_name: Option<Vec<u8>>,
 }
 
-/// The body's delimiter (`--boundary`), searched in the files whose bytes are
-/// not scanned (archives) or not fully believed (`weak_off`: images, where a
-/// bare `<?=` is chance). No sender's own delimiter stands inside a file it
-/// sends; one that does is there for PHP, which reads on from inside a file
-/// that `MAX_FILE_SIZE` or its own `upload_max_filesize` cancels. From there on
-/// the file is scanned like text, so an archive's first bytes hide nothing.
-/// (The search starts after the MAGIC_LEN bytes that name the class; PHP reads
-/// on from byte 10238 at the earliest.)
+/// The body's delimiter (`--boundary`), searched in every file. No sender's own
+/// delimiter stands inside a file it sends; one that does is there for PHP,
+/// which reads on from inside a file that `MAX_FILE_SIZE` or its own
+/// `upload_max_filesize` cancels. Two things follow:
+/// * from there on a file whose bytes are not scanned (archives) or not fully
+///   believed (`weak_off`: images, where a bare `<?=` is chance) is scanned like
+///   text, so an archive's first bytes hide nothing;
+/// * where the rest of the line is empty, as in the line PHP looks for, the body
+///   says so (`Facts::glued`): the edge does not know the limit, so from there
+///   on what PHP reads as a file, a header or content may not be what is
+///   listed here.
+///
+/// A file PHP skips, one past its `max_file_uploads`, is the same case: PHP looks
+/// for a delimiter from its first byte on, and the edge does not know that limit
+/// either. So the ones skipped here are searched too (`Mp::skipped`).
+///
+/// (The first of the two starts after the MAGIC_LEN bytes that name the class.)
 struct Glue {
     delim: Vec<u8>,
     /// Knuth-Morris-Pratt: on a mismatch after k bytes, how many still match.
     back: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct GlueAt {
+    /// Bytes of the delimiter the content ends with.
+    k: usize,
+    /// It ends with a whole one (1), or with one and a CR (2): is it a line?
+    line: u8,
 }
 
 impl Glue {
@@ -809,27 +832,70 @@ impl Glue {
         Glue { delim, back }
     }
 
-    /// The offset after the delimiter in `bytes`, `k` bytes of it matched
-    /// before; `k` is left at what `bytes` ends with.
-    fn find(&self, k: &mut usize, bytes: &[u8]) -> Option<usize> {
-        let mut i = 0;
-        while i < bytes.len() {
-            if *k == 0 {
-                i += memchr::memchr(b'-', &bytes[i..])?;
-            }
-            while *k > 0 && bytes[i] != self.delim[*k] {
-                *k = self.back[*k - 1] as usize;
-            }
-            if bytes[i] == self.delim[*k] {
-                *k += 1;
-            }
-            i += 1;
-            if *k == self.delim.len() {
-                *k = 0;
-                return Some(i);
+    /// Read on: the offset after the first delimiter in `bytes`, and whether one
+    /// ended its line (as PHP reads a line: up to an LF, a CR before it left
+    /// out, cut at a NUL). With `lines` false the first delimiter is enough.
+    #[inline]
+    fn find(&self, at: &mut GlueAt, bytes: &[u8], lines: bool) -> (Option<usize>, bool) {
+        // nearly every call: nothing begun, and nothing begins here
+        if at.k == 0 && at.line == 0 {
+            let none = match bytes {
+                [b] => *b != b'-',
+                _ => memchr::memchr(b'-', bytes).is_none(),
+            };
+            if none {
+                return (None, false);
             }
         }
-        None
+        self.search(at, bytes, lines)
+    }
+
+    fn search(&self, at: &mut GlueAt, bytes: &[u8], lines: bool) -> (Option<usize>, bool) {
+        let (mut first, mut found, mut lines) = (None, false, lines);
+        let mut i = 0;
+        while i < bytes.len() {
+            if at.line != 0 {
+                match (at.line, bytes[i]) {
+                    // answered once; without a delimiter in these bytes read on
+                    // for the first one, as with `lines` false
+                    (_, b'\n') | (1, 0) => {
+                        at.line = 0;
+                        (found, lines) = (true, false);
+                        if first.is_some() {
+                            break;
+                        }
+                    }
+                    (1, b'\r') => at.line = 2,
+                    _ => at.line = 0,
+                }
+            }
+            if at.k == 0 && bytes[i] != b'-' {
+                if at.line != 0 {
+                    i += 1;
+                    continue;
+                }
+                match memchr::memchr(b'-', &bytes[i..]) {
+                    Some(n) => i += n,
+                    None => break,
+                }
+            }
+            while at.k > 0 && bytes[i] != self.delim[at.k] {
+                at.k = self.back[at.k - 1] as usize;
+            }
+            if bytes[i] == self.delim[at.k] {
+                at.k += 1;
+            }
+            i += 1;
+            if at.k == self.delim.len() {
+                at.k = self.back[at.k - 1] as usize;
+                at.line = 1;
+                first = first.or(Some(i));
+                if !lines {
+                    break;
+                }
+            }
+        }
+        (first, found)
     }
 }
 
@@ -894,7 +960,7 @@ impl Sink {
             decided: false,
             matcher: None,
             weak_off: false,
-            glued: 0,
+            glue_at: GlueAt::default(),
             pending_name: None,
         }
     }
@@ -979,6 +1045,7 @@ impl<'a> Scanner<'a> {
                 past: false,
                 unkept_evidence: 0,
                 cancelled: 0,
+                glued: false,
             },
             raw_pos: 0,
             sink: None,
@@ -1064,6 +1131,8 @@ impl<'a> Scanner<'a> {
         if !s.decided {
             self.decide(&mut s);
         }
+        // the part ended right behind a delimiter: the LF was the next line's
+        self.facts.glued |= s.part.file && !open && s.glue_at.line != 0;
         let p = &mut s.part;
         p.open = open;
         p.inside = self.in_alt;
@@ -1296,6 +1365,16 @@ impl<'a> Scanner<'a> {
             s.head.extend_from_slice(&bytes[..take]);
             s.head_raw.extend((0..take as u64).map(|j| raw_base + j));
             s.part.size += take as u64;
+            if let Some(g) = self
+                .glue
+                .as_ref()
+                .filter(|_| s.part.file && !self.facts.glued)
+            {
+                if g.find(&mut s.glue_at, &bytes[..take], true).1 {
+                    self.facts.glued = true;
+                    s.glue_at = GlueAt::default();
+                }
+            }
             bytes = &bytes[take..];
             raw_base += take as u64;
             if s.head.len() >= MAGIC_LEN {
@@ -1305,9 +1384,15 @@ impl<'a> Scanner<'a> {
         if !bytes.is_empty() {
             let mut dec_base = s.part.size;
             s.part.size += bytes.len() as u64;
-            if s.part.file && (s.matcher.is_none() || s.weak_off) {
-                let at = self.glue.as_ref().and_then(|g| g.find(&mut s.glued, bytes));
-                if let Some(at) = at {
+            let unread = s.matcher.is_none() || s.weak_off;
+            if s.part.file && (unread || !self.facts.glued) {
+                let lines = !self.facts.glued;
+                let (at, line) = match self.glue.as_ref() {
+                    Some(g) => g.find(&mut s.glue_at, bytes, lines),
+                    None => (None, false),
+                };
+                self.facts.glued |= line;
+                if let Some(at) = at.filter(|_| unread) {
                     let (before, after) = bytes.split_at(at);
                     if s.matcher.is_some() {
                         self.match_bytes(&mut s, before, dec_base, raw_base);
@@ -1426,7 +1511,8 @@ pub fn boundary_of(ct: &[u8]) -> Option<Vec<u8>> {
 // Both are reported, so a wrong guess about the cut hides nothing (another
 // origin, an extension that reads uploads itself). upload_max_filesize cuts a
 // file the same way, at a limit the edge does not know: the part PHP finds is
-// not listed there, but its bytes are scanned as the file's (`Glue`).
+// not listed there, but its bytes are scanned as the file's, and the body is
+// marked (`Glue`, `Facts::glued`).
 
 /// PHP reads a file in pieces: a buffer filled to 5120 bytes (FILLUNIT), of
 /// which one read takes at most 5119, and none of what may be the start of a
@@ -1477,6 +1563,9 @@ struct Mp {
     nl_delim: Vec<u8>, // "\n--" + boundary
     bufsize: usize,
     st: MpState,
+    /// In a file PHP skips, one with a name: the search for a delimiter inside
+    /// it (`Glue`), and whether the next bytes start a line.
+    skipped: Option<(GlueAt, bool)>,
     line: Vec<u8>, // the current line, raw, at most `bufsize` bytes
     cur: Cur,
     cd_seen: bool,
@@ -1511,6 +1600,7 @@ impl Mp {
             delim,
             nl_delim,
             st: MpState::Seek,
+            skipped: None,
             line: Vec::new(),
             cur: Cur::None,
             cd_seen: false,
@@ -1702,6 +1792,18 @@ impl Mp {
                     i += n;
                     if let Some(lf) = done {
                         let line = std::mem::take(&mut self.line);
+                        if let Some((at, start)) = self.skipped.as_mut() {
+                            // a delimiter that starts a line ends the file for
+                            // every PHP; any other one only where PHP skips it
+                            let from = usize::from(*start && line.starts_with(&self.delim));
+                            let idle = line.is_empty() && at.k == 0 && at.line == 0;
+                            if let Some(g) = sc.glue.as_ref().filter(|_| !idle && !sc.facts.glued) {
+                                let l = g.find(at, &line[from..], true).1
+                                    || (lf && g.find(at, b"\n", true).1);
+                                sc.facts.glued |= l;
+                            }
+                            *start = lf;
+                        }
                         self.seek_line(sc, c_line(&line, lf), base + i as u64);
                         self.line = line;
                         self.line.clear();
@@ -1780,6 +1882,7 @@ impl Mp {
     fn seek_line(&mut self, sc: &mut Scanner, line: &[u8], next: u64) {
         if line == &self.delim[..] {
             self.part_at = next;
+            self.skipped = None;
             sc.facts.closed = false;
             self.cur = Cur::None;
             self.cd_seen = false;
@@ -1931,6 +2034,7 @@ impl Mp {
         // looks for the next delimiter line right away
         if self.skip || f.is_empty() {
             self.st = MpState::Seek;
+            self.skipped = (!f.is_empty()).then(Default::default);
         } else {
             self.uploads += 1;
             let may_cut = self.max_file_size != 0

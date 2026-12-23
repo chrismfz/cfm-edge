@@ -151,15 +151,19 @@ and `enable_post_data_reading`. `upload_max_filesize` cancels a file the same
 way as `MAX_FILE_SIZE`, at a limit only the host's PHP knows: a part hidden
 at that offset is not listed (its name and extension are unknown to the
 rules), but its bytes are scanned as part of the file around it, an archive
-included: the body's own delimiter inside one ends the skip. PHP 8.3.6 refuses a boundary over 5116 bytes
+included: the body's own delimiter inside one ends the skip. The same goes
+for a file past PHP's own `max_file_uploads` (20 unless raised, where the edge
+reads 1000). So a body where such a part can be is marked: `glued=1` in the
+head (`Facts::glued`, 2026-12-23) says the body's own delimiter stands inside a
+file (a skipped one too) as the line PHP looks for, but not at a line's start.
+There the parts listed may not be the ones PHP reads, whatever its limits, and
+CFM's rule 420 refuses the body. Unmarked, every part PHP registers is listed
+(`tests/php_diff.rs`, against PHP at several limits), but for a file past the
+number of files read here (the edge's 1000, `cfm_body_max_uploads`) that a PHP
+set above that number stores: it is listed with no content. PHP 8.3.6 refuses a boundary over 5116 bytes
 ("Boundary too large"; older PHP reads it, with a buffer that no longer holds
 a whole delimiter). This reads it as one that does, and looks for no parts in
 cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
-
-A known gap: after a file PHP skips (a name whose brackets do
-not close, or past its own `max_file_uploads`, 20 unless raised, where this
-reads 1000), PHP looks for a delimiter inside that file's bytes. A field glued
-into a file there is read as the file's content: its markers are the file's.
 
 ## Tests
 
@@ -206,7 +210,7 @@ or any bytes), up to seven cut points and the body:
 - **`scan`**: never a panic; every byte counted; the same facts for the
   whole body, for the cut chunks and, up to 512 bytes, byte by byte; and the
   summary line is one log field: printable ASCII, the five head keys (and
-  `pm=1` after `past=1`, only there), and each part as
+  `pm=1` after `past=1`, only there, then `glued=1`), and each part as
   `F|f:name:ext:ct:class:size…` with no `:` inside a field. Each `past_`
   entry follows every marker, names one the part lists, and matches the scan
   (`Hit::past`), also under a 16- and a 200-byte window, where short bodies
