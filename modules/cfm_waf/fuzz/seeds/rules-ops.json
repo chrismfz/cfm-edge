@@ -1,0 +1,22 @@
+{"version": 1, "engine_min": 1, "rules": [
+ {"id": 1, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 2, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lua_normalize"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 3, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lua_base64"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 4, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_unescape_ascii"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 5, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["remove_sql_comments"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 6, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["html_entity"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 7, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["remove_nulls"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 8, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["compress_ws"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 9, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["cmdline"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 10, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["escape_seq"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 11, "tag": "T", "where": [{"t": "field"}], "multi": true, "tf": ["lowercase", "lua_normalize", "json_unescape_ascii", "remove_sql_comments", "html_entity", "remove_nulls", "compress_ws", "cmdline", "escape_seq"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 12, "tag": "T", "where": [{"t": "field"}], "multi": true, "tf": ["lua_base64", "lowercase"], "match": [{"op": "rx", "v": "<\\?(?:php|=)"}]},
+ {"id": 13, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "rx", "v": "(?i)(?:system|exec)\\s*\\(\\s*\\$_(?:get|post)"}]},
+ {"id": 14, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "rx", "v": "a[ab]{12}c$"}]},
+ {"id": 15, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "prefix", "v": ["a", "<?php"]}]},
+ {"id": 16, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "suffix", "v": [".php", ".phtml"]}]},
+ {"id": 17, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "byte_range", "v": "9, 10, 13, 32-126"}]},
+ {"id": 18, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_utf8"}]},
+ {"id": 19, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_urlenc"}]},
+ {"id": 20, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_utf8", "negate": true}, {"op": "eq", "v": ["on"], "negate": true}]}
+]}

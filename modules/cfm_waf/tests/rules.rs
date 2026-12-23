@@ -135,7 +135,7 @@ fn not_loaded_per_rule() {
             "unknown",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "rx", "v": "a"}]}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "sqli", "v": "a"}]}"#,
             "not in this engine",
         ),
         (
@@ -143,7 +143,7 @@ fn not_loaded_per_rule() {
             "unknown",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "tf": ["html_entity"], "match": [{"op": "pm", "v": "a"}]}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "tf": ["base64"], "match": [{"op": "pm", "v": "a"}]}"#,
             "not in this engine",
         ),
         (
@@ -159,8 +159,12 @@ fn not_loaded_per_rule() {
             "weight",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "multi": true}"#,
-            "multi",
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a", "negate": true}], "multi": true}"#,
+            "multi: not with a negated operator",
+        ),
+        (
+            r#"{"id": 9, "multi": true, "legs": [{"tag": "Y", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}]}"#,
+            "the rule itself has no multi",
         ),
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"class": ["zip"]}}"#,
@@ -773,9 +777,12 @@ fn a_cut_field_name_is_not_one() {
     assert_eq!(r(b"a=1&cmd=5", 8, "name", "cmd"), hit);
     // the whole body: a name without a value is one
     assert_eq!(r(b"a=1&cmd", 7, "name", "cmd"), hit);
-    // a value cut there is read as far as it goes, like a part's
+    // a value cut there may be more than what is read of it
+    assert_eq!(r(b"a=1&b=cmdline", 9, "value", "cmd"), "nr=7");
+    assert_eq!(r(b"a=1&b=cmdline", 9, "value", "md"), "");
+    assert_eq!(r(b"a=1&b=cmdline", 9, "value", "cmdline"), "nr=7");
     assert_eq!(
-        r(b"a=1&b=cmdline", 9, "value", "cmd"),
+        r(b"a=1&b=cmd&c=d", 9, "value", "cmd"),
         "7:T;t=field;k=b;o=6;past=0"
     );
 }
@@ -930,4 +937,420 @@ fn a_body_status_not_known_is_unread() {
     assert_eq!(hits(&set, &q), "");
     q.body_status = BodyStatus::Unread;
     assert_eq!(hits(&set, &q), "nr=7");
+}
+
+/// A rule on the header `x-a`, asked about one value.
+fn on_value(more: &str, value: &[u8]) -> String {
+    let set = one(&format!(
+        r#"{{"id": 7, "tag": "T", "where": [{{"t": "header", "key": "x-a"}}], {more}}}"#
+    ));
+    let hs: [(&[u8], &[u8]); 1] = [(b"X-A", value)];
+    let q = Request {
+        headers: &hs,
+        ..req(b"POST", &[], b"")
+    };
+    hits(&set, &q)
+        .replace("7:T;t=header;k=x-a;", "")
+        .replace(";past=0", "")
+}
+
+#[test]
+fn string_operators() {
+    let r = |op: &str, v: &str, value: &[u8]| {
+        on_value(&format!(r#""match": [{{"op": "{op}", "v": {v}}}]"#), value)
+    };
+    assert_eq!(r("prefix", r#"["b", "ab"]"#, b"abc"), "o=0");
+    assert_eq!(r("prefix", r#""ab""#, b"xab"), "");
+    assert_eq!(r("prefix", r#""abc""#, b"ab"), "");
+    assert_eq!(r("suffix", r#"[".php", ".phtml"]"#, b"a.phtml"), "o=1");
+    assert_eq!(r("suffix", r#"".php""#, b"a.php.jpg"), "");
+    assert_eq!(r("suffix", r#"".php""#, b"php"), "");
+    assert_eq!(r("byte_range", r#""9, 10,13 , 32-126""#, b"a\tb"), "");
+    assert_eq!(
+        r("byte_range", r#""9, 10,13 , 32-126""#, b"a\tb\x7fc"),
+        "o=3"
+    );
+    assert_eq!(r("byte_range", r#""0-255""#, b"\0\xff"), "");
+    assert_eq!(r("byte_range", r#""1""#, b""), "");
+    // these two take no `v`
+    let v = |op: &str, value: &[u8]| on_value(&format!(r#""match": [{{"op": "{op}"}}]"#), value);
+    assert_eq!(v("validate_utf8", "αβγ €😀".as_bytes()), "");
+    assert_eq!(v("validate_utf8", b"ab\xc0\xafc"), "o=2"); // overlong
+    assert_eq!(v("validate_utf8", b"ab\xe2\x82"), "o=2");
+    assert_eq!(v("validate_urlenc", b"%41%4f%%41"), "o=6");
+    assert_eq!(v("validate_urlenc", b"a%4"), "o=1");
+    assert_eq!(v("validate_urlenc", b"a%"), "o=1");
+    assert_eq!(v("validate_urlenc", b"a%zz"), "o=1");
+    assert_eq!(v("validate_urlenc", b"100 a%20b"), "");
+    // negated: the value is valid
+    let m = r#""match": [{"op": "validate_utf8", "negate": true}]"#;
+    assert_eq!(on_value(m, b"ok"), "o=0");
+    assert_eq!(on_value(m, b"\xff"), "");
+}
+
+#[test]
+fn rx_operator() {
+    let r = |p: &str, value: &[u8]| {
+        on_value(&format!(r#""match": [{{"op": "rx", "v": "{p}"}}]"#), value)
+    };
+    assert_eq!(
+        r(
+            r"(?i)system\\s*\\(\\s*\\$_(?:get|post)",
+            b"x=SyStem ( $_POST[1])"
+        ),
+        "o=2"
+    );
+    // the first match, leftmost, though a later one ends sooner
+    assert_eq!(r("ab+c|b", b"xabbbc"), "o=1");
+    assert_eq!(r("^b", b"ab"), "");
+    assert_eq!(r("^$", b""), "o=0"); // an absent header is ""
+    assert_eq!(r("a$", b"ba"), "o=1");
+    assert_eq!(r("a$", b"a\n"), ""); // not PCRE's: `$` is the end only
+                                     // bytes: `.` is one, whatever its value, but a newline; a class is ASCII
+    assert_eq!(r("a.b", b"a\xffb"), "o=0");
+    assert_eq!(r("a.b", b"a\nb"), "");
+    assert_eq!(r("(?s)a.b", b"a\nb"), "o=0");
+    assert_eq!(r("^..$", "é".as_bytes()), "o=0");
+    assert_eq!(r(r"^\\w$", "é".as_bytes()), "");
+    assert_eq!(r("(?i)É", "é".as_bytes()), ""); // case is ASCII's
+    assert_eq!(r("é", "aé".as_bytes()), "o=1");
+    assert_eq!(r(r"\\x00\\xff", b"a\0\xff"), "o=1");
+    assert_eq!(r(r"\\bor\\b", b"for or"), "o=4");
+}
+
+#[test]
+fn operators_not_loaded() {
+    let c = |rest: &str, why: &str| {
+        let set = RuleSet::load(file(&[&format!(r#"{{"id": 9, "tag": "X", {rest}}}"#)]).as_bytes());
+        assert!(!set.is_loaded(9), "{rest}: loaded");
+        let got = &set.not_loaded[0].1;
+        assert!(got.contains(why), "{rest}: {got:?}");
+    };
+    let h = r#""where": [{"t": "header", "key": "a"}]"#;
+    let m = |op: &str| format!(r#"{h}, "match": [{op}]"#);
+    c(&m(r#"{"op": "rx", "v": "a("}"#), "rx: unclosed group");
+    c(
+        &m(r#"{"op": "rx", "v": "(a)\\1"}"#),
+        "rx: backreferences are not supported",
+    );
+    c(&m(r#"{"op": "rx", "v": "a(?=b)"}"#), "rx: look-around");
+    c(&m(r#"{"op": "rx", "v": "(?u)\\w"}"#), "rx: ");
+    c(&m(r#"{"op": "rx", "v": ""}"#), "rx: a pattern of 1 to 4096");
+    c(
+        &m(r#"{"op": "rx", "v": ["a", "b"]}"#),
+        "rx: expected a string",
+    );
+    c(
+        &m(r#"{"op": "rx", "v": "((a{99}){99}){99}"}"#),
+        "exceeded limit",
+    );
+    c(
+        &m(&format!(
+            r#"{{"op": "rx", "v": "{}a{}"}}"#,
+            "(".repeat(60),
+            ")".repeat(60)
+        )),
+        "rx: ",
+    );
+    for v in ["", "1,", "256", "-1", "5-1", "a", "+1", "1 - 5", "1-2-3"] {
+        c(
+            &m(&format!(r#"{{"op": "byte_range", "v": "{v}"}}"#)),
+            "byte_range: ",
+        );
+    }
+    c(
+        &m(r#"{"op": "validate_utf8", "v": "x"}"#),
+        "validate_utf8: takes no v",
+    );
+    c(&m(r#"{"op": "prefix"}"#), "no v");
+    c(&m(r#"{"op": "prefix", "v": [""]}"#), "prefix: ");
+    c(
+        &format!(r#"{h}, "tf": ["lua"], "match": [{{"op": "pm", "v": "a"}}]"#),
+        "tf: unknown lua",
+    );
+    c(
+        &format!(r#"{h}, "multi": 1, "match": [{{"op": "pm", "v": "a"}}]"#),
+        "multi: expected a bool",
+    );
+    // the first bytes of a value have no end
+    c(
+        &format!(r#"{h}, "head": 9, "match": [{{"op": "suffix", "v": "a"}}]"#),
+        "suffix: not with a head",
+    );
+    c(
+        &format!(r#"{h}, "head": 9, "match": [{{"op": "rx", "v": "(?m)a$|b"}}]"#),
+        "rx: no $",
+    );
+    c(
+        r#""where": [{"t": "raw_head"}], "match": [{"op": "rx", "v": "a\\z"}]"#,
+        "rx: no $",
+    );
+}
+
+/// What a value cut where the bytes read end says, and what it does not.
+#[test]
+fn values_cut_at_the_window() {
+    let r = |op: &str, value: &str, max: usize| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "field"}}], "raw_max": {max}, "match": [{op}]}}"#
+        ));
+        let body = format!("b={value}");
+        let form = Request {
+            body: Body::Form,
+            ..req(b"POST", CT_UE, body.as_bytes())
+        };
+        // the same value, as a part
+        let ps = [Part {
+            file: false,
+            name: b"b",
+            filename: b"",
+            ct: b"",
+            class: "",
+            start: 2,
+            end: body.len(),
+        }];
+        let a = hits(&set, &form);
+        assert_eq!(
+            a,
+            hits(&set, &mp(body.as_bytes(), Body::Parts(&ps))),
+            "{op} {value}"
+        );
+        a
+    };
+    let hit = "7:T;t=field;k=b;o=2;past=0";
+    for (op, value, max, want) in [
+        (
+            r#"{"op": "suffix", "v": "cd"}"#,
+            "abcd",
+            6,
+            "7:T;t=field;k=b;o=4;past=0",
+        ),
+        (r#"{"op": "suffix", "v": "cd"}"#, "abcdef", 6, "nr=7"),
+        (
+            r#"{"op": "suffix", "v": "cd", "negate": true}"#,
+            "abcdcd",
+            6,
+            "nr=7",
+        ),
+        (r#"{"op": "rx", "v": "d$"}"#, "abcdef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "^abcd"}"#, "abcdef", 6, hit),
+        (r#"{"op": "prefix", "v": "abcde"}"#, "abcdef", 6, "nr=7"),
+        (
+            r#"{"op": "prefix", "v": ["ab", "abcde"]}"#,
+            "abcdef",
+            6,
+            hit,
+        ),
+        (r#"{"op": "prefix", "v": "b"}"#, "abcdef", 6, ""),
+        (r#"{"op": "eq", "v": "abcd"}"#, "abcdef", 6, "nr=7"),
+        (r#"{"op": "eq", "v": "bc"}"#, "abcdef", 6, ""),
+        (
+            r#"{"op": "eq", "v": "abcd", "negate": true}"#,
+            "abcdef",
+            6,
+            "nr=7",
+        ),
+        (r#"{"op": "eq", "v": "abcdef"}"#, "abcdef", 6, "nr=7"),
+        // half a character is no invalid one, nor in the value's middle
+        (r#"{"op": "validate_utf8"}"#, "abc€", 6, ""),
+        (r#"{"op": "validate_utf8"}"#, "abc€", 7, ""),
+        (r#"{"op": "validate_utf8"}"#, "abc€", 8, ""),
+    ] {
+        assert_eq!(r(op, value, max), want, "{op} {value} {max}");
+    }
+    // `head` cuts too: the value is then its first bytes, but for its encoding
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "raw"}], "head": 5, "match": [{"op": "validate_urlenc"}]}"#,
+    );
+    assert_eq!(hits(&set, &req(b"POST", &[], b"abc%4f")), "");
+    assert_eq!(
+        hits(&set, &req(b"POST", &[], b"abc%4")),
+        "7:T;t=raw;o=3;past=0"
+    );
+    assert_eq!(
+        hits(&set, &req(b"POST", &[], b"ab%4gf")),
+        "7:T;t=raw;o=2;past=0"
+    );
+}
+
+#[test]
+fn transforms_in_order() {
+    let r = |tf: &str, op: &str, value: &[u8]| {
+        on_value(&format!(r#""tf": [{tf}], "match": [{op}]"#), value)
+    };
+    let eq = |v: &str| format!(r#"{{"op": "eq", "v": "{v}"}}"#);
+    assert_eq!(r(r#""lua_normalize""#, &eq("<?php"), b"%253C%3fPHP"), "o=0");
+    assert_eq!(
+        r(r#""lua_base64", "lowercase""#, &eq("<?php"), b"PD9QSFA="),
+        "o=0"
+    );
+    // the order counts
+    let pm = r#"{"op": "pm", "v": "union"}"#;
+    assert_eq!(r(r#""remove_sql_comments""#, pm, b"un/*x*/ion"), "o=0");
+    assert_eq!(
+        r(
+            r#""lua_normalize", "remove_sql_comments""#,
+            pm,
+            b"un%2f*x*/ion"
+        ),
+        "o=0"
+    );
+    assert_eq!(
+        r(
+            r#""remove_sql_comments", "lua_normalize""#,
+            pm,
+            b"un%2f*x*/ion"
+        ),
+        ""
+    );
+    // where a match stands: in the value while a transform keeps its places ...
+    assert_eq!(r(r#""lowercase""#, pm, b"a UNION"), "o=2");
+    assert_eq!(r(r#""remove_nulls", "lowercase""#, pm, b"a UNION"), "o=2");
+    // ... and at its start once one does not
+    assert_eq!(r(r#""remove_nulls", "lowercase""#, pm, b"a \0UNION"), "o=0");
+    // what does not decode is no value: a negated operator matches nothing too
+    let not = r#"{"op": "pm", "v": "zz", "negate": true}"#;
+    assert_eq!(r(r#""lua_base64""#, not, b"abc!"), "");
+    assert_eq!(r(r#""lua_base64""#, not, b"abcd"), "o=0");
+}
+
+/// Lowercase of the body's own bytes is shared between rules; not once another
+/// transform changed them.
+#[test]
+fn transforms_of_the_body() {
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "raw"}], "head": 64, "tf": ["remove_nulls", "lowercase"], "match": [{"op": "pm", "v": "<?php"}]}"#,
+    );
+    assert_eq!(
+        hits(&set, &req(b"POST", &[], b"ab<\0?PHP")),
+        "7:T;t=raw;o=0;past=0"
+    );
+    assert_eq!(
+        hits(&set, &req(b"POST", &[], b"ab<?PHP")),
+        "7:T;t=raw;o=2;past=0"
+    );
+    // an encoded pair: its value's place, whatever the transform did
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "field"}], "tf": ["cmdline"], "match": [{"op": "pm", "v": "cat /etc"}]}"#,
+    );
+    let q = Request {
+        body: Body::Form,
+        ..req(b"POST", CT_UE, b"a=1&c=c%5Eat+%2Fetc")
+    };
+    assert_eq!(hits(&set, &q), "");
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "field"}], "tf": ["cmdline"], "match": [{"op": "pm", "v": "cat/etc"}]}"#,
+    );
+    assert_eq!(hits(&set, &q), "7:T;t=field;k=c;o=6;past=0");
+}
+
+#[test]
+fn multi_reads_every_stage() {
+    let r = |multi: bool, tf: &str, ops: &str, value: &[u8]| {
+        on_value(
+            &format!(r#""multi": {multi}, "tf": [{tf}], "match": [{ops}]"#),
+            value,
+        )
+    };
+    let tf = r#""lua_normalize", "remove_nulls", "cmdline""#;
+    let pm = |v: &str| format!(r#"{{"op": "pm", "v": "{v}"}}"#);
+    // as sent, after the first, after the last
+    for (v, multi, last) in [
+        ("%41", "o=1", ""),
+        ("b;c", "o=4", ""),
+        ("b c", "o=0", "o=0"),
+    ] {
+        assert_eq!(r(true, tf, &pm(v), b"x%41b;c"), multi, "{v}");
+        assert_eq!(r(false, tf, &pm(v), b"x%41b;c"), last, "{v}");
+    }
+    // every operator on the same reading
+    assert_eq!(
+        r(
+            true,
+            tf,
+            &format!("{}, {}", pm("%41"), pm("b;c")),
+            b"x%41b;c"
+        ),
+        "o=1"
+    );
+    assert_eq!(
+        r(
+            true,
+            tf,
+            &format!("{}, {}", pm("%41"), pm("b c")),
+            b"x%41b;c"
+        ),
+        ""
+    );
+    // what does not decode was read before it did not
+    assert_eq!(r(true, r#""lua_base64""#, &pm("b!"), b"ab!"), "o=1");
+    assert_eq!(r(true, r#""lua_base64""#, &pm("zz"), b"ab!"), "");
+}
+
+/// A request cannot make a pattern cost more than its share, nor cost the next
+/// request anything.
+#[test]
+fn a_pattern_is_paid_for() {
+    let set = RuleSet::load(
+        file(&[
+            r#"{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{100}c"}]}"#,
+            r#"{"id": 2, "tag": "T", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}"#,
+        ])
+        .as_bytes(),
+    );
+    assert!(set.not_loaded.is_empty(), "{:?}", set.not_loaded);
+    let mut x = 1u64;
+    let mut ab = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                b"ab"[(x >> 40) as usize & 1]
+            })
+            .collect()
+    };
+    // almost every byte makes a state of its own: given up, and too long for
+    // the slow matcher; the rules after it still answer
+    let bad = ab(32768);
+    let after = "nr=1 2:T;t=raw_head;o=0;past=0";
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        assert_eq!(hits(&set, &req(b"POST", &[], &bad)), after);
+        // the next one is answered, and by the fast matcher: it says where
+        let good = [&vec![b'x'; 30000][..], &[b'a'; 101], b"c"].concat();
+        assert!(hits(&set, &req(b"POST", &[], &good)).starts_with("1:T;t=raw;o=30000;"));
+    }
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    // short enough for the slow one: answered, without the place
+    let set = one(
+        r#"{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{60}c"}]}"#,
+    );
+    let mut some = ab(6000);
+    some.extend_from_slice(b"c");
+    let n = some.len();
+    some[n - 62] = b'a';
+    assert_eq!(
+        hits(&set, &req(b"POST", &[], &some)),
+        "1:T;t=raw;o=0;past=0"
+    );
+}
+
+/// The memory of a file's patterns is counted with its automata's.
+#[test]
+fn patterns_are_bounded() {
+    let v: Vec<String> = (1..=400)
+        .map(|id| {
+            format!(
+                r#"{{"id": {id}, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{{"op": "rx", "v": "(?:a|b){{{id}}}c"}}]}}"#
+            )
+        })
+        .collect();
+    let set = RuleSet::load(file(&v.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes());
+    // CFM's 137 rules, each with one
+    assert!(set.is_loaded(137) && !set.is_loaded(400));
+    assert_eq!(
+        set.not_loaded.last().unwrap().1,
+        "rx: the file's rules pass 67108864 bytes of memory"
+    );
 }

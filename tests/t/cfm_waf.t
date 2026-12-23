@@ -22,7 +22,10 @@
 #         HTTP/2, one across the 2 KB line, two needles in two parts, a repeated
 #         and an empty Content-Type, a file without a name, the part of a file
 #         MAX_FILE_SIZE cancels, cfm_body off (nr=, 416 still answered), a
-#         Content-Type changed after the body was read.
+#         Content-Type changed after the body was read;
+#   36-39 engine 2's transforms and operators, end to end: each transform in a
+#         rule, rx / prefix / suffix / byte_range / validate_*, multi, and
+#         lua_base64 against the edge's own ngx.decode_base64.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -91,6 +94,18 @@ sub post { my ($path, $body, %h) = @_;
     "POST $path HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $ct\r\n"
     . ($h{te} ? "Transfer-Encoding: chunked\r\n" : "Content-Length: " . ($h{cl} // length $body) . "\r\n")
     . "\r\n" . $body }
+
+# rules on the header x-a: [id, tf, match, more]
+sub on_header { rules(map { my ($id, $tf, $m, $more) = @$_;
+    qq({"id": $id, "tag": "T", "where": [{"t": "header", "key": "x-a"}], "tf": [$tf], ) . ($more // "") . qq("match": [$m]}) } @_) }
+
+# cfm_waf's recorded lua_base64 answers (modules/cfm_waf/tests/transforms.rs)
+use FindBin;
+sub b64 { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/lua.tsv";
+    open my $h, "<", $f or die "$f: $!";
+    my @l = grep { /^lua_base64\t/ } <$h>;
+    @l >= 200 or die "$f: only " . @l . " lua_base64 lines";
+    join "", @l }
 
 our $PHP = "<?php system(\$_GET['c']); ?>\n";
 our $HIT = "416:PHP_FILE;t=raw_head;o=0;past=0";
@@ -722,5 +737,106 @@ $out
 --- timeout: 1
 --- error_log eval
 qr/hits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]/
+--- no_error_log
+[error]
+
+
+
+=== TEST 36: each transform in a rule
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- user_files eval
+my $pm = sub { qq({"op": "pm", "v": ["$_[0]"]}) };
+">>> rules.json\n" . ::on_header(
+  [1, '"lua_normalize"', $pm->("<?php")],
+  [2, '"html_entity", "lowercase"', $pm->("<script")],
+  [3, '"remove_sql_comments"', $pm->("union")],
+  [4, '"json_unescape_ascii"', $pm->("a'b")],
+  [5, '"remove_nulls", "compress_ws"', $pm->("x y")],
+  [6, '"cmdline"', $pm->("cat/etc")],
+  [7, '"escape_seq"', $pm->("AB")],
+  [8, '"lua_base64"', $pm->("<?php")])
+--- raw_request eval
+[map { "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 1\r\nX-A: $_\r\n\r\na" }
+  "%253C%3FPHP &lt;SCRIPT un/*x*/ion a\\u0027b", "x \t y c^a\"t /etc \\x41\\102", "PD9waHAg"]
+--- response_body_like eval
+[qr/ done=1 1:T;t=header;k=x-a;o=\d+;past=0 2:\S+ 3:\S+ 4:\S+\]$/,
+ qr/ done=1 5:T;t=header;k=x-a;o=\d+;past=0 6:\S+ 7:\S+\]$/,
+ qr/ done=1 8:T;t=header;k=x-a;o=0;past=0\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 37: the operators, and what a rule cannot have
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::on_header(
+  [1, '', '{"op": "rx", "v": "(?i)system\\\\s*\\\\(\\\\s*\\\\$_(?:get|post)"}'],
+  [2, '', '{"op": "prefix", "v": ["ab", "xy"]}'],
+  [3, '', '{"op": "suffix", "v": [".php"]}'],
+  [4, '', '{"op": "byte_range", "v": "32-126"}'],
+  [5, '', '{"op": "validate_utf8"}'],
+  [6, '', '{"op": "validate_urlenc"}'],
+  [7, '"lua_normalize"', '{"op": "pm", "v": ["%3c"]}', '"multi": true, '],
+  [8, '"lua_normalize"', '{"op": "pm", "v": ["%3c"]}'],
+  [9, '', '{"op": "rx", "v": "a(?=b)"}'])
+--- raw_request eval
+[map { "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 1\r\nX-A: $_\r\n\r\na" }
+  "x=SyStem ( \$_GET[1])", "xy.php", "a\xffb", "a%zz", "%3c", "clean"]
+--- response_body_like eval
+[qr/ done=1 1:T;t=header;k=x-a;o=2;past=0\]$/,
+ qr/ done=1 2:T;t=header;k=x-a;o=0;past=0 3:T;t=header;k=x-a;o=2;past=0\]$/,
+ qr/ done=1 4:T;t=header;k=x-a;o=1;past=0 5:T;t=header;k=x-a;o=1;past=0\]$/,
+ qr/ done=1 6:T;t=header;k=x-a;o=1;past=0\]$/,
+ qr/ done=1 7:T;t=header;k=x-a;o=0;past=0\]$/,
+ qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 38: rx on a request that asks too much of it: nr=, and the next one is answered
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules('{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{100}c"}]}', $::R416)
+--- raw_request eval
+srand(7);
+my $bad = join "", map { rand() < 0.5 ? "a" : "b" } 1..32768;
+[::post("/up", $bad), ::post("/up", "x" x 9000 . "a" x 101 . "c"), ::post("/up", $bad), ::post("/up", "x")]
+--- response_body_like eval
+[qr/ done=1 nr=1\]$/, qr/ done=1 1:T;t=raw;o=9000;past=0\]$/, qr/ done=1 nr=1\]$/, qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 39: lua_base64 is the edge's ngx.decode_base64
+--- config
+    location = /up {
+        content_by_lua_block {
+            local function hex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
+            local n, bad = 0, 0
+            for l in io.lines(ngx.config.prefix() .. "html/b64.tsv") do
+                local v, want = l:match("^lua_base64\t(%x*)\t(%w*)$")
+                v = v:gsub("%x%x", function(b) return string.char(tonumber(b, 16)) end)
+                local got = ngx.decode_base64(v)
+                n = n + 1
+                if (got and hex(got) or "nil") ~= want then
+                    bad = bad + 1
+                    ngx.say(l, " is ", got and hex(got) or "nil")
+                end
+            end
+            ngx.say(n >= 200 and "enough" or n, " bad=", bad)
+        }
+    }
+--- user_files eval
+">>> b64.tsv\n" . ::b64()
+--- request
+GET /up
+--- response_body
+enough bad=0
 --- no_error_log
 [error]

@@ -1,0 +1,14 @@
+{"version": 1, "engine_min": 1, "rules": [
+ {"id": 1, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "eq", "v": ["a", "ab", "<?php"]}]},
+ {"id": 2, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "eq", "v": ["a", "ab"], "negate": true}]},
+ {"id": 3, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "prefix", "v": ["ab", "<?php"]}]},
+ {"id": 4, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "prefix", "v": ["ab", "<?php"], "negate": true}]},
+ {"id": 5, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "suffix", "v": ["a", ".php"]}]},
+ {"id": 6, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "suffix", "v": ["a", ".php"], "negate": true}]},
+ {"id": 7, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "rx", "v": "a$"}]},
+ {"id": 10, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "pm", "v": ["a"]}]},
+ {"id": 11, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "rx", "v": "a+b"}]},
+ {"id": 12, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "byte_range", "v": "32-126"}]},
+ {"id": 13, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "validate_utf8"}]},
+ {"id": 14, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "validate_urlenc"}]}
+]}
