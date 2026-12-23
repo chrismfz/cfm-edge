@@ -214,12 +214,12 @@ exclusion):
 - **`tf`: an ordered transform list** from a closed enum.
   - CFM's own names: `php`, `lowercase`, `html_entity`, `remove_nulls`,
     `compress_ws`, `cmdline`, `base64`, `json_unescape`,
-    `remove_sql_comments`. The docs map each to its ModSecurity / Coraza
-    name.
+    `remove_sql_comments`; engine 2 adds the rest ("As built (PR 4)" maps
+    each to the Lua function or the Coraza name it equals).
   - `php` means "as PHP reads it" (CFM's doctrine) and is the default.
   - Phase 1 implements `php` and `lowercase`.
   - `multi` (match before and after each transform, ModSecurity's
-    `multiMatch`) is reserved.
+    `multiMatch`) is reserved until engine 2.
 - **`match`: operators, ANDed.** `all_of` chains a condition over other
   targets (ModSecurity's `chain`).
   - `op` ∈ `pm`, `pm_all`, `rx`, `eq`, `prefix`, `suffix`, `check`,
@@ -228,15 +228,16 @@ exclusion):
     and transform list. `check` names a named check.
   - `"negate": true` inverts one operator. `pm` is a substring match on
     the transformed value (Lua's `has`), not a token match.
-  - `rx` is `regex::bytes` with `(?-u)`, ASCII case folding to match Lua's
-    `lower`, linear time, size-capped.
+  - `rx` is the `regex` crate's syntax on bytes, without Unicode: ASCII case
+    folding to match Lua's `lower`, linear time, size-capped.
   - Phase 1 implements `pm`, `pm_all`, `eq`, `check` and `negate`.
   - **Phase 1 also implements:**
     - `all_of`;
     - `when` (`method`, `ct`; `class` / `class_not` are reserved);
     - `engine_min`, at file and at rule level;
     - `head` (below).
-  - **Reserved:** `multi`, `rx`, a per-rule `budget` and `weight`. A rule
+  - **Reserved** (`multi` and `rx` until engine 2): `multi`, `rx`, a per-rule
+    `budget` and `weight`. A rule
     that uses any of them is not loaded by a phase-1 engine.
   - `head: <n>` reads only the first `n` bytes of the target. It is not the
     per-request match budget.
@@ -680,9 +681,8 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
 - **Transforms with Coraza's meaning:** `html_entity`, `remove_nulls`,
   `compress_ws`, `cmdline`, `escape_seq` (`\xNN` and its kind; Coraza's
   `hexDecode` is something else).
-- **Operators:** `rx` (`regex::bytes`, `(?-u)`, linear time, with explicit
-  `size_limit` and `dfa_size_limit`: its cache is per pattern and per
-  worker; a new crate through a reviewed `Cargo.lock` diff), `prefix`,
+- **Operators:** `rx` (bytes, no Unicode, linear time, with explicit size
+  limits: its cache is per pattern and per worker), `prefix`,
   `suffix`, `byte_range`, `validate_utf8`, `validate_urlenc`, `multi`.
 - **402's two checks:** `php_short_echo` (`has_php_short_echo(b)`; 415
   calls the same function with `open_tag`, which reads differently, and gets
@@ -861,7 +861,8 @@ stage 3 waits for a week of fleet parity in which:
    twin until their readers exist.
 3. **cfm-edge:** capture, ranges, targets, `legs`, `nr=`, the budget. **Done**
    (2026-12-23); "As built" below.
-4. **cfm-edge:** transforms, operators, `rx`.
+4. **cfm-edge:** transforms, operators, `rx`. **Done** (2026-12-23); "As
+   built (PR 4)" below.
 5. **cfm-edge:** `scope: whole`.
 6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
    release carries it all, and a release cut earlier is still an engine 1.
@@ -916,6 +917,58 @@ What the text above left open:
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
   packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
 - **A name's hit** is `t=field_name`, `file_name` or `file_ct`.
+
+### As built (PR 4)
+
+| Here | Equals | Notes |
+|---|---|---|
+| `lua_normalize` | `cfm_waf_util.normalize` | `%XX` decoded twice, no `+`, lowercased |
+| `lua_base64` | `ngx.decode_base64` | what it refuses is no value (below) |
+| `json_unescape_ascii` | `cfm_waf_util.json_unescape_ascii` | |
+| `remove_sql_comments` | `cfm_waf_util.strip_sql_comments` | not Coraza's `removeComments` |
+| `html_entity` | Coraza's `htmlEntityDecode` | the HTML standard's 2231 names, written by `tools/gen-html-entities.py` |
+| `remove_nulls`, `compress_ws` | `removeNulls`, `compressWhitespace` | |
+| `cmdline`, `escape_seq` | `cmdLine`, `escapeSeqDecode` | |
+| `rx`, `prefix`, `suffix` | `@rx`, `@beginsWith`, `@endsWith` | the last two take a list |
+| `byte_range` | `@validateByteRange` | `"v": "9, 10, 13, 32-126"`: matches on a byte that is not in it |
+| `validate_utf8`, `validate_urlenc` | `@validateUtf8Encoding`, `@validateUrlEncoding` | no `v`; match on a value that is not valid |
+
+- **`rx` uses `regex-automata` itself, not `regex`.** `regex` does not say what
+  a pattern takes in memory, nor when its fast matcher gives up, and both have
+  a limit here. It is no new crate: `ngx_cfm`'s `Cargo.lock` had it, and
+  `regex-syntax`, at the same versions for the build (bindgen). The syntax is
+  `regex`'s, without backreferences and look-around. `.`, `\w`, `\s`, `\b` and
+  `(?i)` are ASCII's; `$` is the end only, not before a last newline as in PCRE.
+- **What a pattern may cost.** To load: 4096 bytes, 64 KB for its automaton (a
+  larger one is refused); its memory counts in the 64 MB of the file's
+  automata. To run: the fast matcher makes its states as an input needs them.
+  An input chosen against it stops it at 128 KB, and the slow one answers if
+  the request's budget pays for it. Otherwise that rule is `nr=` and the ones
+  after it still run (1 to 4 ms for 32 KB). The next request starts afresh.
+  An ordinary search over 32 KB takes 60 to 100 µs.
+- **A value that does not decode matches nothing,** a negated operator
+  included, as the Lua's `nil`. With `multi` the readings before it count.
+- **`multi`** is a field of a condition (a rule's own, a leg's, an `all_of`'s).
+  The operators read the value as it is, then after each transform that
+  changed it, and all must match the same reading. It is refused with a negated
+  operator, which one reading without the needle would satisfy.
+- **A value that goes on past the bytes read** (`raw_max`, `window`) is not
+  its whole self. `suffix` and an `rx` with `$` are `nr=` on one; so are `eq`
+  and `prefix` when it is the start of one of their strings. `suffix` and `$`
+  are refused with `head` and on `raw_head`. The validators pass a sequence the
+  cut falls in. Not covered: `\b`, and an escape a transform decodes, read the
+  cut as the value's end.
+- **`o=`** stays exact through `lowercase`. After any other transform that
+  changed the value it says where the value starts.
+- **Transforms are paid for** from the request's budget, by how often each
+  reads its value. None is quadratic, none makes a value more than a fifth
+  longer.
+- **The tests:** `make test-rust` runs the Lua twins against CFM's Lua on
+  60 000 made-up values (it needs `luajit` and CFM's checkout, and fails
+  without them) and Coraza's vectors, with Coraza's own answers.
+  `tests/t/cfm_waf.t` 39 checks `lua_base64` on the edge itself. The fuzz
+  target `ops` compares `rx` with the plain matcher, and a cut value's answer
+  with the whole one's. The fixture in CFM's CI comes with PR 7.
 
 ### Gates
 
@@ -1271,9 +1324,9 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 
 ## Decisions (operator, 2026-12-21)
 
-1. **The JSON parser:** extend `cfm_certs`' own reader; no new crate. `rx`,
-   when it comes, brings `regex`, `regex-automata` and `regex-syntax`
-   through a reviewed `Cargo.lock` diff, decided then.
+1. **The JSON parser:** extend `cfm_certs`' own reader; no new crate. `rx`
+   came with `regex-automata` and `regex-syntax`, which `Cargo.lock` had
+   already for the build ("As built (PR 4)").
 2. **First rule:** 416, to prove the plumbing; 402 next, for the coverage.
 3. **The CFG `source` switch:** per rule.
 4. **Phase 3:** not now. Stop after the body rules; the URI / args rules

@@ -95,9 +95,12 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 The engine implements the targets `raw_head`, `header`, `body_status`, `raw`
 (with `head`), `file` (with `class` / `class_not`), `field` (with `part`),
 `file_name` and `file_ct` (the last four with `raw_max`), `legs`, the
-transforms `php` and `lowercase`, the operators `pm`, `pm_all`, `eq`,
-`check` (one check: `php_file_start`, rule 416's twin) with `negate`, and
-`all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
+transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
+`json_unescape_ascii`, `remove_sql_comments`, `html_entity`, `remove_nulls`,
+`compress_ws`, `cmdline` and `escape_seq`, the operators `pm`, `pm_all`, `eq`,
+`prefix`, `suffix`, `rx`, `byte_range`, `validate_utf8`, `validate_urlenc` and
+`check` (one check: `php_file_start`, rule 416's twin) with `negate`, `multi`
+(what each means: NATIVE-WAF.md, "As built (PR 4)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says `engine=1` until
