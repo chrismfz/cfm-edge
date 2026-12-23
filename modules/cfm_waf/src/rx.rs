@@ -155,18 +155,19 @@ impl Rx {
             }
             sid = next;
         }
-        let mut then = |b| Ok(k.compute(self, sid, b, left)?.is_match());
-        let (a, b) = match more && self.at_next {
-            // it looks at no more of the next byte than whether it is a letter
-            true => (then(Some(b'a'))?, then(Some(b' '))?),
-            false => {
-                let end = then(None)?;
-                (end, end)
-            }
+        // what follows decides a look-around by what kind of byte it is: one of
+        // a word, a `\n` or another
+        let next: &[Option<u8>] = match more && self.at_next {
+            true => &[Some(b'a'), Some(b' '), Some(b'\n')],
+            false => &[None],
         };
-        Ok(match (a, b) {
-            (true, true) => Found::At(s.len()),
-            (false, false) => Found::No,
+        let mut hits = 0;
+        for &b in next {
+            hits += k.compute(self, sid, b, left)?.is_match() as usize;
+        }
+        Ok(match hits {
+            0 => Found::No,
+            n if n == next.len() => Found::At(s.len()),
             _ => Found::Unread,
         })
     }
@@ -334,6 +335,19 @@ fn one_line(e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `^` after a `\r` in CRLF mode: not between it and its `\n`.
+    #[test]
+    fn a_line_that_may_go_on() {
+        let find = |p: &str, v: &[u8]| {
+            let rx = Rx::new(p).unwrap();
+            rx.find(v, true, &mut usize::MAX.clone())
+        };
+        assert_eq!(find(r"x\r(?mR:^)", b"x\r"), Found::Unread);
+        assert_eq!(find(r"x\r\n(?mR:^)", b"x\r\n"), Found::At(3));
+        assert_eq!(find(r"x\n(?m:^)", b"x\n"), Found::At(2));
+        assert_eq!(find(r"x(?mR:^)", b"x"), Found::No);
+    }
 
     /// A full cache starts afresh, and its states' names with it: what was noted
     /// of the old ones goes too, or a new one has another's price.

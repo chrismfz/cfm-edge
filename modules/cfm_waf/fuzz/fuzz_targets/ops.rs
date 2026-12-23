@@ -2,7 +2,7 @@
 // The operators and transforms (engine 2). The input is `<pattern>\xff<value>`:
 // - every transform answers, and no longer than its bound; what it left as it
 //   was it says so;
-// - `rx` with any pattern agrees with the plain matcher, or says it is too much;
+// - `rx` with any pattern (`~`: one put together of `PIECES`) agrees with the plain matcher, or says it is too much;
 // - a rules file with each operator and transform: a rule is hit or in `nr=`,
 //   never both, and a smaller budget only takes answers away;
 // - a value cut where the bytes read end says what the whole one says, or
@@ -15,6 +15,14 @@ use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
 use regex_automata::util::syntax;
 use regex_automata::Input;
 use std::sync::OnceLock;
+
+/// What a pattern that starts with `~` is made of, one per byte: the look-arounds
+/// among them are not found by chance.
+const PIECES: [&str; 32] = [
+    "a", "b", " ", "\\r", "\\n", "_", "\\xff", ".", "[ab]", "[^a]", "(?s:.)", "\\w", "\\s", "*", "?", "+",
+    "|", "(?:", ")", "{2}", "^", "$", "\\b", "\\B", "\\b{start}", "\\b{end}", "\\b{start-half}",
+    "\\b{end-half}", "(?m:^)", "(?m:$)", "(?mR:^)", "(?mR:$)",
+];
 
 const TFS: [&str; 10] = [
     "lowercase",
@@ -93,10 +101,10 @@ fn rx(p: &str, value: &[u8]) {
         assert!(left <= l);
     }
     // more follows: only what holds whatever it is
-    let then = [b'a', b'_', b' ', 0xff, b'\n'].map(|b| within(&[value, &[b]].concat(), n));
+    let then = [b'a', b'_', b' ', 0xff, b'\n', b'\r'].map(|b| within(&[value, &[b]].concat(), n));
     match rx.find(value, true, &mut usize::MAX.clone()) {
-        Found::No => assert_eq!(then, [false; 5]),
-        Found::At(at) => assert!(at <= n && then == [true; 5]),
+        Found::No => assert_eq!(then, [false; 6]),
+        Found::At(at) => assert!(at <= n && then == [true; 6]),
         Found::Unread => assert!(rx.at_end || then.contains(&true) && then.contains(&false)),
     }
 }
@@ -106,6 +114,10 @@ fuzz_target!(|data: &[u8]| {
     let (p, value) = (&data[..at], data.get(at + 1..).unwrap_or(b""));
     if let (true, Ok(p)) = (p.len() <= 256 && value.len() <= 4096, std::str::from_utf8(p)) {
         rx(p, value);
+        if let Some(p) = p.strip_prefix('~') {
+            let p: String = p.bytes().map(|b| PIECES[b as usize % 32]).collect();
+            rx(&p, value);
+        }
     }
 
     for name in TFS {
