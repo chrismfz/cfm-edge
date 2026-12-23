@@ -47,7 +47,8 @@ reports:
   `past_` on the kept parts is unknown, not clean. A reader older than this
   takes `past_*` for unknown markers and reads the rest as before; a compact
   token keeps at most three, for the markers it kept, and keeps a past one
-  of each kind (PHP context, call, superglobal) before an earlier one;
+  of each kind (PHP context, call, superglobal) before an earlier one, and
+  always one when the part has any: rule 418 blocks on a file only with one;
 - **names**: a part's field name, filename and Content-Type, and an
   urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
   the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.
@@ -155,7 +156,7 @@ included: the body's own delimiter inside one ends the skip. PHP 8.3.6 refuses a
 a whole delimiter). This reads it as one that does, and looks for no parts in
 cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
 
-Known gap, form fields only: after a file PHP skips (a name whose brackets do
+A known gap: after a file PHP skips (a name whose brackets do
 not close, or past its own `max_file_uploads`, 20 unless raised, where this
 reads 1000), PHP looks for a delimiter inside that file's bytes. A field glued
 into a file there is read as the file's content: its markers are the file's.
@@ -286,7 +287,8 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~12 MB for the worst body known, ~2 MB with 64 KB names, 80 KB for
+  most ~20 MB for the worst body known, which fills every place kept for
+  parts at once, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
 - No allocation per byte, and bounded state per part. The kept part list is
@@ -296,8 +298,10 @@ not the reason for this crate; reading the whole body is.
   request (`cfm_body::rule419`, a copy of the Lua run against the shared
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
   (a marker, a name marker, `~mm`); up to `php_max_file_uploads` of each,
-  which PHP's own files never pass (only parts found in cancelled files
-  can); 2, PHP in the content (an opening tag, the short
+  which PHP's own files never pass (only parts found in cancelled files,
+  or files two readings count differently after a cancel, can), and the first
+  file rule 418 blocks on even when files only 419 blocks on took the places
+  of rank 0; 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to
   `Limits::max_evidence_parts` (32); 3, other evidence, up to 16. Past those it is counted (`Facts::unkept_evidence`).
   Within rank 1 the files CFM's rule 418 blocks on come first
@@ -315,9 +319,10 @@ not the reason for this crate; reading the whole body is.
   (`Part::token_compact`: name cut to 16 bytes, no declared type, 8
   markers at most, ~190 bytes) when they do not all fit whole, so the 20
   files of PHP's default always fit; with more (a host that raised
-  `max_file_uploads`), rank 0 goes first, and one part the rule blocks on
-  is all it needs (the fuzz target checks that one is always kept when
-  its compact token fits). The kept parts stay in body
+  `max_file_uploads`), one file of rank 0 goes first, then one that rule 418
+  blocks on, then the rest by rank. One is all each rule needs, and a vhost
+  that excludes 419 still has 418's (the fuzz target checks that one of each
+  is always kept when its compact token fits). The kept parts stay in body
   order, and the line ends with `drop=<kept parts left out of the line>
   hidden=<parts with evidence not in the line: those dropped plus
   Facts::unkept_evidence>`. Cutting the line at 4 KB instead let ~100

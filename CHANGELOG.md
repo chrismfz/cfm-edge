@@ -67,6 +67,15 @@ Fixed / Hardened / Security / Removed**.
   uploads in front of one with PHP past 32 KB filled the 4 KB line, and rule
   418's block became a log line. The files 418 blocks on are now written
   first, after those of 419.
+- **Three more ways past rule 418's block are closed.** On a vhost that
+  excludes rule 419, some 19 files that 419 blocks on filled the facts line and
+  left out a real shell behind them: one file of each rule now goes first. On a
+  node whose `cfm_body_max_uploads` is near PHP's own `max_file_uploads`, such
+  files could also use up the places for listed files, and the shell was only
+  counted: the first file 418 blocks on is now always listed. And a file
+  with ten webshell names early and its only PHP past 32 KB lost the mark that
+  says "past 32 KB" once the line was full. In all three, 418 only logged. The
+  line's format is the same; CFM needs no change.
 - **A shell glued into a file that looks like an archive is seen.** The scanner
   skips archives; PHP may read a second file from inside one that is over its
   own `upload_max_filesize`. The request's own boundary inside an archive now

@@ -41,8 +41,9 @@ So the gains are the operator's three, plus two concrete ones:
    2026-11-15: 2.7–3.1 MB) then stops being a bypass by construction. A body
    the WAF does not read stays unread, as today: over
    `waf_body_read_max_cl` in a location that does not buffer it, or a
-   streaming location. (A buffered location reads it, and runs it through
-   the burn-in pass.)
+   streaming location. (A buffered location reads it, and since cfm#2195 the
+   rules enforce on it as on any other; only a node switched back,
+   `body_buffered_enforce = false`, runs it through the burn-in pass.)
 2. **The WAF's matching leaves LuaJIT** (its VM, its FFI, its memory), the
    part of the edge we do not own or fuzz.
 
@@ -330,10 +331,12 @@ exclusion):
 mode, rule_id)` call the Lua detector makes today, **at that detector's
 position** (early vs late group), and **only in the pass where that detector
 reads the body**: `ctx.body ~= ""` and not `body_deferred`.
-- A body read only because its location buffers it runs `waf.check` twice
-  (`cfm.lua`, the burn-in pass). Its hits are recorded in the second pass,
-  under the burn-in modes (`BURNIN_ENFORCE_IDS`), never at full mode in the
-  first.
+- On a node switched back to burn-in (`body_buffered_enforce = false`;
+  every node before cfm#2195), a body read only because its location buffers
+  it runs `waf.check` twice (`cfm.lua`, the burn-in pass). Its hits are
+  recorded in the second pass, under the burn-in modes
+  (`BURNIN_ENFORCE_IDS`), never at full mode in the first. Elsewhere it runs
+  once, enforced.
 - The panel ports' `check` (`cfm_panel.lua`, `body_unread`) records none. Excludes, `critical_only`, the push
 cooldown and the headline order then apply unchanged, and the daemon, the
 notifier, `waf_security` and tenants see no difference.
@@ -417,9 +420,9 @@ difference is the smaller step, kept for the phase that needs more):
   (measured on virgo: `multipart/mixed` / `related` passed every rule; an
   empty first Content-Type line, or no boundary, passed 416 and only 402,
   which reads the body's first 2 KB, caught it). The Lua now reads every body, a `multipart/*`
-  media type is its own `_MULTIPART` leg at `logonly` through a burn-in, and
-  the rules file's rev 2 drops the gate, so the shadow stays like for
-  like.
+  media type is its own `_MULTIPART` leg, at `logonly` first and at `block`
+  since cfm#2189, and the rules file's rev 2 drops the gate, so the shadow
+  stays like for like.
 - **Rule 416 is at stage 1 (shadow):** `cfm_waf.lua` `native_decide`, with
   `CFG.native_source = { [416] = "shadow" }`; a disagreement is a
   `[cfm_waf] kind=waf_parity` line (at most 30 a minute per worker, with
@@ -539,6 +542,15 @@ with a body), and `legit_archive_upload`. Then:
 
 ### First, the scanner (its own PR, before engine 2)
 
+**Done** (cfm-edge#104 and the change after it, 2026-12-22), but for the known
+gap named under `MAX_FILE_SIZE` and one more change to how files PHP cuts
+short are read, which comes before engine 2. What the review of #104 left for the second
+change, now in: a compact token keeps a marker past the window when its part
+has one, and the facts line holds one file rule 418 blocks on next to the ones
+of rule 419, which a vhost may exclude; the first file 418 blocks on is listed
+also when 419's took every place for files past `max_parts`. These change only
+which tokens the line keeps, so an older CFM reads it as before.
+
 - **The Content-Type PHP sees** (done 2026-12-22, in the next build).
   `ngx_cfm` gave the scanner the first Content-Type line as sent. Apache trims
   spaces and tabs around each line and joins repeated lines with `, `, the
@@ -619,8 +631,9 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
     - a compressed archive under a name that is not a script's is skipped;
     - a body the WAF does not read stays unread;
     - a body read only because its location buffers it (over 1 MB, or without
-      a Content-Length, off the path allowlist) is in burn-in: its hits are
-      logonly unless the rule is in `BURNIN_ENFORCE_IDS`. Each whole-scope
+      a Content-Length, off the path allowlist) is enforced like any other
+      since cfm#2195. Only on a node switched back is it in burn-in, its hits
+      logonly unless the rule is in `BURNIN_ENFORCE_IDS`: each whole-scope
       rule that goes to block decides that entry in the same change;
     - a JSON or percent-encoded spelling needs its own needle on `raw`.
 - **Ranges, not `Facts.parts`.** The facts keep 256 parts and drop plain
@@ -689,8 +702,8 @@ field, a rule that uses it is not loaded:
   `client_host`). The engine only says that the rule matched; the Lua counts,
   with what 501 and 512 use today (`cfm_shdict.incr`, `cfm_selfip.count_key`:
   an IPv6 client is its /64). Shadow counts under keys of its own, or it
-  would feed the live counters. No count runs in the burn-in pass or under
-  `critical_only`, as today.
+  would feed the live counters. No count runs in the burn-in pass (only a
+  node switched back has one, cfm#2195) or under `critical_only`, as today.
 - **`client`:** `country`, `cleared` (it passed a challenge) and `proxied`,
   each with a `not` form; the Lua applies them as a gate on the hit. An
   unknown country matches neither form. `asn` and `goodbot` need a source
@@ -803,7 +816,9 @@ for that reason.
   holds when nginx cuts a long line (about 45 rules left out fill it). CFM's
   CI caps `engine_min` at the newest
   released engine, so a typo cannot hide a rule. `cfm-conf.sh` uses the same
-  test. A CFM upgrade loads a new file through the deploy's reload, not
+  test (`tests/waf-tolerance.sh`, done 2026-12-22), and proves it on the
+  binary under test: a rule for a later engine passes, the same rule claiming
+  this engine fails, both in a cut line too. A CFM upgrade loads a new file through the deploy's reload, not
   through `waf on`, so `edge_health` runs it too.
 - **Engine 2 reads `engine_min` first,** so a later engine's rule names
   itself.
@@ -840,7 +855,8 @@ stage 3 waits for a week of fleet parity in which:
 ### The PRs, in order
 
 1. **cfm-edge:** the scanner ("First, the scanner"), and `cfm-conf.sh`'s
-   tolerance test.
+   tolerance test. **Done** (2026-12-22, two changes), but for the one named
+   there.
 2. **CFM:** the dead leg goes; `native_parse` learns `nr=` and `past=`, and
    the new summary counts; the `waf on` rule and its `edge_health` twin; the
    schema test for `legs`, which refuses `scope: whole` and a rule without a
@@ -1187,7 +1203,8 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
   `check_package_proxy_config_deploy.sh`;
 - Lua tests that the twin runs for a resumed POST, a rule not loaded, a
   foreign `set` and `nr=`;
-- a Lua test that a burn-in body records its hits only in the second pass.
+- a Lua test that a burn-in body (a node switched back, cfm#2195) records its
+  hits only in the second pass, and any other body its hits once, enforced.
 
 ## Costs and risks
 

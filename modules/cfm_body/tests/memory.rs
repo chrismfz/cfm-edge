@@ -51,8 +51,9 @@ fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
 #[test]
 fn no_body_makes_the_scanner_hold_much() {
     // one test: the counter is the process's
-    // (4 KB a part that holds every marker there is, 3000 parts)
-    const MOST: usize = 13 << 20;
+    // (4 KB a part that holds every marker there is, 5000 parts: what the
+    // counts per place allow; the last case comes closest, 2026-12-22 review)
+    const MOST: usize = 20 << 20;
     let mp = b"multipart/form-data; boundary=b";
     let ue = b"application/x-www-form-urlencoded";
     let long = "n".repeat(65000);
@@ -83,7 +84,48 @@ fn no_body_makes_the_scanner_hold_much() {
         chain.extend_from_slice(one);
         chain.extend(vec![b'x'; 10238 - every.len()]);
     }
+    // every place full at once: chains of files 419 blocks on, files 418 blocks
+    // on and odd ones, a thousand hidden in one cancelled file; then the same
+    // three openly, where a hidden field without a blank line swallows the next
+    // file's headers, so PHP never counts a file the facts list
+    let quoted = every.replace('"', "\\\"");
+    let no_php: String = cfm_body::markers::NEEDLES
+        .iter()
+        .filter(|n| !cfm_body::php_context(n.0))
+        .map(|n| n.1)
+        .collect();
+    let kind = |i: usize, size: usize| {
+        let (magic, ext, body) = [
+            ("GIF89a", "gif", &every),
+            ("zz", "txt", &every),
+            ("zz", "txt", &no_php),
+        ][i % 3];
+        let n = "n".repeat(256);
+        let mut b = format!(
+            "--b\nContent-Disposition:;name=\"{quoted}{n}\";filename=\"{n}.{ext}\"\nContent-Type:"
+        )
+        .into_bytes();
+        b.extend([0xff; 256]);
+        b.extend_from_slice(b"\n\n");
+        let to = b.len() + size;
+        b.extend(format!("{magic}{body}").bytes());
+        b.resize(to.max(b.len()), b'x');
+        b
+    };
+    let mut places = vec![b'a'; 40000];
+    places.push(b'\n');
+    for i in 0..3 {
+        places.extend(kind(i, 10238).repeat(1000));
+        places.push(b'\n');
+    }
+    for i in 0..980 {
+        places.extend(kind(i, 10238));
+        places.extend_from_slice(b"--b\nContent-Disposition:;name=q\n");
+        places.extend(kind(i, 0));
+        places.push(b'\n');
+    }
     let cases: Vec<(&str, &[u8], &[u8], Vec<u8>, usize)> = vec![
+        ("every place full", mp, mfs, places, 1),
         ("long names", mp, b"", part(&long, "s.php", evil), 1100),
         (
             "long file names",
