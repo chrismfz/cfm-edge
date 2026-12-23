@@ -17,7 +17,7 @@
 #   11    the FFI the Lua asks before it trusts a hit: cfm_waf_v1,
 #         cfm_waf_loaded_v1 (this worker's set and a loaded id only);
 #   12    with cfm_body on too: both lines, and body_status reads the facts;
-#   13-29 the body targets (raw, file, field, file_name, file_ct), legs and nr=,
+#   13-31 the body targets (raw, file, field, file_name, file_ct), legs and nr=,
 #         with rule 402's shape: each leg, one part in small chunks and over
 #         HTTP/2, one across the 2 KB line, two needles in two parts, a repeated
 #         and an empty Content-Type, a file without a name, the part of a file
@@ -577,7 +577,49 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402\]\n\z/
 
 
 
-=== TEST 29: HTTP/2: the file in DATA frames of 5 bytes
+=== TEST 29: ... a rule that reads only files too, though the whole body was kept
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "multipart/form-data; boundary=b")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID, $::RNAME, $::R416)
+--- raw_request eval
+::post("/up", "x" x 100, ct => "text/plain")
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90005,90004\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 30: the same type set again: the parts stand
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", ngx.var.http_content_type)
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID)
+--- raw_request eval
+::post("/up", ::mp(["up", "a.txt", "inside"]), ct => $::MP)
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=up;o=\d+;past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 31: HTTP/2: the file in DATA frames of 5 bytes
 --- http_config eval: $::BodyOn
 --- config
     http2 on;

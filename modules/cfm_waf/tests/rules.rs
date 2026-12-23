@@ -629,3 +629,228 @@ fn past_the_budget_the_rules_left_are_named() {
         assert!(h.len() == whole.len() || !nr.is_empty(), "{n}: silent");
     }
 }
+
+/// The least budget that answers every rule.
+fn cost(set: &RuleSet, q: &Request) -> usize {
+    (0..1 << 20)
+        .find(|&n| set.eval_within(q, n).1.is_empty())
+        .unwrap()
+}
+
+/// Every kind of work is paid for: 16 a value or operator, and the bytes read.
+#[test]
+fn what_work_costs() {
+    let rule = |t: &str, more: &str| {
+        one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "{t}"}}], {more}}}"#
+        ))
+    };
+    let raw = [b'a'; 100];
+    let q = req(b"POST", CT_UE, &raw);
+    let pm = r#""match": [{"op": "pm", "v": "zz"}]"#;
+    assert_eq!(cost(&rule("raw_head", pm), &q), 116);
+    // lowercase: the capture once, whatever number of rules reads it
+    let low = format!(r#""tf": ["lowercase"], {pm}"#);
+    assert_eq!(cost(&rule("raw_head", &low), &q), 216);
+    let two = RuleSet::load(
+        file(
+            &[1, 2]
+                .map(|i| {
+                    format!(r#"{{"id": {i}, "tag": "T", "where": [{{"t": "raw_head"}}], {low}}}"#)
+                })
+                .each_ref()
+                .map(String::as_str),
+        )
+        .as_bytes(),
+    );
+    assert_eq!(cost(&two, &q), 332);
+    // needles inside each other: every match
+    let all = r#""match": [{"op": "pm_all", "v": ["a", "aa", "zz"]}]"#;
+    assert_eq!(cost(&rule("raw_head", all), &q), 116 + 100 + 99);
+    let eq = r#""match": [{"op": "eq", "v": ["1", "2", "3"]}]"#;
+    assert_eq!(cost(&rule("raw_head", eq), &q), 119);
+    // a form: the split, then each pair and its value
+    let form = Request {
+        body: Body::Form,
+        ..req(b"POST", CT_UE, b"ab=cdef&g=h")
+    };
+    assert_eq!(
+        cost(&rule("field", pm), &form),
+        11 + (16 + 6) + (16 + 4) + (16 + 2) + (16 + 1)
+    );
+    // a part, of either kind
+    let b = b"--b\r\n\r\nabcdef";
+    let ps = [part(true, "f", b, b"abc"), part(false, "t", b, b"def")];
+    let mp = mp(b, Body::Parts(&ps));
+    assert_eq!(cost(&rule("file", pm), &mp), 16 + 16 + 3 + 16);
+}
+
+#[test]
+fn an_unread_all_of_is_no_match() {
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "x"}],
+        "all_of": [{"where": [{"t": "field"}], "match": [{"op": "pm", "v": "y"}]}]}"#,
+    );
+    assert_eq!(hits(&set, &mp(b"--b x", Body::Unread)), "nr=7");
+    assert_eq!(hits(&set, &mp(b"--b x", Body::Other)), "");
+}
+
+/// Fewer bytes kept than a part target reads: not reported, whatever parts
+/// were found in them.
+#[test]
+fn a_part_target_needs_its_bytes() {
+    let b = b"--b\r\n\r\nabcdef";
+    let ps = [part(true, "up", b, b"abcdef")];
+    let set = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "file"}], "raw_max": 100, "match": [{"op": "pm", "v": "zz"}]}"#,
+    );
+    let mut q = mp(b, Body::Parts(&ps));
+    assert_eq!(hits(&set, &q), "");
+    q.body_len = 99;
+    assert_eq!(hits(&set, &q), "nr=7");
+    // a part that starts where the bytes read end is not one of them
+    let neg = one(
+        r#"{"id": 7, "tag": "T", "where": [{"t": "file"}], "raw_max": 7, "match": [{"op": "eq", "v": "zz", "negate": true}]}"#,
+    );
+    assert_eq!(hits(&neg, &mp(b, Body::Parts(&ps))), "");
+}
+
+/// `head` is how far `raw` reads and `raw_max` how far the parts lie, in one
+/// condition too.
+#[test]
+fn raw_and_parts_in_one_condition() {
+    let b = b"--b\r\n\r\nabcdef";
+    let ps = [part(true, "up", b, b"abcdef")];
+    let r = |head: u32, max: u32, v: &str| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "raw"}}, {{"t": "file"}}], "head": {head}, "raw_max": {max},
+            "match": [{{"op": "eq", "v": "{v}"}}]}}"#
+        ));
+        assert_eq!(set.needs(b"POST", CT_MP).capture as u32, head.max(max));
+        hits(&set, &mp(b, Body::Parts(&ps)))
+    };
+    assert_eq!(r(6, 100, "abcdef"), "7:T;t=file;k=up;o=7;past=0");
+    assert_eq!(r(100, 7, "abcdef"), "");
+    assert_eq!(r(3, 7, "--b"), "7:T;t=raw;o=0;past=0");
+}
+
+#[test]
+fn a_leg_keeps_its_tag() {
+    let set = one(
+        r#"{"id": 7, "legs": [{"tag": "MINE", "where": [{"t": "raw_head"}], "match": [{"op": "check", "v": "php_file_start"}]}]}"#,
+    );
+    assert_eq!(
+        hits(&set, &mp(b"<?php", Body::Other)),
+        "7:MINE;t=raw_head;o=0;past=0"
+    );
+}
+
+/// The bytes read may end inside a pair: a name cut there is no name.
+#[test]
+fn a_cut_field_name_is_not_one() {
+    let r = |body: &'static [u8], max: usize, part: &str, v: &str| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "field", "part": "{part}"}}], "raw_max": {max},
+            "match": [{{"op": "eq", "v": "{v}"}}]}}"#
+        ));
+        hits(
+            &set,
+            &Request {
+                body: Body::Form,
+                ..req(b"POST", CT_UE, body)
+            },
+        )
+    };
+    let hit = "7:T;t=field_name;k=cmd;o=4;past=0";
+    assert_eq!(r(b"a=1&cmdline=5", 7, "name", "cmd"), "");
+    assert_eq!(r(b"a=1&cmd=5", 8, "name", "cmd"), hit);
+    // the whole body: a name without a value is one
+    assert_eq!(r(b"a=1&cmd", 7, "name", "cmd"), hit);
+    // a value cut there is read as far as it goes, like a part's
+    assert_eq!(
+        r(b"a=1&b=cmdline", 9, "value", "cmd"),
+        "7:T;t=field;k=b;o=6;past=0"
+    );
+}
+
+/// As the Lua and PHP see them: no white space around a value.
+#[test]
+fn header_values_are_trimmed() {
+    let r = |name: &str, v: &[u8]| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "header", "key": "{name}"}}], "match": [{{"op": "eq", "v": "evil"}}]}}"#
+        ));
+        let hs = [
+            (name.as_bytes(), &b" \t"[..]),
+            (name.as_bytes(), v),
+            (name.as_bytes(), b"evil"),
+        ];
+        let q = Request {
+            headers: &hs[..2],
+            ..req(b"POST", &[], b"")
+        };
+        !hits(&set, &q).is_empty()
+    };
+    assert!(r("x-a", b"evil") && r("x-a", b"\t evil \t"));
+    assert!(!r("x-a", b"\x0bevil") && !r("x-a", b"ev il"));
+    // the smuggling rules read these two as sent
+    assert!(!r("Content-Length", b"evil\t") && !r("transfer-encoding", b"evil"));
+    let set = RuleSet::load(file(&[R402]).as_bytes());
+    let hs: [(&[u8], &[u8]); 1] = [(b"Content-Type", b"\tMultipart/Form-Data; boundary=b\t")];
+    assert!(set.needs(b"POST", &hs).parts);
+}
+
+/// `when.ct`: each rule its own strings, found together.
+#[test]
+fn each_rule_its_content_types() {
+    let rules: Vec<String> = [r#"["json", "form"]"#, r#"["form-data"]"#, r#"["XML", "form"]"#]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            format!(
+                r#"{{"id": {}, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{{"op": "pm", "v": "x"}}], "when": {{"ct": {c}}}}}"#,
+                i + 1
+            )
+        })
+        .collect();
+    let set = RuleSet::load(file(&rules.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes());
+    let r = |ct: &[u8]| -> Vec<u32> {
+        let hs = [(&b"Content-Type"[..], ct)];
+        let q = req(b"POST", &hs, b"x");
+        set.eval(&q).0.iter().map(|h| h.id).collect()
+    };
+    assert_eq!(r(b"multipart/Form-Data"), [1, 2, 3]);
+    assert_eq!(r(b"application/x-www-form-urlencoded"), [1, 3]);
+    assert_eq!(r(b"application/json"), [1]);
+    assert_eq!(r(b"text/xml"), [3]);
+    assert!(r(b"text/plain").is_empty() && r(b"").is_empty());
+}
+
+/// A file's needles are bounded together, so no file exhausts a `-t`.
+#[test]
+fn needles_are_bounded() {
+    let big = |id: u32| {
+        let v: Vec<String> = (0..500).map(|i| format!("\"{i:0>1000}\"")).collect();
+        format!(
+            r#"{{"id": {id}, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{{"op": "pm", "v": [{}]}}]}}"#,
+            v.join(",")
+        )
+    };
+    let set = RuleSet::load(file(&[&big(1), &big(2), &big(3), R416]).as_bytes());
+    assert!(set.is_loaded(1) && set.is_loaded(2) && !set.is_loaded(3) && set.is_loaded(416));
+    assert_eq!(
+        set.not_loaded,
+        [(
+            "3".to_string(),
+            "pm: the file's needles pass 1048576 bytes".to_string()
+        )]
+    );
+    // a window over the most a rule may keep: a part needs a raw_max
+    let r = |more: &str| {
+        let f = format!(
+            r#"{{"version": 1, "window": 2097152, "rules": [{{"id": 1, "tag": "T", "where": [{{"t": "file"}}]{more}, "match": [{{"op": "pm", "v": "x"}}]}}]}}"#
+        );
+        RuleSet::load(f.as_bytes()).is_loaded(1)
+    };
+    assert!(!r("") && r(r#", "raw_max": 1048576"#));
+}

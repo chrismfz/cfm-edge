@@ -66,14 +66,15 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **The line.** `v=1 set=<12 hex> done=1`, then `nr=<id>,…` when a rule's
   input was missing, and one
   `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit (`o=`: the
-  offset in the raw body; a hit on a name says where its part's content
-  starts). `k=` is the field's name, at most 64 bytes of it. No line ("not
+  offset in the raw body; a hit on a part's name or type says where its
+  content starts, one on a `header` or `body_status` is the offset in that
+  value). `k=` is the field's name, at most 64 bytes of it. No line ("not
   found") for a body not read, cut short, or without a loaded rule: not
   reported, never clean.
 - **`nr=`: not reported.** The rule applies to the request (`when`), but the
   engine did not have what it reads: a file or a field with `cfm_body` off, a
   Content-Type changed after the body came, or the request's budget spent
-  (4 MB of matching, 5 to 10 ms at worst). Its Lua twin decides. A rule is
+  (4 MB of matching, about 5 to 10 ms at worst). Its Lua twin decides. A rule is
   never in `nr=` and hit.
 - **Per request** it keeps the body's first bytes, in the same body filter as
   `cfm_body`: as many as the rules that the request's method and Content-Type

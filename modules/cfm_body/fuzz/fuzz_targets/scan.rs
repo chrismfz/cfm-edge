@@ -78,11 +78,11 @@ fn check_ranges(f: &Facts, l: &Limits) {
     let listed: Vec<_> = f
         .parts
         .iter()
-        .filter(|p| p.php_key.is_some() && !p.no_file && p.raw_start < l.window)
+        .filter(|p| p.php_key.is_some() && !p.no_file && p.raw_start <= l.window)
         .map(|p| (p.raw_start, p.raw_start + p.size, p.file, p.class))
         .collect();
     let mut got: Vec<_> = f.ranges.iter().map(|r| (r.start, r.end, r.file, r.class)).collect();
-    assert!(got.iter().all(|r| r.0 < l.window && r.0 <= r.1 && r.1 <= f.bytes));
+    assert!(got.iter().all(|r| r.0 <= l.window && r.0 <= r.1 && r.1 <= f.bytes));
     if f.enc != cfm_body::Encoding::Multipart {
         assert!(got.is_empty());
     } else if f.n_parts == f.parts.len() as u64 {

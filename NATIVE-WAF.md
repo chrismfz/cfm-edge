@@ -877,22 +877,32 @@ What the text above left open:
 
 - **The capture is per request:** as many bytes as the rules read whose `when`
   matches when the body starts. A rule whose `when` matches only later (the Lua
-  changed a header) finds too few bytes of a longer body and is `nr=`.
+  changed a header) finds too few bytes of a longer body and is `nr=`. When the
+  Content-Type is not the one the body was read under, every part and field is
+  `nr=`: the origin reads another body than the scanner did.
 - **Multipart ranges come from the scanner** (`Scanner::with_ranges`,
   `Facts::ranges`): the parts PHP registers, with whole names, both readings of
   a file cancelled at `MAX_FILE_SIZE`. **An urlencoded body has no list:** the
   engine walks the captured bytes (`cfm_waf/src/form.rs`), one pair at a time,
-  only for a rule that reads fields. A test compares it with the scanner.
+  only for a rule that reads fields. A test compares it with the scanner. A
+  name cut where the bytes read end is no name; a value is read up to there.
+- **Headers are trimmed** (spaces and tabs, as Apache and the Lua do), for
+  `when.ct` too; `Content-Length` and `Transfer-Encoding` are read as sent, as
+  in the Lua.
 - **A target with a list of values and no value matches nothing,** a negated
   operator included: "no file holds X" is not a hit when there is no file. (An
   absent header stays the empty string.)
 - **`head`, `raw_max`:** `raw` and `raw_max` past the `window` are refused at
   load, as is a part without `raw_max` when the window is over 1 MB. `raw_max`
-  is for the part targets only. `head` counts bytes of the value.
+  is for the part targets only, `raw` stops at `head`, in one condition too.
+  `head` counts bytes of the value.
 - **The budget is 4 MB** of bytes read by transforms and operators (rule 402's
   shape: about 10 KB); 300 hostile rules cost 5 to 10 ms, the rest in `nr=`.
   137 rules that each read a whole 32 KB would spend it: weigh it again when
-  the block rules move.
+  the block rules move. `when.ct` is outside it: every rule's strings are
+  searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
+- **A file's needles are at most 1 MB together** (the rule past it is left
+  out): that much loads in 24 MB and 0.1 s, so no file exhausts a `-t`.
 - **A name's hit** is `t=field_name`, `file_name` or `file_ct`.
 
 ### Gates

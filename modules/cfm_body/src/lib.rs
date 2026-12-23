@@ -451,6 +451,9 @@ pub struct Facts {
     pub ranges: Vec<Range>,
 }
 
+/// How much of a file's declared type the facts read.
+const CT_FACTS: usize = 256;
+
 /// One multipart part PHP registers, for a reader that keeps the body's first
 /// bytes (the WAF engine's targets): every such part, not the `max_parts` the
 /// facts list, with its names whole. Its content is the raw bytes `start..end`
@@ -466,8 +469,8 @@ pub struct Range {
     pub name: Vec<u8>,
     /// A file's name as PHP stores it, whole.
     pub filename: Vec<u8>,
-    /// A file's declared type as PHP stores it: as sent, up to a `;` (its
-    /// first 256 bytes).
+    /// A file's declared type as PHP stores it: as sent, up to a `;`, whole
+    /// (at most `with_ranges`' bytes).
     pub ct: Vec<u8>,
     pub class: Class,
     pub start: u64,
@@ -1274,8 +1277,9 @@ impl<'a> Scanner<'a> {
     }
 
     /// Also report the range of every multipart part PHP registers whose
-    /// content starts in the body's first `upto` bytes (`Facts::ranges`). Their
-    /// headers stand in those bytes too, so the list is bounded by them.
+    /// content starts in the body's first `upto` bytes, or right after them
+    /// (`Facts::ranges`): an empty part can start at the body's end. Their
+    /// headers stand in those bytes, so the list is bounded by them.
     pub fn with_ranges(mut self, upto: u64) -> Self {
         self.ranges_upto = upto;
         self
@@ -1283,7 +1287,7 @@ impl<'a> Scanner<'a> {
 
     // The part just opened is one PHP registers.
     fn range(&mut self, start: u64, file: bool, name: &[u8], filename: &[u8], ct: &[u8]) {
-        if start >= self.ranges_upto {
+        if start > self.ranges_upto {
             return;
         }
         if let Some(s) = self.sink.as_mut() {
@@ -2021,7 +2025,8 @@ impl Mp {
             Cur::Ct => {
                 // PHP keeps it whole ($_FILES[..]['type']): its start for the
                 // facts, every byte for the markers
-                let room = 256usize.saturating_sub(self.ct.len());
+                let most = usize::try_from(sc.ranges_upto).unwrap_or(usize::MAX);
+                let room = most.max(CT_FACTS).saturating_sub(self.ct.len());
                 self.ct.extend_from_slice(&v[..room.min(v.len())]);
                 self.cd.names.feed(sc.needles, v);
             }
@@ -2051,7 +2056,7 @@ impl Mp {
         let cd = std::mem::take(&mut self.cd);
         let max_name = sc.limits.max_name;
         let max_uploads = sc.limits.php_max_file_uploads;
-        let mut ct = media_type(&self.ct);
+        let mut ct = media_type(&self.ct[..self.ct.len().min(CT_FACTS)]);
         while ct.len() > 256 {
             ct.pop(); // bytes that are not UTF-8 became three each
         }

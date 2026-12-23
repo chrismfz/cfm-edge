@@ -31,6 +31,7 @@ fn every_part_php_registers_with_its_bytes() {
         &part("name=\"a.b[c]\"", b"one\r\r\n\r\n--")[..],
         &part("name=\"\"", b"no name: not registered"),
         &part("name=\"[x]\"", b"nor this"),
+        &part("name=\"[x]\"; filename=y", b"nor this file"),
         &part(
             "name=up; filename=\"C:\\\\dir\\\\Shell.PHP\"\r\nContent-Type: Image/PNG; q=1",
             b"\x89PNG\r\n\x1a\n",
@@ -101,9 +102,9 @@ fn bounded_by_where_a_part_starts() {
     b.extend_from_slice(b"--b--\r\n");
     let all = ranges(&b, u64::MAX).ranges;
     assert_eq!(all.len(), 3000); // the facts list 256
-    for upto in [1u64, 2048, 32768] {
+    for upto in [1u64, 2048, all[40].start - 1, all[40].start, 32768] {
         let f = ranges(&b, upto);
-        let want: Vec<Range> = all.iter().filter(|r| r.start < upto).cloned().collect();
+        let want: Vec<Range> = all.iter().filter(|r| r.start <= upto).cloned().collect();
         assert_eq!(f.ranges, want);
     }
 }
@@ -132,5 +133,27 @@ fn both_readings_of_a_cancelled_file() {
             .collect()
     };
     assert_eq!(names(u64::MAX), ["MAX_FILE_SIZE", "f", "h", "z"]);
+    // the same list, however the body came
+    let whole = ranges(&b, u64::MAX).ranges;
+    for n in [1, 7, 100, 4096, 10260, 10290] {
+        let mut s = Scanner::new(needles(), CT, Limits::default(), Policy::default())
+            .with_ranges(u64::MAX);
+        for c in b.chunks(n) {
+            s.feed(c);
+        }
+        assert_eq!(s.finish().ranges, whole, "chunks of {n}");
+    }
     assert_eq!(names(2048), ["MAX_FILE_SIZE", "f"]);
+}
+
+/// A file's declared type is whole, as far as the reader keeps the body; the
+/// facts read its first 256 bytes, with or without ranges.
+#[test]
+fn a_files_type_is_whole() {
+    let ct = format!("{}<?php", "a".repeat(300));
+    let head = format!("name=f; filename=x\r\nContent-Type: {ct}; q=1");
+    let b = [&part(&head, b"v")[..], b"--b--\r\n"].concat();
+    let f = ranges(&b, 4096);
+    assert_eq!(f.ranges[0].ct, ct.as_bytes());
+    assert_eq!(f.parts, ranges(&b, 0).parts);
 }

@@ -38,7 +38,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 
 use crate::checks::{self, Check};
 use crate::form;
@@ -60,6 +60,12 @@ const MAX_ALL_OF: usize = 8;
 const MAX_LEGS: usize = 16;
 const MAX_NEEDLES: usize = 1024;
 const MAX_NEEDLE: usize = 1024;
+/// The needles of one file, together: an automaton takes many times its
+/// needles' bytes, and a file must not exhaust the memory of a `-t`.
+const MAX_NEEDLE_BYTES: usize = 1 << 20;
+/// Past this many bytes of needles, the compact automaton: the fast one (a
+/// DFA) of 100 KB takes 50 MB.
+const DFA_NEEDLE_BYTES: usize = 4096;
 const MAX_TAG: usize = 64;
 const MAX_HEADER_NAME: usize = 64;
 const MAX_NAME: usize = 64;
@@ -157,14 +163,31 @@ pub struct Needs {
     pub parts: bool,
 }
 
-/// A header's value as the Lua's `header_string` reads it: the first
-/// non-empty value of that name (any case); absent = "" (NATIVE-WAF.md: an
-/// absent target is the empty string).
+/// Without the spaces and tabs around it: HTTP's optional white space, which
+/// Apache trims (so PHP never sees it), and CFM's Lua. nginx leaves some.
+fn trim_ows(mut v: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] = v {
+        v = rest;
+    }
+    while let [rest @ .., b' ' | b'\t'] = v {
+        v = rest;
+    }
+    v
+}
+
+/// A header's value as the Lua reads it (`waf_request_headers`,
+/// `header_string`): trimmed (but for the two lengths, whose shape is what a
+/// smuggling rule reads), the first non-empty value of that name (any
+/// case); absent = "" (NATIVE-WAF.md: an absent target is the empty string).
 fn first_header<'a>(headers: &[(&'a [u8], &'a [u8])], name: &[u8]) -> &'a [u8] {
+    let as_sent = [&b"content-length"[..], b"transfer-encoding"]
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name));
     headers
         .iter()
-        .find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty())
-        .map(|(_, v)| *v)
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| if as_sent { v } else { trim_ows(v) })
+        .find(|v| !v.is_empty())
         .unwrap_or(b"")
 }
 
@@ -236,9 +259,11 @@ struct Cond {
     ops: Vec<Op>,
     /// Only the first bytes of each value.
     head: Option<usize>,
-    /// How much of the body its targets lie in: `raw_max`, or the window, for
-    /// parts and fields; `head` for `raw`.
-    upto: usize,
+    /// How much of the body its `raw` target reads (`head`); 0 without one.
+    raw_upto: usize,
+    /// How much of the body its parts and fields lie in (`raw_max`, or the
+    /// window); 0 without one.
+    parts_upto: usize,
 }
 
 struct Leg {
@@ -260,7 +285,16 @@ pub struct Rule {
     legs: Vec<Leg>,
     all_of: Vec<Cond>,
     methods: Option<Vec<Vec<u8>>>,
-    cts: Option<Vec<Vec<u8>>>,
+    /// `when.ct`, lowercased
+    ct_strings: Option<Vec<Vec<u8>>>,
+    /// ... and which of `RuleSet::cts` they are
+    cts: Option<Vec<usize>>,
+}
+
+/// Every string some rule's `when.ct` looks for, searched once per request.
+struct Cts {
+    ac: AhoCorasick,
+    n: usize,
 }
 
 /// One rules file, loaded.
@@ -268,6 +302,7 @@ pub struct RuleSet {
     pub sha256: [u8; 32],
     pub window: u64,
     pub rules: Vec<Rule>,
+    cts: Option<Cts>,
     /// (id or `#<index>` when it has none, reason)
     pub not_loaded: Vec<(String, String)>,
     /// a file-level problem: no rule loaded
@@ -280,6 +315,7 @@ pub struct Hit {
     pub tag: String,
     pub target: &'static str,
     pub key: Option<Vec<u8>>,
+    /// In the raw body; for a `header` or `body_status`, in that value.
     pub offset: usize,
     pub past: bool,
 }
@@ -474,11 +510,30 @@ fn tfs(v: Option<&Value>) -> R<Vec<Tf>> {
     Ok(out)
 }
 
-fn automaton(needles: &[Vec<u8>]) -> R<AhoCorasick> {
-    AhoCorasick::new(needles).map_err(|e| format!("pm: {e}"))
+/// What a file's rules share while they load.
+struct Env {
+    window: u64,
+    /// of `MAX_NEEDLE_BYTES`
+    left: Cell<usize>,
 }
 
-fn op(v: &Value) -> R<Op> {
+fn automaton(needles: &[Vec<u8>], env: &Env) -> R<AhoCorasick> {
+    let n: usize = needles.iter().map(Vec::len).sum();
+    match env.left.get().checked_sub(n) {
+        Some(l) => env.left.set(l),
+        None => {
+            return Err(format!(
+                "pm: the file's needles pass {MAX_NEEDLE_BYTES} bytes"
+            ))
+        }
+    }
+    AhoCorasickBuilder::new()
+        .kind((n > DFA_NEEDLE_BYTES).then_some(AhoCorasickKind::ContiguousNFA))
+        .build(needles)
+        .map_err(|e| format!("pm: {e}"))
+}
+
+fn op(v: &Value, env: &Env) -> R<Op> {
     let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
     let name = string(get(&m, "op").ok_or("match: no op")?, "match.op")?;
     let negate = match get(&m, "negate") {
@@ -488,13 +543,16 @@ fn op(v: &Value) -> R<Op> {
     };
     let val = get(&m, "v").ok_or("match: no v")?;
     let kind = match name {
-        "pm" => OpKind::Pm(automaton(&strings(val, "pm", MAX_NEEDLES, MAX_NEEDLE)?)?),
+        "pm" => OpKind::Pm(automaton(
+            &strings(val, "pm", MAX_NEEDLES, MAX_NEEDLE)?,
+            env,
+        )?),
         "pm_all" => {
             let n = strings(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE)?;
             let mut d = n.clone();
             d.sort();
             d.dedup();
-            OpKind::PmAll(automaton(&d)?, d.len())
+            OpKind::PmAll(automaton(&d, env)?, d.len())
         }
         "eq" => OpKind::Eq(strings(val, "eq", MAX_NEEDLES, MAX_NEEDLE)?),
         "check" => {
@@ -522,7 +580,8 @@ fn count(m: &[(&str, &Value)], k: &str) -> R<Option<usize>> {
 /// The fields of one condition: a rule's own, a leg's or an `all_of`'s.
 const COND_FIELDS: &[&str] = &["where", "tf", "match", "head", "raw_max"];
 
-fn cond(m: &[(&str, &Value)], window: u64) -> R<Cond> {
+fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
+    let window = env.window;
     let head = count(m, "head")?;
     let raw_max = count(m, "raw_max")?;
     let Value::Arr(w) = get(m, "where").ok_or("no where")? else {
@@ -536,11 +595,11 @@ fn cond(m: &[(&str, &Value)], window: u64) -> R<Cond> {
     if raw_max.is_some() && !parts {
         return Err("raw_max: only for a part or a field".into());
     }
-    let mut upto = 0;
+    let (mut raw_upto, mut parts_upto) = (0, 0);
     if targets.iter().any(|t| matches!(t, Target::Raw)) {
-        upto = head.ok_or("where: raw needs a head")?;
-        if upto as u64 > window {
-            return Err(format!("head {upto}: past the window, {window}"));
+        raw_upto = head.ok_or("where: raw needs a head")?;
+        if raw_upto as u64 > window {
+            return Err(format!("head {raw_upto}: past the window, {window}"));
         }
     }
     if parts {
@@ -551,7 +610,7 @@ fn cond(m: &[(&str, &Value)], window: u64) -> R<Cond> {
         if n > MAX_CAPTURE {
             return Err(format!("window {n}: a part needs a raw_max"));
         }
-        upto = upto.max(n as usize);
+        parts_upto = n as usize;
     }
     let tf = tfs(get(m, "tf"))?;
     let Value::Arr(ms) = get(m, "match").ok_or("no match")? else {
@@ -560,13 +619,14 @@ fn cond(m: &[(&str, &Value)], window: u64) -> R<Cond> {
     if ms.is_empty() || ms.len() > MAX_OPS {
         return Err(format!("match: 1 to {MAX_OPS} operators"));
     }
-    let ops = ms.iter().map(op).collect::<R<Vec<_>>>()?;
+    let ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
     Ok(Cond {
         targets,
         tf,
         ops,
         head,
-        upto,
+        raw_upto,
+        parts_upto,
     })
 }
 
@@ -607,7 +667,7 @@ fn tag_of(m: &[(&str, &Value)]) -> R<String> {
     Ok(tag.to_string())
 }
 
-fn rule(v: &Value, window: u64) -> R<Rule> {
+fn rule(v: &Value, env: &Env) -> R<Rule> {
     let fields = obj(v, "rule")?;
     // first of all: a rule for a later engine says so, whatever fields or
     // values this one does not know it also has
@@ -694,7 +754,7 @@ fn rule(v: &Value, window: u64) -> R<Rule> {
     let legs = match get(&m, "legs") {
         None => vec![Leg {
             tag: None,
-            cond: cond(&m, window)?,
+            cond: cond(&m, env)?,
         }],
         Some(l) => {
             if let Some(k) = COND_FIELDS
@@ -716,7 +776,7 @@ fn rule(v: &Value, window: u64) -> R<Rule> {
                 let lm = members(obj(x, "legs")?, &known, "legs")?;
                 legs.push(Leg {
                     tag: Some(tag_of(&lm)?),
-                    cond: cond(&lm, window)?,
+                    cond: cond(&lm, env)?,
                 });
             }
             legs
@@ -736,7 +796,7 @@ fn rule(v: &Value, window: u64) -> R<Rule> {
         }
         for x in a {
             let cm = members(obj(x, "all_of")?, COND_FIELDS, "all_of")?;
-            all_of.push(cond(&cm, window)?);
+            all_of.push(cond(&cm, env)?);
         }
     }
     let (mut methods, mut cts) = (None, None);
@@ -769,7 +829,8 @@ fn rule(v: &Value, window: u64) -> R<Rule> {
         legs,
         all_of,
         methods,
-        cts,
+        ct_strings: cts,
+        cts: None,
     })
 }
 
@@ -779,6 +840,7 @@ impl RuleSet {
             sha256: sha,
             window: WINDOW_DEFAULT,
             rules: Vec::new(),
+            cts: None,
             not_loaded: Vec::new(),
             error: Some(error),
         }
@@ -843,8 +905,13 @@ impl RuleSet {
             sha256: sha,
             window,
             rules: Vec::new(),
+            cts: None,
             not_loaded: Vec::new(),
             error: None,
+        };
+        let env = Env {
+            window,
+            left: Cell::new(MAX_NEEDLE_BYTES),
         };
         for (i, v) in rules.iter().enumerate() {
             let name = match v {
@@ -854,7 +921,7 @@ impl RuleSet {
                 },
                 _ => format!("#{i}"),
             };
-            match rule(v, window) {
+            match rule(v, &env) {
                 Ok(r) if set.rules.iter().any(|x| x.id == r.id) => {
                     set.not_loaded.push((name, "repeated id".into()));
                 }
@@ -881,7 +948,57 @@ impl RuleSet {
                 }
             }
         }
+        if let Err(e) = set.index_cts() {
+            return RuleSet::empty(sha, e);
+        }
         set
+    }
+
+    /// One automaton for every rule's `when.ct`.
+    fn index_cts(&mut self) -> R<()> {
+        let mut all: Vec<Vec<u8>> = self
+            .rules
+            .iter()
+            .flat_map(|r| r.ct_strings.iter().flatten().cloned())
+            .collect();
+        all.sort();
+        all.dedup();
+        for r in &mut self.rules {
+            let of = |s: &Vec<u8>| all.binary_search(s).ok();
+            r.cts = r
+                .ct_strings
+                .as_ref()
+                .map(|v| v.iter().filter_map(of).collect());
+        }
+        if !all.is_empty() {
+            let ac = AhoCorasickBuilder::new()
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(&all)
+                .map_err(|e| format!("when.ct: {e}"))?;
+            self.cts = Some(Cts { ac, n: all.len() });
+        }
+        Ok(())
+    }
+
+    /// Which of the `when.ct` strings the request's Content-Type holds.
+    fn cts_in(&self, headers: &[(&[u8], &[u8])]) -> Vec<bool> {
+        let Some(c) = &self.cts else {
+            return Vec::new();
+        };
+        let ct = first_header(headers, b"content-type").to_ascii_lowercase();
+        let mut seen = vec![false; c.n];
+        let mut left = c.n;
+        for m in c.ac.find_overlapping_iter(&ct) {
+            let s = &mut seen[m.pattern().as_usize()];
+            if !*s {
+                *s = true;
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        seen
     }
 
     /// The `set=` identity: the file's sha256, first 12 hex digits.
@@ -925,11 +1042,11 @@ impl RuleSet {
     /// What to keep of a request's body for the rules its method and
     /// Content-Type let run.
     pub fn needs(&self, method: &[u8], headers: &[(&[u8], &[u8])]) -> Needs {
-        let ct = ct_lower(headers);
+        let ct = self.cts_in(headers);
         let mut n = Needs::default();
         for r in self.rules.iter().filter(|r| r.when(method, &ct)) {
             for c in r.legs.iter().map(|l| &l.cond).chain(&r.all_of) {
-                n.capture = n.capture.max(c.upto);
+                n.capture = n.capture.max(c.raw_upto).max(c.parts_upto);
                 for t in &c.targets {
                     n.parts |= t.parts();
                     if matches!(t, Target::RawHead) {
@@ -949,7 +1066,7 @@ impl RuleSet {
 
     /// [`Self::eval`] with a budget of the caller's.
     pub fn eval_within(&self, req: &Request, budget: usize) -> (Vec<Hit>, Vec<u32>) {
-        let ct = ct_lower(req.headers);
+        let ct = self.cts_in(req.headers);
         let run = Run {
             req,
             lower: OnceCell::new(),
@@ -991,20 +1108,15 @@ impl RuleSet {
     }
 }
 
-/// The Content-Type `when.ct` reads.
-fn ct_lower(headers: &[(&[u8], &[u8])]) -> Vec<u8> {
-    first_header(headers, b"content-type").to_ascii_lowercase()
-}
-
 impl Rule {
-    fn when(&self, method: &[u8], ct_lower: &[u8]) -> bool {
+    fn when(&self, method: &[u8], cts: &[bool]) -> bool {
         self.methods
             .as_ref()
             .is_none_or(|ms| ms.iter().any(|m| m.as_slice() == method))
             && self
                 .cts
                 .as_ref()
-                .is_none_or(|cs| cs.iter().any(|c| contains(ct_lower, c)))
+                .is_none_or(|cs| cs.iter().any(|&c| cts[c]))
     }
 }
 
@@ -1029,10 +1141,6 @@ struct View<'a> {
     /// `bytes` are the raw body's, from this offset on: a transform of them is
     /// a view of the whole capture's, made once.
     at: Option<usize>,
-}
-
-fn contains(h: &[u8], n: &[u8]) -> bool {
-    n.is_empty() || h.windows(n.len()).any(|w| w == n)
 }
 
 /// One request against the rules.
@@ -1112,8 +1220,8 @@ impl<'a> Run<'_, 'a> {
             let ans = match t {
                 Target::RawHead if !self.has(RAW_HEAD) => Ans::Unread,
                 Target::RawHead => one(&req.raw[..req.raw.len().min(RAW_HEAD)], Some(0)),
-                Target::Raw if !self.has(c.upto) => Ans::Unread,
-                Target::Raw => one(&req.raw[..req.raw.len().min(c.upto)], Some(0)),
+                Target::Raw if !self.has(c.raw_upto) => Ans::Unread,
+                Target::Raw => one(&req.raw[..req.raw.len().min(c.raw_upto)], Some(0)),
                 Target::Header(n) => match one(first_header(req.headers, n), None) {
                     Ans::Hit(mut m) => {
                         m.key = Some(n.clone());
@@ -1134,13 +1242,13 @@ impl<'a> Run<'_, 'a> {
     /// A target that is a list: the parts or fields that start in the bytes the
     /// condition reads, each cut where those end.
     fn parts(&self, c: &Cond, t: &Target) -> Ans<Match> {
-        let raw = &self.req.raw[..self.req.raw.len().min(c.upto)];
+        let raw = &self.req.raw[..self.req.raw.len().min(c.parts_upto)];
         match self.req.body {
             Body::Unread => Ans::Unread,
             Body::Other => Ans::No,
-            _ if !self.has(c.upto) => Ans::Unread,
+            _ if !self.has(c.parts_upto) => Ans::Unread,
             Body::Parts(ps) => {
-                for p in ps.iter().filter(|p| p.start < c.upto) {
+                for p in ps.iter().filter(|p| p.start < c.parts_upto) {
                     if !self.pay(STEP) {
                         return Ans::Unread;
                     }
@@ -1189,9 +1297,13 @@ impl<'a> Run<'_, 'a> {
                 if !self.pay(raw.len()) {
                     return Ans::Unread;
                 }
+                let cut = (raw.len() as u64) < self.req.body_len;
                 for p in form::pairs(raw) {
                     if !self.pay(STEP + p.name.len() + p.value.len()) {
                         return Ans::Unread;
+                    }
+                    if cut && p.name_at + p.name.len() == raw.len() {
+                        break; // not all of its name is in the bytes read
                     }
                     let name = form::decode(p.name);
                     if !form::registers(&name) {

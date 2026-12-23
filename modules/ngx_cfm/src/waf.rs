@@ -152,6 +152,8 @@ pub struct Capture {
     needs: Needs,
     raw: Vec<u8>,
     len: u64,
+    /// The Content-Type the body was read under.
+    ct: Vec<u8>,
     read: Read,
     status: BodyStatus,
 }
@@ -161,11 +163,17 @@ impl Capture {
     /// `r` is a live main request.
     pub unsafe fn new(set: &RuleSet, r: *mut ngx_http_request_t) -> Capture {
         // SAFETY: the request's method and headers, alive with it
-        let needs = unsafe { set.needs(str_of(&(*r).method_name), &headers(r)) };
+        let (needs, ct) = unsafe {
+            (
+                set.needs(str_of(&(*r).method_name), &headers(r)),
+                crate::content_type((*r).headers_in.content_type).into_owned(),
+            )
+        };
         Capture {
             needs,
             raw: Vec::new(),
             len: 0,
+            ct,
             read: Read::No,
             status: BodyStatus::Unparsed,
         }
@@ -229,19 +237,33 @@ impl Capture {
             _ => Vec::new(),
         };
         // SAFETY: as above
-        let (method, hs) = unsafe { (str_of(&(*r).method_name), headers(r)) };
+        let (method, hs, ct) = unsafe {
+            (
+                str_of(&(*r).method_name),
+                headers(r),
+                crate::content_type((*r).headers_in.content_type),
+            )
+        };
+        // the Lua changed it since: the origin reads another body than the
+        // scanner did
+        let same = *ct == *self.ct;
         let req = Request {
             method,
             headers: &hs,
             raw: &self.raw,
             body_len: self.len,
             body: match self.read {
+                _ if !same => Body::Unread,
                 Read::No => Body::Unread,
                 Read::Other => Body::Other,
                 Read::Form => Body::Form,
                 Read::Parts(_) => Body::Parts(&parts),
             },
-            body_status: self.status,
+            body_status: if same {
+                self.status
+            } else {
+                BodyStatus::Unparsed
+            },
         };
         set.line(&req).into_bytes()
     }

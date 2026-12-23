@@ -1,4 +1,4 @@
-//! cfm-waf: cfm-edge's native WAF engine (NATIVE-WAF.md, phase 1).
+//! cfm-waf: cfm-edge's native WAF engine (NATIVE-WAF.md).
 //!
 //! CFM ships its rules as data (`/etc/cfm-edge/cfm-waf.rules`, JSON); this
 //! crate reads them strictly ([`RuleSet::load`]) and matches them against what
