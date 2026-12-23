@@ -56,8 +56,14 @@ fuzz_target!(|data: &[u8]| {
     }
     // a host whose PHP reads few or many files (cfm_body_max_uploads), and
     // every file read, as by default, with few places for those with evidence
-    for (n, places) in [(2, 1000), (64, 1000), (Limits::ALL_FILES, 8)] {
-        let l = Limits { php_max_file_uploads: n, max_evidence_files: places, ..Limits::default() };
+    // (they count only past max_parts: few of those too, or no input gets there)
+    for (n, places, parts) in [(2, 1000, 256), (64, 1000, 256), (Limits::ALL_FILES, 8, 256), (Limits::ALL_FILES, 2, 2)] {
+        let l = Limits {
+            php_max_file_uploads: n,
+            max_evidence_files: places,
+            max_parts: parts,
+            ..Limits::default()
+        };
         let f = run_with(&ct, &[body], l.clone());
         check_bounds(&f, &l);
         common::check_summary_max(&f, 4096);
