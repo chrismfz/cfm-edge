@@ -86,7 +86,7 @@ pub const ID_MAX: i64 = 99_999;
 pub const MAX_CAPTURE: u64 = 1 << 20;
 /// The work one request may cost the matcher, in bytes read (a transform's, an
 /// operator's), plus [`STEP`] for every value and operator: 2 ns each, 5 at
-/// worst. Regular expressions may compute as much again by half. Past it no rule is
+/// worst. Regular expressions may compute for as much again. Past it no rule is
 /// answered: the ones left are named in `nr=`. A rule like 402 reads about
 /// 10 KB.
 pub const BUDGET: usize = 4 << 20;
@@ -1177,7 +1177,7 @@ impl RuleSet {
             lower: OnceCell::new(),
             headers: OnceCell::new(),
             left: Cell::new(budget),
-            rx: Cell::new(budget / 2),
+            rx: Cell::new(budget),
             spent: Cell::new(false),
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
@@ -1499,6 +1499,7 @@ impl<'a> Run<'_, 'a> {
         for (i, tf) in c.tf.iter().enumerate() {
             let next: Cow<[u8]> = match (tf, v.at) {
                 (Tf::Php, _) => continue,
+                _ if val.is_empty() => break, // it stays that
                 (Tf::Lowercase, Some(at)) if in_place => {
                     let raw = self.req.raw;
                     if self.lower.get().is_none() && !self.pay(raw.len()) {
@@ -1508,7 +1509,7 @@ impl<'a> Run<'_, 'a> {
                     Cow::Borrowed(&low[at..at + n])
                 }
                 _ => {
-                    if !self.pay(tf.work() * val.len()) {
+                    if !self.pay(STEP + tf.work() * val.len()) {
                         return Ans::Unread;
                     }
                     match tf.apply(&val, short) {
@@ -1603,7 +1604,9 @@ impl<'a> Run<'_, 'a> {
                     (Some(left == 0), None, first)
                 }
                 OpKind::Eq(vs) | OpKind::Prefix(vs) | OpKind::Suffix(vs) => {
-                    if !self.pay(vs.len()) {
+                    // each is compared up to where it differs
+                    let n = val.len();
+                    if !self.pay(vs.iter().map(|s| 1 + s.len().min(n) / 16).sum()) {
                         return Ans::Unread;
                     }
                     match &op.kind {
@@ -1626,16 +1629,13 @@ impl<'a> Run<'_, 'a> {
                         _ => find(None),
                     }
                 }
-                OpKind::Rx(r) if r.at_end && more => not_said,
-                // it may read the value again, backwards
-                OpKind::Rx(_) if !self.pay(val.len()) => return Ans::Unread,
                 OpKind::Rx(r) => {
                     let share = self.rx.get() / RX_SHARE;
                     let mut left = share;
-                    let found = r.find(val, more, &mut left);
+                    let found = r.find(val, short, &mut left);
                     self.rx.set(self.rx.get() - (share - left));
                     match found {
-                        Found::At(at) => (Some(true), None, at),
+                        Found::At(at) => find(Some(at)),
                         Found::No => find(None),
                         Found::Unread => not_said,
                     }

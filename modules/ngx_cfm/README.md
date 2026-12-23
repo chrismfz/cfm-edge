@@ -68,7 +68,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit (`o=`: the
   offset in the raw body; a hit on a part's name or type says where its
   content starts, one on a `header` or `body_status` is the offset in that
-  value). `k=` is the field's name, at most 64 bytes of it. No line ("not
+  value; `rx` says where its match ends). `k=` is the field's name, at most 64 bytes of it. No line ("not
   found") for a body not read, cut short, or without a loaded rule: not
   reported, never clean.
 - **`nr=`: not reported.** The rule applies to the request (`when`), but the

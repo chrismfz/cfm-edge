@@ -912,7 +912,8 @@ What the text above left open:
   searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
 - **What a file may cost to load:** 1 MB of strings to compare with, and 64 MB
   of automata made of them (16 MB of the fast kind, then the compact one). A
-  rule past either is left out. The worst file found takes 37 MB and 0.6 s, so
+  rule past either is left out. The worst file found takes 37 MB, and one
+  of regular expressions 1.5 s, so
   none exhausts a `-t`.
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
   packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
@@ -938,21 +939,27 @@ What the text above left open:
   a limit here. It is no new crate: `ngx_cfm`'s `Cargo.lock` had it, and
   `regex-syntax`, at the same versions for the build (bindgen). The syntax is
   `regex`'s, without backreferences and look-around. `.`, `\w`, `\s`, `\b` and
-  `(?i)` are ASCII's; `$` is the end only, not before a last newline as in PCRE.
+  `(?i)` are ASCII's (in `(?u:…)`, `.` and `[^…]` take a whole UTF-8 character);
+  `$` is the end only, not before a last newline as in PCRE.
 - **What a pattern may cost.** To load: 4096 bytes, 64 KB for its automaton (a
   larger one is refused); its memory counts in the 64 MB of the file's
-  automata, which hold about 200 patterns. The worst file loads in about 0.6 s
-  and 23 MB. To run: the matcher computes a transition the first time an input
-  needs it and keeps it, up to 128 KB, then starts afresh. An ordinary search
-  over 32 KB takes 60 to 100 µs. An input chosen against a pattern can need a
-  new transition for every byte, so the search is our own walk over
-  `regex-automata`'s DFA, which pays for each one as it is computed.
-- **Regular expressions pay from their own half budget,** and one search takes
-  at most a quarter of what is left of it (1 to 3 ms). Past that its rule is
-  `nr=`; the rules after it still run, and nothing a request leaves behind takes
-  from the next one's share. A request that spends everything there is
-  to spend, on patterns written to be slow, takes about 20 ms; an ordinary one
-  well under one.
+  automata, which hold about 330 patterns. The worst file found takes about
+  1.5 s. To run: the matcher computes a transition the first time an
+  input needs it and keeps it, up to 128 KB, then starts afresh. An ordinary
+  search over 32 KB takes 60 to 100 µs, and up to 0.5 ms the first time in a
+  worker. An input chosen against a pattern can need a new transition for every
+  byte, so the search is our own walk over `regex-automata`'s DFA, which pays for
+  each one as it is computed, by the size of the state it starts from.
+- **Regular expressions pay from a budget of their own,** as large as the
+  request's other one, and one search takes at most a quarter of what is left of
+  it (about 3 ms). Past that its rule is `nr=`; the rules after it still run. Any
+  pattern tried reads 32 KB of ordinary text in a new worker within a quarter,
+  so what other requests left in the cache does not decide whether it is read. A
+  file with many large alternations is the exception: about eight lists of 90
+  words each on 32 KB is what a new worker's first request pays for, and the
+  next ones are `nr=` until the cache is warm. A
+  request that spends everything there is to spend takes 10 to 15 ms, 30 with a
+  file of patterns made for it; an ordinary one well under one.
 - **A value that does not decode matches nothing,** a negated operator
   included, as the Lua's `nil`. With `multi` the readings before it count.
 - **`multi`** is a field of a condition (a rule's own, a leg's, an `all_of`'s).
@@ -962,8 +969,8 @@ What the text above left open:
 - **A value that goes on past the bytes read** (`raw_max`, `window`) is not
   its whole self. A needle found in what was read is a hit and one not found is
   none, as in the Lua. What only the whole value can say is `nr=`: a negated
-  operator that is not already false, `suffix`, an `rx` with `$` or with `\b`
-  at the cut, and `eq` or `prefix` when the rest decides. After any transform
+  operator that is not already false, `suffix`, an `rx` with `$`, one whose
+  `\b` or `\B` looks past the cut, and `eq` or `prefix` when the rest decides. After any transform
   but `php` and `lowercase` every negated operator, `eq` and `prefix` is `nr=`,
   because the rest may change how the last bytes read. An operator that is false
   on the bytes read still makes the rule a miss.
@@ -972,18 +979,20 @@ What the text above left open:
   A positive operator after a transform speaks of the bytes read: an entity or a
   comment the cut falls in reads as it stands there, and base64 that turns out
   invalid further on is not refused. `suffix` and `$` are refused with `head`
-  and on `raw_head`.
+  and on `raw_head`; a `\b` that looks past those is `nr=` there too.
 - **`o=`** stays exact through `lowercase`. After any other transform that
-  changed the value it says where the value starts. For `rx` it is the start
-  of the match that ends first, which need not be the leftmost one.
+  changed the value it says where the value starts. For `rx` it is where
+  the match that ends first ends: a DFA does not know where one began, and
+  finding out would cost a second search.
 - **Transforms are paid for** from the request's budget, by what their worst
-  byte takes (`html_entity` 12, the others 1 or 3). None is
+  byte takes (`html_entity` 12, the others 1 or 3) and 16 for each value. None is
   quadratic, none makes a value more than a fifth longer.
 - **The tests:** `make test-rust` runs the Lua twins against CFM's Lua on
   60 000 made-up values (it needs `luajit` and CFM's checkout, and fails
   without them) and Coraza's vectors, with Coraza's own answers.
   `tests/t/cfm_waf.t` 39 checks `lua_base64` on the edge itself. The fuzz
-  target `ops` compares `rx` with the plain matcher, and what is said of a
+  target `ops` compares `rx` with the plain matcher, on a value that ends and
+  on one that goes on with every kind of byte, and what is said of a
   value cut at every length up to 48 bytes with what is said of the whole one:
   the same, or `nr=`. The fixture in CFM's CI comes with PR 7.
 

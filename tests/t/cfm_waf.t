@@ -786,7 +786,7 @@ my $pm = sub { qq({"op": "pm", "v": ["$_[0]"]}) };
 [map { "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 1\r\nX-A: $_\r\n\r\na" }
   "x=SyStem ( \$_GET[1])", "xy.php", "a\xffb", "a%zz", "%3c", "clean"]
 --- response_body_like eval
-[qr/ done=1 1:T;t=header;k=x-a;o=2;past=0\]$/,
+[qr/ done=1 1:T;t=header;k=x-a;o=16;past=0\]$/,
  qr/ done=1 2:T;t=header;k=x-a;o=0;past=0 3:T;t=header;k=x-a;o=2;past=0\]$/,
  qr/ done=1 4:T;t=header;k=x-a;o=1;past=0 5:T;t=header;k=x-a;o=1;past=0\]$/,
  qr/ done=1 6:T;t=header;k=x-a;o=1;past=0\]$/,
@@ -807,7 +807,7 @@ srand(7);
 my $bad = join "", map { rand() < 0.5 ? "a" : "b" } 1..32768;
 [::post("/up", $bad), ::post("/up", "x" x 9000 . "a" x 101 . "c"), ::post("/up", $bad), ::post("/up", "x")]
 --- response_body_like eval
-[qr/ done=1 nr=1\]$/, qr/ done=1 1:T;t=raw;o=9000;past=0\]$/, qr/ done=1 nr=1\]$/, qr/ done=1\]$/]
+[qr/ done=1 nr=1\]$/, qr/ done=1 1:T;t=raw;o=9102;past=0\]$/, qr/ done=1 nr=1\]$/, qr/ done=1\]$/]
 --- no_error_log
 [error]
 

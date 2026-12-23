@@ -13,7 +13,7 @@ use cfm_waf::{Body, BodyStatus, Part, Request, RuleSet};
 use libfuzzer_sys::fuzz_target;
 use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
 use regex_automata::util::syntax;
-use regex_automata::{Anchored, Input};
+use regex_automata::Input;
 use std::sync::OnceLock;
 
 const TFS: [&str; 10] = [
@@ -74,22 +74,30 @@ fn rx(p: &str, value: &[u8]) {
         .build(p)
         .expect("Rx took it");
     let mut c = plain.create_cache();
-    let first = plain.find(&mut c, value).map(|m| m.start());
+    // whether a match ends in the first `n` bytes of `s`, by what follows them
+    let mut within = |s: &[u8], n: usize| plain.is_match(&mut c, Input::new(s).range(..n));
+    let n = value.len();
+    let whole = within(value, n);
     // again and again: the later ones find the transitions of the first
-    for n in [1 << 14, usize::MAX, usize::MAX, 0] {
-        let mut left = n;
+    for l in [1 << 14, usize::MAX, usize::MAX, 0] {
+        let mut left = l;
         match rx.find(value, false, &mut left) {
-            Found::No => assert_eq!(first, None),
-            // a match does start there
-            Found::At(Some(at)) => {
-                assert!(first.is_some_and(|f| f <= at));
-                let there = Input::new(value).range(at..).anchored(Anchored::Yes);
-                assert!(plain.is_match(&mut c, there));
+            Found::No => assert!(!whole),
+            // the first place where one ends
+            Found::At(at) => {
+                assert!(within(value, at));
+                assert!(at == 0 || !within(value, at - 1));
             }
-            Found::At(None) => assert!(first.is_some() && n < usize::MAX),
-            Found::Unread => assert!(n < usize::MAX),
+            Found::Unread => assert!(l < usize::MAX),
         }
-        assert!(left <= n);
+        assert!(left <= l);
+    }
+    // more follows: only what holds whatever it is
+    let then = [b'a', b'_', b' ', 0xff, b'\n'].map(|b| within(&[value, &[b]].concat(), n));
+    match rx.find(value, true, &mut usize::MAX.clone()) {
+        Found::No => assert_eq!(then, [false; 5]),
+        Found::At(at) => assert!(at <= n && then == [true; 5]),
+        Found::Unread => assert!(rx.at_end || then.contains(&true) && then.contains(&false)),
     }
 }
 

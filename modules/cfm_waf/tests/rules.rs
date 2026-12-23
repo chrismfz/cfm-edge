@@ -666,7 +666,18 @@ fn what_work_costs() {
     assert_eq!(cost(&rule("raw_head", &low), &q), 216);
     // a transform, by what its worst byte takes
     let html = format!(r#""tf": ["html_entity"], {pm}"#);
-    assert_eq!(cost(&rule("raw_head", &html), &q), 116 + 1200);
+    assert_eq!(cost(&rule("raw_head", &html), &q), 116 + 16 + 1200);
+    // many small values: each transform of each has its price
+    let many = b"a=b&".repeat(100);
+    let tiny = Request {
+        body: Body::Form,
+        ..req(b"POST", CT_UE, &many)
+    };
+    let tfs = format!(r#""tf": ["cmdline", "compress_ws"], {pm}"#);
+    assert_eq!(
+        cost(&rule("field", &tfs), &tiny),
+        400 + 100 * (18 + 2 * 19 + 17) + 16
+    );
     let two = RuleSet::load(
         file(
             &[1, 2]
@@ -1002,26 +1013,26 @@ fn rx_operator() {
             r"(?i)system\\s*\\(\\s*\\$_(?:get|post)",
             b"x=SyStem ( $_POST[1])"
         ),
-        "o=2"
+        "o=17"
     );
-    // the match that ends first, and of those the longest
-    assert_eq!(r("ab+c|b", b"xabbbc"), "o=2");
-    assert_eq!(r("bb|abb|b+c", b"xabbbc"), "o=1");
-    assert_eq!(r("abc|bc|c", b"xabc"), "o=1");
+    // where the match that ends first ends
+    assert_eq!(r("ab+c|b", b"xabbbc"), "o=3");
+    assert_eq!(r("bb|abb|b+c", b"xabbbc"), "o=4");
+    assert_eq!(r("abc|bc|c", b"xabc"), "o=4");
     assert_eq!(r("^b", b"ab"), "");
     assert_eq!(r("^$", b""), "o=0"); // an absent header is ""
-    assert_eq!(r("a$", b"ba"), "o=1");
+    assert_eq!(r("a$", b"ba"), "o=2");
     assert_eq!(r("a$", b"a\n"), ""); // not PCRE's: `$` is the end only
                                      // bytes: `.` is one, whatever its value, but a newline; a class is ASCII
-    assert_eq!(r("a.b", b"a\xffb"), "o=0");
+    assert_eq!(r("a.b", b"a\xffb"), "o=3");
     assert_eq!(r("a.b", b"a\nb"), "");
-    assert_eq!(r("(?s)a.b", b"a\nb"), "o=0");
-    assert_eq!(r("^..$", "é".as_bytes()), "o=0");
+    assert_eq!(r("(?s)a.b", b"a\nb"), "o=3");
+    assert_eq!(r("^..$", "é".as_bytes()), "o=2");
     assert_eq!(r(r"^\\w$", "é".as_bytes()), "");
     assert_eq!(r("(?i)É", "é".as_bytes()), ""); // case is ASCII's
-    assert_eq!(r("é", "aé".as_bytes()), "o=1");
-    assert_eq!(r(r"\\x00\\xff", b"a\0\xff"), "o=1");
-    assert_eq!(r(r"\\bor\\b", b"for or"), "o=4");
+    assert_eq!(r("é", "aé".as_bytes()), "o=3");
+    assert_eq!(r(r"\\x00\\xff", b"a\0\xff"), "o=3");
+    assert_eq!(r(r"\\bor\\b", b"for or"), "o=6");
 }
 
 #[test]
@@ -1139,7 +1150,12 @@ fn values_cut_at_the_window() {
             "nr=7",
         ),
         (r#"{"op": "rx", "v": "d$"}"#, "abcdef", 6, "nr=7"),
-        (r#"{"op": "rx", "v": "^abcd"}"#, "abcdef", 6, hit),
+        (
+            r#"{"op": "rx", "v": "^abcd"}"#,
+            "abcdef",
+            6,
+            "7:T;t=field;k=b;o=6;past=0",
+        ),
         (r#"{"op": "prefix", "v": "abcde"}"#, "abcdef", 6, "nr=7"),
         (
             r#"{"op": "prefix", "v": ["ab", "abcde"]}"#,
@@ -1195,11 +1211,20 @@ fn values_cut_at_the_window() {
             6,
             "nr=7",
         ),
-        // the next byte decides a `\b` at the cut
+        // what follows decides a look-around at the cut
+        (r#"{"op": "rx", "v": "bcd\\B"}"#, "abcdef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "d\\b{end}"}"#, "abcdef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "!\\b"}"#, "abc!ef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "!\\b{start}"}"#, "abc!ef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "bc\\b"}"#, "abcdef", 6, ""),
         (r#"{"op": "rx", "v": "bcd\\b"}"#, "abcdef", 6, "nr=7"),
-        (r#"{"op": "rx", "v": "\\babc"}"#, "abcdef", 5, "nr=7"),
-        (r#"{"op": "rx", "v": "\\babc"}"#, "abcdef", 6, hit),
-        (r#"{"op": "rx", "v": "\\babc"}"#, "abc-ef", 6, hit),
+        // ... and not one in front of a match
+        (
+            r#"{"op": "rx", "v": "\\babc"}"#,
+            "abcdef",
+            5,
+            "7:T;t=field;k=b;o=5;past=0",
+        ),
         // an operator that is false on these bytes decides, wherever it stands
         (
             r#"{"op": "suffix", "v": "cd"}, {"op": "prefix", "v": "x"}"#,
@@ -1215,6 +1240,29 @@ fn values_cut_at_the_window() {
         assert_eq!(r(op, value, max), want, "{op} {value} {max}");
     }
     // `head` cuts too: the value is then its first bytes, but for its encoding
+    // and what a pattern sees behind them
+    for (p, want) in [
+        (r"on\\b", "nr=7"),
+        (r"on\\B", "nr=7"),
+        (r"ni\\b", ""),
+        (r"\\bun", "7:T;t=raw_head;o=253;past=0"),
+    ] {
+        for (negate, want) in [
+            (false, want),
+            (true, if want.len() < 9 { want } else { "" }),
+        ] {
+            let set = one(&format!(
+                r#"{{"id": 7, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{{"op": "rx", "v": "{p}", "negate": {negate}}}]}}"#
+            ));
+            let body = [&[b' '; 251][..], b"unionized"].concat();
+            let want = if negate && want.is_empty() && p == r"ni\\b" {
+                "7:T;t=raw_head;o=0;past=0"
+            } else {
+                want
+            };
+            assert_eq!(hits(&set, &req(b"POST", &[], &body)), want, "{p} {negate}");
+        }
+    }
     let set = one(
         r#"{"id": 7, "tag": "T", "where": [{"t": "raw"}], "head": 5, "match": [{"op": "validate_urlenc"}]}"#,
     );
@@ -1400,6 +1448,30 @@ fn noise(seed: u64, n: usize, set: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// `multi` on a cut value: each reading says for itself whether it knows.
+#[test]
+fn multi_on_a_cut_value() {
+    let r = |tf: &str, op: &str, body: &[u8], max: usize| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "field"}}], "raw_max": {max}, "multi": true, "tf": [{tf}], "match": [{op}]}}"#
+        ));
+        let form = Request {
+            body: Body::Form,
+            ..req(b"POST", CT_UE, body)
+        };
+        hits(&set, &form)
+    };
+    let hit = "7:T;t=field;k=b;o=2;past=0";
+    let eq = r#"{"op": "eq", "v": "AB"}"#;
+    // as sent it may still be `AB`; in lower case it is not
+    assert_eq!(r(r#""lowercase""#, eq, b"b=AB", 3), "nr=7");
+    assert_eq!(r(r#""lowercase""#, eq, b"b=xB", 3), "");
+    // a prefix as sent is one, whatever a transform after it may say
+    let prefix = r#"{"op": "prefix", "v": "a\u0000"}"#;
+    assert_eq!(r(r#""remove_nulls""#, prefix, b"b=a%00bc", 7), hit);
+    assert_eq!(r(r#""remove_nulls""#, prefix, b"b=ab%00c", 7), "nr=7");
+}
+
 /// A request cannot make the patterns cost more than their share, nor take the
 /// other rules' answers, nor the next request's.
 #[test]
@@ -1427,7 +1499,7 @@ fn a_pattern_is_paid_for() {
     for _ in 0..20 {
         assert_eq!(
             hits(&set, &req(b"POST", &[], &bad)),
-            "nr=1,2,3,4,5,6,7,8,9,10,11,12 20:T;t=raw;o=0;past=0 21:T;t=raw_head;o=2;past=0"
+            "nr=1,2,3,4,5,6,7,8,9,10,11,12 20:T;t=raw;o=14;past=0 21:T;t=raw_head;o=2;past=0"
                 .replace(
                     "21:T;t=raw_head;o=2;past=0",
                     &format!(
@@ -1438,7 +1510,7 @@ fn a_pattern_is_paid_for() {
         );
         // the next one is answered
         let got = hits(&set, &req(b"POST", &[], &good));
-        assert!(got.starts_with("1:T;t=raw;o=30000;past=0"), "{got}");
+        assert!(got.starts_with("1:T;t=raw;o=30102;past=0"), "{got}");
         assert!(!got.contains("nr="), "{got}");
     }
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
@@ -1461,8 +1533,26 @@ fn a_pattern_answers_the_next_request() {
             Rx::new(p).unwrap().find(&next, false, &mut m),
             "{i}"
         );
-        assert!(l >= m, "it cost more: {l} {m}");
+        // but for the states it finds without their price
+        assert!(l + 10_000 >= m, "it cost more: {l} {m}");
     }
+    // nor does it decide whether an ordinary value is read at all: a list of
+    // words on 32 KB of text, in a new worker
+    let words = include_str!("../src/entities.rs");
+    let list: Vec<String> = (0..90)
+        .map(|i| {
+            words[9000 + i * 97..]
+                .chars()
+                .filter(char::is_ascii_lowercase)
+                .take(4 + i % 9)
+                .collect()
+        })
+        .collect();
+    let rx = Rx::new(&format!(r"(?i)\b(?:{})\b\s*\(~", list.join("|"))).unwrap();
+    let text = &include_bytes!("../../../NATIVE-WAF.md")[..32768];
+    let mut left = 1 << 20;
+    assert_eq!(rx.find(text, false, &mut left), Found::No);
+    assert!(left > 1 << 19, "{left}");
     // what is there already costs nothing, a match and the value's end included
     let rx = Rx::new("a+b|c$").unwrap();
     for v in [&b"xaaab"[..], b"xxc", b"", b"cxa"] {

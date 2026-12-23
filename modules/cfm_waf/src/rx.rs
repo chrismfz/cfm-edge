@@ -1,8 +1,8 @@
 //! The `rx` operator: one regular expression, searched in linear time.
 //!
-//! The syntax is the `regex` crate's, on bytes, without Unicode: `.` is any byte
-//! but `\n`, `\w`, `\s`, `\b` and `(?i)` are ASCII's. No backreferences and no
-//! look-around.
+//! The syntax is the `regex` crate's, on bytes: `.` is any byte
+//! but `\n`, `\w`, `\s`, `\b` and `(?i)` are ASCII's. `(?u:.)` is a UTF-8
+//! character. No backreferences, no `(?=` or `(?<=`.
 //!
 //! The engine is the lazy DFA of `regex-automata`, which `regex` itself runs on.
 //! It computes a transition the first time an input needs it and keeps it, so an
@@ -12,59 +12,63 @@
 //! for each one as it is computed and stops when the request can pay no more.
 //! `regex` has no such limit, and does not say what a pattern takes in memory.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use regex_automata::hybrid::{dfa, regex as lazy, LazyStateID};
-use regex_automata::nfa::thompson;
+use regex_automata::hybrid::{
+    dfa::{self, DFA},
+    LazyStateID,
+};
+use regex_automata::nfa::thompson::{self, State};
 use regex_automata::util::look::Look;
+use regex_automata::util::primitives::StateID;
 use regex_automata::util::syntax;
-use regex_automata::{Anchored, Input};
+use regex_automata::Input;
 
 /// The longest pattern.
 pub const MAX_PATTERN: usize = 4096;
 /// The most a pattern's NFA may take: about 2 700 states. `(?:…){1000}` of
 /// anything passes it.
-const NFA: usize = 64 << 10;
-/// The most the DFA keeps in one worker, for each of its two directions: full,
-/// it starts afresh and goes on.
+const NFA_BYTES: usize = 64 << 10;
+/// The most the DFA keeps in one worker: full, it starts afresh and goes on.
 const CACHE: usize = 128 << 10;
-/// The most transitions remembered in [`Side::seen`], and what they take.
-const SEEN: usize = 1792;
-const SEEN_BYTES: usize = 32 << 10;
+/// What [`Kept::states`] takes beside it, at most: a table of 4096 places, for
+/// the 2 400 smallest states [`CACHE`] can hold.
+const STATES: usize = 56 << 10;
+/// The most steps [`Price::new`] takes over a pattern.
+const PRICE_WORK: usize = 200_000;
 
 pub struct Rx {
-    re: lazy::Regex,
-    /// What computing one transition costs, forward and in reverse, in the
-    /// budget's units (`rules::BUDGET`)
-    price: [usize; 2],
+    dfa: DFA,
+    price: Price,
     /// It looks for the value's end (`$`, `\z`).
     pub at_end: bool,
     /// It looks at the byte behind a match (`\b`, `\B`).
     at_next: bool,
-    /// What each direction computed so far, made on first use (one per worker:
-    /// nginx forks after the file is read, and a worker is one thread).
-    kept: Mutex<Option<[Side; 2]>>,
+    /// What was computed so far, made on first use (one per worker: nginx forks
+    /// after the file is read, and a worker is one thread).
+    kept: Mutex<Option<Kept>>,
 }
 
-struct Side {
+struct Kept {
     cache: dfa::Cache,
-    /// The transitions computed from a match state or at the value's end: the
-    /// DFA does not say of those whether it had them.
-    seen: HashSet<(LazyStateID, u16)>,
+    /// Of each state of the cache: what computing a transition from it costs,
+    /// and whether the one at the value's end is there (the DFA does not say).
+    states: HashMap<LazyStateID, (u32, bool)>,
 }
 
 /// What a search says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
     No,
-    /// A match, and where the one that ends first starts (None: that was too
-    /// much to look for).
-    At(Option<usize>),
-    /// The work left does not pay for the answer, or the byte behind `s` decides
+    /// A match, and where the one that ends first ends.
+    At(usize),
+    /// The work left does not pay for the answer, or the bytes behind `s` decide
     /// it.
     Unread,
 }
+
+struct TooMuch;
 
 impl Rx {
     pub fn new(pattern: &str) -> Result<Rx, String> {
@@ -83,12 +87,12 @@ impl Rx {
         let at_next = looks.iter().any(|l| !starts.contains(&l.as_repr()));
         let nfa = thompson::Config::new()
             .utf8(false)
-            .nfa_size_limit(Some(NFA))
+            .nfa_size_limit(Some(NFA_BYTES))
             .which_captures(thompson::WhichCaptures::None);
-        let re = lazy::Regex::builder()
+        let dfa = DFA::builder()
             .syntax(syn)
             .thompson(nfa)
-            .dfa(dfa::Config::new().cache_capacity(CACHE))
+            .configure(dfa::Config::new().cache_capacity(CACHE))
             .build(pattern)
             .map_err(|e| {
                 let (mut s, mut e) = (e.to_string(), std::error::Error::source(&e));
@@ -98,11 +102,9 @@ impl Rx {
                 }
                 one_line(&s)
             })?;
-        // at worst every NFA state is looked at
-        let price = [re.forward(), re.reverse()].map(|d| 128 + d.get_nfa().memory_usage() / 16);
         Ok(Rx {
-            re,
-            price,
+            price: Price::new(&dfa),
+            dfa,
             at_end,
             at_next,
             kept: Mutex::new(None),
@@ -111,125 +113,214 @@ impl Rx {
 
     /// What it may take: the pattern's, once, and what it keeps in each worker.
     pub fn memory(&self) -> usize {
-        [self.re.forward(), self.re.reverse()]
-            .iter()
-            .map(|d| d.memory_usage() + d.get_nfa().memory_usage() + CACHE + SEEN_BYTES)
-            .sum()
+        let price = self.price.reach.len() * size_of::<u32>();
+        self.dfa.memory_usage() + self.dfa.get_nfa().memory_usage() + price + CACHE + STATES
     }
 
     /// Whether `s` holds a match, and where. `more`: more bytes follow it.
-    /// `left`: the work it may do besides reading `s` once each way; what it
-    /// did is taken off.
+    /// `left`: the work it may do besides reading `s` once; what it did is taken
+    /// off.
     pub fn find(&self, s: &[u8], more: bool, left: &mut usize) -> Found {
+        if more && self.at_end {
+            return Found::Unread;
+        }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let [fwd, rev] = kept.get_or_insert_with(|| {
-            [self.re.forward(), self.re.reverse()].map(|d| Side {
-                cache: d.create_cache(),
-                seen: HashSet::new(),
-            })
+        let kept = kept.get_or_insert_with(|| Kept {
+            cache: self.dfa.create_cache(),
+            states: HashMap::new(),
         });
-        let end = match self.end(s, fwd, left) {
-            Ok(Some(end)) if end == s.len() && more && self.at_next => return Found::Unread,
-            Ok(Some(end)) => end,
-            Ok(None) => return Found::No,
-            Err(TooMuch) => return Found::Unread,
+        self.walk(s, more, kept, left).unwrap_or(Found::Unread)
+    }
+
+    /// A state says "match" one byte late, so that it can look ahead: a match
+    /// that ends with `s` shows after one more.
+    fn walk(&self, s: &[u8], more: bool, k: &mut Kept, left: &mut usize) -> Result<Found, TooMuch> {
+        let mut sid = k.keep(self, |d, c| {
+            d.start_state_forward(c, &Input::new(s))
+                .map_err(|_| TooMuch)
+        })?;
+        for (i, &b) in s.iter().enumerate() {
+            // no state here is a match, or dead: those end the walk
+            let mut next = self.dfa.next_state_untagged(&k.cache, sid, b);
+            if next.is_tagged() {
+                if next.is_unknown() {
+                    next = k.compute(self, sid, Some(b), left)?;
+                }
+                if next.is_match() {
+                    return Ok(Found::At(i));
+                }
+                if next.is_dead() {
+                    return Ok(Found::No);
+                }
+            }
+            sid = next;
+        }
+        let mut then = |b| Ok(k.compute(self, sid, b, left)?.is_match());
+        let (a, b) = match more && self.at_next {
+            // it looks at no more of the next byte than whether it is a letter
+            true => (then(Some(b'a'))?, then(Some(b' '))?),
+            false => {
+                let end = then(None)?;
+                (end, end)
+            }
         };
-        Found::At(self.start(&s[..end], s, rev, left).unwrap_or(None))
-    }
-
-    /// Where the match that ends first ends. A state says "match" one byte
-    /// late, so that it can look ahead.
-    fn end(&self, s: &[u8], side: &mut Side, left: &mut usize) -> Result<Option<usize>, TooMuch> {
-        let d = self.re.forward();
-        let start = d.start_state_forward(&mut side.cache, &Input::new(s));
-        let mut sid = start.map_err(|_| TooMuch)?;
-        for (i, b) in s.iter().map(|&b| Some(b)).chain([None]).enumerate() {
-            if sid.is_dead() {
-                break;
-            }
-            sid = side.next(d, sid, b, self.price[0], left)?;
-            if sid.is_match() {
-                return Ok(Some(i));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Where the longest match that ends with `m`, the start of `s`, starts.
-    fn start(
-        &self,
-        m: &[u8],
-        s: &[u8],
-        side: &mut Side,
-        left: &mut usize,
-    ) -> Result<Option<usize>, TooMuch> {
-        let d = self.re.reverse();
-        let input = Input::new(s).range(..m.len()).anchored(Anchored::Yes);
-        let start = d.start_state_reverse(&mut side.cache, &input);
-        let mut sid = start.map_err(|_| TooMuch)?;
-        let mut found = None;
-        for (i, b) in m.iter().rev().map(|&b| Some(b)).chain([None]).enumerate() {
-            if sid.is_dead() {
-                break;
-            }
-            sid = side.next(d, sid, b, self.price[1], left)?;
-            if sid.is_match() {
-                found = Some(m.len() - i);
-            }
-        }
-        Ok(found)
+        Ok(match (a, b) {
+            (true, true) => Found::At(s.len()),
+            (false, false) => Found::No,
+            _ => Found::Unread,
+        })
     }
 }
 
-struct TooMuch;
-
-impl Side {
-    /// The state after `b` (None: the value's end), paid for when it is not
-    /// there yet.
-    #[inline(always)]
-    fn next(
+impl Kept {
+    /// Asks the DFA for a state, and notes the price of one it had not.
+    fn keep(
         &mut self,
-        d: &dfa::DFA,
-        sid: LazyStateID,
-        b: Option<u8>,
-        price: usize,
-        left: &mut usize,
+        rx: &Rx,
+        ask: impl FnOnce(&DFA, &mut dfa::Cache) -> Result<LazyStateID, TooMuch>,
     ) -> Result<LazyStateID, TooMuch> {
-        if let (Some(b), false) = (b, sid.is_tagged()) {
-            let next = d.next_state_untagged(&self.cache, sid, b);
-            if !next.is_unknown() {
-                return Ok(next);
-            }
+        let (clears, had) = (self.cache.clear_count(), self.cache.memory_usage());
+        let sid = ask(&rx.dfa, &mut self.cache)?;
+        let has = self.cache.memory_usage();
+        if self.cache.clear_count() != clears {
+            // the states have other names now; the next ones are priced as they
+            // come, and the one or two left at the most there is
+            self.states.clear();
+        } else if has > had {
+            self.states.insert(sid, (rx.price.of(has - had), false));
         }
-        self.compute(d, sid, b, price, left)
+        Ok(sid)
     }
 
+    /// The state after `b` (None: the value's end), paid for unless it is known
+    /// to be there.
     #[inline(never)]
     fn compute(
         &mut self,
-        d: &dfa::DFA,
+        rx: &Rx,
         sid: LazyStateID,
         b: Option<u8>,
-        price: usize,
         left: &mut usize,
     ) -> Result<LazyStateID, TooMuch> {
-        let key = (sid, b.map_or(256, |b| u16::from(d.byte_classes().get(b))));
-        let asked = b.is_none() || sid.is_tagged();
-        if !(asked && self.seen.contains(&key)) {
-            *left = left.checked_sub(price).ok_or(TooMuch)?;
+        let (price, end) = *self.states.get(&sid).unwrap_or(&(rx.price.most, false));
+        let there = match b {
+            Some(b) => !rx.dfa.next_state_untagged(&self.cache, sid, b).is_unknown(),
+            None => end,
+        };
+        if !there {
+            *left = left.checked_sub(price as usize).ok_or(TooMuch)?;
         }
         let clears = self.cache.clear_count();
-        let next = match b {
-            Some(b) => d.next_state(&mut self.cache, sid, b),
-            None => d.next_eoi_state(&mut self.cache, sid),
-        };
-        if self.cache.clear_count() != clears || self.seen.len() == SEEN {
-            // the states have other names now
-            self.seen.clear();
-        } else if asked {
-            self.seen.insert(key);
+        let next = self.keep(rx, |d, c| {
+            let next = match b {
+                Some(b) => d.next_state(c, sid, b),
+                None => d.next_eoi_state(c, sid),
+            };
+            next.map_err(|_| TooMuch)
+        })?;
+        if b.is_none() && !end && self.cache.clear_count() == clears {
+            self.states.insert(sid, (price, true));
         }
-        next.map_err(|_| TooMuch)
+        Ok(next)
+    }
+}
+
+/// What a transition costs to compute, in the budget's units (`rules::BUDGET`),
+/// by the size of the state it starts from: that many NFA states are looked at,
+/// and all that each one leads to without a byte.
+struct Price {
+    /// How much the `n` NFA states that lead to the most lead to, at most.
+    reach: Vec<u32>,
+    /// What a new state of the DFA takes beside its NFA states.
+    state: usize,
+    /// The most any transition costs.
+    most: u32,
+}
+
+impl Price {
+    fn new(d: &DFA) -> Price {
+        let nfa = d.get_nfa();
+        let all = nfa.states().iter().map(|s| 1 + arms(s)).sum::<usize>();
+        let mut work = PRICE_WORK;
+        let mut seen = vec![(usize::MAX, StateID::ZERO); nfa.states().len()];
+        let mut reach: Vec<u32> = Vec::new();
+        for (i, s) in nfa.states().iter().enumerate() {
+            // what one byte leads to
+            let mut from = |to: StateID| {
+                let mut stack = vec![to];
+                let mut n = 0;
+                while let Some(id) = stack.pop() {
+                    n += 1;
+                    if seen[id.as_usize()] == (i, to) {
+                        continue;
+                    }
+                    seen[id.as_usize()] = (i, to);
+                    let Some(l) = work.checked_sub(1 + arms(nfa.state(id))) else {
+                        return all;
+                    };
+                    work = l;
+                    push(nfa.state(id), &mut stack);
+                }
+                n
+            };
+            let n = match s {
+                State::ByteRange { trans } => from(trans.next),
+                State::Sparse(t) => t
+                    .transitions
+                    .iter()
+                    .map(|t| from(t.next))
+                    .max()
+                    .unwrap_or(0),
+                State::Dense(t) => t.transitions.iter().map(|&t| from(t)).max().unwrap_or(0),
+                State::Look { next, .. } => from(*next),
+                _ => continue,
+            };
+            reach.push(n.min(all) as u32);
+        }
+        reach.sort_unstable_by(|a, b| b.cmp(a));
+        let mut sum = 0;
+        for n in &mut reach {
+            sum = (sum + *n as usize).min(all);
+            *n = sum as u32;
+        }
+        let mut p = Price {
+            reach,
+            // its transitions, itself twice (Arcs) with its id, and its head
+            state: d.byte_classes().alphabet_len().next_power_of_two() * size_of::<LazyStateID>()
+                + 2 * size_of::<std::sync::Arc<[u8]>>()
+                + size_of::<LazyStateID>()
+                + 9,
+            most: 0,
+        };
+        p.most = p.of(usize::MAX);
+        p
+    }
+
+    /// From a state that added `took` bytes to the cache: its NFA states take a
+    /// byte or more each.
+    fn of(&self, took: usize) -> u32 {
+        let n = took.saturating_sub(self.state).min(self.reach.len());
+        let reach = n.checked_sub(1).map_or(0, |i| self.reach[i] as usize);
+        (64 + n + 2 * reach) as u32
+    }
+}
+
+/// The ways on from an NFA state that take no byte.
+fn arms(s: &State) -> usize {
+    match s {
+        State::Union { alternates } => alternates.len(),
+        State::BinaryUnion { .. } => 2,
+        State::Look { .. } | State::Capture { .. } => 1,
+        _ => 0,
+    }
+}
+
+fn push(s: &State, to: &mut Vec<StateID>) {
+    match s {
+        State::Union { alternates } => to.extend(alternates.iter()),
+        State::BinaryUnion { alt1, alt2 } => to.extend([*alt1, *alt2]),
+        State::Look { next, .. } | State::Capture { next, .. } => to.push(*next),
+        _ => {}
     }
 }
 
@@ -238,4 +329,41 @@ impl Side {
 fn one_line(e: &str) -> String {
     let l = e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(e);
     l.trim().trim_start_matches("error: ").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full cache starts afresh, and its states' names with it: what was noted
+    /// of the old ones goes too, or a new one has another's price.
+    #[test]
+    fn what_is_known_goes_with_the_cache() {
+        let rx = Rx::new("a[ab]{100}c").unwrap();
+        let mut x = 88172645463325252u64;
+        let v: Vec<u8> = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                b"ab"[(x >> 40) as usize % 2]
+            })
+            .collect();
+        let known = || {
+            let kept = rx.kept.lock().unwrap();
+            let kept = kept.as_ref().unwrap();
+            (kept.cache.clear_count(), kept.states.len())
+        };
+        let (mut before, mut cleared) = ((0, 0), 0);
+        for part in v.chunks(150) {
+            assert_eq!(rx.find(part, false, &mut usize::MAX.clone()), Found::No);
+            let now = known();
+            if now.0 != before.0 {
+                cleared += 1;
+                assert!(before.1 > 300 && now.1 <= 152, "{before:?} {now:?}");
+            }
+            before = now;
+        }
+        assert!(cleared > 2, "{cleared}");
+    }
 }
