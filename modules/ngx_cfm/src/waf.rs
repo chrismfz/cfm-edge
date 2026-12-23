@@ -1,4 +1,4 @@
-//! `cfm_waf_rules <path>;`: the native WAF engine (NATIVE-WAF.md, phase 1).
+//! `cfm_waf_rules <path>;`: the native WAF engine (NATIVE-WAF.md).
 //!
 //! The directive reads CFM's rules file once, at configuration load, in the
 //! master: the workers inherit the loaded set, and a reload loads the file
@@ -13,16 +13,18 @@
 //! hit. The load line is at warn (nginx copies only warn and above to the
 //! stderr of `cfm-edge -t`, where CFM reads it), once per configuration load.
 //!
-//! Per request it keeps the first 256 bytes of the raw body (in the body
-//! filter, ngx_cfm's), and answers `$cfm_waf_hits` once the body was read
-//! whole: `v=1 set=<12 hex> done=1 <id>:<tag>;t=…`. A body not read, or cut
-//! short, gives no line ("not found"): not reported, never clean.
+//! Per request it keeps the body's first bytes ([`Capture`], in ngx_cfm's body
+//! filter), as many as the rules its method and Content-Type let run read, and
+//! answers `$cfm_waf_hits` once the body was read whole: `v=1 set=<12 hex>
+//! done=1 [nr=<id>,…] <id>:<tag>;t=…`. `nr=` names the rules whose input it did
+//! not have (a part, with `cfm_body` off). A body not read, or cut short, gives
+//! no line ("not found"): not reported, never clean.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use cfm_waf::{BodyStatus, Request, RuleSet};
+use cfm_waf::{Body, BodyStatus, Needs, Part, Request, RuleSet};
 use ngx::ffi::{
     NGX_LOG_WARN, ngx_command_t, ngx_conf_t, ngx_http_request_t, ngx_pool_cleanup_add, ngx_str_t,
     ngx_table_elt_t,
@@ -136,20 +138,147 @@ pub fn status_of(facts: Option<&cfm_body::Facts>) -> BodyStatus {
     }
 }
 
-/// `$cfm_waf_hits` for a request whose body was read whole.
+/// What a body is to PHP, once it was read whole.
+pub enum Read {
+    /// not parsed (`cfm_body` off), or its parts were not asked for
+    No,
+    Other,
+    Form,
+    /// and whether PHP may read others (`Facts::glued`)
+    Parts(Vec<cfm_body::Range>, bool),
+}
+
+/// What is kept of one request's body for the rules.
+pub struct Capture {
+    needs: Needs,
+    raw: Vec<u8>,
+    len: u64,
+    /// The Content-Type the body was read under.
+    ct: Vec<u8>,
+    read: Read,
+    status: BodyStatus,
+}
+
+impl Capture {
+    /// # Safety
+    /// `r` is a live main request.
+    pub unsafe fn new(set: &RuleSet, r: *mut ngx_http_request_t) -> Capture {
+        // SAFETY: the request's method and headers, alive with it
+        let (needs, ct) = unsafe {
+            (
+                set.needs(str_of(&(*r).method_name), &headers(r)),
+                crate::content_type((*r).headers_in.content_type).into_owned(),
+            )
+        };
+        Capture {
+            needs,
+            raw: Vec::new(),
+            len: 0,
+            ct,
+            read: Read::No,
+            status: BodyStatus::Unparsed,
+        }
+    }
+
+    /// The scanner reports the parts that start in the first this many bytes.
+    pub fn ranges(&self) -> u64 {
+        if self.needs.parts {
+            self.needs.capture as u64
+        } else {
+            0
+        }
+    }
+
+    pub fn feed(&mut self, data: &[u8]) {
+        self.len += data.len() as u64;
+        let cap = self.needs.capture;
+        let take = (cap - self.raw.len()).min(data.len());
+        if take == 0 {
+            return;
+        }
+        // grows with the body, never past what the rules read
+        if self.raw.capacity() - self.raw.len() < take {
+            let want = (self.raw.len() * 2).clamp(self.raw.len() + take, cap);
+            self.raw.reserve_exact(want - self.raw.len());
+        }
+        self.raw.extend_from_slice(&data[..take]);
+    }
+
+    /// The scanner read the whole body.
+    pub fn facts(&mut self, facts: &mut cfm_body::Facts) {
+        self.status = status_of(Some(facts));
+        self.read = match facts.enc {
+            cfm_body::Encoding::Urlencoded => Read::Form,
+            cfm_body::Encoding::Multipart if self.needs.parts => {
+                Read::Parts(core::mem::take(&mut facts.ranges), facts.glued)
+            }
+            cfm_body::Encoding::Multipart => Read::No,
+            _ => Read::Other,
+        };
+    }
+
+    /// `$cfm_waf_hits` for a request whose body was read whole.
+    ///
+    /// # Safety
+    /// `r` is a live main request.
+    pub unsafe fn line(&self, set: &RuleSet, r: *mut ngx_http_request_t) -> Vec<u8> {
+        let parts: Vec<Part> = match &self.read {
+            Read::Parts(v, _) => v
+                .iter()
+                .map(|p| Part {
+                    file: p.file,
+                    name: &p.name,
+                    filename: &p.filename,
+                    ct: &p.ct,
+                    class: p.class.name(),
+                    start: p.start as usize,
+                    end: p.end as usize,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        // SAFETY: as above
+        let (method, hs, ct) = unsafe {
+            (
+                str_of(&(*r).method_name),
+                headers(r),
+                crate::content_type((*r).headers_in.content_type),
+            )
+        };
+        // the Lua changed it since: the origin reads another body than the
+        // scanner did
+        let same = *ct == *self.ct;
+        let req = Request {
+            method,
+            headers: &hs,
+            raw: &self.raw,
+            body_len: self.len,
+            body: match self.read {
+                _ if !same => Body::Unread,
+                Read::No => Body::Unread,
+                Read::Other => Body::Other,
+                Read::Form => Body::Form,
+                Read::Parts(_, true) => Body::SomeParts(&parts),
+                Read::Parts(_, false) => Body::Parts(&parts),
+            },
+            body_status: if same {
+                self.status
+            } else {
+                BodyStatus::Unread
+            },
+        };
+        set.line(&req).into_bytes()
+    }
+}
+
+/// The request's header lines, in order.
 ///
 /// # Safety
-/// `r` is a live main request.
-pub unsafe fn line(
-    set: &RuleSet,
-    r: *mut ngx_http_request_t,
-    head: &[u8],
-    st: BodyStatus,
-) -> Vec<u8> {
-    // SAFETY: the request's method and its header list, alive with it
+/// `r` is a live request, and the slices are used only while it is.
+unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
+    let mut hs = Vec::new();
+    // SAFETY: the request's header list, alive with it
     unsafe {
-        let method = str_of(&(*r).method_name);
-        let mut hs: Vec<(&[u8], &[u8])> = Vec::new();
         let mut part = &raw const (*r).headers_in.headers.part;
         while !part.is_null() {
             let elts = (*part).elts as *const ngx_table_elt_t;
@@ -158,18 +287,18 @@ pub unsafe fn line(
                 if h.hash == 0 {
                     continue; // a header nginx removed
                 }
-                hs.push((str_of(&h.key), str_of(&h.value)));
+                let of = |s: &ngx_str_t| -> &'a [u8] {
+                    if s.data.is_null() || s.len == 0 {
+                        return &[];
+                    }
+                    core::slice::from_raw_parts(s.data, s.len)
+                };
+                hs.push((of(&h.key), of(&h.value)));
             }
             part = (*part).next;
         }
-        let req = Request {
-            method,
-            headers: &hs,
-            raw_head: head,
-            body_status: st,
-        };
-        set.line(&req).into_bytes()
     }
+    hs
 }
 
 /// The engine's version: a binary that has this symbol runs the native WAF

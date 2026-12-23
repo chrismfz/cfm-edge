@@ -20,7 +20,9 @@ fn run(ct: &[u8], chunks: &[&[u8]]) -> Facts {
 }
 
 fn run_with(ct: &[u8], chunks: &[&[u8]], limits: Limits) -> Facts {
-    let mut s = Scanner::new(needles(), ct, limits, Policy::default());
+    // ranges: of the parts in the window, however the body is cut
+    let upto = limits.window;
+    let mut s = Scanner::new(needles(), ct, limits, Policy::default()).with_ranges(upto);
     for c in chunks {
         s.feed(c);
     }
@@ -33,6 +35,7 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(whole.bytes, body.len() as u64);
     assert!(whole.n_parts >= whole.parts.len() as u64);
     check_bounds(&whole, &Limits::default());
+    check_ranges(&whole, &Limits::default());
     let cut = run(&ct, &common::chunks(body, &cuts));
     assert_eq!(cut, whole, "cuts {cuts:?}");
     if body.len() <= 512 {
@@ -69,6 +72,26 @@ fuzz_target!(|data: &[u8]| {
         common::check_summary_max(&f, 4096);
     }
 });
+
+/// Every multipart part PHP registers that starts in the window, and no other.
+fn check_ranges(f: &Facts, l: &Limits) {
+    let listed: Vec<_> = f
+        .parts
+        .iter()
+        .filter(|p| p.php_key.is_some() && !p.no_file && p.raw_start <= l.window)
+        .map(|p| (p.raw_start, p.raw_start + p.size, p.file, p.class))
+        .collect();
+    let mut got: Vec<_> = f.ranges.iter().map(|r| (r.start, r.end, r.file, r.class)).collect();
+    assert!(got.iter().all(|r| r.0 <= l.window && r.0 <= r.1 && r.1 <= f.bytes));
+    if f.enc != cfm_body::Encoding::Multipart {
+        assert!(got.is_empty());
+    } else if f.n_parts == f.parts.len() as u64 {
+        let mut listed = listed;
+        listed.sort_by_key(|r| (r.0, r.1, r.2));
+        got.sort_by_key(|r| (r.0, r.1, r.2));
+        assert_eq!(got, listed);
+    }
+}
 
 /// Past max_parts: the files PHP reads with evidence (ranks 0 and 1), at most
 /// max_evidence_files in each of their places and one more that rule 418 blocks

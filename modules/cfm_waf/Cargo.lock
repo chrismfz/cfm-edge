@@ -12,10 +12,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfm-body"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+]
+
+[[package]]
 name = "cfm-waf"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "cfm-body",
 ]
 
 [[package]]

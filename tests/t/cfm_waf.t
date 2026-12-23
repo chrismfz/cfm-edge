@@ -16,7 +16,13 @@
 #         is loaded, the variable is "not found";
 #   11    the FFI the Lua asks before it trusts a hit: cfm_waf_v1,
 #         cfm_waf_loaded_v1 (this worker's set and a loaded id only);
-#   12    with cfm_body on too: both lines, and body_status reads the facts.
+#   12    with cfm_body on too: both lines, and body_status reads the facts;
+#   13-31 the body targets (raw, file, field, file_name, file_ct), legs and nr=,
+#         with rule 402's shape: each leg, one part in small chunks and over
+#         HTTP/2, one across the 2 KB line, two needles in two parts, a repeated
+#         and an empty Content-Type, a file without a name, the part of a file
+#         MAX_FILE_SIZE cancels, cfm_body off (nr=, 416 still answered), a
+#         Content-Type changed after the body was read.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -38,6 +44,33 @@ sub rules { '{"version": 1, "engine_min": 1, "window": 32768, "rules": [' . join
 our $RULES = rules($R416);
 our $RULES2 = rules($R416, $RBAD);
 our $RULES3 = rules($R416, $RMAL);
+
+# 402's shape; its two checks come with the engine that has them
+our $R402 = '{"id": 402, "name": "rule_upload_content", "rev": 1,'
+  . ' "when": {"method": ["POST"], "ct": ["multipart/form-data"]}, "legs": ['
+  . '{"tag": "PHP_TAG", "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php"]}]},'
+  . '{"tag": "SUPERGLOBAL", "where": [{"t": "file"}], "raw_max": 2048, "tf": ["lowercase"],'
+  . ' "match": [{"op": "pm", "v": ["$_get", "$_post"]}, {"op": "pm", "v": ["<?"]}]},'
+  . '{"tag": "MVG", "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["push graphic-context"]}]}]}';
+our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
+our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
+our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
+our $RULES4 = rules($R402, $R416, $RFIELD, $RNAME, $RHID);
+our $BodyOn = "    cfm_body on;\n    cfm_waf_rules \$TEST_NGINX_HTML_DIR/rules.json;\n";
+our $MP = "multipart/form-data; boundary=b";
+
+# parts: [name, filename (undef: a field), content, more headers]
+sub mp { join("", map { my ($n, $f, $c, $h) = @$_;
+    "--b\r\nContent-Disposition: form-data; name=\"$n\"" . (defined $f ? "; filename=\"$f\"" : "")
+    . "\r\n" . ($h ? "$h\r\n" : "") . "\r\n$c\r\n" } @_) . "--b--\r\n" }
+
+# a file whose content starts at raw byte $at
+sub at_2k { my ($at, $c) = @_;
+    my $n = $at - length(mp(["p", undef, ""], ["up", "a.jpg", ""])) + length("\r\n--b--\r\n");
+    mp(["p", undef, "p" x $n], ["up", "a.jpg", $c]) }
+
+# what PHP reads on from, 10238 bytes into a file it cancels (cfm_body)
+our $HIDES = "x" x 10238 . "--b\r\nContent-Disposition: form-data; name=\"h\"; filename=\"h\"\r\n\r\ninside";
 
 our $HttpConfig = "    cfm_waf_rules \$TEST_NGINX_HTML_DIR/rules.json;\n";
 our $Config = <<'_EOC_';
@@ -276,5 +309,418 @@ v1=1 416=1 402=0 other=0 short=0
 qr/\Ahits=\[v=1 set=\w{12} done=1 90002:MALFORMED;t=body_status;o=0;past=0\]\nfacts=yes\n\z/
 --- error_log
 ngx_cfm: cfm_body on: body filter installed
+--- no_error_log
+[error]
+
+
+=== TEST 13: legs: the first leg, on the raw bytes, a text field included
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['note', undef, 'x <?PHP y']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['note', undef, 'x <?PHP y']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:PHP_TAG;t=raw;o=@{[index($b, q(<?PHP))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: legs: the second, on one file
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: legs: the third, on the raw bytes again
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.mvg', 'push GRAPHIC-context']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['up', 'a.mvg', 'push GRAPHIC-context']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:MVG;t=raw;o=@{[index($b, q(push G))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: the two needles in two files are not one file's
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['a', 'a.jpg', '$_GET[1]'], ['b', 'b.jpg', '<? yy']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['a', 'a.jpg', '$_GET[1]'], ['b', 'b.jpg', '<? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: the file in chunks of 1 to 5 bytes
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+my $out = ""; my $i = 0;
+while (length $b) { my $n = 1 + $i++ % 5; $n = length $b if $n > length $b;
+    $out .= sprintf("%x\r\n", $n) . substr($b, 0, $n, "") . "\r\n" }
+::post("/up", $out . "0\r\n\r\n", te => 1, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 18: a file across the 2 KB line: the needle ends on its last byte
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::at_2k(2037, '$_GET[1] <?');
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::at_2k(2037, '$_GET[1] <?');
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=2037;past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 19: one byte further: past what the leg reads
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::at_2k(2038, '$_GET[1] <?');
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::at_2k(2038, '$_GET[1] <?');
+qr/\Ahits=\[v=1 set=\w{12} done=1\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 20: fields: multipart, decoded only where PHP decodes
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['a', undef, '%6darker'], ['f', 'f', 'marker'], ['x[y]', undef, 'the MARKER']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['a', undef, '%6darker'], ['f', 'f', 'marker'], ['x[y]', undef, 'the MARKER']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 90003:FIELD;t=field;k=x%5By%5D;o=@{[index($b, q(MARKER))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: fields: urlencoded, as PHP decodes them
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = 'a=1&x%5B%5D=the+%6dark%65r&b=2';
+::post("/up", $b, ct => "application/x-www-form-urlencoded")
+--- response_body_like eval
+my $b = 'a=1&x%5B%5D=the+%6dark%65r&b=2';
+qr/\Ahits=\[v=1 set=\w{12} done=1 90003:FIELD;t=field;k=x%5B%5D;o=16;past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 22: a file's name and type as PHP stores them; one without a name is no file
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['none', '', 'inside', 'Content-Type: x/y'], ['up', 'C:\\\\d\\\\Shell.PHP', 'z']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['none', '', 'inside', 'Content-Type: x/y'], ['up', 'C:\\\\d\\\\Shell.PHP', 'z']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 90004:NAME;t=file_name;k=up;o=@{[index($b, qq(\r\n\r\nz)) + 4]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 23: the part PHP finds inside a file MAX_FILE_SIZE cancels (glued=1: a hit counts, a miss is nr=)
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['MAX_FILE_SIZE', undef, '9'], ['up', 'a.jpg', $::HIDES]);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['MAX_FILE_SIZE', undef, '9'], ['up', 'a.jpg', $::HIDES]);
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402,90003,90004 90005:HIDDEN;t=file;k=h;o=@{[index($b, q(inside))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 24: cfm_body off: a leg that needs a file is nr=, 416 is answered
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402,90003,90004,90005\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 25: cfm_body off: a leg before it still hits
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', '<?php']);
+::post("/up", $b, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', '<?php']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90003,90004,90005 402:PHP_TAG;t=raw;o=@{[index($b, q(<?php))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 26: two Content-Type lines: PHP reads them joined, the boundary ends at the comma
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+"POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $::MP\r\nContent-Type: text/plain\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: an empty first Content-Type line: no multipart to PHP, so no file
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+"POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: \r\nContent-Type: $::MP\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
+--- response_body_like eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+qr/\Ahits=\[v=1 set=\w{12} done=1\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 28: a Content-Type changed after the body was read: nr=, never a miss
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "multipart/form-data; boundary=b")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::R402, $::R416)
+--- raw_request eval
+::post("/up", "x" x 3000, ct => "text/plain")
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 29: ... a rule that reads only files too, though the whole body was kept
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "multipart/form-data; boundary=b")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID, $::RNAME, $::R416)
+--- raw_request eval
+::post("/up", "x" x 100, ct => "text/plain")
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90005,90004\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 30: the same type set again: the parts stand
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", ngx.var.http_content_type)
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID)
+--- raw_request eval
+::post("/up", ::mp(["up", "a.txt", "inside"]), ct => $::MP)
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=up;o=\d+;past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 31: ... and so when it was sent on two lines and the first is set again
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", ngx.req.get_headers()["Content-Type"][1])
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID)
+--- raw_request eval
+my $b = ::mp(["up", "a.txt", "inside"]);
+"POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $::MP\r\nContent-Type: x/y\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=up;o=\d+;past=0\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 32: ... but set to both joined, the second line stays and the origin reads a third type: nr=
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", ngx.var.http_content_type)
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "] lines=", #ngx.req.get_headers()["Content-Type"])
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID)
+--- raw_request eval
+my $b = ::mp(["up", "a.txt", "inside"]);
+"POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $::MP\r\nContent-Type: x/y\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90005\] lines=2\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: a changed Content-Type: the body's status is not known either
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "multipart/form-data; boundary=b")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RMAL)
+--- raw_request eval
+::post("/up", "x" x 100, ct => "text/plain")
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90002\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 34: parts PHP may read otherwise (glued=1), and no hit in the ones listed: nr=, never a miss
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::RFIELD, $::RNAME, $::RHID)
+--- raw_request eval
+::post("/up", ::mp(["up", "a.txt", "xx--b\r\nyy"]), ct => $::MP)
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90003,90004,90005\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 35: HTTP/2: the file in DATA frames of 5 bytes
+--- http_config eval: $::BodyOn
+--- config
+    http2 on;
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.log(ngx.WARN, "hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+            ngx.say("ok")
+        }
+    }
+--- user_files eval
+">>> rules.json\n$::RULES4"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
+my $out = ::preface() . ::settings() . ::frame(1, 0x04, 1, "\x83\x86\x04\x03/up\x41\x09localhost"
+  . "\x0f\x10" . chr(length $::MP) . $::MP . "\x0f\x0d" . chr(length length $b) . length($b));
+while (length $b) { my $d = substr($b, 0, 5, ""); $out .= ::frame(0, length $b ? 0 : 1, 1, $d) }
+$out
+--- ignore_response
+--- abort
+--- timeout: 1
+--- error_log eval
+qr/hits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]/
 --- no_error_log
 [error]

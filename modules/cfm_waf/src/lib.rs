@@ -1,4 +1,4 @@
-//! cfm-waf: cfm-edge's native WAF engine (NATIVE-WAF.md, phase 1).
+//! cfm-waf: cfm-edge's native WAF engine (NATIVE-WAF.md).
 //!
 //! CFM ships its rules as data (`/etc/cfm-edge/cfm-waf.rules`, JSON); this
 //! crate reads them strictly ([`RuleSet::load`]) and matches them against what
@@ -12,13 +12,15 @@
 #![forbid(unsafe_code)]
 
 pub mod checks;
+pub mod form;
 pub mod json;
 pub mod rules;
 pub mod sha256;
 
 pub use rules::{
-    escape, BodyStatus, Hit, Request, Rule, RuleSet, ENGINE, FILE_VERSION, WINDOW_DEFAULT,
+    escape, Body, BodyStatus, Hit, Needs, Part, Request, Rule, RuleSet, BUDGET, CLASSES, ENGINE,
+    FILE_VERSION, WINDOW_DEFAULT,
 };
 
-/// How many bytes of a body the module keeps for the `raw_head` target.
+/// How many of a body's first bytes the `raw_head` target reads.
 pub const RAW_HEAD: usize = 256;

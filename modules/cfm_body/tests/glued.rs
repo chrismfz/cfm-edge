@@ -28,7 +28,8 @@ fn glued(b: &[u8]) -> bool {
     let whole = scan(CT, b);
     // the same whatever the buffers it comes in
     for n in [1, 2, 3, 7, 4096] {
-        let mut s = cfm_body::Scanner::new(needles(), CT, Default::default(), Default::default());
+        let mut s = cfm_body::Scanner::new(needles(), CT, Default::default(), Default::default())
+            .with_ranges(u64::MAX);
         b.chunks(n).for_each(|c| s.feed(c));
         assert_eq!(s.finish(), whole, "chunks of {n}");
     }
@@ -194,7 +195,8 @@ fn the_same_facts_for_every_cut_around_the_first_512_bytes() {
                     ct.as_bytes(),
                     Default::default(),
                     Default::default(),
-                );
+                )
+                .with_ranges(u64::MAX);
                 let mut i = 0;
                 while i < b.len() {
                     let e = (i + if one { 1 } else { 1 + rng.below(400) }).min(b.len());

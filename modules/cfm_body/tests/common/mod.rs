@@ -9,7 +9,8 @@ pub fn needles() -> &'static Needles {
 }
 
 pub fn scan_chunks(ct: &[u8], chunks: &[&[u8]]) -> Facts {
-    let mut s = Scanner::new(needles(), ct, Limits::default(), Policy::default());
+    let mut s =
+        Scanner::new(needles(), ct, Limits::default(), Policy::default()).with_ranges(u64::MAX);
     for c in chunks {
         s.feed(c);
     }

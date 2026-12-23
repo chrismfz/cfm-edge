@@ -16,5 +16,10 @@ crate-type = ["rlib"]
 [dependencies]
 aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
 
+# Tests only: the scanner the module reads the parts from. The two must agree on
+# what a pair is, and on the classes' names.
+[dev-dependencies]
+cfm-body = { path = "../cfm_body" }
+
 [profile.release]
 panic = "abort"

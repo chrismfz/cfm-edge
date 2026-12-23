@@ -14,6 +14,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.10"
 cfm-waf = { path = ".." }
+# the parts target: what the module reads the parts from
+cfm-body = { path = "../../cfm_body" }
 
 [workspace]
 members = ["."]
@@ -31,6 +33,13 @@ bench = false
 [[bin]]
 name = "eval"
 path = "fuzz_targets/eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parts"
+path = "fuzz_targets/parts.rs"
 test = false
 doc = false
 bench = false

@@ -221,9 +221,18 @@ mkcert lua.test
 chmod 0755 "$P" "$P/certs"; chmod 0644 "$P"/certs/*
 
 # ngx_cfm's server: \$cfm_body_facts in an access log, the body proxied on.
-RUSTCONF=""
+# ... and the native WAF engine's, on the TLS server (HTTP/2 and HTTP/3 too).
+RUSTCONF="" WAFLOC=""
 if [ "$NGX_CFM" = 1 ]; then
+    waf_needle="$(seq -s, 1000 1199)"
+    printf '%s' '{"version": 1, "rules": [{"id": 7, "tag": "N", "where": [{"t": "file"}],' \
+        ' "match": [{"op": "pm", "v": "'"$waf_needle"'"}]}]}' >"$P/waf.rules"
+    WAFLOC="location = /waf {
+            cfm_body on;
+            content_by_lua_block { ngx.req.read_body() ngx.say(ngx.var.cfm_waf_hits or 'none') }
+        }"
     RUSTCONF="
+    cfm_waf_rules $P/waf.rules;
     log_format facts '\$request_uri \$cfm_body_facts';
     server {
         listen 127.0.0.1:9098;
@@ -334,6 +343,7 @@ $RUSTCONF
             end
             ngx.shared.smoke:set("hello_types", "," .. table.concat(types, ",") .. ",")
         }
+        $WAFLOC
         location = /h2fp { return 200 "h2fp=[\$cfm_h2fp]\n"; }
         location = /tlsrtt { return 200 "rtt=[\$cfm_tls_rtt]\n"; }
         location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
@@ -440,10 +450,23 @@ if [ "$NGX_CFM" = 1 ]; then
     check "ngx_cfm: no partial scan" bash -c "! grep -q 'partial=1' '$P/logs/body.log'"
     check "ngx_cfm: cfm_body off says nothing" grep -qx '/off -' "$P/logs/body.log"
     check "ngx_cfm: a GET says nothing" grep -qx '/up -' "$P/logs/body.log"
+    # the native WAF engine reads an uploaded file the same whatever carries it: a
+    # 1 KB needle, 20 KB into it, so it is split over packets and frames
+    waf_upload() {
+        head -c 20000 /dev/zero | tr '\0' x >"$P/waf.txt"
+        printf '%s' "$waf_needle" >>"$P/waf.txt"
+        curl -fsSk "$1" -F "f=@$P/waf.txt;filename=a.txt" https://127.0.0.1:9443/waf |
+            grep -qE '^v=1 set=[0-9a-f]{12} done=1 7:N;t=file;k=f;o=20[0-9]{3};past=0$'
+    }
+    check "cfm_waf: an uploaded file over HTTP/1.1" waf_upload --http1.1
+    check "cfm_waf: an uploaded file over HTTP/2" waf_upload --http2
 fi
 check "UDP 9443 bound for QUIC" bash -c "grep -qi ':24E3 ' /proc/net/udp"
 if curl --version | grep -q HTTP3; then
     check "HTTP/3 request" bash -c "curl -fsSk --http3-only https://127.0.0.1:9443/ | grep -q 'proto=HTTP/3.0'"
+    if [ "$NGX_CFM" = 1 ]; then
+        check "cfm_waf: an uploaded file over HTTP/3" waf_upload --http3-only
+    fi
 else
     echo "  skip  HTTP/3 request (this curl has no HTTP/3)"
 fi

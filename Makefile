@@ -318,7 +318,7 @@ fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump read
 	FUZZ_DIR=$(CURDIR)/modules/cfm_certs/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-dump blob manifest}" tools/fuzz-body.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval}" tools/fuzz-body.sh
+	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts}" tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist

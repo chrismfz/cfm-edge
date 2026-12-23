@@ -38,6 +38,12 @@ Fixed / Hardened / Security / Removed**.
   wakes the Lua's. After a restart or a hot upgrade the workers load the
   certificates before they take connections. The downgrade guard removes
   `alone=` for an older cfm-edge.
+- **The native WAF engine reads uploads and form fields (engine 2, first of
+  four steps, NATIVE-WAF.md).** A rule can now read the body's first bytes, each
+  uploaded file, its name and type, and each form field as PHP decodes it, and
+  can list several cases, each with its own tag. A rule whose input the engine
+  did not have is named (`nr=`), so CFM's Lua decides it. Nothing changes on a
+  node: no rule in CFM's file uses this yet, and rule 416 answers as before.
 
 ### Changed
 - **A damaged certificate blob found by a handshake is checked and loaded
