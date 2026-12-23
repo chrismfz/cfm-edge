@@ -25,13 +25,14 @@
 //!   `raw_max` for the last four;
 //! - `legs`;
 //! - `nr=`: a rule whose input the engine did not have is named, never
-//!   silently a miss; the per-request budget ([`BUDGET`]).
+//!   silently a miss; the per-request budget ([`BUDGET`]);
+//! - the transforms of [`crate::tf`];
+//! - operators `rx` ([`crate::rx`]), `prefix`, `suffix`, `byte_range`,
+//!   `validate_utf8`, `validate_urlenc`, and `multi`.
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `uri query args args_get args_post cookie json xml`, `not`, the transforms
-//! `html_entity remove_nulls compress_ws cmdline base64 json_unescape
-//! remove_sql_comments`, the operators `rx prefix suffix validate_utf8
-//! validate_urlenc byte_range sqli xss`, `multi: true`, `phase:
+//! `base64 json_unescape`, the operators `sqli xss`, `phase:
 //! headers|response`, `when.class` / `when.class_not`, `scope`, `rate`,
 //! `client`, a non-null `budget`, a non-zero `weight`.
 
@@ -43,7 +44,9 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use crate::checks::{self, Check};
 use crate::form;
 use crate::json::{self, Value};
+use crate::rx::{self, Found, Rx};
 use crate::sha256;
+use crate::tf::{self, Out, Tf};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
@@ -82,11 +85,16 @@ pub const ID_MAX: i64 = 99_999;
 /// file's `window` says.
 pub const MAX_CAPTURE: u64 = 1 << 20;
 /// The work one request may cost the matcher, in bytes read (a transform's, an
-/// operator's), plus [`STEP`] for every value and operator. Past it no rule is
+/// operator's), plus [`STEP`] for every value and operator: 2 ns each, 5 at
+/// worst. Regular expressions may compute for as much again. Past it no rule is
 /// answered: the ones left are named in `nr=`. A rule like 402 reads about
 /// 10 KB.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
+/// A match of `pm_all`, of which needles inside each other make many a byte.
+const PM_ALL_MATCH: usize = 4;
+/// The part of what is left for regular expressions that one search may take.
+const RX_SHARE: usize = 4;
 /// The most bytes of a field's name a hit carries (`k=`).
 const MAX_KEY: usize = 64;
 
@@ -247,16 +255,18 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Tf {
-    Php,
-    Lower,
-}
-
 enum OpKind {
     Pm(AhoCorasick),
     PmAll(AhoCorasick, usize),
     Eq(Vec<Vec<u8>>),
+    Prefix(Vec<Vec<u8>>),
+    Suffix(Vec<Vec<u8>>),
+    Rx(Box<Rx>),
+    /// Which bytes the value may hold: it matches on any other.
+    ByteRange(Box<[bool; 256]>),
+    /// These two match on a value that is not valid.
+    Utf8,
+    Urlenc,
     Check(Check),
 }
 
@@ -268,6 +278,9 @@ struct Op {
 struct Cond {
     targets: Vec<Target>,
     tf: Vec<Tf>,
+    /// The operators run on the value as it is read too, and after each
+    /// transform that changes it: the first that all of them hold on counts.
+    multi: bool,
     ops: Vec<Op>,
     /// Only the first bytes of each value.
     head: Option<usize>,
@@ -408,25 +421,8 @@ const RESERVED_TARGETS: &[&str] = &[
     "json",
     "xml",
 ];
-const RESERVED_TF: &[&str] = &[
-    "html_entity",
-    "remove_nulls",
-    "compress_ws",
-    "cmdline",
-    "base64",
-    "json_unescape",
-    "remove_sql_comments",
-];
-const RESERVED_OPS: &[&str] = &[
-    "rx",
-    "prefix",
-    "suffix",
-    "validate_utf8",
-    "validate_urlenc",
-    "byte_range",
-    "sqli",
-    "xss",
-];
+const RESERVED_TF: &[&str] = &["base64", "json_unescape"];
+const RESERVED_OPS: &[&str] = &["sqli", "xss"];
 
 fn classes(v: &Value, what: &str) -> R<Vec<String>> {
     let mut out = Vec::new();
@@ -512,11 +508,13 @@ fn tfs(v: Option<&Value>) -> R<Vec<Tf>> {
     }
     let mut out = Vec::new();
     for x in a {
-        out.push(match string(x, "tf")? {
-            "php" => Tf::Php,
-            "lowercase" => Tf::Lower,
-            r if RESERVED_TF.contains(&r) => return Err(format!("tf {r}: not in this engine")),
-            o => return Err(format!("tf: unknown {o}")),
+        let name = string(x, "tf")?;
+        out.push(match tf::lookup(name) {
+            Some(t) => t,
+            None if RESERVED_TF.contains(&name) => {
+                return Err(format!("tf {name}: not in this engine"))
+            }
+            None => return Err(format!("tf: unknown {name}")),
         });
     }
     Ok(out)
@@ -574,6 +572,45 @@ fn automaton(needles: &[Vec<u8>], env: &Env) -> R<AhoCorasick> {
     Ok(a)
 }
 
+fn regex(v: &Value, env: &Env) -> R<Rx> {
+    let p = string(v, "rx")?;
+    if !take(&env.needles, p.len()) {
+        return Err(format!(
+            "rx: the file's strings pass {MAX_NEEDLE_BYTES} bytes"
+        ));
+    }
+    let full = || format!("rx: the file's rules pass {MAX_AUTOMATA} bytes of memory");
+    // not compiled only to be left out
+    if env.automata.get() < rx::KEPT {
+        return Err(full());
+    }
+    let r = Rx::new(p).map_err(|e| format!("rx: {e}"))?;
+    if !take(&env.automata, r.memory()) {
+        return Err(full());
+    }
+    Ok(r)
+}
+
+/// `byte_range`'s `v`, as ModSecurity writes it: `"9, 10, 13, 32-126"`.
+fn byte_range(v: &Value) -> R<Box<[bool; 256]>> {
+    let byte = |s: &str| match s.parse::<u8>() {
+        Ok(b) if s.bytes().all(|c| c.is_ascii_digit()) => Ok(b),
+        _ => Err(format!("byte_range: {s} is no byte, 0 to 255")),
+    };
+    let mut ok = Box::new([false; 256]);
+    for r in string(v, "byte_range")?.split(',') {
+        let (from, to) = match r.trim().split_once('-') {
+            Some((a, b)) => (byte(a)?, byte(b)?),
+            None => (byte(r.trim())?, byte(r.trim())?),
+        };
+        if from > to {
+            return Err(format!("byte_range: {from}-{to}"));
+        }
+        ok[usize::from(from)..=usize::from(to)].fill(true);
+    }
+    Ok(ok)
+}
+
 fn op(v: &Value, env: &Env) -> R<Op> {
     let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
     let name = string(get(&m, "op").ok_or("match: no op")?, "match.op")?;
@@ -582,7 +619,18 @@ fn op(v: &Value, env: &Env) -> R<Op> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("match.negate: expected a bool".into()),
     };
-    let val = get(&m, "v").ok_or("match: no v")?;
+    let v = get(&m, "v");
+    if matches!(name, "validate_utf8" | "validate_urlenc") {
+        if v.is_some() {
+            return Err(format!("{name}: takes no v"));
+        }
+        let kind = match name {
+            "validate_utf8" => OpKind::Utf8,
+            _ => OpKind::Urlenc,
+        };
+        return Ok(Op { kind, negate });
+    }
+    let val = v.ok_or("match: no v")?;
     let kind = match name {
         "pm" => OpKind::Pm(automaton(
             &needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?,
@@ -596,6 +644,10 @@ fn op(v: &Value, env: &Env) -> R<Op> {
             OpKind::PmAll(automaton(&d, env)?, d.len())
         }
         "eq" => OpKind::Eq(needles(val, "eq", MAX_NEEDLES, MAX_NEEDLE, env)?),
+        "prefix" => OpKind::Prefix(needles(val, "prefix", MAX_NEEDLES, MAX_NEEDLE, env)?),
+        "suffix" => OpKind::Suffix(needles(val, "suffix", MAX_NEEDLES, MAX_NEEDLE, env)?),
+        "rx" => OpKind::Rx(Box::new(regex(val, env)?)),
+        "byte_range" => OpKind::ByteRange(byte_range(val)?),
         "check" => {
             let c = string(val, "check")?;
             OpKind::Check(checks::lookup(c).ok_or(format!("check: unknown {c}"))?)
@@ -619,7 +671,7 @@ fn count(m: &[(&str, &Value)], k: &str) -> R<Option<usize>> {
 }
 
 /// The fields of one condition: a rule's own, a leg's or an `all_of`'s.
-const COND_FIELDS: &[&str] = &["where", "tf", "match", "head", "raw_max"];
+const COND_FIELDS: &[&str] = &["where", "tf", "multi", "match", "head", "raw_max"];
 
 fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     let window = env.window;
@@ -661,9 +713,30 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         return Err(format!("match: 1 to {MAX_OPS} operators"));
     }
     let ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
+    let multi = match get(m, "multi") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("multi: expected a bool".into()),
+    };
+    if multi && ops.iter().any(|o| o.negate) {
+        // "not X" would hold as soon as one of the readings lacks X
+        return Err("multi: not with a negated operator".into());
+    }
+    // the first bytes of a value have no end to look for
+    let cut = head.is_some() || targets.iter().any(|t| matches!(t, Target::RawHead));
+    if cut {
+        for o in &ops {
+            match &o.kind {
+                OpKind::Suffix(_) => return Err("suffix: not with a head".into()),
+                OpKind::Rx(r) if r.at_end => return Err("rx: no $ with a head".into()),
+                _ => {}
+            }
+        }
+    }
     Ok(Cond {
         targets,
         tf,
+        multi,
         ops,
         head,
         raw_upto,
@@ -777,11 +850,6 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
             "headers" | "response" => return Err("phase: not in this engine".into()),
             o => return Err(format!("phase: unknown {o}")),
         },
-    }
-    match get(&m, "multi") {
-        None | Some(Value::Bool(false)) => {}
-        Some(Value::Bool(true)) => return Err("multi: not in this engine".into()),
-        Some(_) => return Err("multi: expected a bool".into()),
     }
     match get(&m, "budget") {
         None | Some(Value::Null) => {}
@@ -1112,6 +1180,7 @@ impl RuleSet {
             lower: OnceCell::new(),
             headers: OnceCell::new(),
             left: Cell::new(budget),
+            rx: Cell::new(budget),
             spent: Cell::new(false),
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
@@ -1182,6 +1251,8 @@ struct View<'a> {
     /// `bytes` are the raw body's, from this offset on: a transform of them is
     /// a view of the whole capture's, made once.
     at: Option<usize>,
+    /// The value goes on past the bytes read, or may.
+    cut: bool,
 }
 
 /// One request against the rules.
@@ -1192,6 +1263,9 @@ struct Run<'r, 'a> {
     /// what looking one header up costs
     headers: OnceCell<usize>,
     left: Cell<usize>,
+    /// What the regular expressions may still compute ([`crate::rx`]): their
+    /// own, so that an input chosen against one leaves the other rules theirs.
+    rx: Cell<usize>,
     spent: Cell<bool>,
 }
 
@@ -1259,16 +1333,13 @@ impl<'a> Run<'_, 'a> {
     fn cond(&self, c: &Cond) -> Ans<Match> {
         let req = self.req;
         for t in &c.targets {
-            let one = |bytes: &'a [u8], at| {
-                self.test(
-                    c,
-                    t,
-                    View {
-                        bytes: Cow::Borrowed(bytes),
-                        at,
-                    },
-                    None,
-                )
+            let one = |bytes: &'a [u8], at: Option<usize>| {
+                let v = View {
+                    bytes: Cow::Borrowed(bytes),
+                    at,
+                    cut: at.is_some() && (bytes.len() as u64) < req.body_len,
+                };
+                self.test(c, t, v, None)
             };
             let ans = match t {
                 Target::RawHead if !self.has(RAW_HEAD) => Ans::Unread,
@@ -1310,9 +1381,9 @@ impl<'a> Run<'_, 'a> {
                     let content = || {
                         let start = p.start.min(raw.len());
                         let end = p.end.clamp(start, raw.len());
-                        (&raw[start..end], Some(start))
+                        (&raw[start..end], Some(start), p.end > raw.len())
                     };
-                    let (bytes, at) = match (t, p.file) {
+                    let (bytes, at, cut) = match (t, p.file) {
                         (Target::File(is, not), true) => {
                             if is.as_ref().is_some_and(|l| !l.iter().any(|x| x == p.class))
                                 || not.iter().any(|x| x == p.class)
@@ -1321,15 +1392,16 @@ impl<'a> Run<'_, 'a> {
                             }
                             content()
                         }
-                        (Target::FileName, true) => (p.filename, None),
-                        (Target::FileCt, true) => (p.ct, None),
+                        (Target::FileName, true) => (p.filename, None, false),
+                        (Target::FileCt, true) => (p.ct, None, false),
                         (Target::Field, false) => content(),
-                        (Target::FieldName, false) => (p.name, None),
+                        (Target::FieldName, false) => (p.name, None, false),
                         _ => continue,
                     };
                     let v = View {
                         bytes: Cow::Borrowed(bytes),
                         at,
+                        cut,
                     };
                     match self.test(c, t, v, Some(p.name)) {
                         Ans::No => {}
@@ -1356,6 +1428,7 @@ impl<'a> Run<'_, 'a> {
                     return Ans::Unread;
                 }
                 let cut = (raw.len() as u64) < self.req.body_len;
+                let next = self.req.raw.get(raw.len());
                 for p in form::pairs(raw) {
                     if !self.pay(STEP + p.name.len() + p.value.len()) {
                         return Ans::Unread;
@@ -1372,14 +1445,16 @@ impl<'a> Run<'_, 'a> {
                     } else {
                         (p.value, p.value_at)
                     };
-                    let v = match form::decode(sent) {
-                        b @ Cow::Borrowed(_) => View {
-                            bytes: b,
-                            at: Some(from),
-                        },
-                        b => View { bytes: b, at: None },
+                    // a `&` past the bytes read says it ends there
+                    let cut = cut && from + sent.len() == raw.len() && next != Some(&b'&');
+                    let sent = if cut { form::whole(sent) } else { sent };
+                    let bytes = form::decode(sent);
+                    let mapped = matches!(bytes, Cow::Owned(_));
+                    let v = View {
+                        at: (!mapped).then_some(from),
+                        bytes,
+                        cut,
                     };
-                    let mapped = v.at.is_none();
                     match self.test(c, t, v, Some(&name)) {
                         Ans::No => {}
                         Ans::Hit(mut m) if mapped => {
@@ -1398,42 +1473,123 @@ impl<'a> Run<'_, 'a> {
     fn test(&self, c: &Cond, t: &Target, v: View, key: Option<&[u8]>) -> Ans<Match> {
         let n = v.bytes.len().min(c.head.unwrap_or(usize::MAX));
         let mut val: Cow<[u8]> = Cow::Borrowed(&v.bytes[..n]);
-        for tf in &c.tf {
-            match tf {
-                Tf::Php => {}
-                Tf::Lower => {
-                    if let Some(at) = v.at {
-                        let raw = self.req.raw;
-                        if self.lower.get().is_none() && !self.pay(raw.len()) {
-                            return Ans::Unread;
-                        }
-                        let low = self.lower.get_or_init(|| raw.to_ascii_lowercase());
-                        val = Cow::Borrowed(&low[at..at + n]);
-                    } else if self.pay(n) {
-                        val = Cow::Owned(val.to_ascii_lowercase());
-                    } else {
+        // `val` is still the body's bytes from `v.at` on, but for their case
+        let mut in_place = true;
+        let done = |m: (Option<&'static str>, usize), in_place: bool| {
+            Match {
+                suffix: m.0,
+                target: t.name(),
+                key: key.map(|k| k[..k.len().min(MAX_KEY)].to_vec()),
+                // in bytes a transform made, a match stands nowhere: the
+                // value's own place then
+                offset: v.at.unwrap_or(0) + if in_place { m.1 } else { 0 },
+            }
+        };
+        // the bytes read are only the value's first ...
+        let short = n < v.bytes.len() || v.cut;
+        // ... and not because the rule asked for no more
+        let asked = matches!(t, Target::RawHead) || c.head == Some(n);
+        let more = v.cut && !asked;
+        // these bytes are the value's first ones: not after a transform, which
+        // may read the last of them otherwise when more follow
+        let exact = |n: usize| {
+            c.tf[..n]
+                .iter()
+                .all(|t| matches!(t, Tf::Php | Tf::Lowercase))
+        };
+        // a reading that could not say, and none that hit
+        let mut unread = false;
+        for (i, tf) in c.tf.iter().enumerate() {
+            let next: Cow<[u8]> = match (tf, v.at) {
+                (Tf::Php, _) => continue,
+                _ if val.is_empty() => break, // it stays that
+                (Tf::Lowercase, Some(at)) if in_place => {
+                    let raw = self.req.raw;
+                    if self.lower.get().is_none() && !self.pay(raw.len()) {
                         return Ans::Unread;
                     }
+                    let low = self.lower.get_or_init(|| raw.to_ascii_lowercase());
+                    Cow::Borrowed(&low[at..at + n])
+                }
+                _ => {
+                    if !self.pay(STEP + tf.work() * val.len()) {
+                        return Ans::Unread;
+                    }
+                    match tf.apply(&val, short) {
+                        Out::Same => continue,
+                        Out::New(b) => Cow::Owned(b),
+                        Out::Undecodable => {
+                            // the rest of the value may make the transforms
+                            // before it read these bytes otherwise
+                            unread |= more && !exact(i);
+                            // `multi` still reads the value as it was before
+                            return match c.multi {
+                                true => match self.ops(c, &val, short, more, exact(i)) {
+                                    Ans::No if unread => Ans::Unread,
+                                    a => a.map(|m| done(m, in_place)),
+                                },
+                                false if unread => Ans::Unread,
+                                false => Ans::No,
+                            };
+                        }
+                    }
+                }
+            };
+            if c.multi {
+                match self.ops(c, &val, short, more, exact(i)) {
+                    Ans::No => {}
+                    Ans::Unread => unread = true,
+                    a => return a.map(|m| done(m, in_place)),
                 }
             }
+            in_place &= matches!(tf, Tf::Lowercase);
+            val = next;
         }
+        match self.ops(c, &val, short, more, exact(c.tf.len())) {
+            Ans::No if unread => Ans::Unread,
+            a => a.map(|m| done(m, in_place)),
+        }
+    }
+
+    /// Every operator on one value: the check's suffix, and where in the value
+    /// the first operator that knows matched. `short`: the value goes on
+    /// past these bytes, or may. `more`: and the rule did not ask for only
+    /// these. `exact`: no transform read them that could read the last of them
+    /// otherwise with the rest there.
+    ///
+    /// Of a value with `more`, a needle found is there and one not found is not
+    /// in what was read, as for every rule. But what is said of the whole value
+    /// is not: a negation, its end, and equality or a prefix that the rest
+    /// decides (`Unread`).
+    fn ops(
+        &self,
+        c: &Cond,
+        val: &[u8],
+        short: bool,
+        more: bool,
+        exact: bool,
+    ) -> Ans<(Option<&'static str>, usize)> {
+        let mut unread = false;
         let mut suffix = None;
         let mut offset: Option<usize> = None;
         for op in &c.ops {
             if !self.pay(STEP + val.len()) {
                 return Ans::Unread;
             }
+            // of a value that may go on: a string it can still turn out to be
+            let open = |vs: &[Vec<u8>]| more && (!exact || vs.iter().any(|s| s.starts_with(val)));
+            // what the bytes read do not say, unless another operator is false
+            // on them: then the value is no match whatever follows
+            let not_said = (None, None, None);
+            let find = |at: Option<usize>| (Some(at.is_some()), None, at);
             let (hit, sfx, off) = match &op.kind {
-                OpKind::Pm(ac) => match ac.find(&*val) {
-                    Some(m) => (true, None, Some(m.start())),
-                    None => (false, None, None),
-                },
+                OpKind::Pm(ac) => find(ac.find(val).map(|m| m.start())),
                 OpKind::PmAll(ac, n) => {
                     let mut seen = vec![false; *n];
                     let (mut left, mut first) = (*n, None);
-                    for m in ac.find_overlapping_iter(&*val) {
+                    for m in ac.find_overlapping_iter(val) {
                         // needles inside each other match many times a byte
-                        if !self.pay(1) {
+                        if !self.pay(PM_ALL_MATCH) {
                             return Ans::Unread;
                         }
                         let i = m.pattern().as_usize();
@@ -1448,34 +1604,101 @@ impl<'a> Run<'_, 'a> {
                             break;
                         }
                     }
-                    (left == 0, None, first)
+                    (Some(left == 0), None, first)
                 }
-                OpKind::Eq(vs) => {
-                    if !self.pay(vs.len()) {
+                OpKind::Eq(vs) | OpKind::Prefix(vs) | OpKind::Suffix(vs) => {
+                    // each is compared up to where it differs
+                    let n = val.len();
+                    if !self.pay(vs.iter().map(|s| 1 + s.len().min(n) / 16).sum()) {
                         return Ans::Unread;
                     }
-                    (vs.iter().any(|v| v.as_slice() == &*val), None, None)
+                    match &op.kind {
+                        // its end is not among the bytes read
+                        OpKind::Suffix(_) if more => not_said,
+                        OpKind::Suffix(_) => find(
+                            vs.iter()
+                                .find(|s| val.ends_with(s))
+                                .map(|s| val.len() - s.len()),
+                        ),
+                        OpKind::Prefix(_)
+                            if (exact || !more) && vs.iter().any(|s| val.starts_with(s)) =>
+                        {
+                            find(Some(0))
+                        }
+                        OpKind::Eq(_) if !more && vs.iter().any(|s| s == val) => {
+                            (Some(true), None, None)
+                        }
+                        _ if open(vs) => not_said,
+                        _ => find(None),
+                    }
                 }
-                OpKind::Check(c) => match c(&val) {
-                    Some(s) => (true, Some(s), None),
-                    None => (false, None, None),
-                },
+                OpKind::Rx(r) => {
+                    let share = self.rx.get() / RX_SHARE;
+                    let mut left = share;
+                    let found = r.find(val, short, &mut left);
+                    self.rx.set(self.rx.get() - (share - left));
+                    match found {
+                        Found::At(at) => find(Some(at)),
+                        Found::No => find(None),
+                        Found::Unread => not_said,
+                    }
+                }
+                OpKind::ByteRange(ok) => find(val.iter().position(|&b| !ok[usize::from(b)])),
+                OpKind::Utf8 => find(match std::str::from_utf8(val) {
+                    // a character the bytes read end in
+                    Err(e) if short && e.error_len().is_none() => None,
+                    r => r.err().map(|e| e.valid_up_to()),
+                }),
+                OpKind::Urlenc => find(bad_escape(val, short)),
+                OpKind::Check(c) => {
+                    let s = c(val);
+                    (Some(s.is_some()), s, None)
+                }
             };
-            if hit == op.negate {
-                return Ans::No;
+            // decided by the first bytes, or not said above
+            let whole = matches!(op.kind, OpKind::Eq(_) | OpKind::Prefix(_));
+            match hit {
+                None => unread = true,
+                Some(h) if op.negate && more && !(exact && (h || whole)) => unread = true,
+                Some(h) if h == op.negate => return Ans::No,
+                Some(_) => {}
             }
             if !op.negate {
                 suffix = suffix.or(sfx);
                 offset = offset.or(off);
             }
         }
-        Ans::Hit(Match {
-            suffix,
-            target: t.name(),
-            key: key.map(|k| k[..k.len().min(MAX_KEY)].to_vec()),
-            offset: v.at.unwrap_or(0) + offset.unwrap_or(0),
-        })
+        if unread {
+            return Ans::Unread;
+        }
+        Ans::Hit((suffix, offset.unwrap_or(0)))
     }
+}
+
+impl<T> Ans<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Ans<U> {
+        match self {
+            Ans::No => Ans::No,
+            Ans::Unread => Ans::Unread,
+            Ans::Hit(t) => Ans::Hit(f(t)),
+        }
+    }
+}
+
+/// The first `%` that two hex digits do not follow (`short`: but for one the
+/// bytes read end in).
+fn bad_escape(s: &[u8], short: bool) -> Option<usize> {
+    let mut i = 0;
+    while let Some(p) = s[i..].iter().position(|&c| c == b'%') {
+        i += p;
+        let hex = |k: usize| s.get(i + k).map(u8::is_ascii_hexdigit);
+        match (hex(1), hex(2)) {
+            (Some(true), Some(true)) => i += 3,
+            (None, _) | (Some(true), None) if short => return None,
+            _ => return Some(i),
+        }
+    }
+    None
 }
 
 /// Percent-escapes everything but `A-Z a-z 0-9 _ . -`, so a client's bytes

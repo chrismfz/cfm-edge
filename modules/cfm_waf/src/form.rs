@@ -71,6 +71,15 @@ pub fn decode(s: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
+/// `s`, of which more may follow, without an escape it ends in the middle of.
+pub fn whole(s: &[u8]) -> &[u8] {
+    match s {
+        [a @ .., b'%'] => a,
+        [a @ .., b'%', h] if hex(*h).is_some() => a,
+        _ => s,
+    }
+}
+
 /// Where decoded byte `k` of `s` stands in `s`.
 pub fn encoded_at(s: &[u8], k: usize) -> usize {
     let mut i = 0;

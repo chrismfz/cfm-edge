@@ -33,10 +33,11 @@ a canary**.
   Don't add an input without one of these.
 
   One exception, for tests only: CI's `rust` job (`make test-rust`, the
-  parsers' tests and the scanner against a real PHP) takes the pinned
-  `RUST_VERSION` from rustup and PHP from the runner. Nothing it builds ships.
-  Run `make test-rust` before a `cfm_body` change goes out: `make release`
-  does not (it needs the host's cargo and php).
+  parsers' tests, the scanner against a real PHP, the WAF's transforms
+  against CFM's Lua) takes the pinned `RUST_VERSION` from rustup, PHP and
+  LuaJIT from the runner. Nothing it builds ships. Run `make test-rust` before a
+  `cfm_body` or `cfm_waf` change goes out: `make release` does not (it needs
+  the host's cargo, php and luajit).
 - **The OpenResty Lua set moves as one.** LuaJIT2, NDK, lua-nginx-module,
   lua-resty-core, lua-resty-lrucache, lua-cjson and lua-resty-string come
   from `openresty/openresty` master's `util/mirror-tarballs`. Never bump one

@@ -6,7 +6,7 @@ name: ci
 # tests on Debian 12/13 and Ubuntu 22.04/24.04, plus the Test::Nginx suite
 # (tests/t) on Debian 13. Both packages are kept as artifacts.
 #
-# The cfm-conf job reads chrismfz/cfm. If that repo is private, add a
+# The rust and cfm-conf jobs read chrismfz/cfm. If that repo is private, add a
 # fine-grained read-only token as the CFM_READ_TOKEN secret; without it the
 # checkout FAILS (on purpose: a contract test that cannot run must not pass).
 
@@ -38,10 +38,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq php-cli >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          repository: chrismfz/cfm
+          path: cfm
+          token: ${{ secrets.CFM_READ_TOKEN || github.token }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq php-cli luajit >/dev/null
       - name: the toolchain versions.env pins
         run: . ./versions.env && rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - run: make test-rust
+      - run: make test-rust CFM_DIR="$GITHUB_WORKSPACE/cfm"
 
   # ONE rpm, built on EL8 (glibc 2.28 floor), shipped to every EL.
   build:

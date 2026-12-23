@@ -12,10 +12,13 @@
 #![forbid(unsafe_code)]
 
 pub mod checks;
+pub mod entities;
 pub mod form;
 pub mod json;
 pub mod rules;
+pub mod rx;
 pub mod sha256;
+pub mod tf;
 
 pub use rules::{
     escape, Body, BodyStatus, Hit, Needs, Part, Request, Rule, RuleSet, BUDGET, CLASSES, ENGINE,

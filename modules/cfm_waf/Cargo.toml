@@ -6,15 +6,19 @@ description = "cfm-edge's native WAF engine: CFM's rules file, read strictly, ma
 license = "MIT"
 publish = false
 
-# No new crate (operator, 2026-12-21, NATIVE-WAF.md decision 1): the rules
-# file is parsed by its own strict reader (src/json.rs), as cfm_certs does;
-# the one dependency is aho-corasick, cfm_body's own, at the same exact pin.
+# As few crates as it can (operator, 2026-12-21, NATIVE-WAF.md decision 1): the
+# rules file is parsed by its own strict reader (src/json.rs), as cfm_certs
+# does; aho-corasick is cfm_body's own, at the same exact pin. regex-automata (and
+# its regex-syntax) is the `rx` operator, at the versions ngx_cfm's Cargo.lock
+# already carried for the build (bindgen); only the lazy DFA, without the
+# Unicode tables.
 # Run its tests with `cargo test` here.
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
 aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "syntax", "hybrid", "perf-inline"] }
 
 # Tests only: the scanner the module reads the parts from. The two must agree on
 # what a pair is, and on the classes' names.

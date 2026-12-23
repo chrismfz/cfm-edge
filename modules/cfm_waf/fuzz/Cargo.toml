@@ -16,6 +16,8 @@ libfuzzer-sys = "=0.4.10"
 cfm-waf = { path = ".." }
 # the parts target: what the module reads the parts from
 cfm-body = { path = "../../cfm_body" }
+# the ops target: the plain matcher `rx` must agree with
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "syntax", "nfa-pikevm"] }
 
 [workspace]
 members = ["."]
@@ -40,6 +42,13 @@ bench = false
 [[bin]]
 name = "parts"
 path = "fuzz_targets/parts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ops"
+path = "fuzz_targets/ops.rs"
 test = false
 doc = false
 bench = false
