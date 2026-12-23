@@ -90,7 +90,7 @@ runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -205,6 +205,17 @@ Each worker's summary every 10 minutes: `cfm_certs_callback: since start
 set=… sample=… miss=… … us=<p50>/<p99> cache=<pairs>`, the counts since the
 worker started, the times of the last 256 set, from the hook's first line.
 `cfm_certs_callback_stats_v1(uint64_t *out, size_t n)` gives the same counts.
+
+`alone=on` (off when absent; nothing without `callback=on`): phase 4b. CFM's Lua
+store sleeps, and `cfm_certs_alone_v1()`, asked from a timer in each worker,
+says when it has to wake: 0 not alone, 1 sleep, 2 the breaker is open, 3 the
+store is empty or holds no name, 4 it is damaged, 5 this worker has no reader slot. (3 and 4
+after 3 intervals, 30 s at most; 3 at once when the load at the start failed.)
+Nothing is passed on purpose any more, a store behind its file goes on serving
+and says so in the log, and an expired certificate is served, as the Lua does.
+A worker that starts with an empty store loads it before it takes connections
+(one loads, the others wait 3 s at most). `cfm_certs_counts_v1(uint64_t *exact,
+uint64_t *wild)` gives how many names and wildcard zones the store holds.
 
 ## Build
 

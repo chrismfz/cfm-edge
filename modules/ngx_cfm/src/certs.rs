@@ -107,6 +107,10 @@ const READER_WAIT_MS: u128 = 100;
 /// A worker re-checks the current blob this often even when it did not
 /// change, so a corruption of the zone is seen.
 const RECHECK_SECS: u64 = 600;
+/// `alone=on`: how long a worker that starts with an empty store waits for
+/// another worker's load before it takes connections, and how often it looks.
+const COLD_WAIT_MS: u128 = 3000;
+const COLD_LOOK: std::time::Duration = std::time::Duration::from_millis(10);
 /// A missing or unreadable file is logged again at most this often.
 const STAT_LOG_SECS: u64 = 3600;
 /// The shrink guard (the Lua's `merge_shrink`, `sslcollector.lua`): a
@@ -176,6 +180,11 @@ pub struct MainConf {
     /// `parse=on`, and a pair whose key is not its certificate's is refused
     /// at load too. Off when absent.
     pub callback: bool,
+    /// `alone=on`: phase 4b (NATIVE-CERTS.md), the Lua's store sleeps until
+    /// `cfm_certs_alone_v1` says it is needed: nothing is passed to it that
+    /// this store can serve, and an empty store is loaded before a worker
+    /// takes connections. Nothing without `callback=on`. Off when absent.
+    pub alone: bool,
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
@@ -200,6 +209,7 @@ impl Default for MainConf {
             shrink_hold: SHRINK_HOLD_DEFAULT,
             parse: false,
             callback: false,
+            alone: false,
             waf: ptr::null_mut(),
         }
     }
@@ -479,7 +489,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -507,6 +517,7 @@ pub unsafe extern "C" fn directive(
         let mut shrink_hold = SHRINK_HOLD_DEFAULT;
         let mut parse = false;
         let mut callback = false;
+        let mut alone = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -570,6 +581,10 @@ pub unsafe extern "C" fn directive(
                 callback = true;
             } else if s == b"callback=off" {
                 callback = false;
+            } else if s == b"alone=on" {
+                alone = true;
+            } else if s == b"alone=off" {
+                alone = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -623,6 +638,7 @@ pub unsafe extern "C" fn directive(
         mcf.shrink_hold = shrink_hold;
         mcf.parse = parse;
         mcf.callback = callback;
+        mcf.alone = alone;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -801,6 +817,11 @@ struct Worker {
     /// `callback=on` in this worker's configuration, and its state
     callback: bool,
     cb: RefCell<callback::Callback>,
+    /// `alone=on` with `callback=on` in this worker's configuration
+    alone: bool,
+    /// a lookup found the current blob damaged after it was found good: it is
+    /// checked again at the next tick, not in up to RECHECK_SECS
+    recheck: Cell<bool>,
     parsed: RefCell<ParseCache>,
     /// this tick's load wrote to the header after a `stale` check: `settle`
     /// runs before the claim is let go. `verify`'s `forget` is not covered
@@ -893,6 +914,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             parse_mode: parse_mode(mcf.parse, mcf.callback),
             callback: mcf.callback,
             cb: RefCell::new(callback::Callback::new()),
+            alone: mcf.alone && mcf.callback,
+            recheck: Cell::new(false),
             parsed: RefCell::new(ParseCache::default()),
         });
         // this configuration's workers have started: older workers stop
@@ -923,6 +946,9 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         (*w).ev.handler = Some(tick);
         (*w).ev.data = w as *mut c_void;
         (*w).ev.log = log;
+        if (*w).alone && cur_active(h) == NONE {
+            cold_start(&mut *w, h, log);
+        }
         // a pending tick never keeps a worker that is shutting down alive
         (*w).ev.set_cancelable(1);
         // spread the workers over the interval
@@ -955,9 +981,88 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             ngx_log_error!(
                 NGX_LOG_INFO,
                 log,
-                "ngx_cfm: cfm_certs_callback: on: the native store answers a handshake first, the Lua what it passes"
+                "ngx_cfm: cfm_certs_callback: on: the native store answers a handshake first, the Lua what it passes{}",
+                if (*w).alone {
+                    "; alone=on: the Lua's store sleeps until it is needed"
+                } else {
+                    ""
+                }
+            );
+        } else if mcf.alone && ngx_worker == 0 {
+            ngx_log_error!(
+                NGX_LOG_WARN,
+                log,
+                "ngx_cfm: cfm_certs_shadow: alone=on does nothing without callback=on"
             );
         }
+    }
+}
+
+/// `alone=on` and an empty store (a new zone: a restart, a hot upgrade, a
+/// changed `max=`): the first load is made here, before this worker takes a
+/// connection, since no Lua store covers for it. One worker loads, the others
+/// wait for it, COLD_WAIT_MS at most; connections queue in the kernel. A file
+/// that is not there, or is refused, holds nobody up: the store stays empty
+/// and the Lua's is needed at once (`callback::need`).
+fn cold_start(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
+    let t = Instant::now();
+    let mut why = "waited long enough";
+    while cur_active(h) == NONE && !stale(w, h) {
+        let Ok(m) = std::fs::symlink_metadata(&w.path) else {
+            why = "the file cannot be read";
+            break;
+        };
+        // `tried_id` names a file from before its parse: only the claim's
+        // holder can tell a load under way from one that failed
+        if try_claim(w, log) {
+            let id = file_id(&m);
+            if cur_active(h) == NONE && id != read_id(&h.tried_id) {
+                load(w, h, log, id);
+                if core::mem::take(&mut w.wrote) {
+                    settle(w, h, log);
+                }
+            }
+            unclaim(w);
+            // replaced meanwhile: the new one is tried
+            let same = std::fs::symlink_metadata(&w.path).is_ok_and(|m| file_id(&m) == id);
+            if cur_active(h) == NONE && same {
+                why = "the file was not taken";
+                break;
+            }
+        } else {
+            std::thread::sleep(COLD_LOOK);
+        }
+        if t.elapsed().as_millis() >= COLD_WAIT_MS {
+            break;
+        }
+    }
+    // SAFETY: nginx's own clock, in this process's only thread: the timers
+    // set after this count from now, not from before the wait
+    unsafe { ngx::ffi::ngx_time_update() };
+    if stale(w, h) {
+        // a reload during the wait: the new configuration's workers load
+        return;
+    }
+    let none = matches!(callback::names(w, h), Some(Ok((0, 0))));
+    if none {
+        why = "the file has no usable certificate";
+    }
+    if cur_active(h) == NONE || none {
+        w.cb.borrow_mut().cold = true;
+        ngx_log_error!(
+            NGX_LOG_ERR,
+            log,
+            "ngx_cfm: cfm_certs_shadow: alone=on: nothing loaded at the start after {}ms ({}): the Lua's store is needed",
+            t.elapsed().as_millis(),
+            why
+        );
+    } else {
+        ngx_log_error!(
+            NGX_LOG_INFO,
+            log,
+            "ngx_cfm: cfm_certs_shadow: alone=on: the store was ready {}ms after this worker's start",
+            t.elapsed().as_millis()
+        );
     }
 }
 
@@ -1211,10 +1316,24 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     }
     let generation = cur_gen(h);
     if generation != 0
-        && (generation != w.checked_gen || now.saturating_sub(w.checked_at) >= RECHECK_SECS)
+        && (generation != w.checked_gen
+            || w.recheck.get()
+            || now.saturating_sub(w.checked_at) >= RECHECK_SECS)
         && try_claim(w, log)
     {
         verify(w, h, log);
+        // found damaged (its generation is marked): loaded again at once, not
+        // a tick later. Until then this worker answers nothing from it
+        if generation == w.bad_gen.get()
+            && now >= w.publish_retry_at
+            && !stale(w, h)
+            && let Some(id) = on_disk
+        {
+            load(w, h, log, id);
+            if core::mem::take(&mut w.wrote) {
+                settle(w, h, log);
+            }
+        }
         unclaim(w);
     }
     // a reader slot this worker could not take at its start (all were live
@@ -2792,7 +2911,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
 
 /// Checks the current blob as this worker sees it. Under the claim (no half
 /// is written meanwhile; no lookup's pin is needed). A failed
-/// check forgets the file and its content, so the next tick builds the
+/// check forgets the file and its content, so the load after it builds the
 /// blob again from the file.
 fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     let t = Instant::now();
@@ -2803,6 +2922,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     let active = if rd::half(s) > 1 { NONE } else { rd::half(s) };
     w.checked_gen = generation;
     w.checked_at = mono_secs();
+    w.recheck.set(false);
     if active > 1 {
         return;
     }
@@ -2854,7 +2974,7 @@ fn verify(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
             t.elapsed().as_micros()
         );
     } else {
-        // the next tick reads the file again and replaces the bad half; until
+        // the load after this reads the file again and replaces the bad half; until
         // then a lookup answers BAD_BLOB for this generation (the 10-minute
         // recheck revokes a generation found good before)
         w.bad_gen.set(generation);
@@ -3057,6 +3177,14 @@ pub unsafe extern "C" fn cfm_certs_lookup_v1(
     rc
 }
 
+/// A lookup found a blob damaged that was good before: bad from here on, and
+/// checked and loaded again at the next tick.
+fn damaged(w: &Worker, generation: u64) {
+    w.good_gen.set(0);
+    w.bad_gen.set(generation);
+    w.recheck.set(true);
+}
+
 /// The current blob, under the word pinned in this process's slot, or the
 /// lookup's result code: LOOKUP_EMPTY, LOOKUP_BAD_BLOB.
 ///
@@ -3084,7 +3212,11 @@ unsafe fn open_pinned<'a>(w: &'a Worker, h: &Header, state: u64) -> Result<BlobV
         return Err(LOOKUP_BAD_BLOB);
     }
     let opened = if generation != 0 && generation == w.good_gen.get() {
-        BlobView::open_trusted(blob)
+        let trusted = BlobView::open_trusted(blob);
+        if trusted.is_err() {
+            damaged(w, generation);
+        }
+        trusted
     } else {
         let full = BlobView::open(blob);
         if generation != 0 {

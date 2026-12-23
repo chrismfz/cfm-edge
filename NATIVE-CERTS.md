@@ -2,8 +2,8 @@
 
 **Status, 2026-12-23: 4a (`callback=on`) is on on all 8 nodes since 01:23
 Athens; its first night was clean (3.1 M of 3.3 M handshakes native, no
-disagreement, no failed set). 4b's detailed plan is below, its decisions open;
-no code yet.** The store itself (load, blob,
+disagreement, no failed set). 4b's plan is approved; both parts of it
+(`alone=on` here, `cfm edge certs alone on` in CFM) are written, on nowhere.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -123,12 +123,12 @@ is the self-signed certificate. So each case needs its own answer:
 | 4a passes because | Without a change, in 4b | 4b does |
 |---|---|---|
 | 1 in 64, on purpose | 1 visitor in 64 gets a certificate error | no sample |
-| the store is behind its file for 5 min | **the whole node** self-signed, for a missing or refused file | keeps serving what it holds; check L warns |
+| the store is behind its file for 5 min | **the whole node** self-signed, for a missing or refused file | keeps serving what it holds; check L is critical |
 | the certificate has expired | self-signed for an expired one | serves it, as the Lua does today |
 | the breaker is open | the whole node self-signed, until a human comes | wakes the Lua store |
-| nothing loaded, or a damaged blob | self-signed until a load works | wakes the Lua store after 30 s |
+| nothing loaded (or a file without one usable certificate), or a damaged blob | self-signed until a load works | wakes the Lua store after 30 s |
 | no reader slot in this worker | this worker self-signed | wakes the Lua store in this worker |
-| a pair that does not parse or set | self-signed | the same: the Lua could not set it either |
+| a pair that does not parse or set | self-signed | every pair parsed at load, so its bytes were damaged since: the store is checked and loaded again at the next tick; a refused pair is tried again after a minute (parse) or ten (set) |
 | no name, or an unknown one | the default certificate | the same as today |
 
 ### Asleep, not gone
@@ -276,7 +276,7 @@ independent reviews, as for every `ngx_cfm` change.
 3. **The breaker** in 4a, off for good until switched off and on. Recommended.
    (Approved as "until a reload"; the review found that too weak.)
 
-For 4b (open):
+For 4b (approved 2026-12-23, both as recommended):
 
 4. **The Lua sleeps and wakes by itself**, instead of never starting.
    Recommended: the same memory saved, and a crash in the native code or an

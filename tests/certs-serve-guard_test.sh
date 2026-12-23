@@ -113,6 +113,19 @@ got=$(run "$cb" package "$in"; echo x)
 got=$(run "$cb" remove "$in"; echo x)
 [ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: callback= kept: $(printf %q "${got%x}")"
 
+# alone= (phase 4b) on cfm_certs_alone_v1: a 4a binary keeps callback=
+al=$tmp/al-cfm-edge
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1 cfm_certs_blob_v1 cfm_certs_parse_v1 cfm_certs_callback_v1 cfm_certs_alone_v1' >"$al"
+in=$'cfm_certs_shadow /d.json callback=on alone=on max=64m;\n'
+got=$(run "$cb" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json callback=on max=64m;\n' ] ||
+    fail "a binary without alone: $(printf %q "${got%x}")"
+grep -q 'removed alone=' "$tmp/out" || fail "no WARNING line for alone="
+got=$(run "$al" package "$in"; echo x)
+[ "${got%x}" = "$in" ] || fail "a binary with alone changed $(printf %q "${got%x}")"
+got=$(run "$al" remove "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: alone= kept: $(printf %q "${got%x}")"
+
 # remove: serve= goes whatever the binary (none left, or this one)
 for b in "$new" "$tmp/absent"; do
     got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)
