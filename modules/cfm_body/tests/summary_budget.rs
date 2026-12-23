@@ -346,9 +346,9 @@ fn empty_uploads_do_not_take_rank_0() {
 // ── Hosts whose PHP reads more than 20 files (max_file_uploads) ─────────────
 // earth's ea-php82 has 50 (2026-12-17). The scanner took a file past the 20th
 // for one PHP skips, read none of it, and a shell sent as the 25th had no
-// markers and no ~mm in the facts. Limits::php_max_file_uploads now follows
-// the host (ngx_cfm's cfm_body_max_uploads), and the files rule 419 blocks on
-// (cfm_body::rule419) rank before every other file.
+// markers and no ~mm in the facts. ngx_cfm now skips no file by its number
+// (Limits::ALL_FILES) unless cfm_body_max_uploads gives the host's, and the
+// files rule 419 blocks on (cfm_body::rule419) rank before every other file.
 
 fn scan_limits(ct: &[u8], body: &[u8], l: Limits) -> cfm_body::Facts {
     let mut s = cfm_body::Scanner::new(needles(), ct, l, cfm_body::Policy::default());
@@ -393,6 +393,30 @@ fn a_shell_past_the_20th_file_is_read_where_php_reads_it() {
         "PHP 50: the 30th file is read"
     );
     assert_eq!(shell.rank(), 0);
+    let line = f.summary_max(LINE_MAX);
+    assert!(shell_in_line(&line), "{line}");
+}
+
+#[test]
+fn where_phps_limit_is_not_known_no_file_is_skipped_by_its_number() {
+    let l = uploads(Limits::ALL_FILES);
+    for n in [999, 1000, 1001, 3000] {
+        let f = scan_limits(MP, &files_then_shell(n), l.clone());
+        let shell = f.parts.iter().find(|p| p.name == b"up").unwrap();
+        assert!(shell.mismatch && !shell.hits.is_empty(), "{n}");
+        assert_eq!((f.n_parts as usize, shell.rank()), (n + 1, 0));
+        let line = f.summary_max(LINE_MAX);
+        assert!(shell_in_line(&line), "{n}: {line}");
+    }
+    // what is kept stays bounded: files with evidence no rule blocks on past
+    // their places are counted, and take no place of the shell's
+    let decoys = l.max_parts + l.max_evidence_files + 50;
+    let mut parts: Vec<MpPart> =
+        vec![("d", Some("d.txt"), Some("text/plain"), b"$_SERVER"); decoys];
+    parts.push(("up", Some("shell.php"), Some("image/gif"), SHELL));
+    let f = scan_limits(MP, &mp_body(&parts), l.clone());
+    assert_eq!(f.parts.len(), l.max_parts + l.max_evidence_files + 1);
+    assert_eq!(f.unkept_evidence, 50);
     let line = f.summary_max(LINE_MAX);
     assert!(shell_in_line(&line), "{line}");
 }

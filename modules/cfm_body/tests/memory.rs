@@ -30,7 +30,7 @@ static A: Counting = Counting;
 fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
     common::needles();
     let limits = Limits {
-        php_max_file_uploads: 1000,
+        php_max_file_uploads: Limits::ALL_FILES,
         ..Default::default()
     };
     let before = NOW.load(Relaxed);
@@ -51,9 +51,10 @@ fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
 #[test]
 fn no_body_makes_the_scanner_hold_much() {
     // one test: the counter is the process's
-    // (4 KB a part that holds every marker there is, 5000 parts: what the
-    // counts per place allow; the last case comes closest, 2026-12-22 review)
-    const MOST: usize = 20 << 20;
+    // (4 KB a part that holds every marker there is, 3300 parts: what the
+    // counts per place allow, 6 * max_evidence_files and max_parts; "every
+    // place full" comes closest)
+    const MOST: usize = 14 << 20;
     let mp = b"multipart/form-data; boundary=b";
     let ue = b"application/x-www-form-urlencoded";
     let long = "n".repeat(65000);
@@ -118,7 +119,7 @@ fn no_body_makes_the_scanner_hold_much() {
         places.extend(kind(i, 10238).repeat(1000));
         places.push(b'\n');
     }
-    for i in 0..980 {
+    for i in 0..1800 {
         places.extend(kind(i, 10238));
         places.extend_from_slice(b"--b\nContent-Disposition:;name=q\n");
         places.extend(kind(i, 0));
@@ -134,7 +135,7 @@ fn no_body_makes_the_scanner_hold_much() {
             part("a", &format!("{long}.php"), evil),
             1500,
         ),
-        ("every marker", mp, b"", part(&every, "s.php", &every), 1500),
+        ("every marker", mp, b"", part(&every, "s.php", &every), 8000),
         (
             "long names in cancelled files",
             mp,

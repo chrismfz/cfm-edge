@@ -15,7 +15,8 @@
 # info (unseen at a node's warn) whether the module installed anything, and
 # 18, 20 and 21 check that line. 22: a long line drops plain fields, not the
 # parts with evidence (a shell after 100 padding fields stays in it). 23-25:
-# cfm_body_max_uploads (a host whose PHP reads more than 20 files). 26: which
+# cfm_body_max_uploads (a host whose PHP reads more than 20 files; 38: every
+# file is read by default). 26: which
 # marker is past 32 KB (+past_<marker>, pm=1). 27-33: the Content-Type is
 # read as Apache hands it to PHP (lines joined, white space trimmed); 29 and
 # 30 are guards, true before that change too. 34: a file PHP finds inside one
@@ -454,7 +455,7 @@ cut=1
 
 
 
-=== TEST 23: by default (1000) a shell as the 30th file is read, as a PHP that takes 50 reads it
+=== TEST 23: by default a shell as the 30th file is read, as a PHP that takes 50 reads it
 --- http_config eval: $::HttpConfig
 --- config eval: $::Config
 --- raw_request eval
@@ -677,5 +678,22 @@ ok
 ok
 --- error_log eval
 ::line("enc=mp bytes=1034 n=2 closed=1 past=0 F:f:.txt:-:text:900 f:t:-:-:text:1")
+--- no_error_log
+[error]
+
+
+
+=== TEST 38: by default no file is skipped by its number: a shell after 1200 files is read
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- raw_request eval
+my $b = "";
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"g$_\"; filename=\"p$_.txt\"\r\n\r\nphoto\r\n" for 1 .. 1200;
+$b .= "--XyZ\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\n<?php system(\$_GET['c']); ?>\r\n--XyZ--\r\n";
+::post("/up", $b)
+--- response_body
+ok
+--- error_log eval
+[qr/facts=\[enc=mp bytes=\d+ n=1201 [^\]]* F:up:\.php:image\/gif:gif:\d+~mm~av![a-z_+]*php_tag[^\]]* us=\d+\]/]
 --- no_error_log
 [error]

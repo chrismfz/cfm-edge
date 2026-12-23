@@ -44,17 +44,23 @@ pub struct Limits {
     /// `max_evidence_parts` more.
     pub max_parts: usize,
     /// Parts with evidence kept past `max_parts` (`Part::rank`): a file PHP
-    /// reads with evidence (ranks 0 and 1) up to `php_max_file_uploads` each,
-    /// which only the parts found in cancelled files can pass; a part with PHP in it (rank 2) up to this many; other evidence
+    /// reads with evidence (ranks 0 and 1) up to `max_evidence_files` a place;
+    /// a part with PHP in it (rank 2) up to this many; other evidence
     /// (rank 3) up to half of it. Padding a body with hundreds of plain fields, or
     /// with evidence the rules do not act on, must not hide a shell after
     /// them. Past their caps they are counted (`Facts::unkept_evidence`).
     pub max_evidence_parts: usize,
+    /// Files PHP reads with evidence kept past `max_parts`, per
+    /// `Part::place` (never more than `php_max_file_uploads`). A bound on
+    /// what is kept, not on what is read; the first file rule 418 blocks on
+    /// is listed even past it (`Scanner::room_for`).
+    pub max_evidence_files: usize,
     /// PHP's max_file_uploads (default 20): past it PHP uploads no file, and
     /// reads none. A php.ini, a pool or a directory's `.user.ini` /
     /// `.htaccess` raises it (PHP_INI_PERDIR; earth's ea-php82: 50), and
-    /// then PHP reads files the scanner would skip: ngx_cfm sets it from
-    /// `cfm_body_max_uploads`, default 1000, the most it takes.
+    /// then PHP reads files the scanner would skip: ngx_cfm passes
+    /// `ALL_FILES`, no file skipped by its number, unless
+    /// `cfm_body_max_uploads` says what the host's PHP takes.
     pub php_max_file_uploads: u32,
     /// Bytes of a field name kept.
     pub max_name: usize,
@@ -63,11 +69,17 @@ pub struct Limits {
     pub window: u64,
 }
 
+impl Limits {
+    /// `php_max_file_uploads` where PHP's own is not known: every file is read.
+    pub const ALL_FILES: u32 = u32::MAX;
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_parts: 256,
             max_evidence_parts: 32,
+            max_evidence_files: 500,
             php_max_file_uploads: 20,
             max_name: 256,
             window: 32768,
@@ -194,10 +206,9 @@ impl Part {
     /// first). 0: a file PHP reads on which CFM's rule 419 blocks the
     /// request (`rule419`): one such part in the facts is enough, and a
     /// decoy that also qualifies blocks the request itself. 1: any other
-    /// file PHP reads (`php_key`, not empty) with evidence. PHP reads at
-    /// most `php_max_file_uploads` files, and the parts found in files that
-    /// MAX_FILE_SIZE cancels are kept up to as many of each rank, so ranks 0
-    /// and 1 are bounded whatever the sender does. 2: PHP context in the content (an opening
+    /// file PHP reads (`php_key`, not empty) with evidence. Each place of
+    /// ranks 0 and 1 (`place`) keeps at most `Limits::max_evidence_files`,
+    /// so they are bounded whatever the sender does. 2: PHP context in the content (an opening
     /// tag, the short tag, a webshell's name) or a call next to a request
     /// superglobal, what rule 418 reads. 3: other evidence (a lone
     /// `$_SERVER`, `base64_decode`, a name marker, `~mm` on a non-script).
@@ -1205,7 +1216,10 @@ impl<'a> Scanner<'a> {
     fn room_for(&self, part: &Part) -> Option<usize> {
         let rank = part.rank();
         let most = match rank {
-            0 | 1 => self.limits.php_max_file_uploads as usize,
+            0 | 1 => self
+                .limits
+                .max_evidence_files
+                .min(self.limits.php_max_file_uploads as usize),
             2 => self.limits.max_evidence_parts,
             3 => self.limits.max_evidence_parts / 2,
             _ => return None,
@@ -1227,8 +1241,7 @@ impl<'a> Scanner<'a> {
             return;
         }
         // past the cap: what the rules read first, decoys last (Part::rank)
-        // (files PHP reads are at most php_max_file_uploads, but one reading
-        // after each MAX_FILE_SIZE cut can add its own: bounded here too, and
+        // (one reading after each MAX_FILE_SIZE cut can add files of its own:
         // counted apart, rank 0 from 1 as well, so no decoy displaces a part
         // the rule blocks on)
         if let Some(place) = self.room_for(&part) {

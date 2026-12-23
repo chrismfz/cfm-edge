@@ -290,7 +290,7 @@ exclusion):
   PHP never does. A rule moving to `php` therefore reads differently from
   its twin, and the parity stage records that as expected, not as a native
   bug.
-- **Bounds.** The existing caps apply (parts, 1000 files, line length), plus
+- **Bounds.** The existing caps apply (parts kept, line length), plus
   a per-request match budget. Past the budget, the rules left are
   named in `nr=` (engine 2). (`partial=1` keeps its meaning in the facts:
   the client cut the body short.)

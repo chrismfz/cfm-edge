@@ -146,21 +146,21 @@ a test in `tests/behaviour.rs`:
   - a first `[` with no `]` after it becomes `_`, and so do ` `, `.` and `[`
     after it.
 
-Not mirrored: `max_input_vars`, a `max_file_uploads` other than the default,
-and `enable_post_data_reading`. `upload_max_filesize` cancels a file the same
+Not mirrored: `max_input_vars` and `enable_post_data_reading`.
+`max_file_uploads` is a parameter (`Limits::php_max_file_uploads`); the edge
+does not know the host's and reads every file. `upload_max_filesize` cancels a file the same
 way as `MAX_FILE_SIZE`, at a limit only the host's PHP knows: a part hidden
 at that offset is not listed (its name and extension are unknown to the
 rules), but its bytes are scanned as part of the file around it, an archive
 included: the body's own delimiter inside one ends the skip. The same goes
 for a file past PHP's own `max_file_uploads` (20 unless raised, where the edge
-reads 1000). So a body where such a part can be is marked: `glued=1` in the
+reads every one). So a body where such a part can be is marked: `glued=1` in the
 head (`Facts::glued`, 2026-12-23) says the body's own delimiter stands inside a
 file (a skipped one too) as the line PHP looks for, but not at a line's start.
 There the parts listed may not be the ones PHP reads, whatever its limits, and
 CFM's rule 420 refuses the body. Unmarked, every part PHP registers is listed
-(`tests/php_diff.rs`, against PHP at several limits), but for a file past the
-number of files read here (the edge's 1000, `cfm_body_max_uploads`) that a PHP
-set above that number stores: it is listed with no content. PHP 8.3.6 refuses a boundary over 5116 bytes
+(`tests/php_diff.rs`, against PHP at several limits), unless
+`cfm_body_max_uploads` is set below what that PHP takes. PHP 8.3.6 refuses a boundary over 5116 bytes
 ("Boundary too large"; older PHP reads it, with a buffer that no longer holds
 a whole delimiter). This reads it as one that does, and looks for no parts in
 cancelled files past 5114 bytes: CFM's rule 10033 refuses such a boundary.
@@ -291,7 +291,7 @@ not the reason for this crate; reading the whole body is.
 - No panic on input. Every index is checked, and the random tests feed
   arbitrary bytes.
 - What one body makes it hold is bounded and small (`tests/memory.rs`: at
-  most ~20 MB for the worst body known, which fills every place kept for
+  most ~12 MB for the worst body known, which fills every place kept for
   parts at once, ~2 MB with 64 KB names, 80 KB for
   millions of tiny pairs): a client can hold a request open for minutes, and
   many at once. Everything a part keeps from the sender is cut (`max_name`).
@@ -301,9 +301,8 @@ not the reason for this crate; reading the whole body is.
   read first): 0, a file PHP reads on which CFM's rule 419 blocks the
   request (`cfm_body::rule419`, a copy of the Lua run against the shared
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
-  (a marker, a name marker, `~mm`); up to `php_max_file_uploads` of each,
-  which PHP's own files never pass (only parts found in cancelled files,
-  or files two readings count differently after a cancel, can), and the first
+  (a marker, a name marker, `~mm`); up to `Limits::max_evidence_files`
+  (500) in each of their places (`Part::place`), and the first
   file rule 418 blocks on even when files only 419 blocks on took the places
   of rank 0; 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to
@@ -333,8 +332,8 @@ not the reason for this crate; reading the whole body is.
   padding fields push a shell out of the facts CFM's rules read
   (`tests/summary_budget.rs`).
 - `Limits::php_max_file_uploads` is PHP's default, 20, in the crate;
-  ngx_cfm passes `cfm_body_max_uploads`, default 1000
-  (`modules/ngx_cfm/README.md`). A host that raises `max_file_uploads`
+  ngx_cfm passes `Limits::ALL_FILES` (no file is skipped by its number)
+  unless `cfm_body_max_uploads` is set (`modules/ngx_cfm/README.md`). A host that raises `max_file_uploads`
   (earth's ea-php82 has 50, 2026-12-17; a directory's `.user.ini` or
   `.htaccess` can too) reads files a scanner at 20 takes for skipped,
   unread: a shell sent as the 21st file had no markers and no `~mm` in the
