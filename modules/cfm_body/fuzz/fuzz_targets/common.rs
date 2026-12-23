@@ -56,11 +56,8 @@ pub fn chunks<'a>(body: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
 /// `F|f:name:ext:ct:class:size[flags]` with no `:` inside a field.
 /// The head's tokens: enc, bytes, n, closed, past, and pm=1 after past=1.
 pub fn head_toks(s: &str) -> usize {
-    if s.split(' ').nth(5) == Some("pm=1") {
-        6
-    } else {
-        5
-    }
+    let mut opt = s.split(' ').skip(5).peekable();
+    5 + usize::from(opt.next_if_eq(&"pm=1").is_some()) + usize::from(opt.next_if_eq(&"glued=1").is_some())
 }
 
 /// Each marker's `past_` entry in its part's full token says exactly what

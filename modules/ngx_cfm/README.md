@@ -316,10 +316,9 @@ the 21st file would be invisible to rule 419; no host-wide value bounds
 what a tenant's directory allows, hence the default is the most. Lower it
 only where no PHP takes more. CFM writes nothing for it. A cfm-edge older
 than the directive refuses it at `-t`. Set above a vhost's own limit, the
-scanner reads files that vhost's PHP skips; past its limit PHP looks for
-the next boundary line by line, the scanner jumps to it, so a field could
-hide right after a skipped file's headers: fields are rule 418's
-(logonly), not 419's.
+scanner reads files that vhost's PHP skips; a body where PHP could
+find other parts inside such a file is marked `glued=1`
+(`modules/cfm_body/README.md`, "Not mirrored"), and CFM's rule 420 refuses it.
 
 The canary nodes of the `.rust` build were pinned (`dnf versionlock add
 cfm-edge`): once a normal build with the module is in the repo, remove the

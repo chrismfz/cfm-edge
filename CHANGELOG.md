@@ -8,6 +8,14 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Security
+- **The body facts mark an upload whose files hold the body's own multipart
+  delimiter (`glued=1`).** PHP may read such a body differently from the
+  scanner, whatever limits the host sets, so the parts listed cannot vouch for
+  it. CFM's rule 420 refuses it with a 403; no browser or HTTP library sends
+  one. An older CFM ignores the key, so install the two in either order. About
+  1 to 2 ms more per MB of uploaded text.
+
 ### Added
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers
   a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.

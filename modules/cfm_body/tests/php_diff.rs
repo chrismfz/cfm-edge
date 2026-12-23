@@ -20,8 +20,9 @@ impl Drop for Php {
     }
 }
 
-fn start() -> Php {
-    let port = 20000 + (std::process::id() % 20000) as u16;
+/// `php -S` with those limits; `n` keeps the ports of one run apart.
+fn start(n: u32, max_filesize: &str, max_uploads: &str) -> Php {
+    let port = 20000 + ((std::process::id() * 8 + n) % 20000) as u16;
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
     let child = Command::new("php")
         .args([
@@ -29,7 +30,9 @@ fn start() -> Php {
             "-d",
             "post_max_size=64M",
             "-d",
-            "upload_max_filesize=64M",
+            &format!("upload_max_filesize={max_filesize}"),
+            "-d",
+            &format!("max_file_uploads={max_uploads}"),
             "-d",
             "max_input_vars=10000",
             "-d",
@@ -95,8 +98,13 @@ fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
 
 /// `scan`, the parts' names not cut: PHP's keys are compared whole.
 fn scan_whole_names(ct: &[u8], body: &[u8]) -> cfm_body::Facts {
+    scan_uploads(ct, body, 20)
+}
+
+fn scan_uploads(ct: &[u8], body: &[u8], uploads: u32) -> cfm_body::Facts {
     let limits = cfm_body::Limits {
         max_name: 1 << 20,
+        php_max_file_uploads: uploads,
         ..Default::default()
     };
     let mut s = cfm_body::Scanner::new(needles(), ct, limits, Default::default());
@@ -107,7 +115,10 @@ fn scan_whole_names(ct: &[u8], body: &[u8]) -> cfm_body::Facts {
 /// What the scanner says PHP registers. Sizes only where they are knowable
 /// from a single, bracket-free, valid-UTF-8 key: the rest is compared by key.
 fn ours(ct: &[u8], body: &[u8]) -> Seen {
-    let f = scan_whole_names(ct, body);
+    seen(&scan_whole_names(ct, body))
+}
+
+fn seen(f: &cfm_body::Facts) -> Seen {
     let (mut post, mut files, mut marked) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for p in &f.parts {
         let Some(k) = p.php_key.clone() else { continue };
@@ -140,8 +151,7 @@ fn ours(ct: &[u8], body: &[u8]) -> Seen {
 }
 
 /// Every part (file, key, size) the scanner reports, the key as `norm` has it.
-fn all_parts(ct: &[u8], body: &[u8]) -> Vec<(bool, String, i64)> {
-    let f = scan_whole_names(ct, body);
+fn all_parts(f: &cfm_body::Facts) -> Vec<(bool, String, i64)> {
     let mut out = Vec::new();
     for p in &f.parts {
         let Some(k) = p.php_key.clone() else { continue };
@@ -474,7 +484,7 @@ fn keys_and_sizes_match_php() {
         eprintln!("php_diff: set CFM_BODY_PHP=1 to run against php -S");
         return;
     }
-    let php = start();
+    let php = start(0, "64M", "20");
     let cases = cases();
     let mut bad = Vec::new();
     for (i, (ct, body)) in cases.iter().enumerate() {
@@ -494,7 +504,7 @@ fn keys_and_sizes_match_php() {
             .iter()
             .any(|p| !p.file && p.name.eq_ignore_ascii_case(b"max_file_size"));
         let differs = if limited {
-            let all = all_parts(ct, body);
+            let all = all_parts(&scan_whole_names(ct, body));
             pp.iter()
                 .any(|(k, n)| !all.contains(&(false, k.clone(), *n)))
                 || pf.iter().any(|(k, n)| {
@@ -516,5 +526,127 @@ fn keys_and_sizes_match_php() {
         bad.len(),
         cases.len(),
         bad[..bad.len().min(8)].join("\n")
+    );
+}
+
+/// Files over PHP's own limits, with a delimiter line at, around and past the
+/// points PHP reads on from inside one.
+fn over_limit_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let ct = b"multipart/form-data; boundary=b".to_vec();
+    let file = |n: &str, f: &str, c: &[u8]| {
+        let head = format!("--b\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"{f}\"\r\nContent-Type: image/jpeg\r\n\r\n");
+        [head.as_bytes(), c, b"\r\n"].concat()
+    };
+    let shell = file("up", "shell.php", EVIL);
+    let glued: &[&[u8]] = &[
+        b"",
+        b"--b",
+        b"--b\r",
+        b"--b\n",
+        b"--b--\r\n",
+        b"--bX\r\n",
+        b"--b\0zz\nContent-Disposition: form-data; name=\"q\"\nX: y",
+        b"--b\nContent-Disposition: form-data; name=\"q\"\nX: y",
+        b"--b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nX: y",
+        b"--b\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\n\n<? system('id'); ?>",
+        b"--b\nX: y\n\n",
+    ];
+    let after: &[Vec<u8>] = &[
+        Vec::new(),
+        file("doc", "a.zip", b"PK\x03\x04<?php system($_GET[1]); ?>"),
+        b"--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php 1;\r\n".to_vec(),
+    ];
+    let mut out = Vec::new();
+    // 0: a file PHP skips is searched from its first byte, in lines of at most
+    // 5120; a cancelled one from there: 5119 bytes a read, one read more
+    for at in [0, 600, 5119, 5120, 10237, 10238, 10239, 10240, 15357, 15360] {
+        for g in glued {
+            for a in after {
+                let mut big = b"\xff\xd8\xff\xe0".to_vec();
+                big.resize(at.max(4), b'x');
+                big.truncate(at);
+                big.extend_from_slice(g);
+                let small = file("one", "1.gif", b"GIF89a");
+                let b = [
+                    &small,
+                    &file("big", "a.jpg", &big),
+                    a,
+                    &shell,
+                    &b"--b--\r\n"[..],
+                ]
+                .concat();
+                out.push((ct.clone(), b));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn php_reads_other_parts_only_from_a_marked_body() {
+    // PHP's limits are not the edge's to know. Whatever they are: unless the
+    // facts say glued=1, every part PHP registers is one the scanner lists,
+    // with its size, and PHP is found in every one that holds it.
+    if std::env::var("CFM_BODY_PHP").as_deref() != Ok("1") {
+        eprintln!("php_diff: set CFM_BODY_PHP=1 to run against php -S");
+        return;
+    }
+    // the scanner as the edge runs it, and one that skips files PHP reads
+    let phps = [
+        (1000, start(1, "1000", "20")),
+        (1000, start(2, "6000", "20")),
+        (1000, start(3, "64M", "1")),
+        (1, start(4, "64M", "20")),
+        (1, start(5, "1000", "20")),
+    ];
+    let mut all = over_limit_cases();
+    let own = all.len();
+    // (a boundary PHP refuses, as above: it reads nothing there)
+    let read = |ct: &[u8]| cfm_body::boundary_of(ct).is_none_or(|b| b.len() <= 5116);
+    all.extend(cases().into_iter().filter(|(ct, _)| read(ct)));
+    let (mut bad, mut others) = (Vec::new(), [0usize; 5]);
+    for (i, (ct, body)) in all.iter().enumerate() {
+        for (n, (uploads, php)) in phps.iter().enumerate() {
+            let f = scan_uploads(ct, body, *uploads);
+            let (pp, pf, pm) = ask_php(php, ct, body);
+            let (pp, pf, pm) = (norm(pp), norm(pf), norm(pm));
+            let ours = all_parts(&f);
+            let (op, _, om) = seen(&f);
+            let (op, mut om) = (norm(op), norm(om));
+            // an archive under its own name is not searched for PHP, by choice
+            let archives = (f.parts.iter()).filter(|p| !p.scanned && p.php_key.is_some());
+            om.extend(norm(
+                archives.map(|p| (p.php_key.clone().unwrap(), 1)).collect(),
+            ));
+            let other = if *uploads == 1 {
+                // a skipped file has no key to compare: the fields then, and
+                // that PHP keeps no file the scanner lists none for
+                let files = f.parts.iter().filter(|p| p.file).count();
+                pp != op && f.cancelled == 0 || pf.len() > files
+            } else {
+                pp.iter()
+                    .any(|(k, n)| !ours.contains(&(false, k.clone(), *n)))
+                    || pf.iter().any(|(k, n)| {
+                        !(ours.iter()).any(|(f, o, m)| *f && o == k && (*n == -2 || m == n))
+                    })
+                    || pm.keys().any(|k| !om.contains_key(k))
+            };
+            others[n] += usize::from(other);
+            if other && !f.glued {
+                let end = String::from_utf8_lossy(&body[body.len().saturating_sub(500)..]);
+                bad.push(format!("case {i} php {n} len={} ...{end:?}\n php  post={pp:?} files={pf:?} marked={pm:?}\n ours {ours:?} marked={om:?}", body.len()));
+            }
+        }
+    }
+    println!("{own} own cases; PHP read other parts in {others:?}");
+    assert!(
+        others.iter().all(|&n| n >= 15),
+        "the cases reach no such reading: {others:?}"
+    );
+    assert!(
+        bad.is_empty(),
+        "{} differ unmarked:\n{}",
+        bad.len(),
+        bad[..bad.len().min(6)].join("\n")
     );
 }
