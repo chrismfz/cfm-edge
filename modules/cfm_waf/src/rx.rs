@@ -36,7 +36,7 @@ const CACHE: usize = 128 << 10;
 /// What [`Kept::states`] takes beside it, at most: a table of 4096 places, for
 /// the 2 400 smallest states [`CACHE`] can hold.
 const STATES: usize = 56 << 10;
-/// What any pattern keeps in one worker, at most.
+/// What a pattern keeps in one worker: about the most (a few keep 10 % more).
 pub const KEPT: usize = 2 * CACHE + STATES;
 /// The most steps [`Price::new`] takes over a pattern.
 const PRICE_WORK: usize = 200_000;

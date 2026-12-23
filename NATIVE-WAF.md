@@ -913,7 +913,7 @@ What the text above left open:
 - **What a file may cost to load:** 1 MB of strings to compare with, and 64 MB
   of automata made of them (16 MB of the fast kind, then the compact one). A
   rule past either is left out. The worst file found takes 37 MB, and one
-  of regular expressions 1.5 s, so
+  of regular expressions 1 to 2 s, so
   none exhausts a `-t`.
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
   packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
@@ -943,8 +943,8 @@ What the text above left open:
   `$` is the end only, not before a last newline as in PCRE.
 - **What a pattern may cost.** To load: 4096 bytes, 64 KB for its automaton (a
   larger one is refused); its memory counts in the 64 MB of the file's
-  automata, which hold about 200 patterns. The worst file found takes about
-  1 s. To run: the matcher computes a transition the first time an input needs
+  automata, which hold about 200 patterns. The worst file found takes 1 to
+  2 s. To run: the matcher computes a transition the first time an input needs
   it and keeps it, up to 128 KB, then starts afresh. An ordinary search over
   32 KB takes 60 to 100 µs, and up to 0.5 ms the first time in a worker. An
   input chosen against a pattern can need a new transition for every byte, so
@@ -968,7 +968,7 @@ What the text above left open:
 
   A pattern that takes more than half of its quarter on an ordinary value may
   also be `nr=` on one and read the next: what other requests left in the cache
-  can cost a search more than an empty one, 1.6 times at worst.
+  can cost a search more than an empty one, about twice at worst.
 - **A value that does not decode matches nothing,** a negated operator
   included, as the Lua's `nil`. With `multi` the readings before it count.
 - **`multi`** is a field of a condition (a rule's own, a leg's, an `all_of`'s).
