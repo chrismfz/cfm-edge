@@ -903,6 +903,8 @@ What the text above left open:
   searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
 - **A file's needles are at most 1 MB together** (the rule past it is left
   out): that much loads in 24 MB and 0.1 s, so no file exhausts a `-t`.
+- **Every transport:** `smoke.sh` uploads a file whose needle is split over
+  packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
 - **A name's hit** is `t=field_name`, `file_name` or `file_ct`.
 
 ### Gates
