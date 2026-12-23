@@ -323,3 +323,43 @@ fn a_line_with_room_for_one_token_holds_the_right_one() {
         assert_eq!(rules(&line), (true, true), "{m}: {line}");
     }
 }
+
+#[test]
+fn files_419_blocks_on_do_not_take_the_last_place_of_one_418_blocks_on() {
+    // Past max_parts the files 419 blocks on have php_max_file_uploads places.
+    // After a MAX_FILE_SIZE cancel PHP counts the fewer files of two readings,
+    // so ten it stores can be twenty here: a shell after them was never listed
+    // (independent review, 2026-12-23)
+    let mp4 = b"\0\0\0\x18ftypmp42";
+    let mut b: Vec<u8> = b"--b\r\nContent-Disposition: form-data; name=\"z\"\r\n\r\n1\r\n".repeat(256);
+    let mfs = |n: u8| format!("--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n{n}\r\n");
+    b.extend(mfs(9).bytes());
+    let decoy = |name: &str, size: usize| {
+        let mut f = format!("--b\nContent-Disposition: form-data; name=\"{name}\"; filename=\"r.htaccess\"\nContent-Type: image/gif\n\n").into_bytes();
+        let to = f.len() + size;
+        f.extend_from_slice(mp4);
+        f.resize(to.max(f.len()), b'x');
+        f
+    };
+    for _ in 0..12 {
+        b.extend(decoy("a", 10238));
+        b.extend_from_slice(b"--b\nContent-Disposition: form-data; name=\"q\"\n");
+        b.extend(decoy("b", 0));
+        b.push(b'\n');
+    }
+    b.extend(mfs(0).bytes());
+    let shell = file("she", "shell.php", "image/gif", b"<?php system($_GET[1]);");
+    let limits = Limits {
+        php_max_file_uploads: 20,
+        ..Limits::default()
+    };
+    let f = facts(&[&b, &shell, &shell], limits);
+    let hidden = f.unkept_evidence;
+    let shells = f.parts.iter().filter(|p| p.rule418()).count();
+    let decoys = f.parts.iter().filter(|p| p.rule419() && !p.rule418());
+    assert_eq!((decoys.count(), shells), (20, 1), "{}", f.summary());
+    // one is all the rule needs: the second is counted
+    assert!(hidden >= 1);
+    let line = f.summary_max(LINE_MAX);
+    assert_eq!(rules(&line), (true, true), "{line}");
+}

@@ -298,8 +298,10 @@ not the reason for this crate; reading the whole body is.
   request (`cfm_body::rule419`, a copy of the Lua run against the shared
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
   (a marker, a name marker, `~mm`); up to `php_max_file_uploads` of each,
-  which PHP's own files never pass (only parts found in cancelled files
-  can); 2, PHP in the content (an opening tag, the short
+  which PHP's own files never pass (only parts found in cancelled files,
+  or files two readings count differently after a cancel, can), and the first
+  file rule 418 blocks on even when files only 419 blocks on took the places
+  of rank 0; 2, PHP in the content (an opening tag, the short
   tag, a webshell's name, or a call next to a superglobal), up to
   `Limits::max_evidence_parts` (32); 3, other evidence, up to 16. Past those it is counted (`Facts::unkept_evidence`).
   Within rank 1 the files CFM's rule 418 blocks on come first

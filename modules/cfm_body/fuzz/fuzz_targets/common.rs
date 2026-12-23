@@ -227,7 +227,10 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
             continue;
         }
         let r = p.rank();
-        let group = |q: &cfm_body::Part| q.rank() == r && q.inside == p.inside && q.rule418() == p.rule418();
+        // (the places summary_max walks: only rank 1 sets 418's files apart)
+        let group = |q: &cfm_body::Part| {
+            q.rank() == r && q.inside == p.inside && (r != 1 || q.rule418() == p.rule418())
+        };
         let missed = f.parts.iter().zip(&kept)
             .take_while(|(q, _)| !std::ptr::eq(*q, p))
             .filter(|(q, k)| k.is_none() && group(q))

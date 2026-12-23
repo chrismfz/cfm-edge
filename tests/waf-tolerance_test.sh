@@ -46,6 +46,9 @@ no "the whole file refused" "$head1 loaded=0 error=not%20JSON" "error=not%20JSON
 no "no load line" "" "no engine="
 no "a line without a count" "$head1" "no loaded="
 
+rules "$r402"
+no "no rule for this engine at all" "$head1 loaded=0 not_loaded=402:$unknown" "loaded no rule"
+
 # a cut list: the id at the cut has no colon, and 41 is not 416
 rules "$r416,
 {\"id\": 41, \"engine_min\": 2, \"legs\": []}"
@@ -57,6 +60,8 @@ list "keys in any order" $'416 2\n3 2'
 
 rules '{"name": "no id"}'; list "a rule without an id" -
 rules '{"id": "416"}'; n1="$(waf_rules_list "$T/f" || echo -)"; [ "$n1" = - ] || bad "an id in quotes: read as: $n1"
+rules "$r416,$r416"; list "an id twice" -
+rules '{"id": 0, "engine_min": 2}'; list "id 0" -
 rules ''; list "no rules" -
 printf '{"version": 1}' >"$T/f"; list "no rules key" -
 printf '{"rules": [{"id": 1}' >"$T/f"; list "a file cut short" -

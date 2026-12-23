@@ -925,6 +925,8 @@ pub struct Scanner<'a> {
     glue: Option<Box<Glue>>,
     /// Parts kept past `max_parts`, by `Part::place`.
     extra: [usize; 10],
+    // a file rule 418 blocks on is listed (`room_for`)
+    has418: bool,
     /// The sink of the last pair `only_counted` dropped, for the next one, and
     /// the buffer its name was in.
     spare: Option<Box<Sink>>,
@@ -989,6 +991,7 @@ impl<'a> Scanner<'a> {
             st,
             glue,
             extra: [0; 10],
+            has418: false,
             spare: None,
             spare_name: Vec::new(),
         };
@@ -1139,7 +1142,11 @@ impl<'a> Scanner<'a> {
             _ => return None,
         };
         let place = part.place(rank);
-        (self.extra[place] < most).then_some(place)
+        // The files only rule 419 blocks on share rank 0's places, and a vhost
+        // may exclude it: the first file rule 418 blocks on is listed though
+        // they are taken (2026-12-23 review). One is all the rule needs.
+        let first418 = rank == 0 && !self.has418 && part.rule418();
+        (self.extra[place] < most || first418).then_some(place)
     }
 
     // List a part, or count it past the caps.
@@ -1147,7 +1154,7 @@ impl<'a> Scanner<'a> {
         part.hits.shrink_to_fit();
         part.name_hits.shrink_to_fit();
         if self.facts.parts.len() < self.limits.max_parts {
-            self.facts.parts.push(part);
+            self.list(part);
             return;
         }
         // past the cap: what the rules read first, decoys last (Part::rank)
@@ -1157,10 +1164,15 @@ impl<'a> Scanner<'a> {
         // the rule blocks on)
         if let Some(place) = self.room_for(&part) {
             self.extra[place] += 1;
-            self.facts.parts.push(part);
+            self.list(part);
         } else if part.evidence() {
             self.facts.unkept_evidence += 1;
         }
+    }
+
+    fn list(&mut self, part: Part) {
+        self.has418 = self.has418 || (part.rank() <= 1 && part.rule418());
+        self.facts.parts.push(part);
     }
 
     // The class is known (MAGIC_LEN bytes, or the part ended): decide the

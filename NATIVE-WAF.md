@@ -546,8 +546,9 @@ with a body), and `legit_archive_upload`. Then:
 gap named under `MAX_FILE_SIZE`. What the review of #104 left for the second
 change, now in: a compact token keeps a marker past the window when its part
 has one, and the facts line holds one file rule 418 blocks on next to the ones
-of rule 419, which a vhost may exclude. Both change only which tokens the line
-keeps, so an older CFM reads it as before.
+of rule 419, which a vhost may exclude; the first file 418 blocks on is listed
+also when 419's took every place for files past `max_parts`. These change only
+which tokens the line keeps, so an older CFM reads it as before.
 
 - **The Content-Type PHP sees** (done 2026-12-22, in the next build).
   `ngx_cfm` gave the scanner the first Content-Type line as sent. Apache trims
