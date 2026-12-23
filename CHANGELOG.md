@@ -25,8 +25,20 @@ Fixed / Hardened / Security / Removed**.
   10 minutes turn it off until `callback=` is switched off and on. It also refuses at load a pair whose key is not its
   certificate's. lua-nginx-module gets a second patch (the hook); the
   package's downgrade guard removes `callback=` for an older cfm-edge.
+- **`cfm_certs_shadow ... callback=on alone=on`: the native store without the
+  Lua's behind it (phase 4b).** Off by default, and to be turned on only with
+  a CFM whose Lua store asks `cfm_certs_alone_v1` (an older one keeps its
+  store loaded, but is not asked while the native store is behind its file). A store behind its file
+  goes on serving; one that is empty, damaged or shut off by the breaker
+  wakes the Lua's. After a restart or a hot upgrade the workers load the
+  certificates before they take connections. The downgrade guard removes
+  `alone=` for an older cfm-edge.
 
 ### Changed
+- **A damaged certificate blob found by a handshake is checked and loaded
+  again at the next tick**, not at the 10-minute recheck and a tick after it.
+  A pair a handshake could not parse or set is tried again later, not refused
+  for as long as the store holds it.
 - **`cfm_certs_shadow`: a shrunk dump that replaces a store that failed its
   check keeps the shrink guard's baseline, and is said at error.** With
   nothing trusted to merge into, the dump is taken (the phase 4 decision of

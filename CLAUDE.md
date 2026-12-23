@@ -90,7 +90,7 @@ a canary**.
   file loads no rule, a rule the engine cannot run is left out. `cfm_certs_shadow` (the certificate store,
   ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
   of its own accord: a wrong certificate breaks every site of a node at once,
-  so each step (`serve=`, `callback=`; `NATIVE-CERTS.md`) is a switch, off by
+  so each step (`serve=`, `callback=`, `alone=`; `NATIVE-CERTS.md`) is a switch, off by
   default, with the Lua store and nginx's default certificate behind it. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed

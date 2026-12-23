@@ -51,6 +51,8 @@ check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' |
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
 check "exports cfm_certs_parse_v1 (reads parse=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_parse_v1"
 check "exports cfm_certs_callback_v1 (reads callback=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_callback_v1"
+check "exports cfm_certs_alone_v1 (reads alone=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_alone_v1"
+check "exports cfm_certs_counts_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_counts_v1"
 # -v keeps the stock "nginx/X" (CFM's edgeengine.ParseVersionToken reads it);
 # only what clients see says cfm-edge (patches/nginx/0001).
 check "-v still reports nginx/<version>" grep -qE '^nginx version: nginx/[0-9]' "$P/V"

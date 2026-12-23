@@ -467,7 +467,48 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     fi
     check "4a: nothing refused, no worker lost, the breaker shut" \
         bash -c "! grep -aqE 'cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|the store has not)' '$R'/logs/error.log"
+    # phase 4b: alone=on, and a full restart. The Lua's set_cert serves
+    # nothing here, as with its store asleep, so every handshake from the
+    # first the edge accepts has to get the dump's certificate natively
+    sed -i 's/^function M\.set_cert()$/&\n  do return end/' "$R/lib/lua/sslcollector.lua"
+    sed -i 's/ callback=on;/ callback=on alone=on;/' "$R/conf/cfm-certs.conf"
+    check "4b: the drop-in with alone=on passes -t" "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop
+    for _ in $(seq 1 100); do pgrep -f "master process.*$R/conf/nginx.conf" >/dev/null || break; sleep 0.1; done
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+    got5="$(shake example.com 80; shake www.example.com 80)"
+    n5="$(grep -cxF "$want" <<<"$got5" || true)"
+    check "4b: after a restart every handshake got the dump's certificate from the native store alone ($n5/160)" test "$n5" = 160
+    check "4b: the Lua's store was not needed" bash -c "! grep -aq 'store is needed' '$R'/logs/error.log"
     mv "$R/sslcollector.keep" "$R/lib/lua/sslcollector.lua"
+    # CFM's side of 4b, with its real Lua: the store sleeps (said on
+    # /__ssl_debug with the native store's version), and wakes by itself when
+    # the native store takes nothing: here a dump.json others may write, which
+    # the native store refuses at the start and the Lua reads
+    if grep -q cfm_certs_alone_v1 "$R/lib/lua/sslcollector.lua"; then
+        restart4b() {
+            "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop
+            for _ in $(seq 1 100); do pgrep -f "master process.*$R/conf/nginx.conf" >/dev/null || break; sleep 0.1; done
+            "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+        }
+        restart4b; sleep 3
+        dbg="$(curl -s -m 5 http://127.0.0.1:9080/__ssl_debug || true)"
+        v_nat="$(sed -n 's/^native_version=//p' <<<"$dbg")"
+        check "4b: the Lua's store sleeps, and the reported version is the native store's ($v_nat)" \
+            bash -c '[ -n "$2" ] && grep -qx "lua_store=asleep" <<<"$1" && grep -qx "ready=1" <<<"$1" && grep -qx "version=$2" <<<"$1"' _ "$dbg" "$v_nat"
+        n6="$(shake example.com 40 | grep -cxF "$want" || true)"
+        check "4b: every handshake got the dump's certificate meanwhile ($n6/40)" test "$n6" = 40
+        check "4b: no worker's Lua loaded the certificates" bash -c "! grep -aq 'store wakes' '$R'/logs/error.log"
+        chmod 0666 "$R/lib/sslcollector/dump.json"
+        restart4b; sleep 4
+        n7="$(shake example.com 40 | grep -cxF "$want" || true)"
+        dbg="$(curl -s -m 5 http://127.0.0.1:9080/__ssl_debug || true)"
+        check "4b: the native store refuses the file: the Lua's wakes and serves ($n7/40, $(grep -a '^lua_store=' <<<"$dbg" || echo 'no lua_store'))" \
+            bash -c '[ "$1" = 40 ] && grep -qx "lua_store=woken:empty" <<<"$2"' _ "$n7" "$dbg"
+        chmod 0644 "$R/lib/sslcollector/dump.json"
+    else
+        echo "  note: CFM's Lua has no 4b (cfm_certs_alone_v1): its sleep and wake not tried"
+    fi
     # the switch off with the store loaded: the Lua serves, and the same
     # path runs in shadow on the (here: every) sampled handshake
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s;" >"$R/conf/cfm-certs.conf"
