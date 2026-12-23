@@ -1,7 +1,9 @@
 # Native certificates: phase 4
 
-**Status, 2026-12-22: plan approved by the operator; 4a in cfm-edge written
-(`callback=on`, off by default), CFM's switch to come.** The store itself (load, blob,
+**Status, 2026-12-23: 4a (`callback=on`) is on on all 8 nodes since 01:23
+Athens; its first night was clean (3.1 M of 3.3 M handshakes native, no
+disagreement, no failed set). 4b's detailed plan is below, its decisions open;
+no code yet.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -35,7 +37,7 @@ CFM's `edge-native/` rules).
 |---|---|---|---|
 | 3b (today) | the Lua, with native objects when both agree | full | `serve off` |
 | **4a** | native first; the Lua when native passes | full, warm | `native off` + reload |
-| **4b** | native only; a pass gets nginx's default certificate | not started, code still shipped | `native off` + reload |
+| **4b** | native only | asleep: not loaded, started by itself only if the native store cannot answer | `alone off` + reload |
 | **4c** | native only, its own callback | removed | the previous CFM release |
 
 ## 4a: native first, the Lua behind it
@@ -110,26 +112,86 @@ on the CFM side. Same protection as `blob=` and `parse=`: an exported symbol
 (`cfm_certs_callback_v1`), CFM's start guard, the package's downgrade guard,
 edge_health check K. Off by default.
 
-## 4b: the Lua store is not started
+## 4b: the Lua store sleeps
 
-Same Lua code, but where the native callback is on *alone*, `sslcollector.lua`
-does not load, poll or fetch. On an older cfm-edge, or with the switch off, it
-starts as today by itself.
+### What 4a's passes would do without the Lua
+The first text of this section had only the cold start to solve. Reading
+the code for the detailed plan (2026-12-23) found more: 4a passes a handshake
+in eleven cases because the Lua is there. With no Lua store behind it, a pass
+is the self-signed certificate. So each case needs its own answer:
 
-**Must be solved first: the cold start.** After a restart or a hot upgrade
-the zone is new and empty. The first native load starts 1 s after the workers
-do and takes up to 0.6 s; today the Lua covers that. Without it, visitors in
-that window would get the self-signed certificate. Plan: with an empty zone,
-one worker loads at start, before it takes connections, and the others wait
-for it, 3 s at most; new connections queue in the kernel meanwhile. A reload
-keeps the zone and waits for nothing.
+| 4a passes because | Without a change, in 4b | 4b does |
+|---|---|---|
+| 1 in 64, on purpose | 1 visitor in 64 gets a certificate error | no sample |
+| the store is behind its file for 5 min | **the whole node** self-signed, for a missing or refused file | keeps serving what it holds; check L warns |
+| the certificate has expired | self-signed for an expired one | serves it, as the Lua does today |
+| the breaker is open | the whole node self-signed, until a human comes | wakes the Lua store |
+| nothing loaded, or a damaged blob | self-signed until a load works | wakes the Lua store after 30 s |
+| no reader slot in this worker | this worker self-signed | wakes the Lua store in this worker |
+| a pair that does not parse or set | self-signed | the same: the Lua could not set it either |
+| no name, or an unknown one | the default certificate | the same as today |
 
-**Also moves:** `/__ssl_debug`'s `ready` / `version`, check J (which waits for
-the Lua's version), `cfm-admin`'s certificate counts, and the "no certificate
-for this name" log line, which the native side then writes.
+### Asleep, not gone
+Where the switch is on, `sslcollector.lua` does not load, poll or fetch. Each
+worker only asks the native side once a second whether it is needed (a call
+that reads a word of shared memory). If it is, that worker starts the Lua
+store as today, from the file or from the daemon's socket, and keeps it until
+the next reload. So the memory is saved while all is well, and the two cases that
+would take a node down (the native code crashes; the file cannot be written
+or read after a restart) still end on the Lua by themselves.
 
-**Not covered any more:** a name neither in the zone nor in the file gets the
-default certificate. That is today's behaviour too.
+The price: from the moment it is needed until it has loaded, that worker's
+visitors get the self-signed certificate. 1 s to notice plus the ingest, 2-3 s
+on earth. Today it is zero, because the Lua is already warm.
+
+It is not woken for a store that is only behind: what it holds is valid for
+weeks yet, and an alert is enough. A new site or a renewal then waits for the
+file; that is what check L has to say loudly (below).
+
+### The switch
+`alone=on` on the `cfm_certs_shadow` line, `cfm edge certs alone on|off`.
+- An option of its own, not a third value of `callback=`: both guards remove
+  an option by its name and its symbol (`cfm_certs_alone_v1`), so a downgrade
+  to a cfm-edge with 4a goes back to 4a and not to a refused configuration.
+- `alone=on` without `callback=on` is accepted, does nothing and says so: an
+  older `cfm edge certs native off` removes only `callback=`.
+- The Lua asks `cfm_certs_alone_v1` (0: not alone, start as today; 1: sleep;
+  2: needed). No symbol, an error, or any other answer: it starts as today.
+- An older CFM on this cfm-edge starts its store always: more memory, nothing
+  else.
+- `alone on` refuses unless native is on with its breaker closed and the store
+  holds the daemon's version.
+
+### The cold start
+A new zone (restart, hot upgrade) is empty, and the first load runs 1 s after
+the workers start and takes 0.35-0.6 s on earth. With `alone=on` and an empty
+store, `init_process` does it before the worker takes connections: one worker
+takes the claim and loads, the others look every 10 ms, 3 s at most. New
+connections queue in the kernel.
+- No file, or a refused one: nobody waits. The store is empty, so the Lua
+  wakes, at once here rather than after 30 s.
+- A reload, or a worker that replaces a dead one: the zone is there, no wait.
+- A worker that dies in this load leaves its content marked as tried, as today:
+  the next one does not try it again, and the Lua wakes.
+
+### What else reads the Lua store
+- **`/__ssl_debug`** `ready=` / `version=`: from the native store while the Lua
+  sleeps. They live in a shared dict that survives a reload, so left alone they
+  would show the last version the Lua had, for up to 48 h.
+- **Check J** then works as it is, except for a `held-` version: the Lua never
+  has one, so J has to know it, or it reports the edge behind.
+- **Check L** gets stricter with `alone=on`: a store behind is critical, not a
+  warning. "The daemon has not written its index's version" is `ok` today,
+  because the Lua reads the socket; past 10 minutes it becomes a warning. A
+  woken Lua store is reported, with why.
+- **`cfm-admin`**'s certificate counts: from the native store.
+- The "cache miss" log line needs nothing: the Lua's `set_cert` still runs on
+  a miss and writes it, with an empty store.
+
+### What we lose
+The two stores are no longer compared. What is left is check J (50 names of
+the daemon's index against what the edge serves) and the store's own checks at
+load and every 10 minutes.
 
 ## 4c: the Lua goes
 
@@ -137,7 +199,7 @@ Only once all 8 nodes have run 4b for two weeks.
 - `ngx_cfm` installs the callback itself; the Lua patch and block go.
 - Removed: `sslcollector.lua`, its 256 MB shared dict, the edge's socket
   token. The daemon's socket stays for its own tools.
-- `edge-native/0001-certificates/` holds the Lua and the way back.
+- an `edge-native/` entry (the next free number) holds the Lua and the way back.
 - Then, separately, the ROADMAP's "the edge follows the blob, not the JSON".
 
 ## What can go wrong
@@ -145,8 +207,10 @@ Only once all 8 nodes have run 4b for two weeks.
 | Failure | 4a | 4b |
 |---|---|---|
 | wrong pair for a name | 1 in 64 compared (once CFM's Lua compares each handshake it is passed; today it samples 1 in 64 of those again), `disagree` line, check J | check J |
-| crash in the callback | breaker: the Lua serves | workers restart; `native off` |
-| store empty, damaged or behind | the Lua serves | old store stays; damaged: rebuilt at the next tick, default certificate until then; checks J and L |
+| crash in the callback | breaker: the Lua serves | breaker: the Lua wakes, a few seconds of the default certificate, then it serves |
+| store empty or damaged | the Lua serves | rebuilt at the next tick; after 30 s the Lua wakes |
+| store behind | the Lua serves after 5 min | the old store serves; check L critical |
+| daemon cannot write the file | the Lua serves, from the socket | renewals and new sites wait; check L warns |
 | daemon down | store stays as it is | the same |
 | a scan loses many names | names held 1-2 h in the file, then `shrink_hold` | the same |
 | downgraded cfm-edge | guard removes `callback=`; the Lua serves | the same |
@@ -162,9 +226,16 @@ exiting on a signal, the breaker, check J not ok, misses above the baseline.
 **4a passes on a node** after 24 h that include a forced renewal
 (our own test domains), a reload, a hot upgrade, and a stop of the daemon; with
 native answering all but the 1 in 64 and a few during version changes.
-**4b passes** after 48 h with the same steps plus a full restart under
-traffic, with no self-signed certificate served to a probe that asks every
-100 ms for a known name.
+**4b passes on a node** after 48 h that include a forced renewal, a reload, a
+hot upgrade and a full restart under traffic, a stop of the daemon, and the
+wake-up (the breaker opened on purpose, as on titan on 2026-12-23). A probe asks
+for a known name every 100 ms: no self-signed certificate, except in the
+wake-up test, where it measures how long.
+
+**What it has to show:** worker memory at the same age, before and after (earth,
+2026-12-23: 380-880 MB a worker, up after each new version), and no worker
+stopped for the 2-3 s of an ingest. If memory hardly moves, the parsed objects
+or the allocator hold it, and that is looked at before the next node.
 
 Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 
@@ -175,10 +246,16 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | 1 | cfm-edge | the hook patch, the callback, the object cache, the breaker, the key check, `callback=`, counters and log line |
 | 2 | cfm | the Lua says at every poll that it holds the daemon's current version (`cfm_certs_callback_current_v1`) and, with `callback=on`, compares every handshake it gets; the daemon refuses a pair whose key is not its certificate's; `cfm edge certs native on\|off`, the guards, checks K and L, docs, the `NATIVE:` notes |
 | | | *canary 4a, all 8 nodes* |
-| 3 | cfm-edge | the cold start |
-| 4 | cfm | the Lua store not started, checks J and `/__ssl_debug` from the native store, the counts |
+| 3 | cfm-edge | `alone=`: the passes' new answers, when the Lua is needed, the symbol, the package's guard; the cold start |
+| 4 | cfm | the Lua sleeps and wakes, `/__ssl_debug` and the counts from the native store, checks J, K and L, `cfm edge certs alone on\|off`, the start guard, the `NATIVE:` notes |
 | | | *canary 4b, all 8 nodes, two weeks* |
 | 5 | both | 4c |
+
+Tests for 3: Test::Nginx for each row of 4b's table (no pass that ends on the
+default certificate while the store holds the name), the cold start with a
+slow, a missing and a refused file, a worker killed in that load, `alone=on`
+without `callback=on`; ASan over the same cases. For 4: the Lua stays asleep,
+wakes for each reason, and starts as today without the symbol.
 
 Tests for 1: Test::Nginx for each reason to pass, the served certificate and
 chain byte for byte against the Lua's (RSA and ECDSA, TLS 1.2 and 1.3, QUIC),
@@ -198,3 +275,14 @@ independent reviews, as for every `ngx_cfm` change.
    second once, instead of seeing a certificate error.
 3. **The breaker** in 4a, off for good until switched off and on. Recommended.
    (Approved as "until a reload"; the review found that too weak.)
+
+For 4b (open):
+
+4. **The Lua sleeps and wakes by itself**, instead of never starting.
+   Recommended: the same memory saved, and a crash in the native code or an
+   unreadable file still ends on the Lua without a human. The other way is less
+   code, and an open breaker or an empty store then means certificate errors on
+   the whole node until someone runs `alone off`.
+5. **A store that is behind keeps serving**, with an alert, instead of waking the
+   Lua. Recommended: its certificates are good for weeks; a wake-up costs every
+   worker its memory again and a few seconds of certificate errors.
