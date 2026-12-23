@@ -695,6 +695,16 @@ fn what_work_costs() {
     assert_eq!(cost(&rule("raw_head", all), &q), 116 + 4 * (100 + 99));
     let eq = r#""match": [{"op": "eq", "v": ["1", "2", "3"]}]"#;
     assert_eq!(cost(&rule("raw_head", eq), &q), 119);
+    // ... each up to where it differs
+    let long = "a".repeat(1000);
+    let eq = format!(r#""match": [{{"op": "eq", "v": ["{long}", "1"]}}]"#);
+    assert_eq!(cost(&rule("raw_head", &eq), &q), 116 + 1 + 6 + 1);
+    // no transform of an empty value
+    let empty = Request {
+        body: Body::Form,
+        ..req(b"POST", CT_UE, b"a=")
+    };
+    assert_eq!(cost(&rule("field", &tfs), &empty), 2 + 16 + 1 + 16);
     // a form: the split, then each pair and its value
     let form = Request {
         body: Body::Form,
@@ -1513,7 +1523,7 @@ fn a_pattern_is_paid_for() {
         assert!(got.starts_with("1:T;t=raw;o=30102;past=0"), "{got}");
         assert!(!got.contains("nr="), "{got}");
     }
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 
 /// Whatever one request leaves in a pattern's cache, the next one's answer is

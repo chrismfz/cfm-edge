@@ -943,23 +943,32 @@ What the text above left open:
   `$` is the end only, not before a last newline as in PCRE.
 - **What a pattern may cost.** To load: 4096 bytes, 64 KB for its automaton (a
   larger one is refused); its memory counts in the 64 MB of the file's
-  automata, which hold about 330 patterns. The worst file found takes about
-  1.5 s. To run: the matcher computes a transition the first time an
-  input needs it and keeps it, up to 128 KB, then starts afresh. An ordinary
-  search over 32 KB takes 60 to 100 µs, and up to 0.5 ms the first time in a
-  worker. An input chosen against a pattern can need a new transition for every
-  byte, so the search is our own walk over `regex-automata`'s DFA, which pays for
-  each one as it is computed, by the size of the state it starts from.
+  automata, which hold about 200 patterns. The worst file found takes about
+  1 s. To run: the matcher computes a transition the first time an input needs
+  it and keeps it, up to 128 KB, then starts afresh. An ordinary search over
+  32 KB takes 60 to 100 µs, and up to 0.5 ms the first time in a worker. An
+  input chosen against a pattern can need a new transition for every byte, so
+  the search is our own walk over `regex-automata`'s DFA, which pays for each
+  one as it is computed, by the size of the state it starts from.
 - **Regular expressions pay from a budget of their own,** as large as the
   request's other one, and one search takes at most a quarter of what is left of
-  it (about 3 ms). Past that its rule is `nr=`; the rules after it still run. Any
-  pattern tried reads 32 KB of ordinary text in a new worker within a quarter,
-  so what other requests left in the cache does not decide whether it is read. A
-  file with many large alternations is the exception: about eight lists of 90
-  words each on 32 KB is what a new worker's first request pays for, and the
-  next ones are `nr=` until the cache is warm. A
+  it (about 3 ms). Past that its rule is `nr=`; the rules after it still run. A
   request that spends everything there is to spend takes 10 to 15 ms, 30 with a
   file of patterns made for it; an ordinary one well under one.
+- **What that means for who writes a rule.** Most patterns tried, a list of 90
+  words among them, read 32 KB of ordinary text in a new worker within the
+  quarter. Two kinds do not:
+  - **A common opener and then a long gap** (`=[^&]{0,120}script`,
+    `\b(?:the|in)\b[^;]{0,100}\bfrom`): each opener starts another count, and on
+    32 KB of a page the rule is `nr=`, every time. Shorten the gap, or start with
+    something rare.
+  - **A file with many large lists of words**: about eight of 90 words is what a
+    new worker's first request pays for on 32 KB, and the next ones are `nr=`
+    until it is warm.
+
+  A pattern that takes more than half of its quarter on an ordinary value may
+  also be `nr=` on one and read the next: what other requests left in the cache
+  can cost a search more than an empty one, 1.6 times at worst.
 - **A value that does not decode matches nothing,** a negated operator
   included, as the Lua's `nil`. With `multi` the readings before it count.
 - **`multi`** is a field of a condition (a rule's own, a leg's, an `all_of`'s).

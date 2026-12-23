@@ -44,7 +44,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use crate::checks::{self, Check};
 use crate::form;
 use crate::json::{self, Value};
-use crate::rx::{Found, Rx};
+use crate::rx::{self, Found, Rx};
 use crate::sha256;
 use crate::tf::{self, Out, Tf};
 
@@ -579,11 +579,14 @@ fn regex(v: &Value, env: &Env) -> R<Rx> {
             "rx: the file's strings pass {MAX_NEEDLE_BYTES} bytes"
         ));
     }
+    let full = || format!("rx: the file's rules pass {MAX_AUTOMATA} bytes of memory");
+    // not compiled only to be left out
+    if env.automata.get() < rx::KEPT {
+        return Err(full());
+    }
     let r = Rx::new(p).map_err(|e| format!("rx: {e}"))?;
     if !take(&env.automata, r.memory()) {
-        return Err(format!(
-            "rx: the file's rules pass {MAX_AUTOMATA} bytes of memory"
-        ));
+        return Err(full());
     }
     Ok(r)
 }

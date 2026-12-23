@@ -30,11 +30,14 @@ pub const MAX_PATTERN: usize = 4096;
 /// The most a pattern's NFA may take: about 2 700 states. `(?:…){1000}` of
 /// anything passes it.
 const NFA_BYTES: usize = 64 << 10;
-/// The most the DFA keeps in one worker: full, it starts afresh and goes on.
+/// The most the DFA keeps in one worker, by its own count: full, it starts afresh
+/// and goes on. That count leaves out what its tables have room for.
 const CACHE: usize = 128 << 10;
 /// What [`Kept::states`] takes beside it, at most: a table of 4096 places, for
 /// the 2 400 smallest states [`CACHE`] can hold.
 const STATES: usize = 56 << 10;
+/// What any pattern keeps in one worker, at most.
+pub const KEPT: usize = 2 * CACHE + STATES;
 /// The most steps [`Price::new`] takes over a pattern.
 const PRICE_WORK: usize = 200_000;
 
@@ -114,7 +117,7 @@ impl Rx {
     /// What it may take: the pattern's, once, and what it keeps in each worker.
     pub fn memory(&self) -> usize {
         let price = self.price.reach.len() * size_of::<u32>();
-        self.dfa.memory_usage() + self.dfa.get_nfa().memory_usage() + price + CACHE + STATES
+        self.dfa.memory_usage() + self.dfa.get_nfa().memory_usage() + price + KEPT
     }
 
     /// Whether `s` holds a match, and where. `more`: more bytes follow it.
@@ -135,6 +138,40 @@ impl Rx {
     /// A state says "match" one byte late, so that it can look ahead: a match
     /// that ends with `s` shows after one more.
     fn walk(&self, s: &[u8], more: bool, k: &mut Kept, left: &mut usize) -> Result<Found, TooMuch> {
+        // what follows decides a look-around by what kind of byte it is: one of
+        // a word, a `\n` or another
+        let next: &[Option<u8>] = match more && self.at_next {
+            true => &[Some(b'a'), Some(b' '), Some(b'\n')],
+            false => &[None],
+        };
+        let (mut hits, mut end) = (0, None);
+        for &b in next {
+            let clears = k.cache.clear_count();
+            let sid = match end {
+                Some((sid, c)) if c == clears => sid,
+                // the step before filled the cache, and no state is what it was
+                _ => match self.scan(s, k, left)? {
+                    Ok(sid) => sid,
+                    Err(found) => return Ok(found),
+                },
+            };
+            end = Some((sid, k.cache.clear_count()));
+            hits += k.compute(self, sid, b, left)?.is_match() as usize;
+        }
+        Ok(match hits {
+            0 => Found::No,
+            n if n == next.len() => Found::At(s.len()),
+            _ => Found::Unread,
+        })
+    }
+
+    /// The state after `s`, or the answer when `s` alone gives it.
+    fn scan(
+        &self,
+        s: &[u8],
+        k: &mut Kept,
+        left: &mut usize,
+    ) -> Result<Result<LazyStateID, Found>, TooMuch> {
         let mut sid = k.keep(self, |d, c| {
             d.start_state_forward(c, &Input::new(s))
                 .map_err(|_| TooMuch)
@@ -147,29 +184,15 @@ impl Rx {
                     next = k.compute(self, sid, Some(b), left)?;
                 }
                 if next.is_match() {
-                    return Ok(Found::At(i));
+                    return Ok(Err(Found::At(i)));
                 }
                 if next.is_dead() {
-                    return Ok(Found::No);
+                    return Ok(Err(Found::No));
                 }
             }
             sid = next;
         }
-        // what follows decides a look-around by what kind of byte it is: one of
-        // a word, a `\n` or another
-        let next: &[Option<u8>] = match more && self.at_next {
-            true => &[Some(b'a'), Some(b' '), Some(b'\n')],
-            false => &[None],
-        };
-        let mut hits = 0;
-        for &b in next {
-            hits += k.compute(self, sid, b, left)?.is_match() as usize;
-        }
-        Ok(match hits {
-            0 => Found::No,
-            n if n == next.len() => Found::At(s.len()),
-            _ => Found::Unread,
-        })
+        Ok(Ok(sid))
     }
 }
 
@@ -188,7 +211,8 @@ impl Kept {
             // come, and the one or two left at the most there is
             self.states.clear();
         } else if has > had {
-            self.states.insert(sid, (rx.price.of(has - had), false));
+            let price = rx.price.of(has - had);
+            self.states.entry(sid).or_insert((price, false));
         }
         Ok(sid)
     }
@@ -228,7 +252,7 @@ impl Kept {
 
 /// What a transition costs to compute, in the budget's units (`rules::BUDGET`),
 /// by the size of the state it starts from: that many NFA states are looked at,
-/// and all that each one leads to without a byte.
+/// a class's ranges one by one, and all that each one leads to without a byte.
 struct Price {
     /// How much the `n` NFA states that lead to the most lead to, at most.
     reach: Vec<u32>,
@@ -241,7 +265,8 @@ struct Price {
 impl Price {
     fn new(d: &DFA) -> Price {
         let nfa = d.get_nfa();
-        let all = nfa.states().iter().map(|s| 1 + arms(s)).sum::<usize>();
+        let all = nfa.states().iter().map(|s| 1 + arms(s) + ranges(s));
+        let all = all.sum::<usize>();
         let mut work = PRICE_WORK;
         let mut seen = vec![(usize::MAX, StateID::ZERO); nfa.states().len()];
         let mut reach: Vec<u32> = Vec::new();
@@ -276,7 +301,7 @@ impl Price {
                 State::Look { next, .. } => from(*next),
                 _ => continue,
             };
-            reach.push(n.min(all) as u32);
+            reach.push((n + ranges(s)).min(all) as u32);
         }
         reach.sort_unstable_by(|a, b| b.cmp(a));
         let mut sum = 0;
@@ -316,6 +341,14 @@ fn arms(s: &State) -> usize {
     }
 }
 
+/// What reading a class takes beside a byte's: a range is half a nanosecond.
+fn ranges(s: &State) -> usize {
+    match s {
+        State::Sparse(t) => t.transitions.len() / 8,
+        _ => 0,
+    }
+}
+
 fn push(s: &State, to: &mut Vec<StateID>) {
     match s {
         State::Union { alternates } => to.extend(alternates.iter()),
@@ -347,6 +380,65 @@ mod tests {
         assert_eq!(find(r"x\r\n(?mR:^)", b"x\r\n"), Found::At(3));
         assert_eq!(find(r"x\n(?m:^)", b"x\n"), Found::At(2));
         assert_eq!(find(r"x(?mR:^)", b"x"), Found::No);
+    }
+
+    /// The value's end is looked at with more than one byte: any of them may fill
+    /// the cache, and what the others start from has another name then.
+    #[test]
+    fn a_cache_that_fills_at_the_end() {
+        let p = r"(?i)\b(?:union|select|insert|update|delete|drop)\b.{0,60}\bfrom\b";
+        let rx = Rx::new(p).unwrap();
+        let mut x = 88172645463325252u64;
+        for i in 0..6_000 {
+            let mut v = Vec::new();
+            while v.len() < 300 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let words = ["union", "select", " ", "drop", "x", "fro", "\n", "'"];
+                v.extend(words[(x >> 40) as usize % words.len()].bytes());
+            }
+            let fresh = Rx::new(p).unwrap();
+            let want = fresh.find(&v, true, &mut usize::MAX.clone());
+            assert_eq!(rx.find(&v, true, &mut usize::MAX.clone()), want, "{i}");
+        }
+        assert!(
+            rx.kept
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .cache
+                .clear_count()
+                > 10
+        );
+    }
+
+    /// What a transition costs goes by the state it starts from, and by the
+    /// classes in it.
+    #[test]
+    fn a_price_by_the_state() {
+        let price = |p: &str| Rx::new(p).unwrap().price;
+        let p = price("a[ab]{100}c");
+        let (small, large) = (p.of(p.state + 5), p.of(p.state + 90));
+        assert!(small > 64 && large > small + 200, "{small} {large}");
+        assert!(p.most >= large && p.of(0) == 64);
+        // each of these leads to all that follow it
+        let q = price("(?:a?){100}c");
+        assert!(q.of(q.state + 5) > small + 300);
+        let odd: String = (0..128).map(|i| format!("\\x{:02x}", 2 * i + 1)).collect();
+        let q = price(&format!("a[{odd}]{{40}}c"));
+        assert!(q.of(q.state + 40) > 3 * p.of(p.state + 40));
+        // one that nothing is known of has the highest
+        let rx = Rx::new("a[ab]{9}c").unwrap();
+        let ask = |v: &[u8]| {
+            let mut left = 1 << 20;
+            rx.find(v, false, &mut left);
+            (1 << 20) - left
+        };
+        ask(b"a");
+        rx.kept.lock().unwrap().as_mut().unwrap().states.clear();
+        assert!(ask(b"b") >= rx.price.most as usize + 64);
     }
 
     /// A full cache starts afresh, and its states' names with it: what was noted
