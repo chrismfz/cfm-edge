@@ -61,6 +61,9 @@ chmod 0755 "$R"
 # shellcheck source=tests/asan.sh
 . "$(dirname "$0")/asan.sh"
 asan_setup "$BIN" "$R"
+# Which rules of CFM's file this engine may leave out (NATIVE-WAF.md).
+# shellcheck source=tests/waf-tolerance.sh
+. "$(dirname "$0")/waf-tolerance.sh"
 
 cp -p "$CFM"/configs/lua/*.lua "$R/lib/lua/"
 # The Lua names a few daemon-written files by absolute path (the sslcollector
@@ -182,14 +185,50 @@ fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
 if [ -n "${WAF_RULES:-}" ]; then
-    # The line `cfm edge waf on` reads: every rule CFM ships loads here.
+    # The line `cfm edge waf on` reads: every rule CFM ships loads here, but
+    # one whose engine_min is above this binary's engine (a CFM newer than
+    # this cfm-edge: expected, its Lua decides). waf-tolerance.sh.
     wl="$(grep -o 'ngx_cfm: cfm_waf_rules .*' "$R/t.out" | head -1)"
     echo "  ${wl:-no load line}"
-    # Every rule loads, but one whose engine_min is above this binary's
-    # engine (a CFM newer than this cfm-edge: expected, its Lua decides).
-    wl_bad="$(printf '%s\n' "$wl" | grep -oE ' (error=[^ ]*|not_loaded=.*)' | grep -vE '^ not_loaded=([0-9]+:engine_min%20[0-9]+[^,]*,?)+$' || true)"
-    check "native WAF: -t prints the load line, every rule of CFM's file loaded${wl_bad:+ (not:$wl_bad)}" \
-        bash -c "[[ '$wl' =~ \ loaded=[1-9][0-9]* ]] && [ -z '$wl_bad' ]"
+    if wl_bad="$(waf_tolerance "$R/conf/cfm-waf.rules" "$wl")"; then
+        ok "native WAF: -t prints the load line, every rule of CFM's file this engine is for loaded"
+    else
+        bad "native WAF: the load line is not right for CFM's file: $wl_bad"
+    fi
+    # And that check on this binary's own lines: a rule for a later engine is
+    # let pass, whatever reason the engine gives (engine 1: "unknown field
+    # legs"); the same rule claiming this engine is not; both hold in a line
+    # nginx cut.
+    wl_e="$(grep -oE ' engine=[0-9]+ ' <<<"$wl" | grep -oE '[0-9]+' || echo 0)"
+    mkdir -p "$R/tol"
+    tol_rule() {   # <id> <engine_min>: a rule no engine up to this one can run
+        printf '{"id": %d, "rev": 1, "engine_min": %d, "phase": "body", "legs": [{"tag": "T%d", "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["<?php"]}]}], "field_no_engine_has": 1}' "$1" "$2" "$1"
+    }
+    tol_line() {   # stdin: the rules after one this engine runs; its load line
+        { printf '{"version": 1, "engine_min": 1, "window": 32768, "rules": [\n{"id": 416, "rev": 1, "tag": "BODY_IS_", "engine_min": 1, "phase": "body", "where": [{"t": "raw_head"}], "match": [{"op": "check", "v": "php_file_start"}]}'
+          cat; printf '\n]}\n'; } >"$R/tol/t.rules"
+        printf 'pid %s/tol/nginx.pid;\nerror_log %s/tol/error.log warn;\nevents {}\nhttp { cfm_waf_rules %s/tol/t.rules; }\n' "$R" "$R" "$R" >"$R/tol/nginx.conf"
+        "$BIN" -p "$R/tol" -c "$R/tol/nginx.conf" -t 2>&1 | grep -o 'ngx_cfm: cfm_waf_rules .*' | head -1
+    }
+    tol() {   # <what> <pass|the refusal's text> <regex the line must match>, the rules on stdin
+        local line out
+        line="$(tol_line || true)"
+        if ! [[ "$line" =~ $3 ]]; then bad "native WAF, tolerance: $1: the line is not the case: ${line:-none}"; return; fi
+        if out="$(waf_tolerance "$R/tol/t.rules" "$line")"; then
+            if [ "$2" = pass ]; then ok "native WAF, tolerance: $1: accepted"; else bad "native WAF, tolerance: $1: accepted: $line"; fi
+        elif [ "$2" != pass ] && [[ "$out" == *"$2"* ]]; then ok "native WAF, tolerance: $1: refused ($out)"
+        else bad "native WAF, tolerance: $1: $out"; fi
+    }
+    tol "a rule with legs for engine $((wl_e + 1))" pass ' loaded=1 not_loaded=402:' \
+        <<<", $(tol_rule 402 $((wl_e + 1)))"
+    tol "the same rule for engine $wl_e, left out" "rule 402 left out" ' loaded=1 not_loaded=402:' \
+        <<<", $(tol_rule 402 "$wl_e")"
+    # 80 rules left out: the line ends before the last of them
+    newer="$(for i in $(seq 9001 9080); do printf ', '; tol_rule "$i" $((wl_e + 1)); done)"
+    tol "80 rules for a later engine, the line cut" pass ' loaded=1 not_loaded=9001:' <<<"$newer"
+    if grep -q '9080:' <<<"$(tol_line <<<"$newer")"; then bad "native WAF, tolerance: nginx no longer cuts a line of 80 rules left out: use more"; fi
+    tol "one of this engine's past the cut" "loaded=1, the file has 2 rules" ' loaded=1 not_loaded=9001:' \
+        <<<"$newer, $(tol_rule 402 "$wl_e")"
 fi
 
 "$BIN" -p "$R" -c "$R/conf/nginx.conf"
