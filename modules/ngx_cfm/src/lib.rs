@@ -561,31 +561,42 @@ fn trim_ows(mut v: &[u8]) -> &[u8] {
 /// joins a repeated header with ", ", in order and the empty lines included
 /// (mod_php and PHP-FPM alike, measured). So a boundary with a tab after it,
 /// or on a second line, is PHP's boundary, and behind an empty first line PHP
-/// parses nothing. From the header list, which is what the origin gets: nginx
-/// links a header's lines too, but the Lua moves the list when it removes one,
-/// and the links then lead to other headers.
+/// parses nothing. nginx keeps the first line and links the others to it; a
+/// line the Lua removed (`hash` 0) is not one any more.
 ///
 /// # Safety
-/// `r` is a live main request.
-unsafe fn content_type<'a>(r: *mut ngx_http_request_t) -> Cow<'a, [u8]> {
-    let mut out: Option<Cow<'a, [u8]>> = None;
-    // SAFETY: as above
+/// `h` is null or a live request's `headers_in.content_type`.
+unsafe fn content_type<'a>(h: *const ngx_table_elt_t) -> Cow<'a, [u8]> {
+    // SAFETY: nginx's own header list, alive with the request
     unsafe {
-        waf::each_header(r, |k, v| {
-            if !k.eq_ignore_ascii_case(b"content-type") {
-                return;
+        if h.is_null() {
+            return Cow::Borrowed(&[]);
+        }
+        let value = |h: *const ngx_table_elt_t| -> &'a [u8] {
+            let v = &(*h).value;
+            if v.data.is_null() || v.len == 0 {
+                &[]
+            } else {
+                trim_ows(core::slice::from_raw_parts(v.data, v.len))
             }
-            match &mut out {
-                None => out = Some(Cow::Borrowed(trim_ows(v))),
-                Some(o) => {
-                    let o = o.to_mut();
-                    o.extend_from_slice(b", ");
-                    o.extend_from_slice(trim_ows(v));
+        };
+        let mut out: Option<Cow<'a, [u8]>> = None;
+        let mut line = h;
+        while !line.is_null() {
+            if (*line).hash != 0 {
+                match &mut out {
+                    None => out = Some(Cow::Borrowed(value(line))),
+                    Some(o) => {
+                        let o = o.to_mut();
+                        o.extend_from_slice(b", ");
+                        o.extend_from_slice(value(line));
+                    }
                 }
             }
-        });
+            line = (*line).next;
+        }
+        out.unwrap_or_default()
     }
-    out.unwrap_or_default()
 }
 
 unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_t) -> ngx_int_t {
@@ -610,7 +621,7 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                 let waf = set.map(|s| Box::new(waf::Capture::new(s, main)));
                 let upto = waf.as_ref().map_or(0, |w| w.ranges());
                 let scan = on.then(|| {
-                    let ct = content_type(main);
+                    let ct = content_type((*main).headers_in.content_type);
                     let s = Scanner::new(needles(), &ct, limits, Policy::default());
                     Box::new(s.with_ranges(upto))
                 });

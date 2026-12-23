@@ -167,7 +167,7 @@ impl Capture {
         let (needs, ct) = unsafe {
             (
                 set.needs(str_of(&(*r).method_name), &headers(r)),
-                crate::content_type(r).into_owned(),
+                crate::content_type((*r).headers_in.content_type).into_owned(),
             )
         };
         Capture {
@@ -242,7 +242,7 @@ impl Capture {
             (
                 str_of(&(*r).method_name),
                 headers(r),
-                crate::content_type(r),
+                crate::content_type((*r).headers_in.content_type),
             )
         };
         // the Lua changed it since: the origin reads another body than the
@@ -277,16 +277,6 @@ impl Capture {
 /// `r` is a live request, and the slices are used only while it is.
 unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
     let mut hs = Vec::new();
-    // SAFETY: as above
-    unsafe { each_header(r, |k, v| hs.push((k, v))) };
-    hs
-}
-
-/// The same, one call a line.
-///
-/// # Safety
-/// As [`headers`].
-pub unsafe fn each_header<'a>(r: *mut ngx_http_request_t, mut f: impl FnMut(&'a [u8], &'a [u8])) {
     // SAFETY: the request's header list, alive with it
     unsafe {
         let mut part = &raw const (*r).headers_in.headers.part;
@@ -303,11 +293,12 @@ pub unsafe fn each_header<'a>(r: *mut ngx_http_request_t, mut f: impl FnMut(&'a 
                     }
                     core::slice::from_raw_parts(s.data, s.len)
                 };
-                f(of(&h.key), of(&h.value));
+                hs.push((of(&h.key), of(&h.value)));
             }
             part = (*part).next;
         }
     }
+    hs
 }
 
 /// The engine's version: a binary that has this symbol runs the native WAF

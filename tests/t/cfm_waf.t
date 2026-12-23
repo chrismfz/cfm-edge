@@ -619,13 +619,13 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=up;o=\d+;past=0\]\n\z/
 
 
 
-=== TEST 31: ... and so when it was sent on two lines
+=== TEST 31: ... and so when it was sent on two lines and the first is set again
 --- http_config eval: $::BodyOn
 --- config
     location = /up {
         content_by_lua_block {
             ngx.req.read_body()
-            ngx.req.set_header("Content-Type", ngx.var.http_content_type)
+            ngx.req.set_header("Content-Type", ngx.req.get_headers()["Content-Type"][1])
             ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
         }
     }
@@ -641,7 +641,29 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 90005:HIDDEN;t=file;k=up;o=\d+;past=0\]\n\z/
 
 
 
-=== TEST 32: a changed Content-Type: the body's status is not known either
+=== TEST 32: ... but set to both joined, the second line stays and the origin reads a third type: nr=
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", ngx.var.http_content_type)
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "] lines=", #ngx.req.get_headers()["Content-Type"])
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::RHID)
+--- raw_request eval
+my $b = ::mp(["up", "a.txt", "inside"]);
+"POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $::MP\r\nContent-Type: x/y\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
+--- response_body_like eval
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90005\] lines=2\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: a changed Content-Type: the body's status is not known either
 --- http_config eval: $::BodyOn
 --- config
     location = /up {
@@ -662,7 +684,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90002\]\n\z/
 
 
 
-=== TEST 33: parts PHP may read otherwise (glued=1), and no hit in the ones listed: nr=, never a miss
+=== TEST 34: parts PHP may read otherwise (glued=1), and no hit in the ones listed: nr=, never a miss
 --- http_config eval: $::BodyOn
 --- config eval: $::Config
 --- user_files eval
@@ -676,7 +698,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90003,90004,90005\]\n\z/
 
 
 
-=== TEST 34: HTTP/2: the file in DATA frames of 5 bytes
+=== TEST 35: HTTP/2: the file in DATA frames of 5 bytes
 --- http_config eval: $::BodyOn
 --- config
     http2 on;
