@@ -71,11 +71,12 @@ use ngx::{ngx_log_error, ngx_string};
 /// `NGX_CONF_UNSET` for an `ngx_flag_t`.
 const UNSET: ngx_flag_t = -1;
 
-/// `cfm_body_max_uploads`: the default, the most it accepts. The default is
-/// the most, not PHP's 20: `max_file_uploads` is PHP_INI_SYSTEM|PHP_INI_PERDIR
-/// (php-src main/main.c), so a tenant's `.user.ini` or `.htaccess` raises it
-/// for its own directory, and no host-wide value bounds what PHP saves.
-const MAX_UPLOADS_DEFAULT: ngx_int_t = 1000;
+/// `cfm_body_max_uploads`: not set (0, no value it accepts), every file is
+/// read; and the most it accepts. PHP's 20 is no default for it:
+/// `max_file_uploads` is PHP_INI_SYSTEM|PHP_INI_PERDIR (php-src main/main.c),
+/// so a tenant's `.user.ini` or `.htaccess` raises it for its own directory,
+/// and no host-wide value bounds what PHP saves.
+const MAX_UPLOADS_ALL: ngx_int_t = 0;
 const MAX_UPLOADS_MAX: ngx_int_t = 1000;
 
 #[repr(C)]
@@ -83,10 +84,10 @@ pub struct LocConf {
     /// `cfm_body on|off`, default off.
     body: ngx_flag_t,
     /// `cfm_body_max_uploads <n>`: how many files of one body the scanner
-    /// reads, default 1000 (the most). PHP saves `max_file_uploads` files
+    /// reads, default all of them. PHP saves `max_file_uploads` files
     /// (20 by default), and a host's php.ini, a pool, or a directory's
     /// `.user.ini` / `.htaccess` raises it (earth's ea-php82: 50); a file
-    /// PHP saves and the scanner skipped would have no facts. Lower it only
+    /// PHP saves and the scanner skipped would have no facts. Set it only
     /// where no PHP takes more.
     max_uploads: ngx_int_t,
 }
@@ -156,7 +157,7 @@ impl Merge for LocConf {
         }
         if self.max_uploads == UNSET as ngx_int_t {
             self.max_uploads = if prev.max_uploads == UNSET as ngx_int_t {
-                MAX_UPLOADS_DEFAULT
+                MAX_UPLOADS_ALL
             } else {
                 prev.max_uploads
             };
@@ -602,7 +603,7 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                 php_max_file_uploads: lcf
                     .map(|c| c.max_uploads)
                     .filter(|&n| (1..=MAX_UPLOADS_MAX).contains(&n))
-                    .unwrap_or(MAX_UPLOADS_DEFAULT) as u32,
+                    .map_or(Limits::ALL_FILES, |n| n as u32),
                 ..Limits::default()
             };
             let mut ctx = ctx_of(main);

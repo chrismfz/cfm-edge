@@ -12,6 +12,8 @@ use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+const ALL_FILES: u32 = cfm_body::Limits::ALL_FILES;
+
 struct Php(Child, u16);
 impl Drop for Php {
     fn drop(&mut self) {
@@ -529,8 +531,9 @@ fn keys_and_sizes_match_php() {
     );
 }
 
-/// Files over PHP's own limits, with a delimiter line at, around and past the
-/// points PHP reads on from inside one.
+/// Files over PHP's own limits, and what a sender puts at the point PHP reads
+/// on from inside one: glued parts, whole or not, and parts after them that are
+/// others to PHP than to a reader who took the file whole.
 fn over_limit_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
     let ct = b"multipart/form-data; boundary=b".to_vec();
     let file = |n: &str, f: &str, c: &[u8]| {
@@ -553,7 +556,9 @@ fn over_limit_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
     ];
     let after: &[Vec<u8>] = &[
         Vec::new(),
+        file("x[", "y.txt", b"hi"),
         file("doc", "a.zip", b"PK\x03\x04<?php system($_GET[1]); ?>"),
+        b"--b\r\nContent-Disposition: form-data\r\n\r\nhi\r\n".to_vec(),
         b"--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php 1;\r\n".to_vec(),
     ];
     let mut out = Vec::new();
@@ -583,6 +588,35 @@ fn over_limit_cases() -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 #[test]
+fn every_file_a_php_with_a_high_limit_stores_is_read() {
+    // max_file_uploads is a directory's to raise: no number of files read here
+    // covers every host's, so none is skipped by its number
+    if std::env::var("CFM_BODY_PHP").as_deref() != Ok("1") {
+        eprintln!("php_diff: set CFM_BODY_PHP=1 to run against php -S");
+        return;
+    }
+    let php = start(6, "64M", "2000");
+    let ct = b"multipart/form-data; boundary=b";
+    for before in [999, 1000, 1001, 1500] {
+        let mut b = Vec::new();
+        for i in 0..before {
+            b.extend(format!("--b\r\nContent-Disposition: form-data; name=\"f{i}\"; filename=\"f{i}.txt\"\r\n\r\naaa\r\n").into_bytes());
+        }
+        b.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"shell.php\"\r\nContent-Type: image/gif\r\n\r\nGIF89a");
+        b.extend_from_slice(EVIL);
+        b.extend_from_slice(b"\r\n--b--\r\n");
+        let (_, files, marked) = ask_php(&php, ct, &b);
+        assert_eq!(files.len(), before + 1, "PHP stores them all");
+        assert_eq!(marked.len(), 1);
+        let f = scan_uploads(ct, &b, ALL_FILES);
+        let up = f.parts.iter().find(|p| p.name == b"up").unwrap();
+        assert_eq!(up.size as i64, files[&b"up"[..]], "{before}");
+        assert!(up.rule419() && !f.glued, "{before}: {}", up.token());
+        assert!(f.summary_max(4096).contains("F:up:.php:"), "{before}");
+    }
+}
+
+#[test]
 fn php_reads_other_parts_only_from_a_marked_body() {
     // PHP's limits are not the edge's to know. Whatever they are: unless the
     // facts say glued=1, every part PHP registers is one the scanner lists,
@@ -593,9 +627,9 @@ fn php_reads_other_parts_only_from_a_marked_body() {
     }
     // the scanner as the edge runs it, and one that skips files PHP reads
     let phps = [
-        (1000, start(1, "1000", "20")),
-        (1000, start(2, "6000", "20")),
-        (1000, start(3, "64M", "1")),
+        (ALL_FILES, start(1, "1000", "20")),
+        (ALL_FILES, start(2, "6000", "20")),
+        (ALL_FILES, start(3, "64M", "1")),
         (1, start(4, "64M", "20")),
         (1, start(5, "1000", "20")),
     ];

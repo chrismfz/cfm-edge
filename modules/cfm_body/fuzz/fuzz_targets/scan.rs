@@ -54,9 +54,10 @@ fuzz_target!(|data: &[u8]| {
     for max in [0, 120, 600, 4096] {
         common::check_summary_max(&whole, max);
     }
-    // a host whose PHP reads few or many files (cfm_body_max_uploads)
-    for n in [2, 64] {
-        let l = Limits { php_max_file_uploads: n, ..Limits::default() };
+    // a host whose PHP reads few or many files (cfm_body_max_uploads), and
+    // every file read, as by default, with few places for those with evidence
+    for (n, places) in [(2, 1000), (64, 1000), (Limits::ALL_FILES, 8)] {
+        let l = Limits { php_max_file_uploads: n, max_evidence_files: places, ..Limits::default() };
         let f = run_with(&ct, &[body], l.clone());
         check_bounds(&f, &l);
         common::check_summary_max(&f, 4096);
@@ -64,10 +65,10 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// Past max_parts: the files PHP reads with evidence (ranks 0 and 1, at most
-/// php_max_file_uploads), and the rank-2 / rank-3 quotas.
+/// max_evidence_files per place), and the rank-2 / rank-3 quotas.
 fn check_bounds(f: &Facts, l: &Limits) {
     // a file cancelled at MAX_FILE_SIZE brings the parts PHP finds inside it
-    let most = l.php_max_file_uploads as usize;
+    let most = l.max_evidence_files.min(l.php_max_file_uploads as usize);
     let bound = l.max_parts + 4 * most + l.max_evidence_parts + l.max_evidence_parts / 2;
     assert!(f.parts.len() <= bound, "{} parts", f.parts.len());
     if f.cancelled == 0 {

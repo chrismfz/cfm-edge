@@ -15,6 +15,11 @@ Fixed / Hardened / Security / Removed**.
   it. CFM's rule 420 refuses it with a 403; no browser or HTTP library sends
   one. An older CFM ignores the key, so install the two in either order. About
   1 to 2 ms more per MB of uploaded text.
+- **The body facts cover every file of an upload.** The scanner read the first
+  1000 files of a body; PHP's `max_file_uploads` is a directory's own to raise,
+  so no number covers every site. `cfm_body_max_uploads` is now unset by
+  default (no limit); set, it works as before. What is kept in memory for a
+  request stays bounded.
 
 ### Added
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers

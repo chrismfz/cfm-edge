@@ -316,18 +316,20 @@ config and the next restart or reboot leaves the edge down. (CFM's next
 deploy also removes CFM's own drop-in, with a WARNING, once it sees a
 cfm-edge without the module.)
 
-The scanner reads up to 1000 files of one body (`cfm_body_max_uploads
-<n>;`, http, server or location, 1 to 1000, default 1000). PHP saves
+The scanner reads every file of a body. `cfm_body_max_uploads <n>;` (http,
+server or location, 1 to 1000, not set by default) makes it skip the files
+past the n-th, as a PHP with that `max_file_uploads` does. PHP saves
 `max_file_uploads` files (default 20) and skips the rest, and that value is
 `PHP_INI_SYSTEM|PHP_INI_PERDIR` (php-src `main/main.c`): a php.ini, a
 php-fpm pool or httpd `php_admin_value`, and also a directory's
 `.user.ini` or `.htaccess` `php_value` raise it (earth's ea-php82: 50). A
-file PHP saves that the scanner skipped has no facts, so a shell sent as
-the 21st file would be invisible to rule 419; no host-wide value bounds
-what a tenant's directory allows, hence the default is the most. Lower it
-only where no PHP takes more. CFM writes nothing for it. A cfm-edge older
-than the directive refuses it at `-t`. Set above a vhost's own limit, the
-scanner reads files that vhost's PHP skips; a body where PHP could
+file PHP saves that the scanner skipped has no facts, so a shell in it
+would be invisible to rule 419; no host-wide value bounds what a tenant's
+directory allows, hence no limit by default. (Up to 2026-12 the default was
+1000.) Set the directive only where no PHP takes more. CFM writes nothing for
+it. A cfm-edge older than the directive refuses it at `-t`. What is kept of a
+body stays bounded (`Limits::max_evidence_files`). Past a vhost's own limit
+the scanner reads files that vhost's PHP skips; a body where PHP could
 find other parts inside such a file is marked `glued=1`
 (`modules/cfm_body/README.md`, "Not mirrored"), and CFM's rule 420 refuses it.
 

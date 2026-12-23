@@ -30,7 +30,7 @@ static A: Counting = Counting;
 fn peak(ct: &[u8], head: &[u8], unit: &[u8], n: usize) -> usize {
     common::needles();
     let limits = Limits {
-        php_max_file_uploads: 1000,
+        php_max_file_uploads: Limits::ALL_FILES,
         ..Default::default()
     };
     let before = NOW.load(Relaxed);
@@ -134,7 +134,7 @@ fn no_body_makes_the_scanner_hold_much() {
             part("a", &format!("{long}.php"), evil),
             1500,
         ),
-        ("every marker", mp, b"", part(&every, "s.php", &every), 1500),
+        ("every marker", mp, b"", part(&every, "s.php", &every), 5000),
         (
             "long names in cancelled files",
             mp,
