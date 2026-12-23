@@ -12,7 +12,7 @@
 //! Each reads its value once or twice, never quadratically, and answers at most
 //! one byte more for five read (two HTML entities), so a chain cannot grow.
 
-use crate::entities::{ENTITIES, LONGEST_SHORT};
+use crate::entities::ENTITIES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tf {
@@ -59,16 +59,17 @@ pub fn lookup(name: &str) -> Option<Tf> {
 }
 
 impl Tf {
-    /// How many times it goes over its value, at most, next to a plain copy.
+    /// What a byte of its value costs at most, in the budget's units (about 2 ns).
     pub fn work(self) -> usize {
         match self {
             Tf::Php | Tf::Lowercase | Tf::RemoveNulls => 1,
-            Tf::HtmlEntity => 4,
+            Tf::HtmlEntity => 12, // a name is looked up letter by letter
             _ => 3,
         }
     }
 
-    pub fn apply(self, s: &[u8]) -> Out {
+    /// `cut`: `s` is only the first bytes of the value.
+    pub fn apply(self, s: &[u8], cut: bool) -> Out {
         let done = |v: Vec<u8>| if v == s { Out::Same } else { Out::New(v) };
         let has = |c: u8| s.contains(&c);
         match self {
@@ -76,7 +77,7 @@ impl Tf {
             Tf::Lowercase if !s.iter().any(u8::is_ascii_uppercase) => Out::Same,
             Tf::Lowercase => Out::New(s.to_ascii_lowercase()),
             Tf::LuaNormalize => done(lua_normalize(s)),
-            Tf::LuaBase64 => lua_base64(s).map_or(Out::Undecodable, done),
+            Tf::LuaBase64 => lua_base64(s, cut).map_or(Out::Undecodable, done),
             Tf::JsonUnescapeAscii if !has(b'\\') => Out::Same,
             Tf::JsonUnescapeAscii => done(json_unescape_ascii(s)),
             Tf::RemoveSqlComments => done(remove_sql_comments(s)),
@@ -140,9 +141,15 @@ fn lua_normalize(s: &[u8]) -> Vec<u8> {
 
 /// `ngx.decode_base64` (nginx's `ngx_decode_base64`): the standard alphabet up
 /// to the first `=`, whatever follows it; any other byte, or one character over
-/// a group of four, is no base64. (PHP's `base64_decode` skips such bytes.)
-fn lua_base64(s: &[u8]) -> Option<Vec<u8>> {
-    let n = s.iter().position(|&c| c == b'=').unwrap_or(s.len());
+/// a group of four, is no base64. (PHP's `base64_decode` skips such bytes.) The
+/// first bytes of a longer value are read up to their last whole group: where
+/// they happen to end says nothing about it.
+fn lua_base64(s: &[u8], cut: bool) -> Option<Vec<u8>> {
+    let n = match s.iter().position(|&c| c == b'=') {
+        Some(n) => n,
+        None if cut => s.len() - s.len() % 4,
+        None => s.len(),
+    };
     if n % 4 == 1 {
         return None;
     }
@@ -227,50 +234,69 @@ fn remove_sql_comments(s: &[u8]) -> Vec<u8> {
     out
 }
 
-fn entity(name: &[u8]) -> Option<&'static str> {
-    ENTITIES
-        .binary_search_by(|(n, _)| n.as_bytes().cmp(name))
-        .ok()
-        .map(|i| ENTITIES[i].1)
-}
-
-/// What the reference at the start of `s` (its `&`) stands for, and its length;
-/// no text when it is none, with the bytes to copy.
-fn char_ref(s: &[u8]) -> (Option<String>, usize) {
-    if s.get(1) == Some(&b'#') {
-        let is_hex = matches!(s.get(2), Some(b'x' | b'X'));
-        let (from, radix) = if is_hex { (3, 16) } else { (2, 10) };
-        let (mut i, mut x) = (from, 0u32);
-        while let Some(d) = s.get(i).and_then(|&c| (c as char).to_digit(radix)) {
-            x = x.saturating_mul(radix).saturating_add(d);
+/// Where the names that start with each ASCII byte stand in [`ENTITIES`], and
+/// one more for the end of the last.
+static FIRST: [u16; 129] = {
+    let mut t = [0; 129];
+    let mut i = 0;
+    let mut c = 0;
+    while c < 128 {
+        t[c] = i as u16;
+        while i < ENTITIES.len() && ENTITIES[i].0.as_bytes()[0] as usize == c {
             i += 1;
         }
-        if i == from {
-            return (None, 1);
+        c += 1;
+    }
+    t[128] = i as u16;
+    t
+};
+
+/// The longest name `s` starts with, as what it stands for, and its length.
+fn name(s: &[u8]) -> Option<(&'static str, usize)> {
+    let c = usize::from(*s.first().filter(|c| c.is_ascii_alphabetic())?);
+    let mut left = &ENTITIES[usize::from(FIRST[c])..usize::from(FIRST[c + 1])];
+    let mut found = None;
+    // `left`: the names that start with the first `n` bytes of `s`, sorted, so
+    // the one that ends there comes first
+    for n in 1.. {
+        match left {
+            [] => break,
+            [(name, text), ..] if name.len() == n => {
+                found = Some((*text, n));
+                left = &left[1..];
+            }
+            _ => {}
         }
-        i += usize::from(s.get(i) == Some(&b';'));
-        let c = match x {
-            0x80..=0x9f => WINDOWS_1252[x as usize - 0x80],
-            0 => '\u{fffd}',
-            _ => char::from_u32(x).unwrap_or('\u{fffd}'),
-        };
-        return (Some(c.into()), i);
+        let Some(&c) = s.get(n) else { break };
+        left = &left[left.partition_point(|(name, _)| name.as_bytes()[n] < c)..];
+        left = &left[..left.partition_point(|(name, _)| name.as_bytes()[n] == c)];
     }
-    let n = s[1..]
-        .iter()
-        .take_while(|c| c.is_ascii_alphanumeric())
-        .count();
-    let end = 1 + n + usize::from(s.get(1 + n) == Some(&b';'));
-    if let Some(t) = entity(&s[1..end]) {
-        return (Some(t.into()), end);
+    found
+}
+
+/// What the numbered reference `s` starts with (behind its `&`) stands for, and
+/// its length.
+fn number(s: &[u8]) -> Option<(char, usize)> {
+    let (from, radix) = match s {
+        [b'#', b'x' | b'X', ..] => (2, 16),
+        [b'#', ..] => (1, 10),
+        _ => return None,
+    };
+    let (mut i, mut x) = (from, 0u32);
+    while let Some(d) = s.get(i).and_then(|&c| (c as char).to_digit(radix)) {
+        x = x.saturating_mul(radix).saturating_add(d);
+        i += 1;
     }
-    // the longest name that stands without its `;`
-    for j in (2..end.saturating_sub(1).min(LONGEST_SHORT + 1)).rev() {
-        if let Some(t) = entity(&s[1..1 + j]) {
-            return (Some(t.into()), 1 + j);
-        }
+    if i == from {
+        return None;
     }
-    (None, end)
+    i += usize::from(s.get(i) == Some(&b';'));
+    let c = match x {
+        0x80..=0x9f => WINDOWS_1252[x as usize - 0x80],
+        0 => '\u{fffd}',
+        _ => char::from_u32(x).unwrap_or('\u{fffd}'),
+    };
+    Some((c, i))
 }
 
 /// What a browser reads for `&#128;` to `&#159;`.
@@ -288,17 +314,19 @@ fn html_entity(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
-        if s[i] != b'&' {
-            out.push(s[i]);
-            i += 1;
-            continue;
+        let c = s[i];
+        i += 1;
+        if c != b'&' {
+            out.push(c);
+        } else if let Some((text, n)) = name(&s[i..]) {
+            out.extend_from_slice(text.as_bytes());
+            i += n;
+        } else if let Some((c, n)) = number(&s[i..]) {
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            i += n;
+        } else {
+            out.push(c);
         }
-        let (c, n) = char_ref(&s[i..]);
-        match c {
-            Some(c) => out.extend_from_slice(c.as_bytes()),
-            None => out.extend_from_slice(&s[i..i + n]),
-        }
-        i += n;
     }
     out
 }

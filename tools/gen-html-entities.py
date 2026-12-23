@@ -15,13 +15,9 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
 
 def render():
     table = sorted((k.encode(), v) for k, v in html.entities.html5.items())
-    short = max(len(k) for k, _ in table if not k.endswith(b";"))
     out = [
         "//! HTML's named character references (the WHATWG table), sorted by name.",
         "//! Written by tools/gen-html-entities.py: do not edit.",
-        "",
-        "/// The longest name that also stands without its `;`.",
-        f"pub const LONGEST_SHORT: usize = {short};",
         "",
         "/// (name, with its `;` where it needs one; what it stands for)",
         "#[rustfmt::skip]",

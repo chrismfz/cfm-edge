@@ -2,16 +2,18 @@
 // The operators and transforms (engine 2). The input is `<pattern>\xff<value>`:
 // - every transform answers, and no longer than its bound; what it left as it
 //   was it says so;
-// - `rx` with any pattern agrees with the plain matcher, or says too much;
+// - `rx` with any pattern agrees with the plain matcher, or says it is too much;
 // - a rules file with each operator and transform: a rule is hit or in `nr=`,
 //   never both, and a smaller budget only takes answers away;
-// - a value cut where the bytes read end never says what the whole one denies.
+// - a value cut where the bytes read end says what the whole one says, or
+//   that it does not know; of a needle past them, nothing.
 use cfm_waf::rx::{Found, Rx};
 use cfm_waf::tf::{lookup, Out};
 use cfm_waf::{Body, BodyStatus, Part, Request, RuleSet};
 use libfuzzer_sys::fuzz_target;
 use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
 use regex_automata::util::syntax;
+use regex_automata::{Anchored, Input};
 use std::sync::OnceLock;
 
 const TFS: [&str; 10] = [
@@ -35,8 +37,8 @@ fn load(s: &'static OnceLock<RuleSet>, rules: &str) -> &'static RuleSet {
     })
 }
 
-/// One field of `value`, of which the first `n` bytes were read.
-fn ask(set: &RuleSet, value: &[u8], n: usize, budget: Option<usize>) -> (Vec<u32>, Vec<u32>) {
+/// One field of `value`.
+fn ask(set: &RuleSet, value: &[u8], budget: Option<usize>) -> (Vec<u32>, Vec<u32>) {
     let part = [Part {
         file: false,
         name: b"f",
@@ -51,7 +53,7 @@ fn ask(set: &RuleSet, value: &[u8], n: usize, budget: Option<usize>) -> (Vec<u32
     let req = Request {
         method: b"POST",
         headers: &[(b"X-A", value)],
-        raw: if n < value.len() { &raw[..n] } else { &raw },
+        raw: &raw,
         body_len: raw.len() as u64,
         body: Body::Parts(&part),
         body_status: BodyStatus::Ok,
@@ -71,17 +73,23 @@ fn rx(p: &str, value: &[u8]) {
         .thompson(thompson::Config::new().utf8(false))
         .build(p)
         .expect("Rx took it");
-    let want = plain.find(&mut plain.create_cache(), value).map(|m| m.start());
-    // twice: the second finds the states of the first
-    for left in [usize::MAX, usize::MAX, 0] {
-        let mut paid = 0;
-        match rx.find(value, left, |n| paid = n) {
-            Found::No => assert_eq!(want, None),
-            Found::At(Some(at)) => assert_eq!(want, Some(at)),
-            Found::At(None) => assert!(want.is_some()),
-            Found::TooMuch => assert_eq!(left, 0),
+    let mut c = plain.create_cache();
+    let first = plain.find(&mut c, value).map(|m| m.start());
+    // again and again: the later ones find the transitions of the first
+    for n in [1 << 14, usize::MAX, usize::MAX, 0] {
+        let mut left = n;
+        match rx.find(value, false, &mut left) {
+            Found::No => assert_eq!(first, None),
+            // a match does start there
+            Found::At(Some(at)) => {
+                assert!(first.is_some_and(|f| f <= at));
+                let there = Input::new(value).range(at..).anchored(Anchored::Yes);
+                assert!(plain.is_match(&mut c, there));
+            }
+            Found::At(None) => assert!(first.is_some() && n < usize::MAX),
+            Found::Unread => assert!(n < usize::MAX),
         }
-        assert!(paid <= left);
+        assert!(left <= n);
     }
 }
 
@@ -93,7 +101,7 @@ fuzz_target!(|data: &[u8]| {
     }
 
     for name in TFS {
-        match lookup(name).unwrap().apply(value) {
+        match lookup(name).unwrap().apply(value, false) {
             Out::Same => {}
             Out::New(v) => assert!(v != value && v.len() <= value.len() + value.len() / 5, "{name}"),
             Out::Undecodable => assert_eq!(name, "lua_base64"),
@@ -102,17 +110,26 @@ fuzz_target!(|data: &[u8]| {
 
     static ALL: OnceLock<RuleSet> = OnceLock::new();
     let all = load(&ALL, include_str!("../seeds/rules-ops.json"));
-    let (hits, nr) = ask(all, value, value.len(), None);
+    let (hits, nr) = ask(all, value, None);
     assert!(nr.is_empty() || value.len() > 4096, "{nr:?}");
-    let (some, left) = ask(all, value, value.len(), Some(p.len() * 64));
+    let (some, left) = ask(all, value, Some(p.len() * 64));
     assert!(some.iter().all(|i| hits.contains(i)));
     assert!(hits.iter().all(|i| some.contains(i) || left.contains(i)));
 
-    static CUT: OnceLock<RuleSet> = OnceLock::new();
-    let cut = load(&CUT, include_str!("../seeds/rules-cut.json"));
-    let (whole, _) = ask(cut, value, value.len(), None);
-    let (some, left) = ask(cut, value, p.len().min(value.len()), None);
+    // the same rules, reading everything and only the first `n` bytes: the
+    // window cuts, as in the module (fewer bytes than it asks for are no cut:
+    // nothing is said of them)
+    static WHOLE: OnceLock<RuleSet> = OnceLock::new();
+    static CUT: [OnceLock<RuleSet>; 48] = [const { OnceLock::new() }; 48];
+    let rules = include_str!("../seeds/rules-cut.json");
+    let n = p.len() % CUT.len();
+    let cut = rules.replacen("\"rules\"", &format!("\"window\": {}, \"rules\"", n + 1), 1);
+    let (whole, nr) = ask(load(&WHOLE, rules), value, None);
+    if value.len() > 4096 || !nr.is_empty() {
+        return;
+    }
+    let (some, left) = ask(load(&CUT[n], &cut), value, None);
     assert!(some.iter().all(|i| whole.contains(i)), "{some:?} {whole:?}");
-    // the first ones ask about the value's start or end: No is the whole one's
-    assert!(whole.iter().all(|i| *i >= 10 || some.contains(i) || left.contains(i)));
+    // the first ones speak of the whole value: its answer, or none
+    assert!(whole.iter().all(|i| *i >= 60 || some.contains(i) || left.contains(i)));
 });

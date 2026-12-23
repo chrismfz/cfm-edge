@@ -6,7 +6,7 @@ name: ci
 # tests on Debian 12/13 and Ubuntu 22.04/24.04, plus the Test::Nginx suite
 # (tests/t) on Debian 13. Both packages are kept as artifacts.
 #
-# The cfm-conf job reads chrismfz/cfm. If that repo is private, add a
+# The rust and cfm-conf jobs read chrismfz/cfm. If that repo is private, add a
 # fine-grained read-only token as the CFM_READ_TOKEN secret; without it the
 # checkout FAILS (on purpose: a contract test that cannot run must not pass).
 

@@ -1,3 +1,4 @@
+use cfm_waf::rx::{Found, Rx};
 use cfm_waf::{Body, BodyStatus, Needs, Part, Request, RuleSet};
 
 const R416: &str = r#"{"id": 416, "name": "rule_php_file_body",
@@ -663,6 +664,9 @@ fn what_work_costs() {
     // lowercase: the capture once, whatever number of rules reads it
     let low = format!(r#""tf": ["lowercase"], {pm}"#);
     assert_eq!(cost(&rule("raw_head", &low), &q), 216);
+    // a transform, by what its worst byte takes
+    let html = format!(r#""tf": ["html_entity"], {pm}"#);
+    assert_eq!(cost(&rule("raw_head", &html), &q), 116 + 1200);
     let two = RuleSet::load(
         file(
             &[1, 2]
@@ -677,7 +681,7 @@ fn what_work_costs() {
     assert_eq!(cost(&two, &q), 332);
     // needles inside each other: every match
     let all = r#""match": [{"op": "pm_all", "v": ["a", "aa", "zz"]}]"#;
-    assert_eq!(cost(&rule("raw_head", all), &q), 116 + 100 + 99);
+    assert_eq!(cost(&rule("raw_head", all), &q), 116 + 4 * (100 + 99));
     let eq = r#""match": [{"op": "eq", "v": ["1", "2", "3"]}]"#;
     assert_eq!(cost(&rule("raw_head", eq), &q), 119);
     // a form: the split, then each pair and its value
@@ -1000,8 +1004,10 @@ fn rx_operator() {
         ),
         "o=2"
     );
-    // the first match, leftmost, though a later one ends sooner
-    assert_eq!(r("ab+c|b", b"xabbbc"), "o=1");
+    // the match that ends first, and of those the longest
+    assert_eq!(r("ab+c|b", b"xabbbc"), "o=2");
+    assert_eq!(r("bb|abb|b+c", b"xabbbc"), "o=1");
+    assert_eq!(r("abc|bc|c", b"xabc"), "o=1");
     assert_eq!(r("^b", b"ab"), "");
     assert_eq!(r("^$", b""), "o=0"); // an absent header is ""
     assert_eq!(r("a$", b"ba"), "o=1");
@@ -1151,6 +1157,56 @@ fn values_cut_at_the_window() {
             "nr=7",
         ),
         (r#"{"op": "eq", "v": "abcdef"}"#, "abcdef", 6, "nr=7"),
+        // a negation speaks of the whole value; what is there is there
+        (
+            r#"{"op": "pm", "v": "zz", "negate": true}"#,
+            "abcdef",
+            6,
+            "nr=7",
+        ),
+        (
+            r#"{"op": "pm", "v": "bc", "negate": true}"#,
+            "abcdef",
+            6,
+            "",
+        ),
+        (
+            r#"{"op": "pm_all", "v": ["b", "f"], "negate": true}"#,
+            "abcdef",
+            6,
+            "nr=7",
+        ),
+        (
+            r#"{"op": "rx", "v": "e", "negate": true}"#,
+            "abcdef",
+            6,
+            "nr=7",
+        ),
+        (r#"{"op": "rx", "v": "c", "negate": true}"#, "abcdef", 6, ""),
+        (
+            r#"{"op": "byte_range", "v": "97-122", "negate": true}"#,
+            "abcd!",
+            6,
+            "nr=7",
+        ),
+        (
+            r#"{"op": "validate_utf8", "negate": true}"#,
+            "abcdef",
+            6,
+            "nr=7",
+        ),
+        // the next byte decides a `\b` at the cut
+        (r#"{"op": "rx", "v": "bcd\\b"}"#, "abcdef", 6, "nr=7"),
+        (r#"{"op": "rx", "v": "\\babc"}"#, "abcdef", 5, "nr=7"),
+        (r#"{"op": "rx", "v": "\\babc"}"#, "abcdef", 6, hit),
+        (r#"{"op": "rx", "v": "\\babc"}"#, "abc-ef", 6, hit),
+        // an operator that is false on these bytes decides, wherever it stands
+        (
+            r#"{"op": "suffix", "v": "cd"}, {"op": "prefix", "v": "x"}"#,
+            "abcdef",
+            6,
+            "",
+        ),
         // half a character is no invalid one, nor in the value's middle
         (r#"{"op": "validate_utf8"}"#, "abc€", 6, ""),
         (r#"{"op": "validate_utf8"}"#, "abc€", 7, ""),
@@ -1212,6 +1268,50 @@ fn transforms_in_order() {
     let not = r#"{"op": "pm", "v": "zz", "negate": true}"#;
     assert_eq!(r(r#""lua_base64""#, not, b"abc!"), "");
     assert_eq!(r(r#""lua_base64""#, not, b"abcd"), "o=0");
+}
+
+/// A transform on a value cut where the bytes read end.
+#[test]
+fn transforms_of_a_cut_value() {
+    let r = |tf: &str, op: &str, body: &[u8], max: usize| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "field"}}], "raw_max": {max}, "tf": [{tf}], "match": [{op}]}}"#
+        ));
+        let form = Request {
+            body: Body::Form,
+            ..req(b"POST", CT_UE, body)
+        };
+        hits(&set, &form)
+    };
+    let hit = "7:T;t=field;k=b;o=2;past=0";
+    // base64, wherever the cut falls in a group of four
+    let pm = r#"{"op": "pm", "v": "<?php"}"#;
+    let body = b"b=PD9waHAgc3lzdGVtKCk7ZWNobygpOw";
+    for max in 10..body.len() {
+        assert_eq!(r(r#""lua_base64""#, pm, body, max), hit, "{max}");
+    }
+    assert_eq!(r(r#""lua_base64""#, pm, b"b=PD9waHA!AAAA", 12), "");
+    // whole, it is `PD9waHA=`: no value yet where the comment is not closed
+    let sql = r#""remove_sql_comments", "lua_base64""#;
+    assert_eq!(r(sql, pm, b"b=PD9w/*!*/aHA", 10), "nr=7");
+    assert_eq!(r(sql, pm, b"b=PD9w/*!*/aHA", 14), hit);
+    // what the rest may change
+    let html = r#""html_entity""#;
+    let neg = r#"{"op": "pm", "v": "x", "negate": true}"#;
+    assert_eq!(r(html, neg, b"b=a%26notin;b", 9), "nr=7");
+    let eq = r#"{"op": "eq", "v": "ab", "negate": true}"#;
+    assert_eq!(r(html, eq, b"b=xyz%26lt;", 9), "nr=7");
+    let prefix = r#"{"op": "prefix", "v": "a<"}"#;
+    assert_eq!(r(html, prefix, b"b=a%26lt;", 7), "nr=7");
+    assert_eq!(r(html, prefix, b"b=a%26lt;&c=", 9), hit);
+    // half an escape is not in the value
+    let not = r#"{"op": "prefix", "v": "ab%", "negate": true}"#;
+    for max in 5..7 {
+        assert_eq!(r("", not, b"b=ab%25x", max), "nr=7", "{max}");
+    }
+    let p = r#"{"op": "prefix", "v": "ab<"}"#;
+    assert_eq!(r("", p, b"b=ab%3cx", 6), "nr=7");
+    assert_eq!(r("", p, b"b=ab%3cx", 7), hit);
 }
 
 /// Lowercase of the body's own bytes is shared between rules; not once another
@@ -1287,53 +1387,90 @@ fn multi_reads_every_stage() {
     assert_eq!(r(true, r#""lua_base64""#, &pm("zz"), b"ab!"), "");
 }
 
-/// A request cannot make a pattern cost more than its share, nor cost the next
-/// request anything.
+/// Bytes chosen by `seed` from `set`.
+fn noise(seed: u64, n: usize, set: &[u8]) -> Vec<u8> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            set[(x >> 33) as usize % set.len()]
+        })
+        .collect()
+}
+
+/// A request cannot make the patterns cost more than their share, nor take the
+/// other rules' answers, nor the next request's.
 #[test]
 fn a_pattern_is_paid_for() {
-    let set = RuleSet::load(
-        file(&[
-            r#"{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{100}c"}]}"#,
-            r#"{"id": 2, "tag": "T", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}"#,
-        ])
-        .as_bytes(),
-    );
-    assert!(set.not_loaded.is_empty(), "{:?}", set.not_loaded);
-    let mut x = 1u64;
-    let mut ab = |n: usize| -> Vec<u8> {
-        (0..n)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                b"ab"[(x >> 40) as usize & 1]
-            })
-            .collect()
+    let rx = |id: usize, p: &str| {
+        format!(
+            r#"{{"id": {id}, "tag": "T", "where": [{{"t": "raw"}}], "head": 32768, "match": [{{"op": "rx", "v": "{p}"}}]}}"#
+        )
     };
-    // almost every byte makes a state of its own: given up, and too long for
-    // the slow matcher; the rules after it still answer
-    let bad = ab(32768);
-    let after = "nr=1 2:T;t=raw_head;o=0;past=0";
+    let mut rules: Vec<String> = (1..=12)
+        .map(|i| rx(i, &format!("a[ab]{{{}}}c", 99 + i)))
+        .collect();
+    // ordinary ones behind them
+    rules.push(rx(20, r"(?i)system\\s*\\(\\s*\\$_(?:get|post)"));
+    rules.push(
+        r#"{"id": 21, "tag": "T", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}"#
+            .into(),
+    );
+    let set = RuleSet::load(file(&rules.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes());
+    assert!(set.not_loaded.is_empty(), "{:?}", set.not_loaded);
+    // almost every byte makes a state of its own
+    let bad = [&b"system ( $_GET["[..], &noise(7, 32768 - 15, b"ab")].concat();
+    let good = [&vec![b'x'; 30000][..], &[b'a'; 101], b"c"].concat();
     let started = std::time::Instant::now();
     for _ in 0..20 {
-        assert_eq!(hits(&set, &req(b"POST", &[], &bad)), after);
-        // the next one is answered, and by the fast matcher: it says where
-        let good = [&vec![b'x'; 30000][..], &[b'a'; 101], b"c"].concat();
-        assert!(hits(&set, &req(b"POST", &[], &good)).starts_with("1:T;t=raw;o=30000;"));
+        assert_eq!(
+            hits(&set, &req(b"POST", &[], &bad)),
+            "nr=1,2,3,4,5,6,7,8,9,10,11,12 20:T;t=raw;o=0;past=0 21:T;t=raw_head;o=2;past=0"
+                .replace(
+                    "21:T;t=raw_head;o=2;past=0",
+                    &format!(
+                        "21:T;t=raw_head;o={};past=0",
+                        15 + bad[15..].iter().position(|&b| b == b'a').unwrap()
+                    )
+                )
+        );
+        // the next one is answered
+        let got = hits(&set, &req(b"POST", &[], &good));
+        assert!(got.starts_with("1:T;t=raw;o=30000;past=0"), "{got}");
+        assert!(!got.contains("nr="), "{got}");
     }
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
-    // short enough for the slow one: answered, without the place
-    let set = one(
-        r#"{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{60}c"}]}"#,
-    );
-    let mut some = ab(6000);
-    some.extend_from_slice(b"c");
-    let n = some.len();
-    some[n - 62] = b'a';
-    assert_eq!(
-        hits(&set, &req(b"POST", &[], &some)),
-        "1:T;t=raw;o=0;past=0"
-    );
+}
+
+/// Whatever one request leaves in a pattern's cache, the next one's answer is
+/// the same.
+#[test]
+fn a_pattern_answers_the_next_request() {
+    let p = "(?s)(?:a.{12}|b.{11}){1,9}zz";
+    let warm = Rx::new(p).unwrap();
+    for i in 1..200u64 {
+        // from a hundred bytes to more than fill it
+        let mut left = 1 << 19;
+        warm.find(&noise(i, i as usize * 100, b"abc"), false, &mut left);
+        let next = [noise(i + 999, 300, b"abcxyz"), b"zz".to_vec()].concat();
+        let (mut l, mut m) = (1 << 19, 1 << 19);
+        assert_eq!(
+            warm.find(&next, false, &mut l),
+            Rx::new(p).unwrap().find(&next, false, &mut m),
+            "{i}"
+        );
+        assert!(l >= m, "it cost more: {l} {m}");
+    }
+    // what is there already costs nothing, a match and the value's end included
+    let rx = Rx::new("a+b|c$").unwrap();
+    for v in [&b"xaaab"[..], b"xxc", b"", b"cxa"] {
+        let mut left = 1 << 19;
+        let first = rx.find(v, false, &mut left);
+        assert!(left < 1 << 19 && first != Found::Unread);
+        assert_eq!(rx.find(v, false, &mut 0), first);
+    }
 }
 
 /// The memory of a file's patterns is counted with its automata's.

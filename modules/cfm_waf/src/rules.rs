@@ -85,11 +85,16 @@ pub const ID_MAX: i64 = 99_999;
 /// file's `window` says.
 pub const MAX_CAPTURE: u64 = 1 << 20;
 /// The work one request may cost the matcher, in bytes read (a transform's, an
-/// operator's), plus [`STEP`] for every value and operator. Past it no rule is
+/// operator's), plus [`STEP`] for every value and operator: 2 ns each, 5 at
+/// worst. Regular expressions may compute as much again by half. Past it no rule is
 /// answered: the ones left are named in `nr=`. A rule like 402 reads about
 /// 10 KB.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
+/// A match of `pm_all`, of which needles inside each other make many a byte.
+const PM_ALL_MATCH: usize = 4;
+/// The part of what is left for regular expressions that one search may take.
+const RX_SHARE: usize = 4;
 /// The most bytes of a field's name a hit carries (`k=`).
 const MAX_KEY: usize = 64;
 
@@ -1172,6 +1177,7 @@ impl RuleSet {
             lower: OnceCell::new(),
             headers: OnceCell::new(),
             left: Cell::new(budget),
+            rx: Cell::new(budget / 2),
             spent: Cell::new(false),
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
@@ -1254,6 +1260,9 @@ struct Run<'r, 'a> {
     /// what looking one header up costs
     headers: OnceCell<usize>,
     left: Cell<usize>,
+    /// What the regular expressions may still compute ([`crate::rx`]): their
+    /// own, so that an input chosen against one leaves the other rules theirs.
+    rx: Cell<usize>,
     spent: Cell<bool>,
 }
 
@@ -1433,13 +1442,15 @@ impl<'a> Run<'_, 'a> {
                     } else {
                         (p.value, p.value_at)
                     };
+                    // a `&` past the bytes read says it ends there
+                    let cut = cut && from + sent.len() == raw.len() && next != Some(&b'&');
+                    let sent = if cut { form::whole(sent) } else { sent };
                     let bytes = form::decode(sent);
                     let mapped = matches!(bytes, Cow::Owned(_));
                     let v = View {
                         at: (!mapped).then_some(from),
                         bytes,
-                        // a `&` past the bytes read says it ends there
-                        cut: cut && from + sent.len() == raw.len() && next != Some(&b'&'),
+                        cut,
                     };
                     match self.test(c, t, v, Some(&name)) {
                         Ans::No => {}
@@ -1476,7 +1487,16 @@ impl<'a> Run<'_, 'a> {
         // ... and not because the rule asked for no more
         let asked = matches!(t, Target::RawHead) || c.head == Some(n);
         let more = v.cut && !asked;
-        for tf in &c.tf {
+        // these bytes are the value's first ones: not after a transform, which
+        // may read the last of them otherwise when more follow
+        let exact = |n: usize| {
+            c.tf[..n]
+                .iter()
+                .all(|t| matches!(t, Tf::Php | Tf::Lowercase))
+        };
+        // a reading that could not say, and none that hit
+        let mut unread = false;
+        for (i, tf) in c.tf.iter().enumerate() {
             let next: Cow<[u8]> = match (tf, v.at) {
                 (Tf::Php, _) => continue,
                 (Tf::Lowercase, Some(at)) if in_place => {
@@ -1491,14 +1511,20 @@ impl<'a> Run<'_, 'a> {
                     if !self.pay(tf.work() * val.len()) {
                         return Ans::Unread;
                     }
-                    match tf.apply(&val) {
+                    match tf.apply(&val, short) {
                         Out::Same => continue,
                         Out::New(b) => Cow::Owned(b),
                         Out::Undecodable => {
-                            // not even with `multi`, which still reads the
-                            // value as it was before
+                            // the rest of the value may make the transforms
+                            // before it read these bytes otherwise
+                            unread |= more && !exact(i);
+                            // `multi` still reads the value as it was before
                             return match c.multi {
-                                true => self.ops(c, &val, short, more).map(|m| done(m, in_place)),
+                                true => match self.ops(c, &val, short, more, exact(i)) {
+                                    Ans::No if unread => Ans::Unread,
+                                    a => a.map(|m| done(m, in_place)),
+                                },
+                                false if unread => Ans::Unread,
                                 false => Ans::No,
                             };
                         }
@@ -1506,27 +1532,40 @@ impl<'a> Run<'_, 'a> {
                 }
             };
             if c.multi {
-                match self.ops(c, &val, short, more) {
+                match self.ops(c, &val, short, more, exact(i)) {
                     Ans::No => {}
+                    Ans::Unread => unread = true,
                     a => return a.map(|m| done(m, in_place)),
                 }
             }
             in_place &= matches!(tf, Tf::Lowercase);
             val = next;
         }
-        self.ops(c, &val, short, more).map(|m| done(m, in_place))
+        match self.ops(c, &val, short, more, exact(c.tf.len())) {
+            Ans::No if unread => Ans::Unread,
+            a => a.map(|m| done(m, in_place)),
+        }
     }
 
     /// Every operator on one value: the check's suffix, and where in the value
     /// the first operator that knows matched. `short`: the value goes on
-    /// past these bytes, or may. `more`: and the rule did not ask for only these.
+    /// past these bytes, or may. `more`: and the rule did not ask for only
+    /// these. `exact`: no transform read them that could read the last of them
+    /// otherwise with the rest there.
+    ///
+    /// Of a value with `more`, a needle found is there and one not found is not
+    /// in what was read, as for every rule. But what is said of the whole value
+    /// is not: a negation, its end, and equality or a prefix that the rest
+    /// decides (`Unread`).
     fn ops(
         &self,
         c: &Cond,
         val: &[u8],
         short: bool,
         more: bool,
+        exact: bool,
     ) -> Ans<(Option<&'static str>, usize)> {
+        let mut unread = false;
         let mut suffix = None;
         let mut offset: Option<usize> = None;
         for op in &c.ops {
@@ -1534,18 +1573,19 @@ impl<'a> Run<'_, 'a> {
                 return Ans::Unread;
             }
             // of a value that may go on: a string it can still turn out to be
-            let goes_on = |s: &Vec<u8>| more && s.starts_with(val);
+            let open = |vs: &[Vec<u8>]| more && (!exact || vs.iter().any(|s| s.starts_with(val)));
+            // what the bytes read do not say, unless another operator is false
+            // on them: then the value is no match whatever follows
+            let not_said = (None, None, None);
+            let find = |at: Option<usize>| (Some(at.is_some()), None, at);
             let (hit, sfx, off) = match &op.kind {
-                OpKind::Pm(ac) => match ac.find(val) {
-                    Some(m) => (true, None, Some(m.start())),
-                    None => (false, None, None),
-                },
+                OpKind::Pm(ac) => find(ac.find(val).map(|m| m.start())),
                 OpKind::PmAll(ac, n) => {
                     let mut seen = vec![false; *n];
                     let (mut left, mut first) = (*n, None);
                     for m in ac.find_overlapping_iter(val) {
                         // needles inside each other match many times a byte
-                        if !self.pay(1) {
+                        if !self.pay(PM_ALL_MATCH) {
                             return Ans::Unread;
                         }
                         let i = m.pattern().as_usize();
@@ -1560,7 +1600,7 @@ impl<'a> Run<'_, 'a> {
                             break;
                         }
                     }
-                    (left == 0, None, first)
+                    (Some(left == 0), None, first)
                 }
                 OpKind::Eq(vs) | OpKind::Prefix(vs) | OpKind::Suffix(vs) => {
                     if !self.pay(vs.len()) {
@@ -1568,57 +1608,65 @@ impl<'a> Run<'_, 'a> {
                     }
                     match &op.kind {
                         // its end is not among the bytes read
-                        OpKind::Suffix(_) if more => return Ans::Unread,
-                        OpKind::Suffix(_) => {
-                            let s = vs.iter().find(|s| val.ends_with(s));
-                            (s.is_some(), None, s.map(|s| val.len() - s.len()))
+                        OpKind::Suffix(_) if more => not_said,
+                        OpKind::Suffix(_) => find(
+                            vs.iter()
+                                .find(|s| val.ends_with(s))
+                                .map(|s| val.len() - s.len()),
+                        ),
+                        OpKind::Prefix(_)
+                            if (exact || !more) && vs.iter().any(|s| val.starts_with(s)) =>
+                        {
+                            find(Some(0))
                         }
-                        OpKind::Prefix(_) if vs.iter().any(|s| val.starts_with(s)) => {
-                            (true, None, Some(0))
+                        OpKind::Eq(_) if !more && vs.iter().any(|s| s == val) => {
+                            (Some(true), None, None)
                         }
-                        OpKind::Eq(_) if !more && vs.iter().any(|s| s == val) => (true, None, None),
-                        _ if vs.iter().any(goes_on) => return Ans::Unread,
-                        _ => (false, None, None),
+                        _ if open(vs) => not_said,
+                        _ => find(None),
                     }
                 }
-                OpKind::Rx(r) if r.at_end && more => return Ans::Unread,
+                OpKind::Rx(r) if r.at_end && more => not_said,
+                // it may read the value again, backwards
+                OpKind::Rx(_) if !self.pay(val.len()) => return Ans::Unread,
                 OpKind::Rx(r) => {
-                    match r.find(val, self.left.get(), |n| {
-                        self.pay(n);
-                    }) {
-                        Found::At(at) => (true, None, at),
-                        Found::No => (false, None, None),
-                        Found::TooMuch => return Ans::Unread,
+                    let share = self.rx.get() / RX_SHARE;
+                    let mut left = share;
+                    let found = r.find(val, more, &mut left);
+                    self.rx.set(self.rx.get() - (share - left));
+                    match found {
+                        Found::At(at) => (Some(true), None, at),
+                        Found::No => find(None),
+                        Found::Unread => not_said,
                     }
                 }
-                OpKind::ByteRange(ok) => {
-                    let at = val.iter().position(|&b| !ok[usize::from(b)]);
-                    (at.is_some(), None, at)
+                OpKind::ByteRange(ok) => find(val.iter().position(|&b| !ok[usize::from(b)])),
+                OpKind::Utf8 => find(match std::str::from_utf8(val) {
+                    // a character the bytes read end in
+                    Err(e) if short && e.error_len().is_none() => None,
+                    r => r.err().map(|e| e.valid_up_to()),
+                }),
+                OpKind::Urlenc => find(bad_escape(val, short)),
+                OpKind::Check(c) => {
+                    let s = c(val);
+                    (Some(s.is_some()), s, None)
                 }
-                OpKind::Utf8 => {
-                    let at = match std::str::from_utf8(val) {
-                        // a character the bytes read end in
-                        Err(e) if short && e.error_len().is_none() => None,
-                        r => r.err().map(|e| e.valid_up_to()),
-                    };
-                    (at.is_some(), None, at)
-                }
-                OpKind::Urlenc => {
-                    let at = bad_escape(val, short);
-                    (at.is_some(), None, at)
-                }
-                OpKind::Check(c) => match c(val) {
-                    Some(s) => (true, Some(s), None),
-                    None => (false, None, None),
-                },
             };
-            if hit == op.negate {
-                return Ans::No;
+            // decided by the first bytes, or not said above
+            let whole = matches!(op.kind, OpKind::Eq(_) | OpKind::Prefix(_));
+            match hit {
+                None => unread = true,
+                Some(h) if op.negate && more && !(exact && (h || whole)) => unread = true,
+                Some(h) if h == op.negate => return Ans::No,
+                Some(_) => {}
             }
             if !op.negate {
                 suffix = suffix.or(sfx);
                 offset = offset.or(off);
             }
+        }
+        if unread {
+            return Ans::Unread;
         }
         Ans::Hit((suffix, offset.unwrap_or(0)))
     }

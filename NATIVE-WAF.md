@@ -912,7 +912,7 @@ What the text above left open:
   searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
 - **What a file may cost to load:** 1 MB of strings to compare with, and 64 MB
   of automata made of them (16 MB of the fast kind, then the compact one). A
-  rule past either is left out. The worst file found takes 37 MB and 0.4 s, so
+  rule past either is left out. The worst file found takes 37 MB and 0.6 s, so
   none exhausts a `-t`.
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
   packets, over HTTP/1.1, HTTP/2 and (where curl has it) HTTP/3.
@@ -941,11 +941,18 @@ What the text above left open:
   `(?i)` are ASCII's; `$` is the end only, not before a last newline as in PCRE.
 - **What a pattern may cost.** To load: 4096 bytes, 64 KB for its automaton (a
   larger one is refused); its memory counts in the 64 MB of the file's
-  automata. To run: the fast matcher makes its states as an input needs them.
-  An input chosen against it stops it at 128 KB, and the slow one answers if
-  the request's budget pays for it. Otherwise that rule is `nr=` and the ones
-  after it still run (1 to 4 ms for 32 KB). The next request starts afresh.
-  An ordinary search over 32 KB takes 60 to 100 µs.
+  automata, which hold about 200 patterns. The worst file loads in about 0.6 s
+  and 23 MB. To run: the matcher computes a transition the first time an input
+  needs it and keeps it, up to 128 KB, then starts afresh. An ordinary search
+  over 32 KB takes 60 to 100 µs. An input chosen against a pattern can need a
+  new transition for every byte, so the search is our own walk over
+  `regex-automata`'s DFA, which pays for each one as it is computed.
+- **Regular expressions pay from their own half budget,** and one search takes
+  at most a quarter of what is left of it (1 to 3 ms). Past that its rule is
+  `nr=`; the rules after it still run, and nothing a request leaves behind takes
+  from the next one's share. A request that spends everything there is
+  to spend, on patterns written to be slow, takes about 20 ms; an ordinary one
+  well under one.
 - **A value that does not decode matches nothing,** a negated operator
   included, as the Lua's `nil`. With `multi` the readings before it count.
 - **`multi`** is a field of a condition (a rule's own, a leg's, an `all_of`'s).
@@ -953,22 +960,32 @@ What the text above left open:
   changed it, and all must match the same reading. It is refused with a negated
   operator, which one reading without the needle would satisfy.
 - **A value that goes on past the bytes read** (`raw_max`, `window`) is not
-  its whole self. `suffix` and an `rx` with `$` are `nr=` on one; so are `eq`
-  and `prefix` when it is the start of one of their strings. `suffix` and `$`
-  are refused with `head` and on `raw_head`. The validators pass a sequence the
-  cut falls in. Not covered: `\b`, and an escape a transform decodes, read the
-  cut as the value's end.
+  its whole self. A needle found in what was read is a hit and one not found is
+  none, as in the Lua. What only the whole value can say is `nr=`: a negated
+  operator that is not already false, `suffix`, an `rx` with `$` or with `\b`
+  at the cut, and `eq` or `prefix` when the rest decides. After any transform
+  but `php` and `lowercase` every negated operator, `eq` and `prefix` is `nr=`,
+  because the rest may change how the last bytes read. An operator that is false
+  on the bytes read still makes the rule a miss.
+- **At the cut** `lua_base64` reads up to the last whole group of four, a form
+  value drops half a `%XX`, and the validators pass a sequence the cut falls in.
+  A positive operator after a transform speaks of the bytes read: an entity or a
+  comment the cut falls in reads as it stands there, and base64 that turns out
+  invalid further on is not refused. `suffix` and `$` are refused with `head`
+  and on `raw_head`.
 - **`o=`** stays exact through `lowercase`. After any other transform that
-  changed the value it says where the value starts.
-- **Transforms are paid for** from the request's budget, by how often each
-  reads its value. None is quadratic, none makes a value more than a fifth
-  longer.
+  changed the value it says where the value starts. For `rx` it is the start
+  of the match that ends first, which need not be the leftmost one.
+- **Transforms are paid for** from the request's budget, by what their worst
+  byte takes (`html_entity` 12, the others 1 or 3). None is
+  quadratic, none makes a value more than a fifth longer.
 - **The tests:** `make test-rust` runs the Lua twins against CFM's Lua on
   60 000 made-up values (it needs `luajit` and CFM's checkout, and fails
   without them) and Coraza's vectors, with Coraza's own answers.
   `tests/t/cfm_waf.t` 39 checks `lua_base64` on the edge itself. The fuzz
-  target `ops` compares `rx` with the plain matcher, and a cut value's answer
-  with the whole one's. The fixture in CFM's CI comes with PR 7.
+  target `ops` compares `rx` with the plain matcher, and what is said of a
+  value cut at every length up to 48 bytes with what is said of the whole one:
+  the same, or `nr=`. The fixture in CFM's CI comes with PR 7.
 
 ### Gates
 

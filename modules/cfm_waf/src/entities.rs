@@ -1,9 +1,6 @@
 //! HTML's named character references (the WHATWG table), sorted by name.
 //! Written by tools/gen-html-entities.py: do not edit.
 
-/// The longest name that also stands without its `;`.
-pub const LONGEST_SHORT: usize = 6;
-
 /// (name, with its `;` where it needs one; what it stands for)
 #[rustfmt::skip]
 pub static ENTITIES: [(&str, &str); 2231] = [

@@ -25,7 +25,10 @@ fn hex(b: &[u8]) -> String {
 
 /// A transform's answer, in hex; `nil` when there is none.
 fn ours(tf: &str, value: &[u8]) -> String {
-    let out = match lookup(tf).unwrap_or_else(|| panic!("no {tf}")).apply(value) {
+    let out = match lookup(tf)
+        .unwrap_or_else(|| panic!("no {tf}"))
+        .apply(value, false)
+    {
         Out::Same => value.to_vec(),
         Out::New(v) => {
             assert_ne!(v, value, "{tf}: new, and the same");
