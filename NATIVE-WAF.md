@@ -835,7 +835,8 @@ only a host and a URI cannot be judged. The classes:
   past `max_file_uploads`, the joined readings, and parts of a body whose
   media type is not multipart but carries a `boundary=`, or one behind an
   empty first Content-Type line (the Lua drops empty lines). Expected: PHP
-  writes no file.
+  writes no file. Both hit with another tag when a later leg is true too: 402's
+  superglobal leg comes before its MVG one.
 - **Native hit, Lua miss:** the Lua's loop stops at the first file part past
   2 KB, so it may not reach a joined reading. And a Content-Type past
   `max_header_lines` is absent from the Lua's header table.
@@ -868,7 +869,7 @@ stage 3 waits for a week of fleet parity in which:
    below.
 6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
    release carries it all, and a release cut earlier is still an engine 1.
-   Its tests run against PR 7's branch of CFM.
+   **Done** (2026-12-24); "As built (PR 6)" below.
 7. **CFM:** rule 402 in the rules file and in shadow, canary first.
 8. **CFM:** the first whole-scope rule, its held id at logonly.
 
@@ -1062,6 +1063,28 @@ What the text above left open:
   `tests/t/cfm_waf.t` 40 to 47 are the module's.
 - **Before a rule uses it,** CFM reads `past=` and holds the new id (PR 8).
   CFM's schema test refuses `scope` until then.
+
+
+### As built (PR 6)
+
+- **`php_short_echo`** is `has_php_short_echo(b)`: a `<?=` that a PHP expression
+  follows. **`php_opener_loose`** is leg 3's opener: `php_open_tag_loose`, or
+  `<script language=php`. Both are in `cfm_waf/src/php.rs`, read a value the
+  rule has lowercased, and answer yes or no: the hit has the leg's tag, and
+  stands where the value starts.
+- **A value that was cut** is read as it stands, as in the Lua: a `<?xml` whose
+  attribute is past the 2 KB counts as an opener. So neither answer says
+  anything of the rest, and a negated check on a cut value is `nr=`.
+- **What it costs:** linear in the value whatever is in it; at worst about 25 ns
+  a byte (32 KB of hostile text), so `php_short_echo` pays ten times its bytes from the
+  budget: 20 KB of the 4 MB for 402.
+- **The engine says 2.** CFM's file still holds only 416, and loads as before.
+- **The tests:** `cfm_waf/tests/checks.rs` asks CFM's Lua itself (`make
+  test-rust`): 300,000 values for the two checks, and 60,000 multipart bodies
+  for the whole rule (`tests/fixtures/rule-402.json`, through `cfm_body`'s
+  scanner) against `detect_upload_content`, tag for tag. The bodies hold only
+  parts PHP stores (one that may hide a part in another is `nr=`, or a hit); where the two may differ is above ("Where the twins can
+  disagree").
 
 ### Gates
 

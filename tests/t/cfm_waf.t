@@ -29,7 +29,8 @@
 #   40-47 "scope": "whole": a needle past the 32 KB window in a file, a field
 #         (multipart, urlencoded) and the raw bytes, one on each side of it, over
 #         small chunks and HTTP/2 frames, in a body nginx writes to disk, behind
-#         300 decoy files, with cfm_body off and a Content-Type changed later.
+#         300 decoy files, with cfm_body off and a Content-Type changed later;
+#   48    rule 402's two checks, end to end: code, and text that is none.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -52,13 +53,12 @@ our $RULES = rules($R416);
 our $RULES2 = rules($R416, $RBAD);
 our $RULES3 = rules($R416, $RMAL);
 
-# 402's shape; its two checks come with the engine that has them
-our $R402 = '{"id": 402, "name": "rule_upload_content", "rev": 1,'
-  . ' "when": {"method": ["POST"], "ct": ["multipart/form-data"]}, "legs": ['
-  . '{"tag": "PHP_TAG", "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php"]}]},'
-  . '{"tag": "SUPERGLOBAL", "where": [{"t": "file"}], "raw_max": 2048, "tf": ["lowercase"],'
-  . ' "match": [{"op": "pm", "v": ["$_get", "$_post"]}, {"op": "pm", "v": ["<?"]}]},'
-  . '{"tag": "MVG", "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"], "match": [{"op": "pm", "v": ["push graphic-context"]}]}]}';
+# rule 402 as CFM is to ship it (cfm_waf's tests run it against CFM's Lua)
+use FindBin;
+sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]";
+    open my $h, "<", $f or die "$f: $!";
+    <$h> }
+our $R402 = join "", fixture("rule-402.json");
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
 our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
 our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
@@ -108,11 +108,8 @@ sub on_header { rules(map { my ($id, $tf, $m, $more) = @$_;
     qq({"id": $id, "tag": "T", "where": [{"t": "header", "key": "x-a"}], "tf": [$tf], ) . ($more // "") . qq("match": [$m]}) } @_) }
 
 # cfm_waf's recorded lua_base64 answers (modules/cfm_waf/tests/transforms.rs)
-use FindBin;
-sub b64 { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/lua.tsv";
-    open my $h, "<", $f or die "$f: $!";
-    my @l = grep { /^lua_base64\t/ } <$h>;
-    @l >= 200 or die "$f: only " . @l . " lua_base64 lines";
+sub b64 { my @l = grep { /^lua_base64\t/ } fixture("lua.tsv");
+    @l >= 200 or die "lua.tsv: only " . @l . " lua_base64 lines";
     join "", @l }
 
 our $PHP = "<?php system(\$_GET['c']); ?>\n";
@@ -148,7 +145,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=1 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -244,7 +241,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=1 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -261,7 +258,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=1 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -307,7 +304,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=1 416=1 402=0 other=0 short=0
+v1=2 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -346,7 +343,7 @@ my $b = ::mp(['note', undef, 'x <?PHP y']);
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['note', undef, 'x <?PHP y']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:PHP_TAG;t=raw;o=@{[index($b, q(<?PHP))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_TAG;t=raw;o=@{[index($b, q(<?PHP))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -362,7 +359,7 @@ my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -378,7 +375,7 @@ my $b = ::mp(['up', 'a.mvg', 'push GRAPHIC-context']);
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['up', 'a.mvg', 'push GRAPHIC-context']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:MVG;t=raw;o=@{[index($b, q(push G))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_IMAGEMAGICK_MVG;t=raw;o=@{[index($b, q(push G))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -413,7 +410,7 @@ while (length $b) { my $n = 1 + $i++ % 5; $n = length $b if $n > length $b;
 ::post("/up", $out . "0\r\n\r\n", te => 1, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -429,7 +426,7 @@ my $b = ::at_2k(2037, '$_GET[1] <?');
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::at_2k(2037, '$_GET[1] <?');
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=2037;past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=2037;past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -541,7 +538,7 @@ my $b = ::mp(['up', 'a.jpg', '<?php']);
 ::post("/up", $b, ct => $::MP)
 --- response_body_like eval
 my $b = ::mp(['up', 'a.jpg', '<?php']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90003,90004,90005 402:PHP_TAG;t=raw;o=@{[index($b, q(<?php))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 nr=90003,90004,90005 402:UPLOAD_PHP_TAG;t=raw;o=@{[index($b, q(<?php))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -557,7 +554,7 @@ my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
 "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $::MP\r\nContent-Type: text/plain\r\nContent-Length: " . length($b) . "\r\n\r\n" . $b
 --- response_body_like eval
 my $b = ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']);
-qr/\Ahits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
+qr/\Ahits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=@{[index($b, q($_GET))]};past=0\]\n\z/
 --- no_error_log
 [error]
 
@@ -744,7 +741,7 @@ $out
 --- abort
 --- timeout: 1
 --- error_log eval
-qr/hits=\[v=1 set=\w{12} done=1 402:SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]/
+qr/hits=\[v=1 set=\w{12} done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]/
 --- no_error_log
 [error]
 
@@ -1002,5 +999,26 @@ $out
 --- timeout: 1
 --- error_log eval
 qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;past=1\]/
+--- no_error_log
+[error]
+
+
+
+=== TEST 48: rule 402's checks: an opener with code behind it, and one that is text
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R402)
+--- raw_request eval
+[map { ::post("/up", ::mp(['t', undef, 'x'], ['up', 'a.jpg', $_]), ct => $::MP) }
+  '..<?=/**/1.SYSTEM("id")?>', '..<?= DEBUG ? "on" : "off" ?>', "." x 2048 . '<?=$x',
+  '..<? $_GET[1]', '..<Script Language="PHP"> $_COOKIE[1]', '<?xml version="1.0"?> $_GET[1]', '..<?xml:$_GET[1]']
+--- response_body_like eval
+[qr/ done=1 402:UPLOAD_PHP_TAG;t=raw;o=0;past=0\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1\]$/,
+ (map { qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/ } 1 .. 2),
+ qr/ done=1\]$/,
+ qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/]
 --- no_error_log
 [error]

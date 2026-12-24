@@ -15,6 +15,7 @@ pub mod checks;
 pub mod entities;
 pub mod form;
 pub mod json;
+pub mod php;
 pub mod rules;
 pub mod rx;
 pub mod sha256;

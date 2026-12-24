@@ -46,6 +46,8 @@
  {"id": 45, "tag": "T", "where": [{"t": "field"}], "multi": true, "tf": ["lowercase"], "match": [{"op": "eq", "v": ["AB", "<A>"]}]},
  {"id": 46, "tag": "T", "where": [{"t": "field"}], "multi": true, "tf": ["lowercase", "html_entity", "lowercase"], "match": [{"op": "prefix", "v": ["ab<", "AB"]}]},
  {"id": 47, "tag": "T", "where": [{"t": "field"}], "multi": true, "tf": ["remove_nulls", "cmdline"], "match": [{"op": "eq", "v": ["a", "ab"]}]},
+ {"id": 48, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_short_echo", "negate": true}]},
+ {"id": 49, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_opener_loose", "negate": true}]},
  {"id": 60, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "pm", "v": ["a"]}]},
  {"id": 61, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "rx", "v": "a+b"}]},
  {"id": 62, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "byte_range", "v": "32-126"}]},

@@ -46,6 +46,11 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 2 (last of four steps, NATIVE-WAF.md).** It
+  has the two checks rule 402 (PHP, JSP or ImageMagick code in an upload)
+  needs, so CFM can carry that rule in its rules file, in shadow first. The
+  load line in the error log says `engine=2`. Nothing changes on a node until
+  CFM ships a rule for it: 416 runs as before.
 - **The native WAF engine can search the whole body (engine 2, third of four
   steps, NATIVE-WAF.md).** A rule with `"scope": "whole"` looks for its strings
   in every byte of the body, an uploaded file or a form field as they stream
@@ -53,14 +58,13 @@ Fixed / Hardened / Security / Removed**.
   only in the first 32 KB, and says whether a match ended past them
   (`past=1`). Nothing of the body is kept, and it costs 1 to 7 ns a byte (14 at
   worst, on a file of line ends).
-  Nothing changes on a node: no rule in CFM's file uses this yet, and the engine
-  still says 1.
+  Nothing changes on a node: no rule in CFM's file uses this yet.
 - **The native WAF engine has transforms, regular expressions and the other
   value operators (engine 2, second of four steps, NATIVE-WAF.md).** A rule
   can decode a value the way CFM's Lua or Coraza does before it looks at it,
   and match it with a regular expression that runs in linear time. An input
   that makes one too expensive leaves that rule to CFM's Lua (`nr=`). Nothing changes on
-  a node: no rule in CFM's file uses this yet, and the engine still says 1.
+  a node: no rule in CFM's file uses this yet.
 - **The native WAF engine reads uploads and form fields (engine 2, first of
   four steps, NATIVE-WAF.md).** A rule can now read the body's first bytes, each
   uploaded file, its name and type, and each form field as PHP decodes it, and
