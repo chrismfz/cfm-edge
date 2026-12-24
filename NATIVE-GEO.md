@@ -208,7 +208,7 @@ Rules:
   operator's, with an expiry.
 - Country is weak evidence for a hosting address or a VPN; geolocation is wrong
   for some addresses, and both sides get the same wrong answer.
-- **New, for the operator to approve** (no exclude can use either today): a
+- **[decided]** (operator, 2026-12-24; no exclude can use either today): a
   country or an ASN never switches the whole WAF off. An exclude that uses one
   also names a rule and a host or a path, and never the `WAF_CVE` /
   `WAF_WEBSHELL` families.
@@ -334,8 +334,7 @@ back and why.
 
 1. The daemon builds the table, instead of the edge reading the mmdb.
    Recommended: yes.
-2. The new rule for WAF excludes above. Recommended: yes.
-3. After G3, which consumer first. Recommended: the country / ASN / IP
+2. After G3, which consumer first. Recommended: the country / ASN / IP
    policies. An armed Deny is then answered without the daemon, which counts in
    the flood it is armed for. A client that passes still asks the daemon for
    its decision, and a Challenge is still checked there.
