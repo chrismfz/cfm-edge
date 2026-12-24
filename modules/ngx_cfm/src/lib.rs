@@ -42,6 +42,8 @@
 use core::ffi::{c_char, c_void};
 
 mod certs;
+mod geo;
+mod shared;
 mod waf;
 use core::ptr;
 use std::borrow::Cow;
@@ -188,13 +190,15 @@ impl HttpModule for Module {
             *mut ngx_http_variable_value_t,
             usize,
         ) -> ngx_int_t;
-        // both always exist, so a configuration that names them works
+        // they always exist, so a configuration that names them works
         // whether the module is on or not ("not found" when off)
-        let vars: [(ngx_str_t, Get); 2] = [
-            (ngx_string!("cfm_body_facts"), facts_variable),
-            (ngx_string!("cfm_waf_hits"), hits_variable),
+        let vars: [(ngx_str_t, Get, usize); 4] = [
+            (ngx_string!("cfm_body_facts"), facts_variable, 0),
+            (ngx_string!("cfm_waf_hits"), hits_variable, 0),
+            (ngx_string!("cfm_geo_cc"), geo::variable, 0),
+            (ngx_string!("cfm_asn"), geo::variable, 1),
         ];
-        for (mut name, get) in vars {
+        for (mut name, get, data) in vars {
             // SAFETY: cf is nginx's configuration being parsed
             let var = unsafe {
                 ngx_http_add_variable(cf, &mut name, NGX_HTTP_VAR_NOCACHEABLE as ngx_uint_t)
@@ -203,7 +207,10 @@ impl HttpModule for Module {
                 return Status::NGX_ERROR.into();
             }
             // SAFETY: ngx_http_add_variable returned a live variable
-            unsafe { (*var).get_handler = Some(get) };
+            unsafe {
+                (*var).get_handler = Some(get);
+                (*var).data = data;
+            }
         }
         Status::NGX_OK.into()
     }
@@ -271,7 +278,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 5] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 6] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -309,6 +316,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 5] = [
         offset: 0,
         post: ptr::null_mut(),
     },
+    ngx_command_t {
+        name: ngx_string!("cfm_geo_table"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(geo::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
     ngx_command_t::empty(),
 ];
 
@@ -326,22 +341,29 @@ pub static mut ngx_http_cfm_module: ngx_module_t = ngx_module_t {
     ..ngx_module_t::default()
 };
 
-/// After nginx committed a new cycle, in the master: the certificate store's
-/// reload decision (certs.rs, `on_commit`).
+/// After nginx committed a new cycle, in the master: the two stores' reload
+/// decisions (`on_commit` in certs.rs and geo.rs).
 unsafe extern "C" fn init_module(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: the committed cycle's http main conf, if there is an http block
     if let Some(m) = unsafe { Module::main_conf(&*cycle) } {
-        // SAFETY: its zone is mapped by this cycle
-        unsafe { certs::on_commit(m) };
+        // SAFETY: its zones are mapped by this cycle
+        unsafe {
+            certs::on_commit(m);
+            geo::on_commit(&m.geo);
+        }
     }
     Status::NGX_OK.into()
 }
 
-/// A worker that exits gives its certificate store reader slot back
-/// (certs.rs; a slot of a process that died is taken over anyway).
+/// A worker that exits gives its reader slots back, and a load of the geo
+/// table it is in the middle of (a slot of a process that died is taken over
+/// anyway).
 unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
     // SAFETY: nginx calls it in the exiting process's own thread
-    unsafe { certs::exit_worker() };
+    unsafe {
+        certs::exit_worker();
+        geo::exit_worker();
+    }
 }
 
 /// One line per process (workers, the cache manager and loader, a single
@@ -423,6 +445,28 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
                 NGX_LOG_INFO,
                 log,
                 "ngx_cfm: cfm_certs_shadow not set: no certificate store"
+            );
+        }
+    }
+    match mcf {
+        Some(m) if geo::configured(Some(m)) => {
+            if worker {
+                // SAFETY: a worker with its live cycle and its zone
+                unsafe { geo::init_worker(cycle, &m.geo) };
+            } else if unsafe { ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_SINGLE as ngx_uint_t }
+            {
+                ngx_log_error!(
+                    ngx::ffi::NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_geo_table: not started with master_process off"
+                );
+            }
+        }
+        _ => {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_geo_table not set: no country and ASN table"
             );
         }
     }

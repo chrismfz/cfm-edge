@@ -2,7 +2,9 @@
 
 **Status, 2026-12-24:** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
-nothing reads it. G2 is next; in this repository nothing is built yet. It is CFM's
+nothing reads it. G2 has begun: `ngx_cfm` loads the table and has the variables
+(`cfm_geo_table`, off; `modules/ngx_cfm/README.md`). The comparison with the
+Lua, the status endpoint and the drop-in are next. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -222,8 +224,11 @@ The claim, the reader slots (`Readers`), the file checks and SHA-256 move to
 code both stores share; they are not copied. The new crate (`modules/cfm_geo`)
 is `#![forbid(unsafe_code)]` with no dependency, and gets `make fuzz-geo`.
 
-The loading worker serves requests too, so how long it stops is measured on a
-canary; past 20 ms the load is split over timer ticks.
+The loading worker serves requests too, so it loads in slices of about 4 ms, a
+timer tick each. The claim is held over the ticks: a worker that is told to
+quit, or whose configuration a reload replaced, lets go at its next tick, and
+the master frees a dead one's. In the lab a table of 8.3 MB (793,000 ranges)
+took 13 to 15 ms of work in 4 slices, 17 ms in all.
 
 ### The lookup
 
@@ -394,8 +399,9 @@ files. What the build adds to the daemon's own memory was not isolated: about
 
 ## Not measured yet
 
-- The load, in milliseconds of a serving worker, and the module's own lookup
-  (G2).
+- The load on a node. In the lab: above.
+- The lookup on a node. In the lab, the module's own code with its reader slot,
+  random addresses: 0.20 µs for IPv4 and 0.07 µs for IPv6.
 
 ## Open question for the operator
 

@@ -22,6 +22,12 @@ Fixed / Hardened / Security / Removed**.
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Added
+- **`cfm_geo_table <file>`: the country and the ASN of every client, from the
+  table the cfm daemon builds (NATIVE-GEO.md, G2).** Off by default, and CFM
+  does not turn it on yet. One worker loads the file into shared memory without
+  stopping; `$cfm_geo_cc` and `$cfm_asn` answer from it (`--` and `0`: no
+  record; empty: not reported). Nothing decides from them. An older cfm-edge
+  refuses the directive.
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers
   a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.
   The Lua's store stays loaded and gets every handshake the native one

@@ -65,12 +65,10 @@ use std::collections::HashMap;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
-use std::ffi::{CStr, CString};
-use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::ffi::CStr;
+use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -78,14 +76,19 @@ use cfm_certs::readers::{self as rd, Readers};
 
 pub(crate) mod callback;
 
+use crate::shared::{
+    ID_LEN, ReadErr, file_id, mono_secs, open_dir, own_owner, owner_dead, read_at, read_id, safe, sha256, str_of,
+    write_id,
+};
+
 use cfm_certs::{parse_manifest, BlobView, ClaimWait, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, madvise, ngx_add_timer, ngx_command_t, ngx_conf_t,
-    ngx_current_msec, ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
+    ngx_cycle_t, ngx_event_t, ngx_exiting, ngx_int_t, ngx_log_t, ngx_msec_t,
     ngx_pagesize, ngx_parse_size, ngx_parse_time, ngx_quit, ngx_shared_memory_add, ngx_shm_zone_t,
     ngx_shmtx_trylock, ngx_shmtx_unlock, ngx_slab_alloc, ngx_slab_pool_t, ngx_str_t, ngx_terminate,
-    ngx_worker, openat, O_CLOEXEC, O_DIRECTORY, O_PATH,
+    ngx_worker,
 };
 use ngx::ngx_log_error;
 
@@ -127,20 +130,6 @@ const SHRINK_HOLD_MAX: u64 = 86_400;
 /// 2026-12-16; a load holds about 2 copies of it at its peak).
 const INPUT_MAX: u64 = 256 << 20;
 
-// open(2) flags and errnos std has no name for (the same on x86_64 and
-// aarch64 but O_NOFOLLOW; another architecture does not build). A FIFO or a
-// symlink in the snapshot's directory must neither block the worker nor be
-// followed: the daemon opens it the same way (cfm internal/sslcollector
-// snapshot.go, openSnapshotFile).
-#[cfg(target_arch = "x86_64")]
-const O_NOFOLLOW: i32 = 0o400000;
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW: i32 = 0o100000;
-const O_NONBLOCK: i32 = 0o4000;
-const ELOOP: i32 = 40;
-const ENXIO: i32 = 6;
-const ENOENT: i32 = 2;
-const ESRCH: i32 = 3;
 const MADV_DONTDUMP: i32 = 16;
 
 /// `cfm_certs_shadow`'s configuration, in the http block's main conf.
@@ -192,6 +181,8 @@ pub struct MainConf {
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
+    /// `cfm_geo_table` (geo.rs owns it)
+    pub geo: crate::geo::Conf,
 }
 
 impl Default for MainConf {
@@ -216,6 +207,7 @@ impl Default for MainConf {
             alone: false,
             own: false,
             waf: ptr::null_mut(),
+            geo: Default::default(),
         }
     }
 }
@@ -349,8 +341,6 @@ fn cur_flags(h: &Header) -> u32 {
     rd::flags(h.state.load(Ordering::SeqCst))
 }
 
-const ID_LEN: usize = 7;
-
 /// Mixed into the content hashes of a load made with `parse=on`.
 /// (times the mode, `parse_mode`: 0 without it)
 const PARSE_SALT: u64 = 0x7061_7273_653d_6f6e; // "parse=on"
@@ -457,12 +447,6 @@ fn settle(w: &Worker, h: &Header, log: *mut ngx_log_t) {
 
 const _: () = assert!(core::mem::align_of::<Header>() <= 8);
 
-/// The system's monotonic clock in seconds (nginx's cached CLOCK_MONOTONIC).
-fn mono_secs() -> u64 {
-    // SAFETY: nginx's cached time, updated by this process's event loop
-    (unsafe { ngx_current_msec } as u64) / 1000
-}
-
 /// FNV-1a, 64 bit: a cheap check that the blob a worker reads is the one the
 /// loader wrote, and that a file's content did not change. Not a security
 /// boundary: only cfm-edge's own processes write the zone, and only a file
@@ -474,25 +458,6 @@ fn fnv64(b: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
-}
-
-fn str_of(s: &ngx_str_t) -> &[u8] {
-    if s.data.is_null() || s.len == 0 {
-        return &[];
-    }
-    // SAFETY: an nginx string of the configuration, alive with the cycle
-    unsafe { core::slice::from_raw_parts(s.data, s.len) }
-}
-
-/// A value from the dump, for a log line: printable ASCII only, at most 128
-/// bytes (a version could hold a newline and forge a line).
-fn safe(b: &[u8]) -> String {
-    let mut s: String = b.escape_ascii().to_string();
-    if s.len() > 128 {
-        s.truncate(128);
-        s.push_str("...");
-    }
-    s
 }
 
 /// Keeps both halves (every site's private key) out of this process's core
@@ -1149,28 +1114,6 @@ fn stale(w: &Worker, h: &Header) -> bool {
     h.epoch.load(Ordering::Acquire) != w.epoch
 }
 
-fn file_id(m: &std::fs::Metadata) -> [u64; ID_LEN] {
-    [
-        m.dev(),
-        m.ino(),
-        m.size(),
-        m.mtime() as u64,
-        m.mtime_nsec() as u64,
-        m.ctime() as u64,
-        m.ctime_nsec() as u64,
-    ]
-}
-
-fn read_id(a: &[AtomicU64; ID_LEN]) -> [u64; ID_LEN] {
-    core::array::from_fn(|i| a[i].load(Ordering::Acquire))
-}
-
-fn write_id(a: &[AtomicU64; ID_LEN], v: [u64; ID_LEN]) {
-    for (x, y) in a.iter().zip(v) {
-        x.store(y, Ordering::Release);
-    }
-}
-
 /// The claim: the claim zone's slab mutex, tried once, never waited on.
 /// Nothing allocates from that zone, so only this module takes it; the
 /// master frees it when a worker dies holding it. A holder that keeps it
@@ -1234,58 +1177,6 @@ fn readers_left(h: &Header, half: u32, log: *mut ngx_log_t) -> Result<(), (usize
         );
     }
     if b.live == 0 { Ok(()) } else { Err((b.live, b.pid)) }
-}
-
-/// A process's start time, in clock ticks since boot (`/proc/<pid>/stat`,
-/// field 22), and whether it is a zombie. `Ok(None)`: no such process.
-/// `Err`: it could not be read (a process that may be alive).
-fn proc_start(pid: u32) -> Result<Option<(u64, bool)>, ()> {
-    let path = format!("/proc/{pid}/stat");
-    match std::fs::read(&path) {
-        Ok(t) => rd::parse_stat(&t).map(Some).ok_or(()),
-        Err(e) if e.raw_os_error() == Some(ENOENT) || e.raw_os_error() == Some(ESRCH) => Ok(None),
-        Err(_) => Err(()),
-    }
-}
-
-/// This process's name in a reader slot, 0 when its start time cannot be
-/// read (it then takes no slot, and its lookups answer BUSY).
-fn own_owner() -> u64 {
-    let pid = std::process::id();
-    match proc_start(pid) {
-        Ok(Some((start, _))) => rd::owner_word(pid, start),
-        _ => 0,
-    }
-}
-
-unsafe extern "C" {
-    fn kill(pid: c_int, sig: c_int) -> c_int;
-}
-
-/// Whether the process a slot names is gone: no such pid, a zombie, or a
-/// pid the kernel has given to another process since (its start time
-/// differs). Whether the pid exists is kill(pid, 0)'s answer, not /proc's:
-/// the unit's ProtectProc=invisible hides another user's processes there
-/// (old workers draining after a reload that changed `user`), which must
-/// never read as gone. A process that exists but whose /proc entry cannot be
-/// read (hidden, or unreadable) counts as alive, the start time unchecked.
-fn owner_dead(owner: u64) -> bool {
-    let pid = rd::owner_pid(owner);
-    let Ok(p) = c_int::try_from(pid) else {
-        return false;
-    };
-    if p <= 0 {
-        return false;
-    }
-    // SAFETY: signal 0 sends nothing; it only asks whether the pid exists
-    if unsafe { kill(p, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH) {
-        return true;
-    }
-    match proc_start(pid) {
-        Ok(Some((start, zombie))) => zombie || start as u32 != rd::owner_start(owner),
-        // it exists (kill said so) but /proc does not show it: alive
-        Ok(None) | Err(()) => false,
-    }
 }
 
 /// A half written and not published: zeroed again (an idle half holds no
@@ -1471,20 +1362,6 @@ fn reread_held(h: &Header) {
     h.tried_loaded.store(0, Ordering::Release);
 }
 
-/// Why a file was not read. `Refused`: the file itself (marked tried with
-/// the id given, not read again until it changes). `Io`: may pass (a
-/// permission fixed, a descriptor free again, a symlink that goes away):
-/// tried again next tick. `Moved`: the file was replaced between the stat
-/// and the open: read next tick, nothing said.
-enum ReadErr {
-    Refused([u64; ID_LEN], String),
-    Io(String),
-    Moved,
-    /// no such file (ENOENT): for the configured file an I/O error like any
-    /// other; for the manifest, "no manifest"
-    Absent,
-}
-
 /// Opens the file without following a symlink or blocking on a FIFO, and
 /// reads it if it is the file stat saw, a regular file of `owner=` that
 /// only its owner can write, of at most INPUT_MAX bytes, in a directory
@@ -1504,124 +1381,10 @@ enum ReadErr {
 /// chmod of the directory, which changes nothing in the file's id, so it
 /// is tried again each tick (an open and an fstat) and said hourly.
 fn read_file(w: &Worker, seen: [u64; ID_LEN]) -> Result<(Vec<u8>, File), ReadErr> {
-    let (d, name) = open_dir(w)?;
-    let cname = CString::new(name).map_err(|_| ReadErr::Io("a NUL in its name".into()))?;
+    let (d, cname) = open_dir(&w.path, w.owner)?;
     // the checked directory goes back with the bytes: the manifest and the
     // blob are read through it (phase 3c), never through the path again
-    read_at(w, &d, &cname, Some(seen), INPUT_MAX).map(|b| (b, d))
-}
-
-/// The configured file's directory, opened `O_PATH` and checked (owner root
-/// or `owner=`, writable by its owner only), and the file's name in it.
-fn open_dir(w: &Worker) -> Result<(File, Vec<u8>), ReadErr> {
-    let raw = w.path.as_os_str().as_bytes();
-    // an absolute path (the directive refuses any other): "/" at least
-    let cut = raw.iter().rposition(|&c| c == b'/').unwrap_or(0);
-    let (dir, name) = (if cut == 0 { &b"/"[..] } else { &raw[..cut] }, &raw[cut + 1..]);
-    if name.is_empty() {
-        return Err(ReadErr::Io("names a directory, not a file".into()));
-    }
-    // the directory itself may be reached through a symlink, as before:
-    // what is checked is the directory the descriptor holds
-    let d = OpenOptions::new()
-        .read(true)
-        .custom_flags((O_PATH | O_DIRECTORY) as i32)
-        .open(OsStr::from_bytes(dir))
-        .map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
-    let dm = d.metadata().map_err(|e| ReadErr::Io(format!("its directory: {e}")))?;
-    if dm.uid() != 0 && dm.uid() != w.owner {
-        return Err(ReadErr::Io(format!(
-            "its directory is owned by uid {}, not root or uid {}",
-            dm.uid(),
-            w.owner
-        )));
-    }
-    if dm.mode() & 0o022 != 0 {
-        return Err(ReadErr::Io(format!(
-            "its directory has mode {:o}: writable by others than its owner",
-            dm.mode() & 0o7777
-        )));
-    }
-    Ok((d, name.to_vec()))
-}
-
-/// Opens `name` in the checked directory `d` without following a symlink
-/// or blocking on a FIFO, and reads it if it is a regular file of `owner=`
-/// that only its owner can write, of at most `max` bytes, and (with `seen`)
-/// the file stat saw.
-fn read_at(
-    w: &Worker,
-    d: &File,
-    cname: &CStr,
-    seen: Option<[u64; ID_LEN]>,
-    max: u64,
-) -> Result<Vec<u8>, ReadErr> {
-    // SAFETY: a valid descriptor and a NUL-terminated name; the descriptor
-    // returned is owned by the File below
-    let fd = unsafe {
-        openat(
-            d.as_raw_fd(),
-            cname.as_ptr(),
-            O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC as i32,
-        )
-    };
-    if fd < 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(match e.raw_os_error() {
-            Some(ELOOP) => ReadErr::Io("a symlink, not followed".into()),
-            Some(ENOENT) => ReadErr::Absent,
-            Some(ENXIO) => ReadErr::Refused(seen.unwrap_or_default(), "a socket".into()),
-            _ => ReadErr::Io(e.to_string()),
-        });
-    }
-    // SAFETY: a descriptor openat just returned, owned by nothing else
-    let mut f = unsafe { File::from_raw_fd(fd) };
-    let m = f.metadata().map_err(|e| ReadErr::Io(e.to_string()))?;
-    let id = file_id(&m);
-    if seen.is_some_and(|s| s != id) {
-        return Err(ReadErr::Moved);
-    }
-    if !m.is_file() {
-        return Err(ReadErr::Refused(id, "not a regular file".into()));
-    }
-    if m.uid() != w.owner || m.mode() & 0o022 != 0 {
-        return Err(ReadErr::Refused(
-            id,
-            format!(
-                "owned by uid {} mode {:o}, not uid {} and writable by its owner only",
-                m.uid(),
-                m.mode() & 0o7777,
-                w.owner
-            ),
-        ));
-    }
-    if m.len() > max {
-        return Err(ReadErr::Refused(id, format!("{} bytes, over {}", m.len(), max)));
-    }
-    let mut bytes = Vec::with_capacity(m.len() as usize);
-    (&mut f)
-        .take(max + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| ReadErr::Io(e.to_string()))?;
-    if bytes.len() as u64 > max {
-        return Err(ReadErr::Refused(id, format!("grew past {} bytes while read", max)));
-    }
-    Ok(bytes)
-}
-
-unsafe extern "C" {
-    /// OpenSSL's one-shot SHA-256, from the static libcrypto nginx links
-    /// (not deprecated in 3.x). It can fail (a provider fetch, an
-    /// allocation): NULL then.
-    fn SHA256(d: *const u8, n: usize, md: *mut u8) -> *mut u8;
-}
-
-fn sha256(b: &[u8]) -> Option<[u8; 32]> {
-    let mut md = [0u8; 32];
-    // SAFETY: `b` is readable for its length and `md` holds the 32 bytes
-    // SHA256 writes
-    let r = unsafe { SHA256(b.as_ptr(), b.len(), md.as_mut_ptr()) };
-    (!r.is_null()).then_some(md)
+    read_at(w.owner, &d, &cname, Some(seen), INPUT_MAX).map(|b| (b, d))
 }
 
 type PemPasswordCb = unsafe extern "C" fn(*mut c_char, c_int, c_int, *mut c_void) -> c_int;
@@ -1780,7 +1543,6 @@ impl Worker {
     }
 }
 
-
 /// The daemon's blob and manifest (CFM's sslcollector, phase 3c), at fixed
 /// names next to the configured file; never a name from the manifest.
 const MANIFEST_NAME: &CStr = c"dump.manifest";
@@ -1807,7 +1569,7 @@ enum Bind {
 /// is dropped; with `blob=on` (`from_blob`) it is read while the JSON's
 /// bytes are still held (the parse it replaces would hold them too).
 fn bind_manifest(w: &Worker, d: &File, json: &[u8]) -> Bind {
-    let mb = match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+    let mb = match read_at(w.owner, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
         Ok(b) => b,
         Err(ReadErr::Absent) => return Bind::None,
         Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => return Bind::Bad(format!("manifest: {e}")),
@@ -1852,7 +1614,7 @@ fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<V
         std::fs::symlink_metadata(&p).ok().map(|m| (m.ctime(), m.ctime_nsec()))
     };
     let not_its = |what: &str| -> (&'static str, String) {
-        match read_at(w, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
+        match read_at(w.owner, d, MANIFEST_NAME, None, MANIFEST_MAX as u64) {
             Ok(again) if again == mtext => match (ctime(BLOB_NAME), ctime(MANIFEST_NAME)) {
                 (Some(b), Some(m)) if b < m => ("mismatch", format!("{what}, older than its unchanged manifest")),
                 _ => ("replaced", String::new()),
@@ -1861,7 +1623,7 @@ fn read_bound_blob(w: &Worker, d: &File, m: &Manifest, mtext: &[u8]) -> Result<V
             Err(ReadErr::Refused(_, e) | ReadErr::Io(e)) => ("bad", format!("manifest, read again: {e}")),
         }
     };
-    let b = match read_at(w, d, BLOB_NAME, None, INPUT_MAX) {
+    let b = match read_at(w.owner, d, BLOB_NAME, None, INPUT_MAX) {
         Ok(b) => b,
         // gone: the daemon removes the older blob before a manifest without
         // one, and writes the next one before the next manifest

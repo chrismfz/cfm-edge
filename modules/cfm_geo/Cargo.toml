@@ -1,0 +1,15 @@
+[package]
+name = "cfm-geo"
+version = "0.1.0"
+edition = "2021"
+description = "cfm-edge's country and ASN table: the file the cfm daemon builds, checked and looked up in shared memory"
+license = "MIT"
+publish = false
+
+# No dependencies on purpose, as cfm_certs: plain, bounded, panic-free Rust
+# with nothing else to audit. Run its tests with `cargo test` here.
+[lib]
+crate-type = ["rlib"]
+
+[profile.release]
+panic = "abort"
