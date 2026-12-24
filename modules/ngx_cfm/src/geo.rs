@@ -32,8 +32,9 @@
 //! Without the directive there is no zone and no timer.
 
 use core::ffi::{c_char, c_int, c_void};
+use core::fmt::Write;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fs::File;
@@ -143,7 +144,65 @@ struct Header {
     /// worker says it, not each
     said: AtomicU64,
     said_at: AtomicU64,
+    /// for the status: the load behind each half, and the last trouble
+    loads: [LoadedAt; 2],
+    trouble: Trouble,
     readers: Readers,
+}
+
+/// When a half was loaded (Unix time) and what it took.
+#[derive(Default)]
+#[repr(C)]
+struct LoadedAt {
+    at: AtomicU64,
+    ms: AtomicU64,
+    work_us: AtomicU64,
+    longest_us: AtomicU64,
+}
+
+/// The last trouble with the file, for the status. Two workers may write it
+/// at once (`say` needs no claim) and one may read meanwhile: the text can
+/// then be a mix of two, which is why the reader takes nothing from it but
+/// printable ASCII.
+#[derive(Default)]
+#[repr(C)]
+struct Trouble {
+    /// Unix time, 0 none yet
+    at: AtomicU64,
+    /// the file was refused (1), or is tried again (0)
+    refused: AtomicU32,
+    text: [AtomicU64; 24],
+}
+
+impl Trouble {
+    fn write(&self, refused: bool, what: &str) {
+        let mut b = [0; 192];
+        for (to, &c) in b.iter_mut().zip(what.as_bytes()) {
+            *to = c;
+        }
+        for (to, w) in self.text.iter().zip(b.as_chunks::<8>().0) {
+            to.store(u64::from_ne_bytes(*w), Ordering::Relaxed);
+        }
+        self.refused.store(u32::from(refused), Ordering::Relaxed);
+        self.at.store(unix_secs(), Ordering::Release);
+    }
+
+    fn read(&self) -> Option<(u64, bool, String)> {
+        let at = self.at.load(Ordering::Acquire);
+        let mut s = String::new();
+        for w in &self.text {
+            for c in w.load(Ordering::Relaxed).to_ne_bytes() {
+                if c != 0 {
+                    s.push(if c == b' ' || c.is_ascii_graphic() { c as char } else { '?' });
+                }
+            }
+        }
+        (at != 0).then(|| (at, self.refused.load(Ordering::Relaxed) != 0, s))
+    }
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 const _: () = assert!(core::mem::align_of::<Header>() <= 8);
@@ -266,6 +325,8 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 epoch: AtomicU64::new(0),
                 said: AtomicU64::new(0),
                 said_at: AtomicU64::new(0),
+                loads: Default::default(),
+                trouble: Trouble::default(),
                 readers: Readers::default(),
             },
         );
@@ -307,6 +368,7 @@ struct Worker {
     max: usize,
     epoch: u64,
     header: *const Header,
+    zone_bytes: usize,
     /// this process's own view of the halves (`init_worker` checked them)
     buf: [usize; 2],
     /// the zone's slab pool: its mutex is the claim. Nothing allocates from
@@ -321,6 +383,8 @@ struct Worker {
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
+/// The directive is there and this worker's part of it did not start.
+static NOT_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// A load on its way, the claim held.
 struct Load {
@@ -367,6 +431,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, g: &Conf) {
         if g.zone.is_null() || (*g.zone).data.is_null() {
             return;
         }
+        // until the Worker is there
+        NOT_STARTED.store(true, Ordering::Relaxed);
         let zone = &*g.zone;
         let h = &*(zone.data as *const Header);
         // a header that disagrees with this mapping or the configuration is
@@ -403,6 +469,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, g: &Conf) {
             max,
             epoch: g.epoch,
             header: h,
+            zone_bytes: zone.shm.size,
             buf: h.buf,
             pool: zone.shm.addr as *mut ngx_slab_pool_t,
             busy: ClaimWait::default(),
@@ -412,6 +479,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, g: &Conf) {
             load: None,
         }));
         WORKER = w;
+        NOT_STARTED.store(false, Ordering::Relaxed);
         (*w).ev.handler = Some(tick);
         (*w).ev.data = w as *mut c_void;
         (*w).ev.log = log;
@@ -486,26 +554,20 @@ impl Worker {
         h.epoch.load(Ordering::Acquire) != self.epoch
     }
 
-    fn claim(&mut self, log: *mut ngx_log_t) -> bool {
+    fn claim(&mut self, h: &Header, log: *mut ngx_log_t) -> bool {
         // SAFETY: the zone's slab pool, mapped for this worker's whole life
-        unsafe {
+        let holder = unsafe {
             let m = ptr::addr_of_mut!((*self.pool).mutex);
             if ngx_shmtx_trylock(m) != 0 {
                 self.busy.taken();
                 return true;
             }
-            let holder = if (*m).lock.is_null() { 0 } else { *(*m).lock };
-            if self.busy.refused(holder, mono_secs(), CLAIM_SECS) {
-                ngx_log_error!(
-                    NGX_LOG_WARN,
-                    log,
-                    "ngx_cfm: cfm_geo_table: pid {} has held the claim over {}s: nothing loads until it lets go",
-                    holder,
-                    CLAIM_SECS
-                );
-            }
-            false
+            if (*m).lock.is_null() { 0 } else { *(*m).lock }
+        };
+        if self.busy.refused(holder, mono_secs(), CLAIM_SECS) {
+            self.say(h, log, &format!("pid {holder} has held the claim over {CLAIM_SECS}s, nothing loads until it lets go"));
         }
+        false
     }
 
     fn unclaim(&self) {
@@ -551,6 +613,7 @@ impl Worker {
             self.shown,
             what
         );
+        h.trouble.write(false, what);
     }
 
     /// The file is not a table, and is not read again until it changes.
@@ -563,6 +626,9 @@ impl Worker {
             self.shown,
             why
         );
+        h.trouble.write(true, why);
+        // what was said before it is over: the same word after it is news
+        h.said.store(0, Ordering::Release);
         h.tried_ok.store(0, Ordering::Release);
         write_id(&h.tried, id);
         h.starts.store(0, Ordering::Release);
@@ -609,7 +675,7 @@ impl Worker {
             }
             return false;
         }
-        if !self.claim(log) {
+        if !self.claim(h, log) {
             return true;
         }
         if id != read_id(&h.tried) {
@@ -711,13 +777,20 @@ impl Worker {
 
     fn publish(&self, h: &Header, log: *mut ngx_log_t, l: &Load, b: &[u8]) {
         let generation = rd::generation(h.state.load(Ordering::SeqCst)) + 1;
+        let (us, ms) = (|d: Duration| d.as_micros(), l.began.elapsed().as_millis());
+        let took = &h.loads[l.half];
+        took.at.store(unix_secs(), Ordering::Release);
+        took.ms.store(ms as u64, Ordering::Release);
+        took.work_us.store(us(l.worked) as u64, Ordering::Release);
+        took.longest_us.store(us(l.longest) as u64, Ordering::Release);
         h.len[l.half].store(l.len as u64, Ordering::Release);
         h.state.store(rd::pack(generation, 0, l.half as u32), Ordering::SeqCst);
         write_id(&h.tried, l.id);
         h.tried_ok.store(1, Ordering::Release);
+        h.said.store(0, Ordering::Release); // no trouble stands now
         h.starts.store(0, Ordering::Release);
         let Some(v) = View::open(b) else { return };
-        let (n, us) = (v.counts(), |d: Duration| d.as_micros());
+        let n = v.counts();
         ngx_log_error!(
             NGX_LOG_WARN,
             log,
@@ -731,7 +804,7 @@ impl Worker {
             v.country().build,
             v.asn().name(),
             v.asn().build,
-            l.began.elapsed().as_millis(),
+            ms,
             l.slices,
             us(l.worked),
             us(l.longest)
@@ -739,6 +812,15 @@ impl Worker {
     }
 
     fn lookup(&self, a: &Address) -> Option<Answer> {
+        self.current(|v, _, _| match a {
+            Address::V4(a) => v.lookup4(u32::from_be_bytes(*a)),
+            Address::V6(a) => v.lookup6(a),
+        })?
+    }
+
+    /// Reads the table in use, its generation and its half. None: nothing is
+    /// loaded, or this worker has no reader slot.
+    fn current<T>(&self, read: impl FnOnce(&View, u64, usize) -> T) -> Option<T> {
         let slot = self.slot?;
         // SAFETY: the zone's header, mapped for this worker's life
         let h = unsafe { &*self.header };
@@ -751,12 +833,66 @@ impl Worker {
         // SAFETY: the half the pinned word names: written before the word
         // named it, and not again until `unpin`
         let b = unsafe { core::slice::from_raw_parts(self.buf[half] as *const u8, len) };
-        let r = View::open(b).and_then(|v| match a {
-            Address::V4(a) => v.lookup4(u32::from_be_bytes(*a)),
-            Address::V6(a) => v.lookup6(a),
-        });
+        let r = View::open(b).map(|v| read(&v, rd::generation(state), half));
         h.readers.unpin(slot);
         r
+    }
+
+    /// The table's part of the status, as JSON.
+    fn status(&self, o: &mut String) {
+        // SAFETY: the zone's header, mapped for this worker's life
+        let h = unsafe { &*self.header };
+        let get = |a: &AtomicU64| a.load(Ordering::Acquire);
+        let _ = write!(o, r#"{{"state":"shadow","path":"#);
+        crate::status::text(o, &self.shown);
+        let _ = write!(
+            o,
+            r#","interval_ms":{},"max_bytes":{},"zone_bytes":{},"used_bytes":{},"reader_slot":{}"#,
+            self.interval,
+            self.max,
+            self.zone_bytes,
+            get(&h.len[0]) + get(&h.len[1]),
+            self.slot.is_some(),
+        );
+        // null: nothing is loaded, or (no reader slot) this worker cannot say
+        o.push_str(r#","table":"#);
+        let read = self.current(|v, generation, half| {
+            let (n, l) = (v.counts(), &h.loads[half]);
+            let _ = write!(
+                o,
+                r#"{{"gen":{},"bytes":{},"ipv4":{},"ipv6":{},"pairs":{},"loaded_at":{},"ms":{},"work_us":{},"longest_us":{}"#,
+                generation,
+                get(&h.len[half]),
+                n.ipv4,
+                n.ipv6,
+                n.pairs,
+                get(&l.at),
+                get(&l.ms),
+                get(&l.work_us),
+                get(&l.longest_us),
+            );
+            for (name, d) in [("country", v.country()), ("asn", v.asn())] {
+                let _ = write!(o, r#","{name}":{{"from":"{}","build":{}}}"#, d.name(), d.build);
+            }
+            o.push('}');
+        });
+        if read.is_none() {
+            o.push_str("null");
+        }
+        o.push_str(r#","trouble":"#);
+        match h.trouble.read() {
+            None => o.push_str("null"),
+            Some((at, refused, why)) => {
+                // it stands while the file on disk is the refused one, or
+                // what could not be read has not been read since
+                let file = h.tried_ok.load(Ordering::Acquire) == 0 && read_id(&h.tried) != [0; ID_LEN];
+                let now = if refused { file } else { h.said.load(Ordering::Acquire) != 0 };
+                let _ = write!(o, r#"{{"at":{at},"refused":{refused},"now":{now},"why":"#);
+                crate::status::text(o, &why);
+                o.push('}');
+            }
+        }
+        o.push('}');
     }
 }
 
@@ -800,6 +936,21 @@ impl Load {
             Part::Check(check) => return check.step(b, ENTRIES).map_err(Fail::File),
         }
         Ok(false)
+    }
+}
+
+/// The table's part of the module's status (status.rs).
+pub fn status(o: &mut String) {
+    // SAFETY: the Worker lives for the worker's whole life, and this runs in
+    // its thread
+    let w = unsafe { ptr::addr_of!(WORKER).read() };
+    if !w.is_null() {
+        // SAFETY: as above
+        unsafe { &*w }.status(o);
+    } else if NOT_STARTED.load(Ordering::Relaxed) {
+        o.push_str(r#"{"state":"failed"}"#);
+    } else {
+        o.push_str(r#"{"state":"off"}"#);
     }
 }
 

@@ -10,7 +10,8 @@
 #   - a file that is not a good table, or not the daemon's, is refused once
 #     and the table in place still answers;
 #   - a reload keeps the table and judges a refused file again;
-#   - the directive refuses what it cannot use.
+#   - the directive refuses what it cannot use;
+#   - cfm_native_status_v1 says all of it, as JSON.
 # The table's own rules are cfm_geo's tests (cargo test) and its fuzzer's.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
@@ -44,6 +45,7 @@ our $HTTP = q{
                 int kill(int pid, int sig);
                 int symlink(const char *target, const char *linkpath);
                 int mkfifo(const char *path, unsigned int mode);
+                int cfm_native_status_v1(unsigned char *out, size_t cap);
             ]]
             local M = { C = ffi.C, dir = ngx.config.prefix() .. "html/" }
             -- SIGHUP to the master, whose pid nginx wrote
@@ -76,6 +78,12 @@ our $HTTP = q{
                 s:close()
                 return out
             end
+            function M.status_text()
+                local b = ffi.new("unsigned char[4096]")
+                return ffi.string(b, ffi.C.cfm_native_status_v1(b, 4096))
+            end
+            M.null = require("cjson").null
+            function M.status() return require("cjson").decode(M.status_text()) end
             function M.one(ip) return M.ask({ ip })[1] end
             function M.address(hex)
                 if #hex == 8 then
@@ -583,7 +591,152 @@ GR 0
 
 
 
-=== TEST 25: the directive outside the http block's main level
+=== TEST 25: the status: which table, from which databases, when, how large
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1s max=2m;
+--- user_files eval: ::files(["t.bin", $::T{both}])
+--- config eval
+::t(q{
+        local s = g.status()
+        local n, t = s.geo, s.geo.table
+        ngx.say(s.v, " ", n.state, " ", n.path == g.dir .. "t.bin", " ", n.interval_ms, " ", n.max_bytes, " ", n.used_bytes, " ", n.zone_bytes > 4 * 2 ^ 20, " ", n.reader_slot, " ", n.trouble == g.null)
+        ngx.say(t.gen, " ", t.bytes, " ", t.ipv4, " ", t.ipv6, " ", t.pairs, " ", math.abs(t.loaded_at - ngx.time()) < 5, " ", t.ms < 1000, " ", t.work_us >= t.longest_us and t.longest_us > 0)
+        ngx.say(t.country.from, " ", t.country.build, " ", t.asn.from, " ", t.asn.build)
+        ngx.say(s.certs, s.waf, s.body)
+})
+--- response_body
+1 shadow true 1000 2097152 836 true true true
+1 836 12 11 12 true true true
+MaxMind 1766534400 MaxMind 1766620800
+nilnilnil
+--- no_error_log
+[error]
+
+
+
+=== TEST 26: the status: one database, and the other absent
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1s;
+--- user_files eval: ::files(["t.bin", $::T{country}])
+--- config eval
+::t(q{
+        local t = g.status().geo.table
+        ngx.say(t.country.from ~= "absent" and t.country.build > 0, " ", t.asn.from, " ", t.asn.build)
+})
+--- response_body
+true absent 0
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: the status without the directive: off, and what has no status yet is not in it
+--- config eval
+::t(q{
+        ngx.say(g.status_text())
+})
+--- response_body
+{"v":1,"geo":{"state":"off"}}
+--- no_error_log
+[error]
+
+
+
+=== TEST 28: the status: the last trouble, whether it stands, and the table that still answers
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1s;
+--- user_files eval: ::files(["1", ::change(600, "\x55")], ["2", $::T{both}], ["3", ::change(600, "\x55")])
+--- config eval
+::t(q{
+        local function say()
+            local n = g.status().geo
+            local w = n.trouble
+            ngx.say(n.table ~= g.null and n.table.gen or "none", " ", w == g.null and "-" or tostring(w.refused) .. " " .. tostring(w.now) .. " " .. w.why .. " " .. tostring(math.abs(w.at - ngx.time()) < 5))
+        end
+        say()
+        g.put("1") ngx.sleep(1.5) say()
+        g.put("2") ngx.sleep(1.5) say()
+        g.put("3") ngx.sleep(1.5) say()
+        os.remove(g.dir .. "t.bin") ngx.sleep(1.5) say()
+})
+--- response_body
+none false true No such file or directory (os error 2) true
+none true true damaged: the checksum does not match true
+1 true false damaged: the checksum does not match true
+1 true true damaged: the checksum does not match true
+1 false true No such file or directory (os error 2) true
+--- timeout: 12
+
+
+
+=== TEST 29: the status: a trouble is over at once when a good table loads, not at the next look; the same one after a refusal is news
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=4s;
+--- user_files eval: ::files(["1", $::T{both}], ["2", ::change(600, "\x55")])
+--- config eval
+::t(q{
+        local function say()
+            local n = g.status().geo
+            ngx.say(n.table ~= g.null and n.table.gen or "none", " ", tostring(n.trouble.refused), " ", tostring(n.trouble.now))
+        end
+        say()
+        -- with nothing loaded it looks every second; from then on every 4
+        g.put("1")
+        local till = ngx.now() + 4
+        while g.status().geo.table == g.null and ngx.now() < till do ngx.sleep(0.02) end
+        say()
+        g.put("2") ngx.sleep(4.5) say()
+        os.remove(g.dir .. "t.bin") ngx.sleep(4.5) say()
+})
+--- response_body
+none false true
+1 false false
+1 true true
+1 false true
+
+
+
+=== TEST 30: the status across a reload: the table and when it was loaded stay, a refused file is judged again
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1s;
+--- user_files eval: ::files(["t.bin", $::T{both}], ["2", ::change(600, "\x55")])
+--- config eval
+::t(q{
+        local a = g.status().geo
+        g.put("2") ngx.sleep(1.5)
+        g.reload() ngx.sleep(2)
+        local b = g.status().geo
+        ngx.say(a.table.gen, " ", b.table.gen, " ", tostring(a.table.loaded_at == b.table.loaded_at), " ", tostring(a.trouble == g.null))
+        ngx.say(tostring(b.trouble.refused), " ", tostring(b.trouble.now), " ", b.trouble.why)
+})
+--- response_body
+1 1 true true
+true true damaged: the checksum does not match
+--- grep_error_log eval: qr/refused \S+: damaged/
+--- grep_error_log_out eval
+qr/\A(?:refused \S+: damaged\n){2}\z/
+
+
+
+=== TEST 31: the status writes nothing where there is too little room, and says how much it needs
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1s;
+--- user_files eval: ::files(["t.bin", $::T{both}])
+--- config eval
+::t(q{
+        local ffi = require "ffi"
+        local b = ffi.new("unsigned char[4096]")
+        local n = g.C.cfm_native_status_v1(nil, 0)
+        ngx.say(n > 200, " ", g.C.cfm_native_status_v1(b, n - 1) == n, " ", b[0], " ", g.C.cfm_native_status_v1(b, n) == n, " ", string.char(b[0], b[n - 1]), " ", b[n])
+})
+--- response_body
+true true 0 true {} 0
+--- no_error_log
+[error]
+
+
+
+=== TEST 32: the directive outside the http block's main level
 --- config
     location = /t { cfm_geo_table /x/t.bin; return 200; }
 --- must_die

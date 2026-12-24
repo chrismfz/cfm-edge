@@ -305,6 +305,29 @@ always exist, and nothing decides from them:
 - A cfm-edge older than the directive refuses it at `-t`. CFM writes it nowhere
   yet.
 
+## The module's status (`cfm_native_status_v1`)
+
+`int cfm_native_status_v1(unsigned char *out, size_t cap)`, for LuaJIT's FFI:
+one JSON object, its length returned. A length above `cap` means nothing was
+written; 0, that this process has nothing to report. CFM's Lua reads it, and
+CFM looks for the name in the binary to know that `cfm_geo_table` is there.
+
+`{"v":1,"geo":{...}}`. A part without a status yet (`certs`, `waf`, `body`) is
+absent, which means "not reported", never "off". `geo`:
+
+| | |
+|---|---|
+| `state` | `off` (no directive), `shadow`, `failed` (this worker's part did not start: the error log says why) |
+| `path`, `interval_ms`, `max_bytes` | the directive |
+| `zone_bytes`, `used_bytes` | the shared memory reserved, and what the tables in it take |
+| `reader_slot` | false: this worker has no slot, so its variables report nothing |
+| `table` | null when nothing is loaded, or when this worker has no `reader_slot` and cannot look; else `gen`, `bytes`, `ipv4`, `ipv6`, `pairs`, `loaded_at` (Unix time), `ms`, `work_us`, `longest_us`, and per database (`country`, `asn`) `from` (`MaxMind`, `IPLocate`, `absent`) and `build` (its Unix time) |
+| `trouble` | null when none was noted; else the last one: `at` (when it was last logged: one that stands is logged again every hour), `refused` (the file is no good; false: tried again), `now` (it still stands), `why` |
+
+All but `state`, `reader_slot` and a `table` that is null for want of a slot is the
+node's, the same from every worker. It
+holds nothing of a visitor, takes no lock and walks over no table.
+
 ## Build
 
 - nginx's official Rust bindings (crates.io `ngx` / `nginx-sys`, pinned in

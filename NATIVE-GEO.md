@@ -2,9 +2,10 @@
 
 **Status, 2026-12-24:** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
-nothing reads it. G2 has begun: `ngx_cfm` loads the table and has the variables
-(`cfm_geo_table`, off; `modules/ngx_cfm/README.md`). The comparison with the
-Lua, the status endpoint and the drop-in are next. It is CFM's
+nothing reads it. G2 has begun: `ngx_cfm` loads the table, has the variables
+(`cfm_geo_table`, off) and says what it does (`cfm_native_status_v1`; both in
+`modules/ngx_cfm/README.md`). CFM's half is the comparison with the Lua and
+the daemon, the endpoint and the drop-in (`cfm edge geo on`). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -347,8 +348,9 @@ back and why.
   daemon reads the same JSON over loopback with the bridge's token, for
   `edge_health`, the CLI and MCP. cfm-admin shows it later, as a card of its
   dashboard.
-- **How:** one function of the module, `cfm_native_status_v1`, writes the JSON,
-  and a few lines of Lua serve it. Read-only, no lock a request waits on, no
+- **How:** one function of the module, `cfm_native_status_v1`, writes the JSON
+  (in cfm-edge with `geo`; `modules/ngx_cfm/README.md` has its keys), and a few
+  lines of Lua serve it. Read-only, no lock a request waits on, no
   walk over a table.
 - **One answer for the node.** The counters `cfm_certs` has today
   (`cfm_certs_callback_stats_v1`) are each worker's own, so an endpoint on top
