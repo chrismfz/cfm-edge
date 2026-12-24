@@ -153,7 +153,7 @@ fn not_loaded_per_rule() {
             "unknown field",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 3}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 4}"#,
             "engine_min",
         ),
         (
@@ -241,8 +241,8 @@ fn file_level() {
         (r#"{"version": 2, "rules": []}"#, "version 2"),
         (r#"{"rules": []}"#, "no version"),
         (
-            r#"{"version": 1, "engine_min": 3, "rules": []}"#,
-            "engine_min 3",
+            r#"{"version": 1, "engine_min": 4, "rules": []}"#,
+            "engine_min 4",
         ),
         (
             r#"{"version": 1, "rules": [], "other": 1}"#,
@@ -264,7 +264,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=2 sha256="));
+    assert!(set.summary().starts_with("engine=3 sha256="));
 }
 
 #[test]
@@ -1622,8 +1622,10 @@ fn strings_looked_up_together_change_no_answer() {
         let v: Vec<String> = (0..1 + g.next(3)).map(|_| format!("\"{}\"", g.of(words))).collect();
         let negate = if negate && g.next(4) == 0 { r#", "negate": true"# } else { "" };
         let v = v.join(",");
-        match g.next(8) {
+        match g.next(10) {
             0 => format!(r#"{{"op": "check", "v": "php_short_echo"{negate}}}"#),
+            6 => format!(r#"{{"op": "check", "v": "php_short_tag"{negate}}}"#),
+            7 => format!(r#"{{"op": "check", "v": "php_short_tag_code"{negate}}}"#),
             1 => format!(r#"{{"op": "check", "v": "php_opener_loose"{negate}}}"#),
             2 => format!(r#"{{"op": "check", "v": "php_file_start"{negate}}}"#),
             3 => format!(r#"{{"op": "prefix", "v": [{v}]{negate}}}"#),

@@ -20,5 +20,7 @@
  {"id": 19, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_urlenc"}]},
  {"id": 20, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_utf8", "negate": true}, {"op": "eq", "v": ["on"], "negate": true}]},
  {"id": 21, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_echo"}]},
- {"id": 22, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_opener_loose"}]}
+ {"id": 22, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_opener_loose"}]},
+ {"id": 23, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag"}]},
+ {"id": 24, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag_code"}]}
 ]}

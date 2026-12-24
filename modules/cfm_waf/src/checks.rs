@@ -35,6 +35,8 @@ pub fn lookup(name: &str) -> Option<Check> {
             false,
             &["<?", "<script"],
         ),
+        "php_short_tag" => (|b| php::short_tag(b).then_some(""), 10, false, &["<?"]),
+        "php_short_tag_code" => (|b| php::short_tag_code(b).then_some(""), 10, false, &["<?"]),
         _ => return None,
     };
     Some(Check {

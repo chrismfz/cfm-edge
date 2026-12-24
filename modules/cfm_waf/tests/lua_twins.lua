@@ -2,7 +2,7 @@
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
--- answer is 1 or 0, rule 402's its tag.
+-- answer is 1 or 0, a rule's its tag.
 _G.ngx = {
   now = function() return 0 end,
   log = function() end,
@@ -19,10 +19,13 @@ local function inner(f, name)
     local n, v = debug.getupvalue(f, i)
     if n == name then return v end
   end
-  error("no " .. name .. ": renamed? rule 402's checks have to follow")
+  error("no " .. name .. ": renamed? the checks of rules 402 and 415 have to follow")
 end
 local short_echo = inner(det.detect_upload_content, "has_php_short_echo")
 local open_tag_loose = inner(det.detect_upload_content, "php_open_tag_loose")
+local deep = det.detect_upload_content_deep
+local binary, shell_like = inner(deep, "bf415_binary_magic"), inner(deep, "bf415_shell_like")
+local FORM = { ["content-type"] = "multipart/form-data; boundary=b" }
 local bit = { [true] = "1", [false] = "0" }
 local checks = {
   php_short_echo = function(s) return bit[short_echo(s)] end,
@@ -31,7 +34,19 @@ local checks = {
     return bit[open_tag_loose(s) or s:find("<script%s+language%s*=%s*['\"]?php") ~= nil]
   end,
   rule_402 = function(s)
-    return det.detect_upload_content(s, { ["content-type"] = "multipart/form-data; boundary=b" }) or "nil"
+    return det.detect_upload_content(s, FORM) or "nil"
+  end,
+  php_short_tag = function(s) return bit[short_echo(s, true)] end,
+  -- detect_upload_content_deep's condition where chance does not count
+  php_short_tag_code = function(s)
+    return bit[short_echo(s, true) and not (binary(s) and not shell_like(s))]
+  end,
+  -- the tag without the file's extension
+  rule_415 = function(s) return (deep(s, FORM) or "nil"):gsub(":.*", "") .. "" end,
+  -- the same body as an attachment in Roundcube, where chance does not count
+  rule_415_waived = function(s)
+    return (deep(s, FORM, "/cpsess1/3rdparty/roundcube/", "_action=upload", "webmail.a.gr") or "nil")
+      :gsub(":.*", "") .. ""
   end,
 }
 local fns = {
