@@ -138,7 +138,10 @@ ranges.
 
 **What the builder refuses to write** (the last good file stays, and the error
 is in the log and in the status):
-- a database that does not open or has an unknown type;
+- a database that does not open or has an unknown type. The next directory's copy
+  is not used in its place: on titan that one is of September 2025;
+- one older than the last table's, of the same source: the current file is gone
+  and an old copy took its place. The operator can accept it, as a shrink;
 - a fall under two thirds of the last table's countries, ASNs, ranges, or
   addresses that have a value: a database that lost its content still gives a
   well-formed table, and one that lost only the records of a few large
@@ -146,7 +149,8 @@ is in the log and in the status):
   accept a real shrink (`cfm edge geo build --accept-shrink`). Ranges and IPv6
   coverage are not compared when a database changed from MaxMind's to IPLocate's
   or back;
-- with no table before it: under 100 countries or 10,000 ASNs;
+- under 100 countries or 10,000 ASNs, for a database the last table did not
+  have;
 - a table that does not answer a sample of addresses as the databases do.
 
 ### The three answers
@@ -353,7 +357,8 @@ back and why.
 - **G1's gate on the real files of today.** No node has run it, and
   IPLocate's files cannot be downloaded from where this was written. After the
   deploy, on a canary: `cfm edge geo` and `cfm edge geo check`; then `cfm edge
-  geo check --country FILE --asn FILE` with IPLocate's two files.
+  geo check --country FILE --asn FILE` with IPLocate's two files. With files, the command also says
+  whether the daemon would refuse them.
   What ran so far, on a 4-core container: MaxMind's City file of July 2018 with
   an ASN file of June 2026 (MaxMind's data repackaged by a third party):
   76.2 M addresses of 13.8 M networks compared, 0 differ, and 2,195 more fall
