@@ -1,7 +1,8 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-24: plan only**, corrected the same day after an independent
-review. Nothing is built. It is CFM's
+**Status, 2026-12-24:** G0 is merged. G1 is written in CFM (`internal/edgegeo`,
+`cfm edge geo`): the daemon makes the table and nothing reads it. In this
+repository nothing is built. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -96,16 +97,21 @@ Speed does not decide between them; both are far below what a request costs.
 `/var/lib/cfm/edge-geo.bin`, root, 0644, temporary file and rename. A flat
 blob, no pointers, as `cfm_certs`' blob:
 
-- header: magic, format version, length, counts, and for each database whether
+- header: magic, format version, the builder's revision (a fixed builder makes
+  the table again; a loader ignores it), length, counts, and for each database whether
   it is present, its type and its build time; the prefixes that stand for IPv4
-  (below); a SHA-256 over everything else;
+  (below), each with the fields it stands for; a SHA-256 over everything else;
 - IPv4: sorted range starts (u32) and one value index each (u32);
 - IPv6: the same with the top 64 bits;
 - pairs: country (2 letters), ASN (u32), flags (reserved, 0).
 
+The byte layout and the lookup are written at the top of CFM's
+`internal/edgegeo/table.go`, and `Decode` there is the list of what a loader
+must check.
+
 Counted on titan's databases of 2026-12-24, neighbours with the same answer
 merged: 684,943 IPv4 ranges, 440,886 IPv6 ranges, 115,963 distinct
-(country, ASN) pairs.
+(country, ASN) pairs. The daemon's own build has not run on a node yet.
 
 **IPv4 inside IPv6.** Both databases point three prefixes at their IPv4 part:
 `::ffff:0:0/96`, `2002::/16` (6to4, IPv4 in bits 16-47) and `2001::/32`
@@ -113,18 +119,34 @@ merged: 684,943 IPv4 ranges, 440,886 IPv6 ranges, 115,963 distinct
 client's). That is a choice of whoever writes the file, not part of the format,
 and IPLocate's may differ. So the builder finds the prefixes in each database
 and writes them in the header, and the lookup unwraps exactly those, and
-`::/96`, before the IPv6 table. When the two databases differ, the build stops
-with an error. The goal is the daemon's answer, not a better one.
+`::/96`. `::ffff:0:0/96` is not listed: an address there is IPv4 before
+any database is opened. The goal is the daemon's answer, not a better one.
 
-**Below a /64.** Neither database has an IPv6 record longer than /64, IPv4
-apart. The builder refuses one that does, instead of choosing a half.
+The two databases may have different prefixes: a node can have MaxMind's file
+for one and IPLocate's for the other, because they are downloaded and fail
+separately. The plan was to stop the build with an error, which would have left
+such a node with no table. Instead each prefix says which field it is for
+(country, ASN or both), and the other field comes from the IPv6 list.
+
+**Below a /64.** Neither database of December 2026 on titan has an IPv6 record
+longer than /64, IPv4 apart. MaxMind's City file of July 2018 has 551 that
+differ from the rest of their /64, single addresses among them, so a refusal
+could leave a node on an old table because of one record. The builder gives such
+a /64 the answer of its largest part, counts them (`cfm edge geo` says how
+many), and refuses a database where they are more than one in twenty of the IPv6
+ranges.
 
 **What the builder refuses to write** (the last good file stays, and the error
 is in the log and in the status):
 - a database that does not open or has an unknown type;
-- ranges, countries or ASNs under two thirds of the last table's: a database
-  that lost its content still gives a well-formed table. The operator can
-  accept a real shrink;
+- a fall under two thirds of the last table's countries, ASNs, ranges, or
+  addresses that have a value: a database that lost its content still gives a
+  well-formed table, and one that lost only the records of a few large
+  countries keeps almost all its ranges. The operator can
+  accept a real shrink (`cfm edge geo build --accept-shrink`). Ranges and IPv6
+  coverage are not compared when a database changed from MaxMind's to IPLocate's
+  or back;
+- with no table before it: under 100 countries or 10,000 ASNs;
 - a table that does not answer a sample of addresses as the databases do.
 
 ### The three answers
@@ -220,8 +242,8 @@ moves on a node without the operator.
 
 | | What | Goes on when |
 |---|---|---|
-| **G0** | CFM clean-up, useful without the rest (below): written 2026-12-24 | - |
-| **G1** | The daemon writes the file; nothing reads it | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
+| **G0** | CFM clean-up, useful without the rest (below): merged 2026-12-24 | - |
+| **G1** | The daemon writes the file; nothing reads it. Written 2026-12-24 | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
 | **G4** | The cold start above, then consumers, one PR each: policies at the edge, WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
@@ -229,7 +251,11 @@ moves on a node without the operator.
 
 **G1's comparison** walks every network of both databases, not a sample: its
 first and last address and the ones next to them, IPv4, IPv6 and each IPv4
-prefix, against the daemon's reader.
+prefix, against the daemon's reader. It also asks at every start of a range of
+the table: a wrong range inside one network touches none of that network's
+edges. Between those addresses neither side changes its answer, so no difference
+there means none anywhere. What differs inside a divided /64 is counted apart,
+and only where the table has the value of that /64's largest part.
 
 **G2's gate.** "No disagreement" alone would pass with nothing loaded. It needs:
 - a minimum of comparisons, IPv4 and IPv6 apart, next to the count of "not
@@ -324,17 +350,25 @@ back and why.
 
 ## Not measured yet
 
+- **G1's gate on the real files of today.** No node has run it, and
+  IPLocate's files cannot be downloaded from where this was written. After the
+  deploy, on a canary: `cfm edge geo` and `cfm edge geo check`; then `cfm edge
+  geo check --country FILE --asn FILE` with IPLocate's two files.
+  What ran so far, on a 4-core container: MaxMind's City file of July 2018 with
+  an ASN file of June 2026 (MaxMind's data repackaged by a third party):
+  76.2 M addresses of 13.8 M networks compared, 0 differ, and 2,195 more fall
+  inside a divided /64 (above). Build 1.2 s, one core; file 8.3 MB; about
+  260 MB allocated in passing. A repackaged IPLocate ASN file of December 2025
+  also gave 0 differences, but its schema is MaxMind's, so it says nothing about
+  the reader of IPLocate's own schema; only small made-up files test that.
 - IPLocate's files: range counts, size and IPv4 prefixes. No node uses them now,
   but a node without a key gets them. The "12 MB" is MaxMind's: CFM's code
   notes 1.68 M networks in IPLocate's ASN file, so its table may be larger.
-- The build in Go. The same walk in LuaJIT took 4 s on titan.
 - The load, in milliseconds of a serving worker.
 
-## Open questions for the operator
+## Open question for the operator
 
-1. The daemon builds the table, instead of the edge reading the mmdb.
-   Recommended: yes.
-2. After G3, which consumer first. Recommended: the country / ASN / IP
+1. After G3, which consumer first. Recommended: the country / ASN / IP
    policies. An armed Deny is then answered without the daemon, which counts in
    the flood it is armed for. A client that passes still asks the daemon for
    its decision, and a Challenge is still checked there.
