@@ -544,11 +544,6 @@ struct Env {
     needles: Cell<usize>,
     automata: Cell<usize>,
     dfa: Cell<usize>,
-    /// of `whole::NEEDLE_BYTES`
-    whole: Cell<usize>,
-    /// of `whole::TARGETS`
-    whole_targets: Cell<usize>,
-    taken: whole::Taken,
 }
 
 /// Take `n` of what is left; false, and nothing taken, when there is less.
@@ -741,37 +736,6 @@ fn wanted(ms: &[Value], targets: &[Target], tf: &[Tf], env: &Env) -> R<Wanted> {
         }
     }
     w.all = u64::MAX >> (64 - bits.clamp(1, 64));
-    if !take(&env.whole_targets, targets.len()) {
-        return Err(format!(
-            "scope whole: the file's rules pass {} targets",
-            whole::TARGETS
-        ));
-    }
-    for raw in [true, false] {
-        // the targets on parts share one automaton
-        let on = targets.iter().filter(|t| t.parts() != raw).count();
-        if on == 0 {
-            continue;
-        }
-        let n = w.needles.iter().map(|(n, _)| n.len()).sum::<usize>();
-        if !take(&env.whole, n) {
-            return Err(format!(
-                "scope whole: the file's needles pass {} bytes",
-                whole::NEEDLE_BYTES
-            ));
-        }
-        if !take(&env.automata, n * whole::STATE) {
-            return Err(format!(
-                "scope whole: the file's rules pass {MAX_AUTOMATA} bytes of memory"
-            ));
-        }
-        if !env.taken.take(raw, on, &w.needles) {
-            return Err(format!(
-                "scope whole: more than {} needles end at one byte",
-                whole::ENDS
-            ));
-        }
-    }
     Ok(w)
 }
 
@@ -1153,9 +1117,6 @@ impl RuleSet {
             needles: Cell::new(MAX_NEEDLE_BYTES),
             automata: Cell::new(MAX_AUTOMATA),
             dfa: Cell::new(MAX_DFA),
-            whole: Cell::new(whole::NEEDLE_BYTES),
-            whole_targets: Cell::new(whole::TARGETS),
-            taken: whole::Taken::default(),
         };
         for (i, v) in rules.iter().enumerate() {
             let name = match v {
@@ -1191,6 +1152,11 @@ impl RuleSet {
                     set.not_loaded.push((name, e));
                 }
             }
+        }
+        // only the rules that are left take of what all of them share
+        for (id, why) in whole::too_much(&set.rules, env.automata.get()) {
+            set.rules.retain(|r| r.id != id);
+            set.not_loaded.push((id.to_string(), why));
         }
         if let Err(e) = set.index_cts(&env) {
             return RuleSet::empty(sha, e);
@@ -1340,8 +1306,10 @@ impl RuleSet {
             }
             let [near, far] = run.rule(i, r);
             // the line may hold a match past the window next to `nr=`, which
-            // then speaks of the window: never one inside it
-            if matches!(near, Ans::Unread) || matches!((&near, &far), (Ans::No, Ans::Unread)) {
+            // then speaks of the window: never one inside it. Nothing in the
+            // window and something past it that an unread `all_of` leaves open:
+            // `nr=` too
+            if matches!((&near, &far), (Ans::Unread, _) | (Ans::No, Ans::Unread)) {
                 nr.push(r.id);
             }
             for a in [near, far] {

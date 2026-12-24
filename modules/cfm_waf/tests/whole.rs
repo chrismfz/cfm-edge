@@ -293,6 +293,37 @@ fn what_a_file_may_search_for() {
         not_loaded(&rules),
         ["600: scope whole: the file's rules pass 1024 targets"]
     );
+    // a rule that is left out, for whatever, takes nothing from the next
+    let two_raw = r#"{"t": "raw"}, {"t": "file"}"#;
+    let many = |from: usize, n: usize| {
+        let v: Vec<String> = (from..from + n).map(|i| format!("\"{i:032}\"")).collect();
+        format!(r#"{{"op": "pm", "v": [{}]}}"#, v.join(","))
+    };
+    let v = not_loaded(&[on(1, two_raw, &many(0, 300)), on(2, raw, &many(300, 512))]);
+    assert!(v.len() == 1 && v[0].starts_with("1: "), "{v:?}");
+    let class = on(1, raw, &many(0, 512)).replacen('{', r#"{"when": {"class": ["x"]}, "#, 1);
+    let v = not_loaded(&[class, on(2, raw, &many(0, 512)), on(2, raw, &many(0, 512))]);
+    assert!(v.len() == 2 && v[1] == "2: repeated id", "{v:?}");
+    let nested = |id: u32, from: usize, to: usize| {
+        let v: Vec<String> = (from..to)
+            .map(|i| format!("\"{}\"", "a".repeat(i)))
+            .collect();
+        on(
+            id,
+            raw,
+            &format!(r#"{{"op": "pm", "v": [{}]}}"#, v.join(",")),
+        )
+    };
+    let v = not_loaded(&[
+        nested(1, 25, 37),
+        nested(2, 5, 36),
+        nested(3, 5, 25),
+        nested(4, 5, 6),
+    ]);
+    assert!(
+        v.len() == 2 && v[0].starts_with("2: ") && v[1].starts_with("4: "),
+        "{v:?}"
+    );
     // 64 needles together
     let all = |n: usize| {
         let v: Vec<String> = (0..n).map(|i| format!("\"{i:05}\"")).collect();
@@ -457,6 +488,10 @@ fn parts_and_fields() {
         "{}",
         s.line
     );
+    // urlencoded pairs past the ones the facts keep, with nothing they look for
+    let plain = load(512, &[&on(1, r#"{"t": "field"}"#, &pm("plain"))]);
+    let b = [&b"a=b&".repeat(1000)[..], b"l%41st=x+pl%61in&a=b"].concat();
+    assert_eq!(tokens(&plain, UE, &b), "1:T1;t=field;k=lAst;o=4016;past=1");
     // urlencoded pairs past the ones the facts keep
     let mut b = b"a=<?=&b=eval(&".repeat(1000);
     b.extend(b"last=$_get eval(");
@@ -565,6 +600,60 @@ fn parts_php_may_read_otherwise() {
     );
 }
 
+/// What PHP finds behind a file it cancels is read twice: as the file's, and as
+/// what it is. One needle is one match, the first reading's, however the body is
+/// cut; the other reading's own is its own.
+#[test]
+fn behind_a_file_php_cancels() {
+    let set = load(
+        99,
+        &[
+            &on(1, r#"{"t": "file"}"#, &pm("needle")),
+            &on(2, r#"{"t": "field"}"#, &pm("needle")),
+            &on(
+                3,
+                r#"{"t": "file"}"#,
+                r#"{"op": "pm_all", "v": ["first", "needle"]}"#,
+            ),
+        ],
+    );
+    let inner = |head: &str| {
+        let hidden = part(head, b"xx needle");
+        [
+            part("name=MAX_FILE_SIZE", b"3"),
+            part(
+                "name=f; filename=x",
+                &[b"first", &[b'.'; 10_233][..], &hidden].concat(),
+            ),
+            b"--b--\r\n".to_vec(),
+        ]
+        .concat()
+    };
+    let b = inner("name=h; filename=y");
+    let o = end_of(&b, b"needle");
+    let s = run(&set, MP, &b, 9);
+    assert!(s.facts.cancelled == 1 && s.facts.glued);
+    assert_eq!(
+        tokens(&set, MP, &b),
+        format!("nr=1,2,3 1:T1;t=file;k=f;o={o};past=1 3:T3;t=file;k=f;o={o};past=1")
+    );
+    let b = inner("name=h");
+    assert_eq!(
+        tokens(&set, MP, &b),
+        format!(
+            "nr=1,2,3 1:T1;t=file;k=f;o={0};past=1 2:T2;t=field;k=h;o={0};past=1 3:T3;t=file;k=f;o={0};past=1",
+            end_of(&b, b"needle")
+        )
+    );
+    // and a field after the file, which both have: the first in the body is named
+    let mut b = inner("name=h");
+    b.truncate(b.len() - 7);
+    b.extend(part("name=after", b"needle"));
+    b.extend(b"--b--\r\n");
+    let o = end_of(&b, b"needle");
+    assert!(tokens(&set, MP, &b).contains(&format!("2:T2;t=field;k=h;o={o};past=1")));
+}
+
 #[test]
 fn all_of_and_the_budget() {
     let rule = |c: &str| {
@@ -584,6 +673,9 @@ fn all_of_and_the_budget() {
     // what it asks beside it was not read: neither match is one
     let set = load(20, &[&rule(r#"{"t": "field"}"#)]);
     let s = run_as(&set, MP, &far, 9, cfm_waf::BUDGET, true);
+    assert_eq!((s.hits.len(), s.nr), (0, vec![1]));
+    // nor is one that stands past the window alone
+    let s = run_as(&set, MP, &far[6..], 9, cfm_waf::BUDGET, true);
     assert_eq!((s.hits.len(), s.nr), (0, vec![1]));
     // a spent budget takes nothing from a search that is done
     let spend = r#"{"id": 9, "tag": "S", "where": [{"t": "raw"}], "head": 20, "match": [{"op": "pm", "v": ["zz"]}]}"#;
@@ -757,7 +849,11 @@ fn as_a_plain_search_finds_it() {
             b.extend_from_slice(
                 b"--b\r\nContent-Disposition: form-data; name=big; filename=z\r\n\r\n",
             );
-            b.extend(vec![b'.'; 10_100 + r.below(300)]);
+            // where PHP reads on from
+            b.extend(vec![b'.'; 10_238]);
+            if r.below(4) > 0 {
+                b.extend_from_slice(&mp[r.below(4)][2..]);
+            }
         }
         for _ in 0..r.below(24) {
             match r.below(12) {

@@ -489,8 +489,8 @@ pub struct Range {
 ///
 /// `inside`: PHP's own reading behind a file it cancelled (`Part::inside`),
 /// which runs next to the first one: two values may be open at once, one of
-/// each. Which of the two is heard first depends on the chunks; what either
-/// says does not.
+/// each. What either says does not depend on the chunks; do not count on which
+/// of the two is heard first.
 #[derive(Debug)]
 pub enum Tap<'b> {
     /// A value begins, and that reading's last one is over.

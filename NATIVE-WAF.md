@@ -650,7 +650,8 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
   input the engine did not have: `cfm_body` off, the budget spent, a target
   that could not be read. The Lua decides those, and only those.
   - Legs keep their order: a match before the first unreadable leg is a hit;
-    an unreadable leg before any match is `nr=`. An id is never both.
+    an unreadable leg before any match is `nr=`. An id is never both, but for
+    a match past the window ("As built (PR 5)").
   - It replaces the planned `budget=1`.
   - `native_parse` is strict, so CFM learns the token first, with its own
     count in the parity summary; an older CFM reads such a line as
@@ -1033,20 +1034,23 @@ What the text above left open:
   (`glued=1`); a rule whose `when` matches only after the body was read. The
   raw bytes are searched with `cfm_body` off too.
 - **An archive** under a name that is not a script's is skipped, as the markers
-  skip it. The `raw` target still reads its bytes.
-- **The request's budget does not apply:** the search is over when it is
-  asked. Nothing a sender does makes it leave a rule out.
-- **What a file may ask for:** 16 KB of needles in all, 1024 targets, 64 needles
-  together in one condition, and at most 32 needles that end at one byte (one
-  inside the other's end, or the same one for several targets). A rule past any
-  of them is left out. The automata are full tables, about 1 KB for a needle's
+  skip it, so a `class` that names only archives finds next to nothing. The
+  `raw` target still reads its bytes.
+- **The request's budget does not touch the search,** which is over when it is
+  asked. What a rule asks beside it is paid for as always, an `all_of` or a leg
+  without a scope before it: with the budget spent that is `nr=`.
+- **What a file may ask for:** 16 KB of needles in all (one counts twice when its
+  condition reads both `raw` and parts), 1024 targets, 64 needles together in
+  one condition, and at most 32 needles that end at one byte (one inside the
+  other's end, or the same one for several targets), on `raw` and on parts each.
+  A rule past any of them is left out, and takes nothing from the others. The automata are full tables, about 1 KB for a needle's
   byte, taken from the file's 64 MB; a request holds about 130 bytes a target.
 - **What it costs** (100 MB, 2026-12-24, one core, the scanner alone first): text
   0.5 s, 0.7 to 0.8 with three needles on the raw bytes or on parts, 1.0 with
   600 needles on both; 33 M `a=&` pairs 1.0 s and up to 1.3; 25 M `a=x&` 1.2 to
   1.8 s and no more than 0.6 on top. So 1.5 to 5 ns a byte. The worst rules file (16 needles like `aaaaa`,
-  `aaaaaa`, … for files and fields, on a file of `a`) takes 0.2 us a byte: do
-  not write such needles.
+  `aaaaaa`, … for files and fields, on a file of `a`) takes 0.2 us a byte, 0.5
+  with as many on `raw`: do not write such needles.
 - **The tests:** `cfm_waf/tests/whole.rs` and the fuzz target `parts` compare it
   with a plain search of the values on made-up bodies, whole and in chunks; `scan`
   checks that what the scanner tells does not depend on the chunks.

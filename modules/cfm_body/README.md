@@ -283,8 +283,8 @@ multipart value of CRLFs 17 to 30 (52 to 104), the same read twice
 will not be listed is only counted (`only_counted`).
 
 `Scanner::with_tap` hands the decoded bytes of each value PHP registers to a
-listener as they are read (the native WAF's whole-body rules,
-`cfm_waf/src/whole.rs`). Without one it costs a test per run of bytes.
+listener as they are read, but for the archives it skips (the native WAF's
+whole-body rules, `cfm_waf/src/whole.rs`). Without one it costs a test per run of bytes.
 
 Urlencoded decodes byte by byte; that is the obvious place to make it
 faster. For scale, the Lua WAF averages 14 ms per cut body today. Speed is

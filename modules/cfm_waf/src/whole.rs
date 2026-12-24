@@ -10,13 +10,11 @@
 //! One automaton serves all the rules on the raw bytes, one those on parts. Both
 //! are DFAs, so a byte costs one table look-up whatever the needles.
 
-use std::cell::RefCell;
-
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::dfa::DFA;
 use aho_corasick::{Anchored, MatchKind, StartKind};
 
-use crate::rules::{RuleSet, Target, MAX_KEY};
+use crate::rules::{Rule, RuleSet, Target, MAX_KEY};
 
 /// The shortest needle: a shorter one is in every large upload by chance.
 pub(crate) const NEEDLE_MIN: usize = 5;
@@ -25,11 +23,11 @@ pub(crate) const NEEDLE_MIN: usize = 5;
 pub(crate) const NEEDLE_BYTES: usize = 16 << 10;
 /// What a needle's byte takes in its automaton at most: a state of 256
 /// transitions, and the list of the needles that end there.
-pub(crate) const STATE: usize = 1100;
+pub(crate) const STATE: usize = 1200;
 /// How many needles of a file may end at one byte of a body, each counted once
 /// for every target that looks for it. It bounds what a byte costs: 1.5 to 3 ns,
 /// 0.2 us where that many end (2026-12-23), which takes a file with needles like
-/// `aaaaa`, `aaaaaa`, ...
+/// `aaaaa`, `aaaaaa`, ... The raw bytes and the parts have this many each.
 pub(crate) const ENDS: usize = 32;
 /// Targets in a file that search whole bodies: a request holds about 130 bytes
 /// for each.
@@ -69,36 +67,94 @@ pub(crate) struct Search {
 }
 
 /// A needle taken: for how many targets, and how many end where it does.
-type Used = (Vec<u8>, usize, usize);
+type Used<'r> = (&'r [u8], usize, usize);
 
-/// The needles taken so far, on parts and on the raw bytes.
-#[derive(Default)]
-pub(crate) struct Taken([RefCell<Vec<Used>>; 2]);
+/// What the rules of a file may still ask for. A rule that does not fit takes
+/// nothing from the ones after it.
+struct Room<'r> {
+    targets: usize,
+    bytes: usize,
+    /// of the memory for the file's automata
+    memory: usize,
+    /// on parts and on the raw bytes
+    used: [Vec<Used<'r>>; 2],
+}
 
-impl Taken {
-    /// `targets` more look for `needles`; false when more than [`ENDS`] would
-    /// end at one byte.
-    pub fn take(&self, raw: bool, targets: usize, needles: &[(Vec<u8>, u32)]) -> bool {
-        let mut t = self.0[usize::from(raw)].borrow_mut();
-        for (n, _) in needles {
-            let mut ends = targets;
-            for (o, times, all) in t.iter_mut() {
-                if n.ends_with(o) {
-                    ends += *times;
-                } else if o.ends_with(n) {
-                    *all += targets;
-                    if *all > ENDS {
-                        return false;
+impl<'r> Room<'r> {
+    fn take(&mut self, rule: &'r Rule) -> Result<(), String> {
+        let (mut targets, mut bytes) = (0, 0);
+        for (_, w, ts) in rule.whole() {
+            targets += ts.len();
+            // the targets on parts share one automaton
+            let on = [true, false]
+                .iter()
+                .filter(|&&p| ts.iter().any(|t| t.parts() == p));
+            bytes += on.count() * w.needles.iter().map(|(n, _)| n.len()).sum::<usize>();
+        }
+        if targets > self.targets {
+            return Err(format!(
+                "scope whole: the file's rules pass {TARGETS} targets"
+            ));
+        }
+        if bytes > self.bytes {
+            return Err(format!(
+                "scope whole: the file's needles pass {NEEDLE_BYTES} bytes"
+            ));
+        }
+        if bytes * STATE > self.memory {
+            return Err("scope whole: the file's rules leave too little memory".into());
+        }
+        let had = [self.used[0].len(), self.used[1].len()];
+        let mut raised = Vec::new();
+        for (_, w, ts) in rule.whole() {
+            for raw in [false, true] {
+                let on = ts.iter().filter(|t| t.parts() != raw).count();
+                let used = &mut self.used[usize::from(raw)];
+                for (n, _) in w.needles.iter().filter(|_| on > 0) {
+                    let (mut ends, mut most) = (on, 0);
+                    for (i, (o, times, all)) in used.iter_mut().enumerate() {
+                        if n.ends_with(o) {
+                            ends += *times;
+                        } else if o.ends_with(n) {
+                            *all += on;
+                            most = most.max(*all);
+                            raised.push((raw, i, on));
+                        }
+                    }
+                    used.push((n, on, ends));
+                    if ends.max(most) > ENDS {
+                        for (raw, i, on) in raised {
+                            self.used[usize::from(raw)][i].2 -= on;
+                        }
+                        self.used[0].truncate(had[0]);
+                        self.used[1].truncate(had[1]);
+                        return Err(format!(
+                            "scope whole: more than {ENDS} needles end at one byte"
+                        ));
                     }
                 }
             }
-            if ends > ENDS {
-                return false;
-            }
-            t.push((n.clone(), targets, ends));
         }
-        true
+        self.targets -= targets;
+        self.bytes -= bytes;
+        self.memory -= bytes * STATE;
+        Ok(())
     }
+}
+
+/// The rules that ask for more than is left, in the file's order, and why.
+/// `memory`: what the file's other automata left.
+pub(crate) fn too_much(rules: &[Rule], memory: usize) -> Vec<(u32, String)> {
+    let mut room = Room {
+        targets: TARGETS,
+        bytes: NEEDLE_BYTES,
+        memory,
+        used: Default::default(),
+    };
+    rules
+        .iter()
+        .filter_map(|r| Some((r.id, room.take(r).err()?)))
+        .collect()
 }
 
 fn index(slots: &[(usize, &Wanted)]) -> Result<Option<Index>, String> {
@@ -364,7 +420,7 @@ fn feed(
                 if seen.1 != sl.all {
                     continue;
                 }
-                // the first in the body, whichever reading came first
+                // the first in the body, in whatever order the readings are heard
                 let f = &mut found[slot][usize::from(past)];
                 let inside = inside == Some(true);
                 if f.as_ref().is_none_or(|f| (end, inside) < (f.end, f.inside)) {
