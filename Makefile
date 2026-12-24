@@ -12,7 +12,8 @@
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
 #                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, then
-#                     the Test::Nginx suite (tests/t) on Debian 13
+#                     the Test::Nginx suite (tests/t) on Debian 13; the
+#                     images side by side, their logs in build/test-logs
 #   make sync         upload that rpm to repo.nixpal.com (only if test-all passed)
 #
 #   make check        report which pins are behind upstream (changes nothing)
@@ -56,6 +57,8 @@ RSYNC_FLAGS ?= -av --partial --inplace
 SSH_CMD     ?= ssh -p $(REMOTE_PORT)
 PKG_DIR     := dist/el8
 DEB_DIR     := dist/deb
+# The rpm's test images (built once, on the oldest: CLAUDE.md).
+EL_IMAGES   ?= $(addprefix quay.io/almalinuxorg/almalinux:,8 9 10)
 # The .deb's test images: mirror.gcr.io is Google's mirror of Docker Hub's
 # library images (Docker Hub rate-limits anonymous pulls).
 DEB_IMAGES  ?= mirror.gcr.io/library/debian:12 mirror.gcr.io/library/debian:13 \
@@ -173,14 +176,8 @@ deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 22.04+) -> dist/
 test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04, + Test::Nginx (stamps .tested)
 	rm -f $(PKG_DIR)/.tested $(DEB_DIR)/.tested
 	tools/build-deb.sh
-	for img in 8 9 10; do \
-	  IMAGE=quay.io/almalinuxorg/almalinux:$$img tools/container-build.sh 8 smoke && \
-	  IMAGE=quay.io/almalinuxorg/almalinux:$$img tools/container-build.sh 8 cfm-conf || exit 1; \
-	done
-	for img in $(DEB_IMAGES); do \
-	  IMAGE=$$img tools/container-build.sh deb smoke && \
-	  IMAGE=$$img tools/container-build.sh deb cfm-conf || exit 1; \
-	done
+	@# Side by side, TEST_IMAGES_JOBS= at a time (default 2 per CPU).
+	tools/test-images.sh $(EL_IMAGES:%=8=%) $(DEB_IMAGES:%=deb=%)
 	@# Test::Nginx (tests/t): once, on TEST_NGINX_IMAGE.
 	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb test-nginx
 	@# Stamp exactly the bytes that passed: sync refuses anything else.

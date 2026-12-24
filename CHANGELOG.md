@@ -97,6 +97,12 @@ Fixed / Hardened / Security / Removed**.
   was waiting, one case after the other: about 13 minutes, now about one on a
   4-CPU host. `TEST_NGINX_JOBS=` sets how many at a time. A run also fails now
   when any case of any file did not run (a forgotten `--- ONLY`, for one).
+- **`make test-all` tests every image side by side.** The package is installed
+  once per image, and smoke and cfm-conf each run in a fresh container of it
+  with no network but loopback, so their ports never meet, nor a service of
+  the build host. With the suite above: about 24 minutes, now under 4 on a
+  4-CPU host. A pass prints one line and what was not tried; the logs are in
+  `build/test-logs`. `TEST_IMAGES_JOBS=` sets how many at a time.
 - **A damaged certificate blob found by a handshake is checked and loaded
   again at the next tick**, not at the 10-minute recheck and a tick after it.
   A pair a handshake could not parse or set is tried again later, not refused

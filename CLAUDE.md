@@ -183,6 +183,10 @@ a canary**.
   file ran. A new patch's variable
   gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
   so a case that needs a new connection per request has to close it.
+- **The tests run in containers with no network** (`tools/container-build.sh`:
+  the install has the host's, each test only its own loopback), because
+  `make test-all` runs every image at once and the tests listen on fixed
+  ports. A test that needs an outside host does not belong in them.
 - **Every code PR is reviewed adversarially before it opens**, as in CFM
   (its CLAUDE.md §9): a high-effort review of the diff (the `code-review`
   skill, or a skeptical read that tries to break it), with the confirmed

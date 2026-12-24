@@ -1,0 +1,62 @@
+#!/bin/bash
+# test-images.sh — smoke + cfm-conf of the built packages on every image, side
+# by side (make test-all).
+#
+#   tools/test-images.sh <8|deb>=<image>...
+#
+# 8=<image>: the rpm of dist/el8 (built once, on the oldest EL, and tested on
+# each); deb=<image>: its .deb. TEST_IMAGES_JOBS= images at a time. Each run's
+# output goes to build/test-logs/<image>.log: a pass prints one line and what
+# the tests said they did not try (their notes), a failure its whole log at
+# the end.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+[ $# -gt 0 ] || { echo "usage: $0 <8|deb>=<image>..." >&2; exit 2; }
+# 2 per CPU: 4 images at once are a load of about 2, most of it waiting
+JOBS="${TEST_IMAGES_JOBS:-$(( $(nproc) * 2 ))}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "FAIL  TEST_IMAGES_JOBS=$JOBS is not a number from 1" >&2; exit 1; }
+LOGS=build/test-logs
+rm -rf "$LOGS"
+mkdir -p "$LOGS"
+
+run_image() {   # run_image <8|deb> <image> <log, without .log>: its exit code goes to <log>.rc
+    local rc=0 t0=$SECONDS pid
+    IMAGE="$2" tools/container-build.sh "$1" smoke cfm-conf >"$3.log" 2>&1 </dev/null &
+    pid=$!
+    # shellcheck disable=SC2064  # this run's pid, now
+    trap "kill $pid 2>/dev/null; wait $pid; exit 130" TERM
+    wait "$pid" || rc=$?
+    # both tests said so themselves, or it is no pass
+    if [ "$rc" = 0 ] && ! { grep -q '^SMOKE OK' "$3.log" && grep -q '^CFM CONF OK' "$3.log"; }; then rc=1; fi
+    echo "$rc" >"$3.rc"
+    if [ "$rc" = 0 ]; then
+        echo "  ok    $2: smoke + cfm-conf, $(grep -c '^  ok ' "$3.log") checks ($((SECONDS - t0)) s)"
+        grep -iE '^ *(note|skip)' "$3.log" | sed 's/^ */          /' || true
+    else
+        echo "  FAIL  $2 ($((SECONDS - t0)) s), printed below"
+    fi
+}
+
+# Interrupted: end the runs, which take their containers with them.
+# shellcheck disable=SC2046  # one word per job
+trap 'kill $(jobs -rp) 2>/dev/null; wait; exit 130' INT TERM
+
+logs=()
+for a in "$@"; do
+    image="${a#*=}"
+    log="$LOGS/$(tr -c 'A-Za-z0-9.\n' - <<<"${image##*/}")"
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+    run_image "${a%%=*}" "$image" "$log" &
+    logs+=("$log")
+done
+wait
+
+rc=0
+for log in "${logs[@]}"; do
+    [ "$(cat "$log.rc" 2>/dev/null)" = 0 ] && continue
+    rc=1
+    echo "---- $log.log" >&2
+    cat "$log.log" >&2 || true
+done
+[ "$rc" = 0 ] && echo "TEST IMAGES OK: ${#logs[@]} images in $SECONDS s ($JOBS at a time; logs in $LOGS)"
+exit "$rc"
