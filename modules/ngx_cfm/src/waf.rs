@@ -16,15 +16,19 @@
 //! Per request it keeps the body's first bytes ([`Capture`], in ngx_cfm's body
 //! filter), as many as the rules its method and Content-Type let run read, and
 //! answers `$cfm_waf_hits` once the body was read whole: `v=1 set=<12 hex>
-//! done=1 [nr=<id>,…] <id>:<tag>;t=…`. `nr=` names the rules whose input it did
+//! done=1 [nr=<id>,…] <id>:<tag>;t=…`. The whole body goes by the rules that
+//! search it (`"scope": "whole"`, [`Whole`]) and is not kept for them. `nr=` names the rules whose input it did
 //! not have (a part, with `cfm_body` off). A body not read, or cut short, gives
 //! no line ("not found"): not reported, never clean.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use cfm_waf::{Body, BodyStatus, Needs, Part, Request, RuleSet};
+use cfm_body::Tap;
+use cfm_waf::{Body, BodyStatus, Needs, Part, Request, RuleSet, Whole};
 use ngx::ffi::{
     NGX_LOG_WARN, ngx_command_t, ngx_conf_t, ngx_http_request_t, ngx_pool_cleanup_add, ngx_str_t,
     ngx_table_elt_t,
@@ -157,19 +161,25 @@ pub struct Capture {
     ct: Vec<u8>,
     read: Read,
     status: BodyStatus,
+    /// The search of the whole body, when a rule asks for one. The scanner's tap
+    /// ([`Self::tap`]) holds it too; neither is called from within the other.
+    whole: Option<Rc<RefCell<Whole<'static>>>>,
 }
 
 impl Capture {
     /// # Safety
     /// `r` is a live main request.
-    pub unsafe fn new(set: &RuleSet, r: *mut ngx_http_request_t) -> Capture {
+    pub unsafe fn new(set: &'static RuleSet, r: *mut ngx_http_request_t) -> Capture {
         // SAFETY: the request's method and headers, alive with it
-        let (needs, ct) = unsafe {
+        let (method, hs, ct) = unsafe {
             (
-                set.needs(str_of(&(*r).method_name), &headers(r)),
+                str_of(&(*r).method_name),
+                headers(r),
                 crate::content_type((*r).headers_in.content_type).into_owned(),
             )
         };
+        let needs = set.needs(method, &hs);
+        let whole = Whole::new(set, method, &hs);
         Capture {
             needs,
             raw: Vec::new(),
@@ -177,7 +187,23 @@ impl Capture {
             ct,
             read: Read::No,
             status: BodyStatus::Unparsed,
+            whole: whole.map(|w| Rc::new(RefCell::new(w))),
         }
+    }
+
+    /// The scanner says what the parts hold as it reads them, when a rule
+    /// searches them whole.
+    pub fn tap(&self) -> Option<impl FnMut(Tap) + use<>> {
+        let w = self.whole.as_ref().filter(|w| w.borrow().parts())?.clone();
+        Some(move |t: Tap| match t {
+            Tap::Part {
+                inside,
+                file,
+                name,
+                class,
+            } => w.borrow_mut().part(inside, file, name, class.name()),
+            Tap::Bytes { inside, at, bytes } => w.borrow_mut().bytes(inside, at, bytes),
+        })
     }
 
     /// The scanner reports the parts that start in the first this many bytes.
@@ -191,6 +217,9 @@ impl Capture {
 
     pub fn feed(&mut self, data: &[u8]) {
         self.len += data.len() as u64;
+        if let Some(w) = &self.whole {
+            w.borrow_mut().raw(data);
+        }
         let cap = self.needs.capture;
         let take = (cap - self.raw.len()).min(data.len());
         if take == 0 {
@@ -248,6 +277,7 @@ impl Capture {
         // the Lua changed it since: the origin reads another body than the
         // scanner did
         let same = *ct == *self.ct;
+        let whole = self.whole.as_ref().map(|w| w.borrow());
         let req = Request {
             method,
             headers: &hs,
@@ -266,6 +296,7 @@ impl Capture {
             } else {
                 BodyStatus::Unread
             },
+            whole: whole.as_deref(),
         };
         set.line(&req).into_bytes()
     }

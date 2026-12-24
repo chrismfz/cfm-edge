@@ -110,6 +110,7 @@ a needle\r\n--b--\r\n";
         body_len: b.len() as u64,
         body: Body::Parts(&parts),
         body_status: BodyStatus::Ok,
+        whole: None,
     });
     assert!(nr.is_empty());
     assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [1, 2, 3, 4]);

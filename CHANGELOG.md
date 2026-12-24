@@ -46,6 +46,15 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine can search the whole body (engine 2, third of four
+  steps, NATIVE-WAF.md).** A rule with `"scope": "whole"` looks for its strings
+  in every byte of the body, an uploaded file or a form field as they stream
+  past (an archive inside an upload is not unpacked, nor searched as a file), not
+  only in the first 32 KB, and says whether a match ended past them
+  (`past=1`). Nothing of the body is kept, and it costs 1 to 7 ns a byte (14 at
+  worst, on a file of line ends).
+  Nothing changes on a node: no rule in CFM's file uses this yet, and the engine
+  still says 1.
 - **The native WAF engine has transforms, regular expressions and the other
   value operators (engine 2, second of four steps, NATIVE-WAF.md).** A rule
   can decode a value the way CFM's Lua or Coraza does before it looks at it,

@@ -28,12 +28,13 @@
 //!   silently a miss; the per-request budget ([`BUDGET`]);
 //! - the transforms of [`crate::tf`];
 //! - operators `rx` ([`crate::rx`]), `prefix`, `suffix`, `byte_range`,
-//!   `validate_utf8`, `validate_urlenc`, and `multi`.
+//!   `validate_utf8`, `validate_urlenc`, and `multi`;
+//! - `"scope": "whole"` ([`crate::whole`]).
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `uri query args args_get args_post cookie json xml`, `not`, the transforms
 //! `base64 json_unescape`, the operators `sqli xss`, `phase:
-//! headers|response`, `when.class` / `when.class_not`, `scope`, `rate`,
+//! headers|response`, `when.class` / `when.class_not`, `rate`,
 //! `client`, a non-null `budget`, a non-zero `weight`.
 
 use std::borrow::Cow;
@@ -47,6 +48,7 @@ use crate::json::{self, Value};
 use crate::rx::{self, Found, Rx};
 use crate::sha256;
 use crate::tf::{self, Out, Tf};
+use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
@@ -96,7 +98,7 @@ const PM_ALL_MATCH: usize = 4;
 /// The part of what is left for regular expressions that one search may take.
 const RX_SHARE: usize = 4;
 /// The most bytes of a field's name a hit carries (`k=`).
-const MAX_KEY: usize = 64;
+pub(crate) const MAX_KEY: usize = 64;
 
 /// The classes `class` / `class_not` may name: `cfm_body`'s (`magic::Class`;
 /// a test there keeps the two lists equal).
@@ -172,6 +174,10 @@ pub struct Request<'a> {
     pub body_len: u64,
     pub body: Body<'a>,
     pub body_status: BodyStatus,
+    /// The body as it streamed past. None: [`Whole::new`] had no use for it, or
+    /// nobody made one; a rule that searches the whole body is then not
+    /// reported.
+    pub whole: Option<&'a Whole<'a>>,
 }
 
 /// What a request's rules read of its body ([`RuleSet::needs`]).
@@ -179,7 +185,8 @@ pub struct Request<'a> {
 pub struct Needs {
     /// the first bytes to keep
     pub capture: usize,
-    /// also the multipart parts that start in them
+    /// also the multipart parts that start in them (and what PHP reads the body
+    /// as, for a rule that searches parts and fields whole)
     pub parts: bool,
 }
 
@@ -212,7 +219,7 @@ fn first_header<'a>(headers: &[(&'a [u8], &'a [u8])], name: &[u8]) -> &'a [u8] {
 }
 
 #[derive(Debug)]
-enum Target {
+pub(crate) enum Target {
     RawHead,
     Header(Vec<u8>),
     BodyStatus,
@@ -243,7 +250,7 @@ impl Target {
     /// It is a list of values, one per part or field: the operators must all
     /// hold on one of them, and a body without any matches nothing (a negated
     /// operator included).
-    fn parts(&self) -> bool {
+    pub(crate) fn parts(&self) -> bool {
         matches!(
             self,
             Target::File(..)
@@ -252,6 +259,11 @@ impl Target {
                 | Target::Field
                 | Target::FieldName
         )
+    }
+
+    /// A file's `class` and `class_not`.
+    pub(crate) fn of_class(is: &Option<Vec<String>>, not: &[String], class: &str) -> bool {
+        is.as_ref().is_none_or(|l| l.iter().any(|x| x == class)) && !not.iter().any(|x| x == class)
     }
 }
 
@@ -289,6 +301,8 @@ struct Cond {
     /// How much of the body its parts and fields lie in (`raw_max`, or the
     /// window); 0 without one.
     parts_upto: usize,
+    /// `"scope": "whole"`: what it looks for in the whole body; it has no `ops`.
+    whole: Option<Wanted>,
 }
 
 struct Leg {
@@ -328,6 +342,7 @@ pub struct RuleSet {
     pub window: u64,
     pub rules: Vec<Rule>,
     cts: Option<Cts>,
+    pub(crate) search: Option<Search>,
     /// (id or `#<index>` when it has none, reason)
     pub not_loaded: Vec<(String, String)>,
     /// a file-level problem: no rule loaded
@@ -340,8 +355,10 @@ pub struct Hit {
     pub tag: String,
     pub target: &'static str,
     pub key: Option<Vec<u8>>,
-    /// In the raw body; for a `header` or `body_status`, in that value.
+    /// In the raw body; for a `header` or `body_status`, in that value. Of a rule
+    /// that searches the whole body, where the match ends.
     pub offset: usize,
+    /// Its match ended past the window.
     pub past: bool,
 }
 
@@ -670,13 +687,75 @@ fn count(m: &[(&str, &Value)], k: &str) -> R<Option<usize>> {
     }
 }
 
+/// `"scope": "whole"`: what a streaming search can answer, and nothing else.
+fn wanted(ms: &[Value], targets: &[Target], tf: &[Tf], env: &Env) -> R<Wanted> {
+    if targets
+        .iter()
+        .any(|t| !matches!(t, Target::Raw | Target::File(..) | Target::Field))
+    {
+        return Err("scope whole: only for raw, file and field".into());
+    }
+    if !tf.contains(&Tf::Lowercase) || tf.iter().any(|t| !matches!(t, Tf::Php | Tf::Lowercase)) {
+        return Err("scope whole: needs lowercase, and no other transform".into());
+    }
+    let mut w = Wanted::default();
+    let mut bits = 0usize;
+    for v in ms {
+        let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
+        let name = string(get(&m, "op").ok_or("match: no op")?, "match.op")?;
+        match get(&m, "negate") {
+            None | Some(Value::Bool(false)) => {}
+            Some(_) => return Err("scope whole: no negate".into()),
+        }
+        if !matches!(name, "pm" | "pm_all") {
+            return Err("scope whole: only pm and pm_all".into());
+        }
+        let val = get(&m, "v").ok_or("match: no v")?;
+        let mut ns = needles(val, name, MAX_NEEDLES, MAX_NEEDLE, env)?;
+        ns.sort();
+        ns.dedup();
+        for n in ns {
+            if n.len() < whole::NEEDLE_MIN {
+                return Err(format!(
+                    "scope whole: a needle has at least {} bytes",
+                    whole::NEEDLE_MIN
+                ));
+            }
+            if n.iter().any(u8::is_ascii_uppercase) {
+                return Err("scope whole: an upper-case needle finds nothing".into());
+            }
+            w.needles.push((n, bits.min(63) as u32));
+            bits += usize::from(name == "pm_all");
+        }
+        bits += usize::from(name == "pm");
+        if bits > whole::TOGETHER {
+            return Err(format!(
+                "scope whole: at most {} needles together",
+                whole::TOGETHER
+            ));
+        }
+    }
+    w.all = u64::MAX >> (64 - bits.clamp(1, 64));
+    Ok(w)
+}
+
 /// The fields of one condition: a rule's own, a leg's or an `all_of`'s.
-const COND_FIELDS: &[&str] = &["where", "tf", "multi", "match", "head", "raw_max"];
+const COND_FIELDS: &[&str] = &["where", "tf", "multi", "match", "head", "raw_max", "scope"];
 
 fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     let window = env.window;
     let head = count(m, "head")?;
     let raw_max = count(m, "raw_max")?;
+    let whole = match get(m, "scope") {
+        None => false,
+        Some(s) => match string(s, "scope")? {
+            "whole" => true,
+            o => return Err(format!("scope: unknown {o}")),
+        },
+    };
+    if whole && (head.is_some() || raw_max.is_some()) {
+        return Err("scope whole: no head and no raw_max".into());
+    }
     let Value::Arr(w) = get(m, "where").ok_or("no where")? else {
         return Err("where: expected an array".into());
     };
@@ -689,13 +768,13 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         return Err("raw_max: only for a part or a field".into());
     }
     let (mut raw_upto, mut parts_upto) = (0, 0);
-    if targets.iter().any(|t| matches!(t, Target::Raw)) {
+    if !whole && targets.iter().any(|t| matches!(t, Target::Raw)) {
         raw_upto = head.ok_or("where: raw needs a head")?;
         if raw_upto as u64 > window {
             return Err(format!("head {raw_upto}: past the window, {window}"));
         }
     }
-    if parts {
+    if !whole && parts {
         let n = raw_max.map_or(window, |n| n as u64);
         if n > window {
             return Err(format!("raw_max {n}: past the window, {window}"));
@@ -712,12 +791,20 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     if ms.is_empty() || ms.len() > MAX_OPS {
         return Err(format!("match: 1 to {MAX_OPS} operators"));
     }
-    let ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
+    let (mut ops, mut wants) = (Vec::new(), None);
+    if whole {
+        wants = Some(wanted(ms, &targets, &tf, env)?);
+    } else {
+        ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
+    }
     let multi = match get(m, "multi") {
         None => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("multi: expected a bool".into()),
     };
+    if multi && whole {
+        return Err("scope whole: no multi".into());
+    }
     if multi && ops.iter().any(|o| o.negate) {
         // "not X" would hold as soon as one of the readings lacks X
         return Err("multi: not with a negated operator".into());
@@ -741,6 +828,7 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         head,
         raw_upto,
         parts_upto,
+        whole: wants,
     })
 }
 
@@ -762,11 +850,12 @@ const RULE_FIELDS: &[&str] = &[
     "when",
     "head",
     "raw_max",
+    "scope",
     "budget",
     "weight",
 ];
 /// Fields whose shape is fixed and which no engine reads yet.
-const RESERVED_FIELDS: &[&str] = &["scope", "rate", "client"];
+const RESERVED_FIELDS: &[&str] = &["rate", "client"];
 
 fn tag_of(m: &[(&str, &Value)]) -> R<String> {
     let tag = string(get(m, "tag").ok_or("no tag")?, "tag")?;
@@ -905,6 +994,9 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         }
         for x in a {
             let cm = members(obj(x, "all_of")?, COND_FIELDS, "all_of")?;
+            if get(&cm, "scope").is_some() {
+                return Err("scope: not in all_of".into());
+            }
             all_of.push(cond(&cm, env)?);
         }
     }
@@ -950,6 +1042,7 @@ impl RuleSet {
             window: WINDOW_DEFAULT,
             rules: Vec::new(),
             cts: None,
+            search: None,
             not_loaded: Vec::new(),
             error: Some(error),
         }
@@ -1015,6 +1108,7 @@ impl RuleSet {
             window,
             rules: Vec::new(),
             cts: None,
+            search: None,
             not_loaded: Vec::new(),
             error: None,
         };
@@ -1059,10 +1153,25 @@ impl RuleSet {
                 }
             }
         }
+        // only the rules that are left take of what all of them share
+        for (id, why) in whole::too_much(&set.rules, env.automata.get()) {
+            set.rules.retain(|r| r.id != id);
+            set.not_loaded.push((id.to_string(), why));
+        }
         if let Err(e) = set.index_cts(&env) {
             return RuleSet::empty(sha, e);
         }
+        match Search::new(&set) {
+            Ok(s) => set.search = s,
+            Err(e) => return RuleSet::empty(sha, e),
+        }
         set
+    }
+
+    /// Which rules' `when` matches, in the file's order.
+    pub(crate) fn applies(&self, method: &[u8], headers: &[(&[u8], &[u8])]) -> Vec<bool> {
+        let ct = self.cts_in(headers);
+        self.rules.iter().map(|r| r.when(method, &ct)).collect()
     }
 
     /// One automaton for every rule's `when.ct`.
@@ -1167,7 +1276,9 @@ impl RuleSet {
     }
 
     /// Every rule's hits on one request, and the rules whose input the engine
-    /// did not have (`nr=`): never both for one rule.
+    /// did not have (`nr=`). A rule has one hit at most; one that searches the
+    /// whole body has one more, past the window, which alone may stand next to
+    /// its `nr=`.
     pub fn eval(&self, req: &Request) -> (Vec<Hit>, Vec<u32>) {
         self.eval_within(req, BUDGET)
     }
@@ -1184,15 +1295,27 @@ impl RuleSet {
             spent: Cell::new(false),
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
-        for r in self.rules.iter().filter(|r| r.when(req.method, &ct)) {
-            if run.spent.get() {
+        for (i, r) in self.rules.iter().enumerate() {
+            if !r.when(req.method, &ct) {
+                continue;
+            }
+            // what the whole body was searched for is known by now
+            if run.spent.get() && r.whole().next().is_none() {
                 nr.push(r.id);
                 continue;
             }
-            match run.rule(r) {
-                Ans::No => {}
-                Ans::Unread => nr.push(r.id),
-                Ans::Hit(h) => hits.push(h),
+            let [near, far] = run.rule(i, r);
+            // the line may hold a match past the window next to `nr=`, which
+            // then speaks of the window: never one inside it. Nothing in the
+            // window and something past it that an unread `all_of` leaves open:
+            // `nr=` too
+            if matches!((&near, &far), (Ans::Unread, _) | (Ans::No, Ans::Unread)) {
+                nr.push(r.id);
+            }
+            for a in [near, far] {
+                if let Ans::Hit(h) = a {
+                    hits.push(h);
+                }
             }
         }
         (hits, nr)
@@ -1227,6 +1350,18 @@ impl Rule {
                 .cts
                 .as_ref()
                 .is_none_or(|cs| cs.iter().any(|&c| cts[c]))
+    }
+
+    /// Its legs that search the whole body.
+    pub(crate) fn whole(&self) -> impl Iterator<Item = (usize, &Wanted, &[Target])> {
+        self.legs.iter().enumerate().filter_map(|(i, l)| {
+            let w = l.cond.whole.as_ref()?;
+            Some((i, w, l.cond.targets.as_slice()))
+        })
+    }
+
+    pub(crate) fn target(&self, leg: usize, target: usize) -> &Target {
+        &self.legs[leg].cond.targets[target]
     }
 }
 
@@ -1294,13 +1429,20 @@ impl<'a> Run<'_, 'a> {
         self.req.raw.len() as u64 >= self.req.body_len.min(n as u64)
     }
 
-    fn rule(&self, r: &Rule) -> Ans<Hit> {
-        let mut found = Ans::No;
-        for l in &r.legs {
-            found = match self.cond(&l.cond) {
-                Ans::No => continue,
-                Ans::Unread => Ans::Unread,
-                Ans::Hit(m) => Ans::Hit(Hit {
+    /// What rule `i` says of the bytes in the window, and of what ends past it,
+    /// which only legs that search the whole body can.
+    fn rule(&self, i: usize, r: &Rule) -> [Ans<Hit>; 2] {
+        let mut found = [false, true].map(|past| {
+            for (n, l) in r.legs.iter().enumerate() {
+                let m = match (&l.cond.whole, past) {
+                    (Some(_), _) => self.whole(i, n, &l.cond, past),
+                    (None, false) => self.cond(&l.cond),
+                    (None, true) => continue,
+                };
+                if matches!(m, Ans::No) {
+                    continue;
+                }
+                return m.map(|m| Hit {
                     id: r.id,
                     tag: match (&l.tag, m.suffix) {
                         (Some(t), _) => t.clone(),
@@ -1310,22 +1452,53 @@ impl<'a> Run<'_, 'a> {
                     target: m.target,
                     key: m.key,
                     offset: m.offset,
-                    past: false,
-                }),
-            };
-            break;
-        }
-        if matches!(found, Ans::No) {
-            return Ans::No;
+                    past,
+                });
+            }
+            Ans::No
+        });
+        if matches!(found, [Ans::No, Ans::No]) {
+            return found;
         }
         for c in &r.all_of {
             match self.cond(c) {
-                Ans::No => return Ans::No, // whatever the unread bytes hold
-                Ans::Unread => found = Ans::Unread,
+                Ans::No => return [Ans::No, Ans::No], // whatever the unread bytes hold
+                Ans::Unread => {
+                    for f in &mut found {
+                        if !matches!(f, Ans::No) {
+                            *f = Ans::Unread;
+                        }
+                    }
+                }
                 Ans::Hit(_) => {}
             }
         }
         found
+    }
+
+    /// What the search of the whole body found for leg `n` of rule `i`: in the
+    /// first of its targets that has something there, the match that ends first.
+    fn whole(&self, i: usize, n: usize, c: &Cond, past: bool) -> Ans<Match> {
+        let Some(w) = self.req.whole.filter(|w| w.read(i, self.req.body_len)) else {
+            return Ans::Unread;
+        };
+        for (k, t) in c.targets.iter().enumerate() {
+            if let (true, Body::Unread) = (t.parts(), self.req.body) {
+                return Ans::Unread;
+            }
+            if let Some(f) = w.found(i, n, k, past) {
+                return Ans::Hit(Match {
+                    suffix: None,
+                    target: t.name(),
+                    key: f.key.clone(),
+                    offset: f.end as usize,
+                });
+            }
+            if let (true, Body::SomeParts(_)) = (t.parts(), self.req.body) {
+                return Ans::Unread;
+            }
+        }
+        Ans::No
     }
 
     /// The first target, and in it the first value, on which every operator
@@ -1385,9 +1558,7 @@ impl<'a> Run<'_, 'a> {
                     };
                     let (bytes, at, cut) = match (t, p.file) {
                         (Target::File(is, not), true) => {
-                            if is.as_ref().is_some_and(|l| !l.iter().any(|x| x == p.class))
-                                || not.iter().any(|x| x == p.class)
-                            {
+                            if !Target::of_class(is, not, p.class) {
                                 continue;
                             }
                             content()

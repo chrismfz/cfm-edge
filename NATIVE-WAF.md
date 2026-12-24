@@ -617,7 +617,7 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
     design must hold against decoys: every needle hit is checked as it
     streams, with a byte budget and no cap on the count.
   - **The automaton is bounded** at load (states and memory): a rule that
-    would pass the bound is not loaded. 1 000 needles take about 9 MB (run).
+    would pass the bound is not loaded ("As built (PR 5)").
   - **An in-window match and a past one are two answers.** The line carries at
     most one token of each for an id: the first leg, in order, that matches
     inside the window, and apart from it the first that matches past it. A
@@ -650,7 +650,8 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
   input the engine did not have: `cfm_body` off, the budget spent, a target
   that could not be read. The Lua decides those, and only those.
   - Legs keep their order: a match before the first unreadable leg is a hit;
-    an unreadable leg before any match is `nr=`. An id is never both.
+    an unreadable leg before any match is `nr=`. An id is never both, but for
+    a match past the window ("As built (PR 5)").
   - It replaces the planned `budget=1`.
   - `native_parse` is strict, so CFM learns the token first, with its own
     count in the parity summary; an older CFM reads such a line as
@@ -863,7 +864,8 @@ stage 3 waits for a week of fleet parity in which:
    (2026-12-23); "As built" below.
 4. **cfm-edge:** transforms, operators, `rx`. **Done** (2026-12-23); "As
    built (PR 4)" below.
-5. **cfm-edge:** `scope: whole`.
+5. **cfm-edge:** `scope: whole`. **Done** (2026-12-24); "As built (PR 5)"
+   below.
 6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
    release carries it all, and a release cut earlier is still an engine 1.
    Its tests run against PR 7's branch of CFM.
@@ -889,7 +891,7 @@ What the text above left open:
   name cut where the bytes read end is no name; a value is read up to there.
 - **A part counts from where its content starts:** one whose content starts
   past the bytes a rule reads is past its window with its names, however early
-  its header stands. `scope: whole` (PR 5) is for what must not have a window.
+  its header stands. `scope: whole` is for what must not have a window.
 - **Parts PHP may read otherwise:** on a `glued=1` body
   (`modules/cfm_body/README.md`) a hit in a part listed counts, and a rule on
   parts without one is in `nr=`. So is one on `body_status` when the
@@ -1004,6 +1006,62 @@ What the text above left open:
   on one that goes on with every kind of byte, and what is said of a
   value cut at every length up to 48 bytes with what is said of the whole one:
   the same, or `nr=`. The fixture in CFM's CI comes with PR 7.
+
+### As built (PR 5)
+
+`cfm_waf/src/whole.rs`; the scanner tells it the values as it reads them
+(`cfm_body`'s `Scanner::with_tap`).
+
+- **`scope` is a field of a condition:** a rule's own or a leg's, next to
+  `where`. Legs with and without it mix in one rule. In an `all_of` it is
+  refused: what stands beside a match is read in the window. So are `multi`,
+  `head`, `raw_max`, a field's `part: name`, any transform but `lowercase`
+  (which it must have; `php` changes nothing), a needle under 5 bytes and one
+  with an upper-case letter, which would find nothing.
+- **All of a condition's needles stand in one value,** in any order: one
+  file, one field, or the raw body. A value may begin in the window and match
+  past it.
+- **In the window or past it** is where a match *ends*, by its raw offset:
+  `past=0` up to `window` bytes, as far as a rule without a scope reads. **`o=` is
+  that offset** (as for `rx`), of the first such match in the body on each side,
+  whichever reading or chunk it came from. The first target of `where` that
+  has one is named.
+- **`nr=` speaks of the window, or of both sides.** It never stands next to a
+  `past=0` hit of its id, and may next to a `past=1` one, which counts all the
+  same. A hit in the window with nothing known past it is only the hit.
+- **What is not known:** a file or a field with `cfm_body` off, under a
+  Content-Type changed since, or not found in parts PHP may read otherwise
+  (`glued=1`); a rule whose `when` matches only after the body was read. The
+  raw bytes are searched with `cfm_body` off too.
+- **An archive** under a name that is not a script's is skipped, as the markers
+  skip it, so a `class` that names only archives finds next to nothing. The
+  `raw` target still reads its bytes.
+- **The request's budget does not touch the search,** which is over when it is
+  asked. What a rule asks beside it is paid for as always, an `all_of` or a leg
+  without a scope before it: with the budget spent that is `nr=`.
+- **What a file may ask for:** 16 KB of needles in all (one counts twice when its
+  condition reads both `raw` and parts), 1024 targets, 64 needles together in
+  one condition, and at most 32 needles that end at one byte (one inside the
+  other's end, or the same one for several targets), on `raw` and on parts each.
+  A rule past any of them is left out, and takes nothing from the others. The automata are full tables, about 1 KB for a needle's
+  byte, taken from the file's 64 MB; a request holds about 130 bytes a target.
+- **What it costs** (100 MB, 2026-12-24, one core; the scanner alone, then with
+  three needles on the raw bytes or on parts, then with 600 on both):
+  - a file of text 0.6 s, 0.65 to 0.8, 1.0; a binary file 0.3, 0.55, 0.75;
+  - pairs, `a=&` 1.0, 1.0 to 1.2, 1.2; `a=x&` 1.0, 1.0 to 1.3, 1.4; `a=%61&`
+    0.6 to 0.75, 1.0 to 1.1, 1.3;
+  - a file of line ends 1.7, 1.7 to 3.0, 3.1: the scanner hands it over in the
+    smallest pieces.
+
+  So 1 to 7 ns a byte on top, 14 on a file of line ends. The worst rules file
+  (needles like `aaaaa`, `aaaaaa`, … for files and fields, on a file of `a`)
+  takes 0.2 us a byte, 0.5 with as many on `raw`: do not write such needles.
+- **The tests:** `cfm_waf/tests/whole.rs` and the fuzz target `parts` compare it
+  with a plain search of the values on made-up bodies, whole and in chunks; `scan`
+  checks that what the scanner tells does not depend on the chunks.
+  `tests/t/cfm_waf.t` 40 to 47 are the module's.
+- **Before a rule uses it,** CFM reads `past=` and holds the new id (PR 8).
+  CFM's schema test refuses `scope` until then.
 
 ### Gates
 

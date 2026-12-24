@@ -1,0 +1,7 @@
+{"version": 1, "window": 256, "rules": [
+{"id": 1, "tag": "RAW", "scope": "whole", "where": [{"t": "raw"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php", "eval("]}]},
+{"id": 2, "tag": "RAWALL", "scope": "whole", "where": [{"t": "raw"}], "tf": ["lowercase"], "match": [{"op": "pm_all", "v": ["$_get", "eval(", "=eval"]}]},
+{"id": 3, "tag": "FILE", "scope": "whole", "where": [{"t": "file"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php", "$_get"]}]},
+{"id": 4, "tag": "FIELD", "scope": "whole", "where": [{"t": "field"}], "tf": ["php", "lowercase"], "match": [{"op": "pm_all", "v": ["$_get", "eval("]}]},
+{"id": 5, "tag": "CLASS", "scope": "whole", "where": [{"t": "file", "class_not": ["text", "php"]}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["eval("]}, {"op": "pm", "v": ["$_get", "<?php"]}]}
+]}

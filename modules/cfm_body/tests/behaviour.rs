@@ -1218,3 +1218,28 @@ fn a_marker_in_escapes_is_placed_where_the_body_has_it() {
     );
     assert_eq!(at(1, "php_tag").raw_end, b.len() as u64);
 }
+
+/// Two parts may read the same in a line that ran out of room: an empty file
+/// whose name says something, shortened, and one whose name says nothing.
+/// `hidden=` counts what the scanner knows, not what the line shows.
+#[test]
+fn a_short_line_counts_what_it_hides() {
+    let file = |head: &str, content: &str| {
+        format!("--b\r\nContent-Disposition: form-data; name=\"n\"; {head}\r\n\r\n{content}\r\n")
+    };
+    let shell = "<?php system($_GET[1]); ?>".repeat(3);
+    let b = [
+        file("filename=\"plain\"", ""),
+        file("filename=\"<?php $_GET\"\r\nContent-Type: text/plain", ""),
+        file("filename=\"x\"", &shell),
+        "--b--\r\n".into(),
+    ]
+    .concat();
+    let f = scan(CT_B, b.as_bytes());
+    let evidence = f.parts.iter().filter(|p| p.evidence()).count();
+    assert_eq!((f.parts.len(), evidence), (3, 2));
+    assert_eq!(f.parts[1].token_compact(), f.parts[0].token());
+    let short = f.summary_max(120);
+    assert!(short.contains(" F:n:-:-:empty:0 "), "{short}");
+    assert!(short.ends_with(" drop=2 hidden=1"), "{short}");
+}

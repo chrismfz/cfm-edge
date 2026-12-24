@@ -66,7 +66,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **The line.** `v=1 set=<12 hex> done=1`, then `nr=<id>,…` when a rule's
   input was missing, and one
   `<id>:<tag>;t=<target>[;k=<name>];o=<offset>;past=<0|1>` per hit (`o=`: the
-  offset in the raw body; a hit on a part's name or type says where its
+  offset in the raw body, of a `"scope": "whole"` rule the one behind the match; a hit on a part's name or type says where its
   content starts, one on a `header` or `body_status` is the offset in that
   value; `rx` says where its match ends). `k=` is the field's name, at most 64 bytes of it. No line ("not
   found") for a body not read, cut short, or without a loaded rule: not
@@ -76,10 +76,13 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
   (4 MB of matching, about 5 to 10 ms at worst). Its Lua twin decides. A rule is
-  never in `nr=` and hit.
+  never in `nr=` and hit in the window; one with `"scope": "whole"` may also
+  have a `past=1` hit, next to either.
 - **Per request** it keeps the body's first bytes, in the same body filter as
   `cfm_body`: as many as the rules that the request's method and Content-Type
   let run read (256 for 416; at most `window`), freed once the line is made.
+  A rule with `"scope": "whole"` searches the whole body as it goes by, of
+  which nothing is kept.
   It evaluates on the variable's first read. The parts are the scanner's
   (`Facts::ranges`), so a rule on a file or a field needs `cfm_body on`; so
   does `body_status` (`malformed` for a multipart body without a boundary;
@@ -100,7 +103,8 @@ transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
 `compress_ws`, `cmdline` and `escape_seq`, the operators `pm`, `pm_all`, `eq`,
 `prefix`, `suffix`, `rx`, `byte_range`, `validate_utf8`, `validate_urlenc` and
 `check` (one check: `php_file_start`, rule 416's twin) with `negate`, `multi`
-(what each means: NATIVE-WAF.md, "As built (PR 4)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
+(what each means: NATIVE-WAF.md, "As built (PR 4)"), `"scope": "whole"` ("As
+built (PR 5)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says `engine=1` until
@@ -327,7 +331,8 @@ same for `cfm_waf_rules`: rule 416 through `raw_head` (octet-stream,
 urlencoded, chunked), a multipart body, a cut body, a GET, a bad, missing
 and partly unloadable file, the FFI, `body_status` with `cfm_body on`, and
 the body targets with rule 402's shape (legs, `nr=`, small chunks, HTTP/2
-frames, the 2 KB line).
+frames, the 2 KB line), the transforms and operators, and `"scope": "whole"`
+(past 32 KB, on disk, in small chunks and HTTP/2 frames).
 
 ## Turning it on
 

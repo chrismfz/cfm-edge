@@ -479,6 +479,38 @@ pub struct Range {
     pub end: u64,
 }
 
+/// What a scan says of the parts PHP registers as it reads them
+/// ([`Scanner::with_tap`]): for a search over whole values, which are not kept.
+///
+/// The bytes are the ones the markers are searched in, decoded: a compressed
+/// archive in a file without a script's name is not among them (`Policy::scan`),
+/// or only from where PHP may begin another part in it (`Facts::glued`). An
+/// empty value may go unsaid.
+///
+/// `inside`: PHP's own reading behind a file it cancelled (`Part::inside`),
+/// which runs next to the first one: two values may be open at once, one of
+/// each. What either says does not depend on the chunks; do not count on which
+/// of the two is heard first.
+#[derive(Debug)]
+pub enum Tap<'b> {
+    /// A value begins, and that reading's last one is over.
+    Part {
+        inside: bool,
+        file: bool,
+        /// at least the name's first 64 bytes
+        name: &'b [u8],
+        /// of a file: a field's may not be worked out
+        class: Class,
+    },
+    /// Its next bytes. `at` is the raw offset of the first, and the others stand
+    /// behind it one by one (an escape: where its last byte stands).
+    Bytes {
+        inside: bool,
+        at: u64,
+        bytes: &'b [u8],
+    },
+}
+
 impl Facts {
     /// One line, the shape of the Lua `kind=parts_req` line, for logs and tests.
     pub fn summary(&self) -> String {
@@ -1044,6 +1076,8 @@ pub struct Scanner<'a> {
     spare_name: Vec<u8>,
     /// `with_ranges`: 0 without it.
     ranges_upto: u64,
+    /// `with_tap`.
+    tap: Option<Box<dyn FnMut(Tap) + 'a>>,
 }
 
 enum State {
@@ -1110,6 +1144,7 @@ impl<'a> Scanner<'a> {
             spare: None,
             spare_name: Vec::new(),
             ranges_upto: 0,
+            tap: None,
         };
         if matches!(sc.st, State::Raw) {
             if enc == Encoding::Multipart {
@@ -1234,7 +1269,7 @@ impl<'a> Scanner<'a> {
             if !s.decided {
                 // what `decide` asks of the key is whether there is one
                 s.part.php_key = key_of(&name).then(Vec::new);
-                self.decide(s);
+                self.decide_named(s, Some(&name));
             }
             if s.part.size >= MAGIC_LEN as u64 || self.room_for(&s.part).is_some() {
                 s.part.set_name(&name, self.limits.max_name);
@@ -1242,6 +1277,12 @@ impl<'a> Scanner<'a> {
             }
             if s.part.evidence() {
                 self.facts.unkept_evidence += 1;
+            }
+        } else if self.tap.is_some() && !s.head.is_empty() {
+            s.part.php_key = key_of(&name).then(Vec::new);
+            self.tap_part(&s.part, Some(&name));
+            for r in runs(&s.head_raw) {
+                self.tap_bytes(&s.part, s.head_raw[r.start], &s.head[r]);
             }
         }
         self.spare_name = name;
@@ -1285,6 +1326,34 @@ impl<'a> Scanner<'a> {
     pub fn with_ranges(mut self, upto: u64) -> Self {
         self.ranges_upto = upto;
         self
+    }
+
+    /// Also say to `tap` what the values of the parts PHP registers hold.
+    pub fn with_tap(mut self, tap: impl FnMut(Tap) + 'a) -> Self {
+        self.tap = Some(Box::new(tap));
+        self
+    }
+
+    // A value begins. `name` when the part does not have it yet.
+    fn tap_part(&mut self, part: &Part, name: Option<&[u8]>) {
+        if let Some(tap) = self.tap.as_mut().filter(|_| part.php_key.is_some()) {
+            tap(Tap::Part {
+                inside: self.in_alt,
+                file: part.file,
+                name: name.unwrap_or(&part.name),
+                class: part.class,
+            });
+        }
+    }
+
+    fn tap_bytes(&mut self, part: &Part, at: u64, bytes: &[u8]) {
+        if let Some(tap) = self.tap.as_mut().filter(|_| part.php_key.is_some()) {
+            tap(Tap::Bytes {
+                inside: self.in_alt,
+                at,
+                bytes,
+            });
+        }
     }
 
     // The part just opened is one PHP registers.
@@ -1334,6 +1403,11 @@ impl<'a> Scanner<'a> {
     // The class is known (MAGIC_LEN bytes, or the part ended): decide the
     // policy and replay the head through the matcher.
     fn decide(&mut self, s: &mut Sink) {
+        self.decide_named(s, None);
+    }
+
+    // `name`: the part's, when it does not have it yet.
+    fn decide_named(&mut self, s: &mut Sink, name: Option<&[u8]>) {
         s.decided = true;
         if let Some(name) = s.pending_name.take() {
             s.part.set_name(&name, self.limits.max_name);
@@ -1365,17 +1439,13 @@ impl<'a> Scanner<'a> {
         s.weak_off = !script
             && (s.part.class.group().is_some_and(magic::Group::binary)
                 || matches!(s.part.class, Class::Ole | Class::Elf | Class::Exe));
+        self.tap_part(&s.part, name);
         if s.part.scanned {
             s.matcher = Some(Matcher::new(self.needles));
             let head = std::mem::take(&mut s.head);
             let raw = std::mem::take(&mut s.head_raw);
-            // in runs that are contiguous in the body (an escape ends one)
-            let mut from = 0;
-            for j in 1..=head.len() {
-                if j == head.len() || raw[j] != raw[j - 1] + 1 {
-                    self.match_bytes(s, &head[from..j], from as u64, raw[from]);
-                    from = j;
-                }
+            for r in runs(&raw) {
+                self.match_bytes(s, &head[r.clone()], r.start as u64, raw[r.start]);
             }
             if s.part.size < MAGIC_LEN as u64 {
                 // the part ended: the buffers may serve the next one
@@ -1388,6 +1458,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn match_bytes(&mut self, s: &mut Sink, bytes: &[u8], dec_base: u64, raw_base: u64) {
+        self.tap_bytes(&s.part, raw_base, bytes);
         let window = self.limits.window;
         let needles = self.needles;
         let totals = &mut self.totals;
@@ -1498,6 +1569,15 @@ impl<'a> Scanner<'a> {
         }
         self.sink = Some(s);
     }
+}
+
+/// The runs of bytes that stand one behind the other in the body (an escape
+/// ends one), by their raw offsets.
+fn runs(raw: &[u64]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut from = 0;
+    (1..=raw.len()).filter_map(move |j| {
+        (j == raw.len() || raw[j] != raw[j - 1] + 1).then(|| std::mem::replace(&mut from, j)..j)
+    })
 }
 
 // ── media type, boundary ───────────────────────────────────────────────────
