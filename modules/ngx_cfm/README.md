@@ -262,7 +262,7 @@ server's own certificate, and the handshake goes on. A server whose
 - `cfm_certs_aside_v1()` gives how many pairs are set aside;
   `cfm_certs_alone_v1()` always says 1.
 
-## The country and ASN table (`cfm_geo_table`, shadow)
+## The country and ASN table (`cfm_geo_table`)
 
 `cfm_geo_table <path> [max=<size>] [interval=<time>] [owner=<uid>];` in the
 http block loads the table the cfm daemon builds
@@ -277,7 +277,8 @@ workers. Off when absent: no zone, no timer, and each process says so at info
 | `owner=` | 0 | whose file it must be, writable by nobody else |
 
 Two variables answer for the client's address, after the real-IP step. They
-always exist, and nothing decides from them:
+always exist, and the module decides nothing from them (CFM's Lua may, where
+`cfm edge geo native on`; NATIVE-GEO.md, G3):
 
 | | `$cfm_geo_cc` | `$cfm_asn` |
 |---|---|---|
