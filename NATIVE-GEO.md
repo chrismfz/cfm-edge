@@ -149,7 +149,8 @@ records, and IPLocate's country file of 2026-12-24 divides at most 8,377 /64s
 table because of one record. So the builder gives such a /64 the answer of its largest part,
 counts the /64s (`cfm edge geo` says how many), and refuses a database where
 they are more than one in twenty of the IPv6 ranges; the operator can accept
-one. IPLocate's file is at 1.7 % at most. (The first version counted records
+one, and the table keeps the count, so that the next is not refused for the
+same. IPLocate's file is at 1.7 % at most. (The first version counted records
 instead, with no override: the same file was at 3.6 %.)
 
 **What the builder refuses to write** (the last good file stays, and the error
