@@ -53,5 +53,7 @@
  {"id": 62, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "byte_range", "v": "32-126"}]},
  {"id": 63, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "validate_utf8"}]},
  {"id": 64, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "validate_urlenc"}]},
- {"id": 65, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "rx", "v": "a\\b|\\Bb"}]}
+ {"id": 65, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "rx", "v": "a\\b|\\Bb"}]},
+ {"id": 66, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_short_tag", "negate": true}]},
+ {"id": 67, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_short_tag_code", "negate": true}]}
 ]}

@@ -30,7 +30,8 @@
 #         (multipart, urlencoded) and the raw bytes, one on each side of it, over
 #         small chunks and HTTP/2 frames, in a body nginx writes to disk, behind
 #         300 decoy files, with cfm_body off and a Content-Type changed later;
-#   48    rule 402's two checks, end to end: code, and text that is none.
+#   48    rule 402's two checks, end to end: code, and text that is none;
+#   49    rule 415: code in a file of the body's first 16 KB, and chance bytes.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -59,6 +60,7 @@ sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]"
     open my $h, "<", $f or die "$f: $!";
     <$h> }
 our $R402 = join "", fixture("rule-402.json");
+our $R415 = join "", fixture("rule-415.json");
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
 our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
 our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
@@ -145,7 +147,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=3 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -241,7 +243,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=3 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -258,7 +260,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=3 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -304,7 +306,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=2 416=1 402=0 other=0 short=0
+v1=3 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1020,5 +1022,26 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
  (map { qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/ } 1 .. 2),
  qr/ done=1\]$/,
  qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/]
+--- no_error_log
+[error]
+
+
+=== TEST 49: rule 415: PHP or JSP code in a file, what chance puts in a photo, and the 16 KB it reads
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R415)
+--- raw_request eval
+[map { ::post("/up", ::mp(['t', undef, '<?php <jsp:'], ['a', 'a.jpg', 'x'], ['up', 'b.jpg', "\xff\xd8\xff" . $_]), ct => $::MP) }
+  '<?PHP f()', '<? Echo $a; f();', '<JSP:x', "<?ABC(\xff", "<?ABC(\xff <JSP:x", '<?xml version="1.0"?>',
+  "." x 15000 . '<? system($a);', "." x 16384 . '<?php']
+--- response_body_like eval
+[(map { qr/ done=1 415:UPLOAD_PHP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/ } 1 .. 2),
+ qr/ done=1 415:UPLOAD_JSP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1 415:UPLOAD_PHP_TAG_CHANCE;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1 415:UPLOAD_JSP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 415:UPLOAD_PHP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1\]$/]
 --- no_error_log
 [error]

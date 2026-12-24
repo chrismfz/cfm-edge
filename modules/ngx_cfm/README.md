@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=2 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=3 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -103,15 +103,16 @@ transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
 `compress_ws`, `cmdline` and `escape_seq`, the operators `pm`, `pm_all`, `eq`,
 `prefix`, `suffix`, `rx`, `byte_range`, `validate_utf8`, `validate_urlenc` and
 `check` (`php_file_start`, rule 416's twin; `php_short_echo` and
-`php_opener_loose`, rule 402's) with `negate`, `multi`
+`php_opener_loose`, rule 402's; `php_short_tag` and `php_short_tag_code`, rule
+415's) with `negate`, `multi`
 (what each means: NATIVE-WAF.md, "As built (PR 4)"), `"scope": "whole"` ("As
 built (PR 5)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=2` (engine 1: `raw_head`, `header`, `body_status`, `php`, `lowercase`,
-`pm`, `pm_all`, `eq`, `php_file_start`). A change to `cfm_waf`
-runs `make fuzz-waf` before a canary.
+`engine=3` (engine 2: all of that but rule 415's checks; engine 1: `raw_head`,
+`header`, `body_status`, `php`, `lowercase`, `pm`, `pm_all`, `eq`,
+`php_file_start`). A change to `cfm_waf` runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 

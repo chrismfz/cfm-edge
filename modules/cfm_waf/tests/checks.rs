@@ -1,7 +1,7 @@
-//! Rule 402's checks against the Lua they are twins of: cases with an answer
+//! Rules 402's and 415's checks against the Lua they are twins of: cases with an answer
 //! CFM's own tests give, `fixtures/checks.tsv` (CFM's Lua, recorded), and with
 //! `CFM_WAF_LUA` (`make test-rust`) the Lua itself on made-up values, the whole
-//! rule too. `CFM_WAF_LUA_RECORD=1` writes `fixtures/checks.tsv` anew.
+//! rules too. `CFM_WAF_LUA_RECORD=1` writes `fixtures/checks.tsv` anew.
 use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use cfm_waf::{checks, Body, BodyStatus, Part, Request, RuleSet};
@@ -9,7 +9,8 @@ use lua::{hex, unhex, Gen};
 
 mod lua;
 
-const RULE: &str = include_str!("fixtures/rule-402.json");
+const R402: &str = include_str!("fixtures/rule-402.json");
+const R415: &str = include_str!("fixtures/rule-415.json");
 
 fn check(name: &str, value: &[u8]) -> &'static str {
     let c = checks::lookup(name).unwrap_or_else(|| panic!("no {name}"));
@@ -109,7 +110,121 @@ fn php_opener_loose_cases() {
     }
 }
 
-const CHECKS: [&str; 2] = ["php_short_echo", "php_opener_loose"];
+/// `scripts/tests/cfm_waf_php_body_deep_test.lua`'s and the edges of each reading.
+#[test]
+fn php_short_tag_cases() {
+    // code, wherever it stands
+    let code: [&[u8]; 20] = [
+        b"<? echo $a; ?>",
+        b"<?$a=$_cookie;$a[0]($a[1]);",
+        b"<? /**/ $a=$_cookie;$a[0]($a[1]);",
+        b"<?=`{${'http_x'}}`;$h=getallheaders();echo`{$h['x']}`?>",
+        b"<?$c=getenv('http_x');echo`$c`;?>",
+        b"<? include $_get[f]; ?>",
+        b"<?=__('login')?>",
+        b"<? ;{;} system(1);",
+        b"<?/**/abc(1);",
+        b"<?if($x){}",
+        b"<?ab /**/ (1);<?abc /**/ (1);",
+        b"<?@system(1);",
+        b"<?\\system(1);",
+        b"<?#x\nab(1);<?#x\nabc(1);",
+        b"<? $$a=f();",
+        b"<? $\x80=f();",
+        b"<?$a-f();",
+        b"<?die;f()",
+        b"<? x(1);",
+        b"<??><? a();",
+    ];
+    // no opener's, whatever stands around it
+    let none: [&[u8]; 16] = [
+        b"",
+        b"<?",
+        b"<? ",
+        b"<?;",
+        b"<?;}/*",
+        b"<?xml version=\"1.0\"?>",
+        b"<?ab(1);",
+        b"<?$a+1;",
+        b"<?$$a;f()",
+        b"<?$\x80a=1;",
+        b"<? $1;f()",
+        b"<? a b()",
+        b"<? 1+system(1)",
+        b"<?\x0c$a;",
+        b"<?= 3 ?>",
+        b"<?/* echo 1;",
+    ];
+    // read as code, but by chance in a file that says it is binary
+    let chance: [&[u8]; 6] = [
+        b"<?buh(8n\x8f\xc8",
+        b"<?=(\x8f[2\xc8",
+        b"<?g7x(\x90\x91",
+        b"<?$ey`:\x96\x97",
+        b"<?=v;}hz\xc8",
+        b"<? echo $a; ?>",
+    ];
+    for (all, want) in [(&code[..], "1"), (&chance[..], "1"), (&none[..], "0")] {
+        for v in all {
+            let text = String::from_utf8_lossy(v);
+            assert_eq!(check("php_short_tag", v), want, "{text:?}");
+            assert_eq!(check("php_short_tag_code", v), want, "{text:?}");
+        }
+    }
+    #[rustfmt::skip]
+    let magic: [&[u8]; 16] = [
+        b"%pdf-", b"\xff\xd8\xff", b"\x89png", b"gif8", b"riff", b"ii*\0", b"mm\0*", b"\0\0\x01\0",
+        b"\xd0\xcf\x11\xe0", b"{\\rtf", b"id3", b"flac", b"oggs", b"\x1ae\xdf\xa3", b"\0\0\0\x18ftyp",
+        b"abcdftyp",
+    ];
+    for m in magic {
+        for v in chance {
+            assert_eq!(
+                check("php_short_tag_code", &[m, v].concat()),
+                "0",
+                "{m:?} {v:?}"
+            );
+            assert_eq!(
+                check("php_short_tag_code", &[m, v, b"<?f();"].concat()),
+                "1"
+            );
+            // one byte before them, and they say nothing
+            assert_eq!(check("php_short_tag_code", &[b".", m, v].concat()), "1");
+        }
+    }
+    let gif = |v: &[u8]| check("php_short_tag_code", &[b"gif8<?ab1(\x80", v].concat());
+    // what a statement has to have: an end, and something that runs
+    for (v, want) in [
+        ("<?a;", "0"),
+        ("<?a(", "0"),
+        ("<?a(;", "1"),
+        ("<?a(?>", "1"),
+        ("<?`;", "1"),
+        ("<?include;", "1"),
+        ("<?require;", "1"),
+        ("<?a(\t\r\n;", "1"),
+        ("<?a(\x0b;", "0"),
+        ("<?a(\x7f;", "0"),
+        ("<?a?>(", "0"),
+    ] {
+        assert_eq!(gif(v.as_bytes()), want, "{v:?}");
+    }
+    // 256 bytes behind the opener are read
+    for (n, want) in [(254, "1"), (255, "0")] {
+        assert_eq!(gif(format!("<?({};", "a".repeat(n)).as_bytes()), want);
+    }
+    // and 64 openers, the one in front among them
+    for (n, want) in [(63, "0"), (64, "1")] {
+        assert_eq!(gif("<?1".repeat(n).as_bytes()), want);
+    }
+}
+
+const CHECKS: [&str; 4] = [
+    "php_short_echo",
+    "php_opener_loose",
+    "php_short_tag",
+    "php_short_tag_code",
+];
 
 #[rustfmt::skip]
 const ECHO: &[&[u8]] = &[
@@ -128,10 +243,49 @@ const LOOSE: &[&[u8]] = &[
     b"\0", b"\xff", b":", b"-",
 ];
 
-/// Half of them start where the check does.
+#[rustfmt::skip]
+const TAG: &[&[u8]] = &[
+    b"<?", b"<?", b"<?", b"<?", b"<?=", b"?>", b"$", b"$x", b"$xy", b"$x=", b"$_", b"$$", b"$\x80", b"a", b"ab",
+    b"abc", b"abc(", b"a(", b"(", b"if", b"for ", b"while(", b"foreach", b"switch(", b"echo", b"print ", b"include",
+    b"include_once", b"require", b"exit", b"_(", b"__(", b";", b";", b";", b"{", b"}", b" ", b" ", b"\t", b"\r",
+    b"\n", b"@", b"\\", b"/*", b"*/", b"/**/", b"//", b"#", b"#[", b"`", b"1", b"=", b"-", b"[", b"\x0b",
+    b"\x0c", b"\0", b"\x7f", b"\xff", b"\xff", b"~", b"'x'", b"xml ",
+];
+const HEADS: &[&[u8]] = &[
+    b"%pdf-",
+    b"\xff\xd8\xff",
+    b"\x89png",
+    b"gif8",
+    b"riff",
+    b"....ftyp",
+    b"id3",
+    b"gif9",
+    b"",
+];
+
+/// Most of them start where the check does.
 fn value(g: &mut Gen, name: &str) -> Vec<u8> {
-    let words = [ECHO, LOOSE][usize::from(name == CHECKS[1])];
     let mut v = Vec::new();
+    if let Some(i) = CHECKS[2..].iter().position(|c| *c == name) {
+        if i == 1 {
+            v.extend_from_slice(g.of(HEADS));
+        }
+        // a value of many openers, or of long statements, now and then
+        let n = [1, 1, 1, 1, 1, 1, 1, 30][g.next(8)] * (1 + g.next(8));
+        for _ in 0..n {
+            if g.next(3) > 0 {
+                v.extend_from_slice(b"<?");
+            }
+            for _ in 0..g.next(5) {
+                v.extend_from_slice(g.of(TAG));
+            }
+            if g.next(12) == 0 {
+                v.extend(std::iter::repeat_n(b"a(\t"[g.next(3)], 240 + g.next(20)));
+            }
+        }
+        return v;
+    }
+    let words = [ECHO, LOOSE][usize::from(name == CHECKS[1])];
     if name == CHECKS[0] && g.next(4) > 0 {
         v.extend_from_slice(b"<?=");
     }
@@ -153,7 +307,7 @@ fn value(g: &mut Gen, name: &str) -> Vec<u8> {
 
 #[test]
 fn recorded() {
-    let mut n = [[0; 2]; 2];
+    let mut n = [[0; 2]; 4];
     for l in include_str!("fixtures/checks.tsv")
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -194,18 +348,21 @@ fn lua_itself() {
     let asked: Vec<_> = fixed
         .into_iter()
         .map(|v| (CHECKS[0], v.into_bytes()))
-        .chain((0..300_000).map(|i| {
-            let c = CHECKS[usize::from(i % 4 == 0)];
+        .chain((0..600_000).map(|i| {
+            let c = match i {
+                0..300_000 => CHECKS[usize::from(i % 4 == 0)],
+                _ => CHECKS[2 + i % 2],
+            };
             (c, value(&mut g, c))
         }))
         .collect();
     let Some(answers) = lua::ask(&asked) else {
         return;
     };
-    let mut n = [[0; 2]; 2];
+    let mut n = [[0; 2]; 4];
     for ((c, v), lua) in asked.iter().zip(&answers) {
         assert_eq!(check(c, v), lua, "{c} on {:?}", String::from_utf8_lossy(v));
-        n[usize::from(*c == CHECKS[1])][usize::from(lua == "1")] += 1;
+        n[CHECKS.iter().position(|k| k == c).unwrap()][usize::from(lua == "1")] += 1;
     }
     // neither answer is rare
     assert!(n.iter().flatten().all(|&n| n > 10_000), "{n:?}");
@@ -229,9 +386,9 @@ fn lua_itself() {
     }
 }
 
-/// Rule 402 on a body as the module gives it: the scanner's parts, the raw
+/// A rule on a body as the module gives it: the scanner's parts, the raw
 /// window. The hit's tag, `nil`, or `nr` (it could not say).
-fn rule_402(set: &RuleSet, needles: &Needles, body: &[u8]) -> String {
+fn answer(set: &RuleSet, needles: &Needles, body: &[u8]) -> String {
     let ct = b"multipart/form-data; boundary=b";
     let mut s = Scanner::new(needles, ct, Limits::default(), Policy::default()).with_ranges(32768);
     s.feed(body);
@@ -267,10 +424,14 @@ fn rule_402(set: &RuleSet, needles: &Needles, body: &[u8]) -> String {
     hits.first().map_or(none.into(), |h| h.tag.clone())
 }
 
-fn rules() -> RuleSet {
-    let file = format!(r#"{{"version": 1, "engine_min": 1, "window": 32768, "rules": [{RULE}]}}"#);
+fn rules(rule: &str) -> RuleSet {
+    let file = format!(r#"{{"version": 1, "engine_min": 1, "window": 32768, "rules": [{rule}]}}"#);
     let set = RuleSet::load(file.as_bytes());
-    assert!(set.is_loaded(402), "{}", set.summary());
+    assert!(
+        set.error.is_none() && set.not_loaded.is_empty(),
+        "{}",
+        set.summary()
+    );
     set
 }
 
@@ -279,7 +440,7 @@ fn rules() -> RuleSet {
 /// they need not agree: NATIVE-WAF.md, "Where the twins can disagree".)
 #[test]
 fn rule_402_is_the_luas() {
-    let (set, needles) = (rules(), Needles::new());
+    let (set, needles) = (rules(R402), Needles::new());
     let mut g = Gen(0x40_2402);
     #[rustfmt::skip]
     let words: &[&[u8]] = &[
@@ -315,7 +476,7 @@ fn rule_402_is_the_luas() {
     };
     let mut n = std::collections::BTreeMap::new();
     for ((_, b), lua) in asked.iter().zip(&answers) {
-        let got = rule_402(&set, &needles, b);
+        let got = answer(&set, &needles, b);
         if got != "nr" {
             assert_eq!(&got, lua, "{:?}", String::from_utf8_lossy(b));
         }
@@ -326,11 +487,11 @@ fn rule_402_is_the_luas() {
 
 #[test]
 fn rule_402_legs() {
-    let (set, needles) = (rules(), Needles::new());
+    let (set, needles) = (rules(R402), Needles::new());
     let file = |pad: usize, content: &str| {
         let head = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.jpg\"\r\n\r\n";
         let b = format!("{head}{}{content}\r\n--b--\r\n", ".".repeat(pad));
-        rule_402(&set, &needles, b.as_bytes())
+        answer(&set, &needles, b.as_bytes())
     };
     for (content, tag) in [
         ("<?PHP x", "UPLOAD_PHP_TAG"),
@@ -347,7 +508,108 @@ fn rule_402_legs() {
     }
     // a field is no file
     let b = b"--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<? $_GET[1]\r\n--b--\r\n";
-    assert_eq!(rule_402(&set, &needles, b), "nil");
+    assert_eq!(answer(&set, &needles, b), "nil");
+}
+
+/// Rule 415 on bodies whose parts PHP stores. On one file it says what the Lua
+/// says, tag for tag, where chance counts and where it does not. (`_CHANCE`: the
+/// Lua's gate decides whether it counts.) On more of them it hits when the Lua
+/// does: the Lua reads file by file, a rule leg by leg, so the tag may be the
+/// other one's.
+#[test]
+fn rule_415_is_the_luas() {
+    let (set, needles) = (rules(R415), Needles::new());
+    let mut g = Gen(0x41_5415);
+    #[rustfmt::skip]
+    let words: &[&[u8]] = &[
+        b"<?PHP", b"<?=$x", b"<?= 1 ?>", b"<?=system('id')", b"<JSP:x", b"<jsp:", b"<? ", b"<?", b"<?$a=f();", b"<?abc(",
+        b"<?ABC(\xff", b"<?Echo ", b"<?xml version='1'?>", b"\r\n", b"\r\n--b\r\n", b"--b", b"\xff", b"\xff", b";",
+        b"a", b"\0", b"(", b"include 'x'",
+    ];
+    let mut asked = Vec::new();
+    for i in 0..16_000 {
+        let mut b = Vec::new();
+        // the bytes that matter around the 16 KB that are read, or in the first file
+        let mut pad = [0, 0, 16000 + g.next(420), 600][g.next(4)];
+        let files = if i % 2 == 0 { 1 } else { 2 + g.next(3) };
+        for i in 0..files {
+            if g.next(3) == 0 {
+                b.extend_from_slice(
+                    b"--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php <jsp:\r\n",
+                );
+            }
+            b.extend_from_slice(
+                format!("--b\r\nContent-Disposition: form-data; name=\"f{i}\"; filename=\"a.jpg\"\r\n\r\n").as_bytes(),
+            );
+            b.extend_from_slice(g.of(&[b"%PDF-1", b"\xff\xd8\xff", b"GIF89a", b"text"]));
+            b.extend(std::iter::repeat_n(b'.', std::mem::take(&mut pad)));
+            for _ in 0..g.next(5) {
+                b.extend_from_slice(g.of(words));
+            }
+            b.extend_from_slice(b"\r\n");
+        }
+        b.extend_from_slice([&b"--b--\r\n"[..], b"--b--", b""][g.next(3)]);
+        asked.push(("rule_415", b.clone()));
+        asked.push(("rule_415_waived", b));
+    }
+    let Some(answers) = lua::ask(&asked) else {
+        return;
+    };
+    let mut n = std::collections::BTreeMap::new();
+    for (i, (two, lua)) in asked.chunks(2).zip(answers.chunks(2)).enumerate() {
+        let b = &two[0].1;
+        let got = answer(&set, &needles, b);
+        let text = String::from_utf8_lossy(b);
+        *n.entry(got.clone()).or_insert(0) += 1;
+        if got == "nr" {
+            continue;
+        }
+        let chance = got == "UPLOAD_PHP_TAG_CHANCE";
+        let waived = if chance { "nil" } else { &got };
+        assert_eq!(got == "nil", lua[0] == "nil", "{text:?}");
+        assert_eq!(waived == "nil", lua[1] == "nil", "{text:?}");
+        // `<jsp:` behind a chance opener: the Lua names the opener
+        if i % 2 == 0 {
+            assert_eq!(waived, lua[1], "{text:?}");
+            if got != "UPLOAD_JSP_TAG_DEEP" {
+                assert_eq!(
+                    chance || lua[0] == got,
+                    lua[0] != "UPLOAD_JSP_TAG_DEEP",
+                    "{text:?}"
+                );
+            }
+        }
+    }
+    assert!(n.len() == 5 && n.values().all(|&n| n > 300), "{n:?}");
+}
+
+#[test]
+fn rule_415_legs() {
+    let (set, needles) = (rules(R415), Needles::new());
+    let file = |pad: usize, content: &[u8]| {
+        let head = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.jpg\"\r\n\r\n";
+        let mut b = format!("{head}GIF89a{}", ".".repeat(pad)).into_bytes();
+        b.extend_from_slice(content);
+        b.extend_from_slice(b"\r\n--b--\r\n");
+        answer(&set, &needles, &b)
+    };
+    let cases: [(&[u8], &str); 7] = [
+        (b"<?PHP x", "UPLOAD_PHP_TAG_DEEP"),
+        (b"<?=$_GET[1]?>(", "UPLOAD_PHP_TAG_CHANCE"),
+        (b"<? eval($_POST[1]);", "UPLOAD_PHP_TAG_DEEP"),
+        (b"<?ABC(\xff", "UPLOAD_PHP_TAG_CHANCE"),
+        (b"<?ABC(\xff<JSP:useBean", "UPLOAD_JSP_TAG_DEEP"),
+        (b"<?xml version='1.0'?>", "nil"),
+        (b"<?= 3 ?>", "nil"),
+    ];
+    for (content, tag) in cases {
+        assert_eq!(file(0, content), tag, "{content:?}");
+        assert_eq!(file(9000, content), tag, "{content:?}");
+        assert_eq!(file(16384, content), "nil", "{content:?}");
+    }
+    // a field is no file
+    let b = b"--b\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n<?php\r\n--b--\r\n";
+    assert_eq!(answer(&set, &needles, b), "nil");
 }
 
 /// What a check says of a value's first bytes, and what it pays.
@@ -358,7 +620,7 @@ fn a_cut_value_and_the_budget() {
             r#"{{"id": {id}, "tag": "T{id}", "where": [{{"t": "field"}}], "match": [{{"op": "check", "v": "{check}", "negate": {negate}}}]}}"#
         )
     };
-    let rules: Vec<_> = (0..4)
+    let rules: Vec<_> = (0..8)
         .map(|i| rule(1 + i, CHECKS[i as usize / 2], i % 2 == 1))
         .collect();
     let file = format!(
@@ -366,7 +628,7 @@ fn a_cut_value_and_the_budget() {
         rules.join(",")
     );
     let set = RuleSet::load(file.as_bytes());
-    assert_eq!(set.rules.len(), 4, "{}", set.summary());
+    assert_eq!(set.rules.len(), 8, "{}", set.summary());
     let ask = |body: &[u8], budget: usize| {
         let (hits, nr) = set.eval_within(
             &Request {
@@ -385,14 +647,20 @@ fn a_cut_value_and_the_budget() {
     };
     let all = 1 << 20;
     // `a=` and a value of seven bytes, all of it
-    assert_eq!(ask(b"a=<?=$b?>", all), ("T1 T3".into(), vec![]));
-    assert_eq!(ask(b"a=<?xml a", all), ("T2 T3".into(), vec![]));
-    assert_eq!(ask(b"a=1234567", all), ("T2 T4".into(), vec![]));
+    assert_eq!(ask(b"a=<?=$b?>", all), ("T1 T3 T5 T7".into(), vec![]));
+    assert_eq!(ask(b"a=<?xml a", all), ("T2 T3 T6 T8".into(), vec![]));
+    assert_eq!(ask(b"a=1234567", all), ("T2 T4 T6 T8".into(), vec![]));
     // cut there: code as far as it goes, and a negation says nothing
-    assert_eq!(ask(b"a=<?=$b?>.", all), ("T1 T3".into(), vec![2, 4]));
-    assert_eq!(ask(b"a=<?xml a='b'?>", all), ("T3".into(), vec![2, 4]));
-    assert_eq!(ask(b"a=1234567.", all), ("".into(), vec![2, 4]));
-    // ten times its bytes for the first, once for the second
+    assert_eq!(
+        ask(b"a=<?=$b?>.", all),
+        ("T1 T3 T5 T7".into(), vec![2, 4, 6, 8])
+    );
+    assert_eq!(
+        ask(b"a=<?xml a='b'?>", all),
+        ("T3".into(), vec![2, 4, 6, 8])
+    );
+    assert_eq!(ask(b"a=1234567.", all), ("".into(), vec![2, 4, 6, 8]));
+    // ten times its bytes, but once for the second
     let need = |id| {
         (0..all)
             .find(|&b| !ask(b"a=1234567", b).1.contains(&id))
@@ -400,6 +668,8 @@ fn a_cut_value_and_the_budget() {
     };
     assert!(need(2) - need(1) > 70, "{} {}", need(1), need(2));
     assert!(need(4) - need(3) < 60, "{} {}", need(3), need(4));
+    assert!(need(6) - need(5) > 70, "{} {}", need(5), need(6));
+    assert!(need(8) - need(7) > 70, "{} {}", need(7), need(8));
 }
 
 /// A worker serves nobody else while a check reads a value, so what one costs
@@ -424,6 +694,10 @@ fn a_value_costs_its_length() {
         ("<?=/*", "*/", "a", ""), // one long name
         ("<?xml ", "", " ", ""),  // an attribute that does not come
         ("<script ", "", " ", ""),
+        ("<?/*", "*/", ";", ""), // rule 415's: what stands behind a comment
+        ("<?/*", "*/", "a", ""),
+        ("<?;/*", "*/", "a", ""),
+        ("<? #", "", " ", ""),
     ];
     for (opener, then, tail, end) in values {
         let v = [&fill(opener), then, &fill(tail), end].concat();

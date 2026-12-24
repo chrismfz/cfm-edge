@@ -1,6 +1,8 @@
 //! Whether bytes hold a PHP opener that reads as code: rule 402's checks, twins
 //! of `has_php_short_echo` (without `open_tag`), and of `php_open_tag_loose` and
-//! the `<script language=php` next to it, in CFM's `cfm_waf_detectors.lua`.
+//! the `<script language=php` next to it, and rule 415's, twins of
+//! `has_php_short_echo` with `open_tag`, and of `bf415_binary_magic` and
+//! `bf415_shell_like` around it, in CFM's `cfm_waf_detectors.lua`.
 //! What each construct is there for is said there; a change goes into both.
 //! `tests/checks.rs` runs the two side by side.
 //!
@@ -57,6 +59,8 @@ const CASTS: [&[u8]; 12] = [
     b"int", b"integer", b"string", b"bool", b"boolean", b"float", b"double", b"real", b"array",
     b"object", b"binary", b"unset",
 ];
+/// What a `<?` glued to it opens in under three letters.
+const CONTROL: [&[u8]; 5] = [b"if", b"for", b"while", b"foreach", b"switch"];
 /// Operands read before an expression counts as code.
 const STEPS: usize = 24;
 
@@ -87,6 +91,12 @@ struct Php<'a> {
     /// the expressions read already, none of them code: at the start of one and
     /// behind an operator
     read: [Vec<bool>; 2],
+    /// `<?` counts too, and a name that starts with `_` is a call like others
+    open_tag: bool,
+    /// where a `<?` led to that is none, and where the statement behind it
+    /// starts: with blanks or a comment between, and glued to the tag
+    opened: [Vec<bool>; 2],
+    started: [Vec<bool>; 2],
 }
 
 /// From each place, the next one where `f` holds.
@@ -103,8 +113,9 @@ fn at(t: &[u32], i: usize) -> Option<usize> {
 }
 
 impl<'a> Php<'a> {
-    fn new(s: &'a [u8]) -> Self {
+    fn new(s: &'a [u8], open_tag: bool) -> Self {
         let n = s.len() + 1;
+        let o = if open_tag { n } else { 0 };
         Php {
             s,
             closes: OnceCell::new(),
@@ -114,6 +125,9 @@ impl<'a> Php<'a> {
             skips: [vec![NEW; n], vec![NEW; n]],
             behind: vec![NEW; n],
             read: [vec![false; n], vec![false; n]],
+            open_tag,
+            opened: [vec![false; o], vec![false; o]],
+            started: [vec![false; o], vec![false; o]],
         }
     }
 
@@ -329,7 +343,7 @@ impl<'a> Php<'a> {
                         return false;
                     };
                     if self.is(k, b"(") {
-                        if b != b'_' {
+                        if self.open_tag || b != b'_' {
                             return true;
                         }
                         // gettext's `_(…)`: read its arguments
@@ -353,19 +367,157 @@ impl<'a> Php<'a> {
         }
         true
     }
+
+    /// Whether what follows `<?` (no `<?=`), from `i` on, is a statement: a
+    /// variable, a construct or a call. Two bytes are soon there by chance, so
+    /// what is glued to them has to be longer.
+    fn statement(&mut self, i: usize) -> bool {
+        let s = self.s;
+        let glued = !s.get(i).is_some_and(|&b| blank(b));
+        let Some(i) = self.skip(i, true).filter(|&i| i < s.len()) else {
+            return false;
+        };
+        if std::mem::replace(&mut self.opened[usize::from(glued)][i], true) {
+            return false;
+        }
+        // empty statements, a block
+        let mut j = run(s, i, |b| matches!(b, b';' | b'{' | b'}'));
+        if j > i {
+            match self.skip(j, true) {
+                Some(k) if k < s.len() => j = k,
+                _ => return false,
+            }
+        }
+        if std::mem::replace(&mut self.started[usize::from(glued)][j], true) {
+            return false;
+        }
+        if s[j] == b'$' {
+            let b = |k: usize| s.get(j + k).copied();
+            return if glued {
+                b(1).is_some_and(alpha)
+                    && b(2).is_some_and(|b| word(b) || matches!(b, b'=' | b';' | b'[' | b'-'))
+            } else {
+                b(1).is_some_and(|b| alpha(b) || b == b'$' || b >= 0x80)
+            };
+        }
+        if !alpha(s[j]) {
+            return false;
+        }
+        let e = run(s, j, word);
+        let name = &s[j..e];
+        if WORDS.contains(&name) {
+            return true;
+        }
+        if glued && name.len() < 3 && !CONTROL.contains(&name) {
+            return false;
+        }
+        self.skip(e, false).is_some_and(|k| self.is(k, b"("))
+    }
 }
 
 /// A `<?=` with a PHP expression behind it.
 pub fn short_echo(s: &[u8]) -> bool {
-    let mut from = next(s, b"<?=", 0);
+    opener(s, false)
+}
+
+/// That, or a `<?` with a PHP statement behind it.
+pub fn short_tag(s: &[u8]) -> bool {
+    opener(s, true)
+}
+
+fn opener(s: &[u8], open_tag: bool) -> bool {
+    let what: &[u8] = if open_tag { b"<?" } else { b"<?=" };
+    let mut from = next(s, what, 0);
     let mut php = None;
     while let Some(k) = from {
-        if php.get_or_insert_with(|| Php::new(s)).code(k + 3) {
+        let php = php.get_or_insert_with(|| Php::new(s, open_tag));
+        if match s.get(k + 2) {
+            Some(b'=') => php.code(k + 3),
+            _ => php.statement(k + 2),
+        } {
             return true;
         }
-        from = next(s, b"<?=", k + 2);
+        from = next(s, what, k + 2);
     }
     false
+}
+
+/// The first bytes of the binary formats an upload may be, lowercased.
+const MAGIC: [&[u8]; 14] = [
+    b"%pdf-",
+    b"\xff\xd8\xff",
+    b"\x89png",
+    b"gif8",
+    b"riff",
+    b"ii*\0",
+    b"mm\0*",
+    b"\0\0\x01\0",
+    b"\xd0\xcf\x11\xe0",
+    b"{\\rtf",
+    b"id3",
+    b"flac",
+    b"oggs",
+    b"\x1ae\xdf\xa3",
+];
+
+/// Whether a file says it is one of them.
+fn binary(s: &[u8]) -> bool {
+    // ISO media (mp4, mov, heif) has `ftyp` at 4
+    MAGIC.iter().any(|m| s.starts_with(m)) || s.get(4..8) == Some(b"ftyp")
+}
+
+/// `<?` read in [`shell_like`].
+const OPENERS: usize = 64;
+
+/// Whether a `<?` opens a statement that runs something, in plain text: up to
+/// the first byte that is none, 256 at most, a `;` or `?>`, and a `(`, a
+/// backtick or an include. Compressed bytes that read as [`short_tag`] by chance
+/// do not. True when there are more than [`OPENERS`].
+fn shell_like(s: &[u8]) -> bool {
+    let n = s.len();
+    // the next one from `i` on; found once, not by each opener in front of it
+    fn ahead(at: &mut Option<usize>, i: usize, find: impl Fn(usize) -> Option<usize>) -> usize {
+        match *at {
+            Some(k) if k >= i => k,
+            _ => *at.insert(find(i).unwrap_or(usize::MAX)),
+        }
+    }
+    let byte = |i: usize, f: fn(u8) -> bool| Some(i + s[i..].iter().position(|&b| f(b))?);
+    let (mut none, mut close, mut semi, mut exec) = (None, None, None, None);
+    let (mut include, mut require) = (None, None);
+    let mut from = next(s, b"<?", 0);
+    let mut seen = 0;
+    while let Some(p) = from {
+        seen += 1;
+        if seen > OPENERS {
+            return true;
+        }
+        let i = p + 2;
+        let most = ahead(&mut none, i, |i| {
+            byte(i, |b| !matches!(b, b' '..=b'~' | b'\t' | b'\n' | b'\r'))
+        })
+        .min(n)
+        .min(p + 258);
+        let tag = ahead(&mut close, i, |i| next(s, b"?>", i));
+        let end = most.min(tag);
+        // where one of these words ends in it, or at the byte that stopped it
+        let words = (end + 1).min(n).saturating_sub(6);
+        if (tag < most || ahead(&mut semi, i, |i| byte(i, |b| b == b';')) < end)
+            && (ahead(&mut exec, i, |i| byte(i, |b| matches!(b, b'(' | b'`'))) < end
+                || ahead(&mut include, p, |i| next(s, b"include", i)) < words
+                || ahead(&mut require, p, |i| next(s, b"require", i)) < words)
+        {
+            return true;
+        }
+        from = next(s, b"<?", i);
+    }
+    false
+}
+
+/// [`short_tag`], but not where only chance put it: in a file that says it is
+/// binary, with nothing in plain text behind any `<?` that runs something.
+pub fn short_tag_code(s: &[u8]) -> bool {
+    short_tag(s) && (!binary(s) || shell_like(s))
 }
 
 /// The XML-style processing instructions that real files carry and PHP cannot

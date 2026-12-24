@@ -686,8 +686,8 @@ is met. A rule with logic of its own still needs a named check, so a cfm-edge re
   limits: its cache is per pattern and per worker), `prefix`,
   `suffix`, `byte_range`, `validate_utf8`, `validate_urlenc`, `multi`.
 - **402's two checks:** `php_short_echo` (`has_php_short_echo(b)`; 415
-  calls the same function with `open_tag`, which reads differently, and gets
-  its own name then) and `php_opener_loose`.
+  calls the same function with `open_tag`, which reads differently: engine 3's
+  `php_short_tag`) and `php_opener_loose`.
 - **The per-request match budget** bounds the work inside the capture. Rules
   run in the file's order, so CFM puts its block rules first; the ones left
   go into `nr=`.
@@ -874,9 +874,11 @@ stage 3 waits for a week of fleet parity in which:
    (2026-12-24, chrismfz/cfm#2214).
    Between 7 and 8, **cfm-edge:** one look at the body for every rule's
    strings; "As built (the shared look)" below.
-8. **CFM:** the first whole-scope rule, its held id at logonly.
+8. **CFM:** the first whole-scope rule, its held id at logonly. **Done**
+   (2026-12-24, chrismfz/cfm#2217: rule 426).
 
-Then 415 and the others, one at a time; `json` when its reader is ready.
+Then 415 ("Rule 415" below) and the others, one at a time; `json` when its
+reader is ready.
 
 ### As built (PR 3)
 
@@ -1065,9 +1067,8 @@ What the text above left open:
   with a plain search of the values on made-up bodies, whole and in chunks; `scan`
   checks that what the scanner tells does not depend on the chunks.
   `tests/t/cfm_waf.t` 40 to 47 are the module's.
-- **Before a rule uses it,** CFM reads `past=` and holds the new id (PR 8).
-  CFM's schema test refuses `scope` until then.
-
+- **CFM reads `past=`** and holds the id of each rule that uses it; its schema
+  test takes `scope` only from the rules it names (426 is the first).
 
 ### As built (PR 6)
 
@@ -1131,6 +1132,55 @@ from the Lua would have cost another pass over the same body. Now
 | 300 KB of text | 20 → 5 µs | 693 → 100 µs | 2,752 → 107 µs |
 | 40 form fields | 17 → 7 µs | 176 → 31 µs | 656 → 30 µs |
 | a PHP shell | 4 → 3 µs | 14 → 4 µs | 42 → 6 µs |
+
+### Rule 415 (engine 3)
+
+415 is 402's openers in the uploaded files, each read from its start, in the
+body's first 16 KB (`detect_upload_content_deep`): `<?php`, a `<?=` or `<?` that
+code follows, `<jsp:`. Block since 2026-11-24, its ban held. The rule is
+`tests/fixtures/rule-415.json` of `cfm_waf`; CFM ships it, in shadow first.
+
+- **Two checks, which the engine did not have:**
+  - `php_short_tag` is `has_php_short_echo(b, true)`: a `<?` counts too, where a
+    variable, a construct or a call follows.
+  - `php_short_tag_code` is the same, but not where only chance put it: the file
+    says it is binary (`bf415_binary_magic`) and no `<?` in it opens a statement
+    in plain text that runs something (`bf415_shell_like`).
+- **Why two.** On two upload endpoints that need a login (Roundcube's
+  attachments, WordPress's media) the Lua lets such a chance match go;
+  everywhere else it blocks. Whether a request is one of those depends on its
+  path, host, cookies and fields, so it stays in the Lua. The engine names what
+  it found: `UPLOAD_PHP_TAG_DEEP` and `UPLOAD_JSP_TAG_DEEP` count everywhere,
+  `UPLOAD_PHP_TAG_CHANCE` only where the Lua does not let it go. That leg is the
+  last one, so chance bytes in one file never hide what the others find in
+  another.
+- **What stays in the Lua:** those two endpoints; on WordPress's, the file's
+  extension, which has to be a media type's; the extension in the tag that is
+  logged; `legit_archive_upload`.
+- **Before a hit decides (stage 3):** a `_CHANCE` hit names one file, the first,
+  and the Lua lets files go one by one. So on WordPress's endpoint the hit alone
+  never lets a request go: the Lua reads the extension of every file, or runs
+  its own detector. CFM's tests get that case with the rule.
+- **Where the twins can disagree,** beside what 402 lists:
+  - the tag, when more than one thing is there. The Lua reads file by file and
+    names the first; a rule reads leg by leg. Both hit. And a chance `<?` in
+    front of a `<jsp:` in one file: the Lua names the opener, the engine the JSP;
+  - how far they read. The engine reads 16 KB, always; the Lua's `body_budget`
+    is the largest of the types the Content-Type names, and an operator can set
+    it. CFM compares only where it is 16 KB.
+- **The capture** grows from 2 KB to 16 KB a request once CFM's file has the
+  rule.
+- **What it costs:** nothing where the 16 KB hold no `<?` and no `<jsp:`. With
+  one, about 30 us for each check on 16 KB of random bytes and up to 0.5 ms on
+  hostile ones (28 ns a byte at worst, on a busy host); each pays ten times its bytes from the
+  budget, as `php_short_echo` does. `bf415_shell_like` reads up to 256 bytes
+  behind each of 64 openers; its twin finds each end once.
+- **The tests:** `make test-rust` asks CFM's Lua about 300,000 values for the two
+  checks, and about 16,000 multipart bodies for the whole rule, each of them on
+  an ordinary endpoint and on Roundcube's. `tests/t/cfm_waf.t` 49 is the
+  module's.
+- **CFM's part, after a release with engine 3:** the rule in its file, in shadow,
+  with a `why=` for the cases above.
 
 ### Gates
 
