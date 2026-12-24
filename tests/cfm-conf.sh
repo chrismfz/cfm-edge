@@ -509,6 +509,74 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     else
         echo "  note: CFM's Lua has no 4b (cfm_certs_alone_v1): its sleep and wake not tried"
     fi
+    # phase 4c: own=on. First over CFM's configuration as it is, whose Lua
+    # block must then never run; then without any ssl_certificate_by_lua in
+    # it (what step B ships). A name the store lacks gets the server's own
+    # certificate, the self-signed one, and the handshake completes
+    self="$(openssl x509 -in "$(sed -n 's/^[[:space:]]*ssl_certificate[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$R/conf/nginx.conf" | head -1)" -noout -fingerprint -sha256)"
+    cp -p "$R/lib/lua/sslcollector.lua" "$R/sslcollector.4c"
+    sed -i 's/^function M\.set_cert()$/&\n  ngx.log(ngx.WARN, "4c: THE LUA RAN")/' "$R/lib/lua/sslcollector.lua"
+    check "4c: the test's mark is in CFM's set_cert" grep -q '4c: THE LUA RAN' "$R/lib/lua/sslcollector.lua"
+    sed -i 's/ callback=on alone=on;/ callback=on alone=on own=on;/' "$R/conf/cfm-certs.conf"
+    try4c() {
+        check "4c: $1: passes -t" "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop
+        for _ in $(seq 1 100); do pgrep -f "master process.*$R/conf/nginx.conf" >/dev/null || break; sleep 0.1; done
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+        n8="$(shake example.com 80 | grep -cxF "$want" || true)"
+        check "4c: $1: every handshake got the dump's certificate ($n8/80)" test "$n8" = 80
+        n9="$(shake nope.invalid 20 | grep -cxF "$self" || true)"
+        check "4c: $1: a name the store lacks gets the server's own certificate ($n9/20)" test "$n9" = 20
+        if [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; then
+            q=0
+            for _ in $(seq 1 10); do
+                f="$(timeout 5 openssl s_client -quic -alpn h3 -connect 127.0.0.1:9043 -servername example.com </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+                [ "$f" = "$want" ] && q=$((q + 1))
+            done
+            check "4c: $1: QUIC handshakes got the dump's certificate ($q/10)" test "$q" = 10
+        fi
+    }
+    cp -rp "$R/conf" "$R/conf.keep"
+    try4c "CFM's configuration as it is"
+    # the failsafe's side: with nothing to load /__ssl_debug says 503 on both
+    # ports, the handshake completing; the file brings back 200, and a file
+    # it cannot take (the store behind) keeps it. Only a CFM with step A
+    if grep -q 'probe_503=1' "$R/conf/nginx.conf"; then
+        code() { curl -sk -o "$R/dbg4c" -w '%{http_code}' -m 5 "$1/__ssl_debug" || true; }
+        both() { echo "$(code http://127.0.0.1:9080) $(code https://127.0.0.1:9043)"; }
+        mv "$R/lib/sslcollector" "$R/sslcollector.away"
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop
+        for _ in $(seq 1 100); do pgrep -f "master process.*$R/conf/nginx.conf" >/dev/null || break; sleep 0.1; done
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+        sleep 1
+        a="$(both)"
+        check "4c: nothing to load: /__ssl_debug says 503 on http and https ($a)" test "$a" = "503 503"
+        check "4c: and why" grep -qx 'native_own=empty' "$R/dbg4c"
+        mv "$R/sslcollector.away" "$R/lib/sslcollector"
+        for _ in $(seq 1 60); do a="$(both)"; [ "$a" = "200 200" ] && break; sleep 0.5; done
+        check "4c: the file is there: 200 again ($a)" test "$a" = "200 200"
+        check "4c: and native_own=on" grep -qx 'native_own=on' "$R/dbg4c"
+        cp -p "$R/lib/sslcollector/dump.json" "$R/dump.keep"
+        echo '{"version":' >"$R/lib/sslcollector/dump.json"
+        sleep 7
+        a="$(both)"
+        check "4c: a store behind its file: still 200 ($a)" test "$a" = "200 200"
+        cp -p "$R/dump.keep" "$R/lib/sslcollector/dump.json"
+        sleep 2
+        # this start's own line, looked for below in the other cases
+        sed -i '/own=on: the store cannot serve this node: the store is empty/d' "$R/logs/error.log"
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reopen
+    else
+        echo "  note: this CFM checkout has no 4c (probe_503): the 503 not tried"
+    fi
+    find "$R/conf" -type f -name '*.conf' -exec sed -i -e '/^[[:space:]]*ssl_certificate_by_lua_block[[:space:]]*{.*}[[:space:]]*$/d' \
+        -e '/^[[:space:]]*ssl_certificate_by_lua_block[[:space:]]*{[[:space:]]*$/,/^[[:space:]]*}[[:space:]]*$/d' {} +
+    check "4c: no ssl_certificate_by_lua left in the configuration" bash -c "! grep -rqE '^[[:space:]]*ssl_certificate_by_lua' '$R/conf'"
+    try4c "without the Lua blocks"
+    check "4c: the Lua never ran, and nothing was refused" \
+        bash -c "! grep -aqE '4c: THE LUA RAN|cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|own=on: the store cannot)' '$R'/logs/error.log"
+    rm -rf "$R/conf"; mv "$R/conf.keep" "$R/conf"
+    cp -p "$R/sslcollector.4c" "$R/lib/lua/sslcollector.lua"
     # the switch off with the store loaded: the Lua serves, and the same
     # path runs in shadow on the (here: every) sampled handshake
     echo "cfm_certs_shadow $R/lib/sslcollector/dump.json interval=1s;" >"$R/conf/cfm-certs.conf"

@@ -113,7 +113,7 @@ runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off] [own=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
 only root or `owner=` can write) loads the cfm
@@ -209,7 +209,7 @@ loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
 daemon's blob with a pair that does not parse is not used: the file is
 parsed. Not whether the key matches the certificate (the Lua does not check
 that either). An older cfm-edge refuses the parameter: the package's
-downgrade guard removes it. The zone's header is `CFMCERT9`.
+downgrade guard removes it. The zone's header is `CFMCERTA`.
 
 `callback=on` (off when absent; `cfm_certs_callback_v1()`: 0 off, 1 on, 2 on
 with the breaker open): phase 4a, `NATIVE-CERTS.md`. The native store answers
@@ -239,6 +239,25 @@ and says so in the log, and an expired certificate is served, as the Lua does.
 A worker that starts with an empty store loads it before it takes connections
 (one loads, the others wait 3 s at most). `cfm_certs_counts_v1(uint64_t *exact,
 uint64_t *wild)` gives how many names and wildcard zones the store holds.
+
+`own=on` (off when absent; implies `callback=on alone=on`): phase 4c. At
+postconfiguration the module puts its own certificate callback on every TLS
+server, in place of the Lua's where a server has the block, and says on how
+many at info. The Lua is never asked: what the store cannot answer gets the
+server's own certificate, and the handshake goes on. A server whose
+`ssl_certificate` has a variable keeps nginx's callback (a warn line).
+- A pair two workers died on within 10 minutes is set aside (8 at most): its
+  names get the server's own certificate, with an error line that names one,
+  until the store no longer holds that pair (a renewal) or `own=` goes off. The breaker opens when the deaths
+  are not one pair's.
+- `cfm_certs_own_v1()` says whether the store can serve the node: 0 `own=` is
+  off, 1 it can, 2 the breaker is open, 3 it is empty, 4 damaged (3 and 4
+  after 5 s, or at once when the load at the start failed). CFM's
+  `/__ssl_debug` answers 503 for 2, 3 and 4, and its failsafe takes the edge
+  out of the path. A worker whose store did not start says 4. A name the store lacks, a store behind its file and a
+  worker without a reader slot are none of them.
+- `cfm_certs_aside_v1()` gives how many pairs are set aside;
+  `cfm_certs_alone_v1()` always says 1.
 
 ## Build
 

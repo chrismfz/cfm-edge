@@ -76,7 +76,7 @@ use std::time::Instant;
 
 use cfm_certs::readers::{self as rd, Readers};
 
-mod callback;
+pub(crate) mod callback;
 
 use cfm_certs::{parse_manifest, BlobView, ClaimWait, Index, Manifest, MANIFEST_MAX};
 use ngx::core::Status;
@@ -185,6 +185,10 @@ pub struct MainConf {
     /// this store can serve, and an empty store is loaded before a worker
     /// takes connections. Nothing without `callback=on`. Off when absent.
     pub alone: bool,
+    /// `own=on`: phase 4c (NATIVE-CERTS.md), the certificate callback is this
+    /// module's own on every TLS server (`callback::take_over`) and the Lua's is
+    /// never asked. It implies `callback=on alone=on`. Off when absent.
+    pub own: bool,
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
@@ -210,6 +214,7 @@ impl Default for MainConf {
             parse: false,
             callback: false,
             alone: false,
+            own: false,
             waf: ptr::null_mut(),
         }
     }
@@ -218,7 +223,7 @@ impl Default for MainConf {
 const _: () = assert!(core::mem::align_of::<MainConf>() <= 8);
 
 const NONE: u32 = u32::MAX;
-const MAGIC: u64 = 0x4346_4d43_4552_5439; // "CFMCERT9": the header's layout
+const MAGIC: u64 = 0x4346_4d43_4552_5441; // "CFMCERTA": the header's layout
 
 /// The zone's header. Allocated once from the zone's slab pool, in the
 /// master, when the zone is new; a reload with the same zone keeps it (and
@@ -312,10 +317,20 @@ struct Header {
     readers: Readers,
     /// The certificate callback's breaker (`certs/callback.rs`): not 0 = open,
     /// the Lua serves everything; and when a worker last died in the callback
-    /// (monotonic seconds, 0: never). A reload to a configuration without
-    /// `callback=on` clears both, no other does.
+    /// (monotonic seconds in the low half, 0: never) with the short name of
+    /// what it was working on in the high half (`callback::short`): one word,
+    /// or two workers counting two deaths at once would mix them up. A reload
+    /// to a configuration without `callback=on` clears both, no other does.
     cb_off: AtomicU32,
-    cb_crash_at: AtomicU64,
+    cb_crash: AtomicU64,
+    /// With `own=on` the pairs set aside because two workers died on them (0:
+    /// free). One goes when the store no longer holds it (`callback::let_go`);
+    /// a reload to a configuration without `own=on` clears them all
+    cb_aside: [AtomicU64; callback::ASIDE_MAX],
+    /// `own=on`: since when the store has not been able to serve the node
+    /// (monotonic seconds, 0: it can). Every worker's: any of them may be
+    /// asked (`cfm_certs_own_v1`)
+    cb_broken_at: AtomicU64,
 }
 
 /// The current half (0 or 1), or NONE.
@@ -489,7 +504,7 @@ unsafe fn no_dump(buf: [usize; 2], max: usize) {
     }
 }
 
-/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off];`
+/// `cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off] [own=on|off];`
 pub unsafe extern "C" fn directive(
     cf: *mut ngx_conf_t,
     _cmd: *mut ngx_command_t,
@@ -518,6 +533,7 @@ pub unsafe extern "C" fn directive(
         let mut parse = false;
         let mut callback = false;
         let mut alone = false;
+        let mut own = false;
         for i in 2..n {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -585,6 +601,10 @@ pub unsafe extern "C" fn directive(
                 alone = true;
             } else if s == b"alone=off" {
                 alone = false;
+            } else if s == b"own=on" {
+                own = true;
+            } else if s == b"own=off" {
+                own = false;
             } else {
                 return c"has an unknown parameter".as_ptr() as *mut c_char;
             }
@@ -637,8 +657,10 @@ pub unsafe extern "C" fn directive(
         mcf.blob = blob;
         mcf.shrink_hold = shrink_hold;
         mcf.parse = parse;
-        mcf.callback = callback;
-        mcf.alone = alone;
+        // whatever callback= and alone= say: nothing is behind it
+        mcf.callback = callback || own;
+        mcf.alone = alone || own;
+        mcf.own = own;
         mcf.zone = zone;
         ptr::null_mut()
     }
@@ -667,7 +689,13 @@ pub unsafe fn on_commit(mcf: &MainConf) {
     // configuration without callback= closes it
     if !mcf.callback {
         h.cb_off.store(0, Ordering::Release);
-        h.cb_crash_at.store(0, Ordering::Release);
+        h.cb_crash.store(0, Ordering::Release);
+    }
+    if !mcf.own {
+        for a in &h.cb_aside {
+            a.store(0, Ordering::Release);
+        }
+        h.cb_broken_at.store(0, Ordering::Release);
     }
 }
 
@@ -749,7 +777,9 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 parse_mode: AtomicU32::new(0),
                 readers: Readers::default(),
                 cb_off: AtomicU32::new(0),
-                cb_crash_at: AtomicU64::new(0),
+                cb_crash: AtomicU64::new(0),
+                cb_aside: Default::default(),
+                cb_broken_at: AtomicU64::new(0),
             },
         );
         no_dump([b0, b1], mcf.max);
@@ -819,6 +849,8 @@ struct Worker {
     cb: RefCell<callback::Callback>,
     /// `alone=on` with `callback=on` in this worker's configuration
     alone: bool,
+    /// `own=on` in this worker's configuration
+    own: bool,
     /// a lookup found the current blob damaged after it was found good: it is
     /// checked again at the next tick, not in up to RECHECK_SECS
     recheck: Cell<bool>,
@@ -839,6 +871,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
     // the master before the fork
     unsafe {
         let log = (*cycle).log;
+        // until this worker has its store: with own=on nothing is behind it
+        callback::NOT_STARTED.store(mcf.own, Ordering::Relaxed);
         if mcf.zone.is_null() || (*mcf.zone).data.is_null() {
             return;
         }
@@ -915,6 +949,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
             callback: mcf.callback,
             cb: RefCell::new(callback::Callback::new()),
             alone: mcf.alone && mcf.callback,
+            own: mcf.own,
             recheck: Cell::new(false),
             parsed: RefCell::new(ParseCache::default()),
         });
@@ -927,7 +962,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         // back) is taken over; none left, or no start time: BUSY, said here
         w.slot_owner = own_owner();
         // before the claim, which may take the slot of one that died
-        callback::fallen(h, log);
+        callback::fallen(h, w.own, log);
         w.slot = h.readers.claim(w.slot_owner, owner_dead);
         if w.slot.is_none() {
             ngx_log_error!(
@@ -976,7 +1011,14 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
                 ""
             }
         );
-        if (*w).callback {
+        if (*w).own {
+            ngx_log_error!(
+                NGX_LOG_INFO,
+                log,
+                "ngx_cfm: cfm_certs_callback: own=on: this module's own callback on {} TLS server(s); a name it cannot answer gets the server's own certificate",
+                callback::servers()
+            );
+        } else if (*w).callback {
             callback::install();
             ngx_log_error!(
                 NGX_LOG_INFO,
@@ -1049,12 +1091,20 @@ fn cold_start(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
     }
     if cur_active(h) == NONE || none {
         w.cb.borrow_mut().cold = true;
+        if w.own {
+            callback::broken_from_the_start(h);
+        }
         ngx_log_error!(
             NGX_LOG_ERR,
             log,
-            "ngx_cfm: cfm_certs_shadow: alone=on: nothing loaded at the start after {}ms ({}): the Lua's store is needed",
+            "ngx_cfm: cfm_certs_shadow: alone=on: nothing loaded at the start after {}ms ({}): {}",
             t.elapsed().as_millis(),
-            why
+            why,
+            if w.own {
+                "own=on: every name gets its server's own certificate"
+            } else {
+                "the Lua's store is needed"
+            }
         );
     } else {
         ngx_log_error!(
@@ -1271,7 +1321,7 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         }
         unclaim(w);
     }
-    callback::fallen(h, log);
+    callback::fallen(h, w.own, log);
     let mut on_disk = None;
     // lstat: a symlink is a change like any other, and is refused at open
     match std::fs::symlink_metadata(&w.path) {
@@ -2862,6 +2912,7 @@ fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     h.shrink_merged.store(u32::from(mode == "merge_shrink"), Ordering::Release);
     h.kept_any.store(u32::from(kept > 0), Ordering::Release);
     h.parse_mode.store(w.parse_mode, Ordering::Release);
+    callback::let_go(h, &blob, log);
     // the half that was current is idle now: clear it, so a site the new
     // blob dropped leaves no key behind, once the lookups still in it have
     // left (no new one enters it: they pin the new word). One that stays

@@ -185,3 +185,31 @@ fn pin_gives_up_on_a_slot_that_is_not_one() {
     let s = store();
     assert!(s.readers.pin(readers::SLOTS, &s.state).is_none());
 }
+
+/// A process that died in the callback is told once, with what it was
+/// working on; one that came out, or lives, is not.
+#[test]
+fn fallen_tells_what_the_dead_were_working_on() {
+    let r = Readers::default();
+    let alive = owner_word(10, 1);
+    let of = |n: u32| owner_word(n, 1);
+    let slot = |o| r.claim(o, |_| false).unwrap();
+    let (a, b, c, d) = (slot(alive), slot(of(11)), slot(of(12)), slot(of(13)));
+    r.enter(a);
+    r.working_on(a, 77);
+    r.enter(b);
+    r.enter(c);
+    r.working_on(c, 99);
+    r.enter(d);
+    r.working_on(d, 5);
+    r.leave(d);
+    let told = || {
+        let mut v = Vec::new();
+        r.fallen(|o| o != alive, |m| v.push(m));
+        v
+    };
+    assert_eq!(told(), [readers::MARK_IN, 99]);
+    assert_eq!(told(), [] as [u64; 0]);
+    r.working_on(c, 0);
+    assert_eq!(told(), [readers::MARK_IN]);
+}

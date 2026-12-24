@@ -84,8 +84,9 @@ pub const fn half(s: u64) -> u32 {
 pub struct Slot {
     pub owner: AtomicU64,
     pub pinned: AtomicU64,
-    /// 1 while the process is in the certificate callback (`enter`): a mark
-    /// whose process is gone is one that died there (`fallen`)
+    /// not 0 while the process is in the certificate callback: MARK_IN from
+    /// `enter`, then what it is working on (`working_on`). A mark whose
+    /// process is gone is one that died there (`fallen`)
     pub mark: AtomicU64,
 }
 
@@ -94,6 +95,9 @@ pub struct Slot {
 pub struct Readers {
     pub slots: [Slot; SLOTS],
 }
+
+/// A mark that says only that the process is in the callback.
+pub const MARK_IN: u64 = 1;
 
 impl Default for Readers {
     fn default() -> Self {
@@ -241,7 +245,16 @@ impl Readers {
     /// The process of slot `i` goes into code it may not come out of.
     pub fn enter(&self, i: usize) {
         if let Some(s) = self.slots.get(i) {
-            s.mark.store(1, Ordering::Release);
+            s.mark.store(MARK_IN, Ordering::Release);
+        }
+    }
+
+    /// What it is working on in there, for `fallen` to name if it does not
+    /// come out: any value but 0 (out) and MARK_IN (not known), which are
+    /// taken as MARK_IN.
+    pub fn working_on(&self, i: usize, what: u64) {
+        if let Some(s) = self.slots.get(i) {
+            s.mark.store(what.max(MARK_IN), Ordering::Release);
         }
     }
 
@@ -252,14 +265,15 @@ impl Readers {
         }
     }
 
-    /// How many processes died between `enter` and `leave` since the last
-    /// call by anyone: each is counted once. Called before `claim`, which
-    /// may take a dead process's slot.
-    pub fn fallen(&self, dead: impl Fn(u64) -> bool) -> usize {
+    /// The processes that died between `enter` and `leave` since the last
+    /// call by anyone: `died` gets each one's mark, once. Called before
+    /// `claim`, which may take a dead process's slot.
+    pub fn fallen(&self, dead: impl Fn(u64) -> bool, mut died: impl FnMut(u64)) {
         self.slots
             .iter()
-            .filter(|s| {
-                s.mark.load(Ordering::Acquire) != 0 && {
+            .filter_map(|s| {
+                let m = s.mark.load(Ordering::Acquire);
+                (m != 0 && {
                     let o = s.owner.load(Ordering::Acquire);
                     // the owner again after the mark is taken: a new one
                     // may have claimed the slot and gone in meanwhile, and
@@ -268,12 +282,13 @@ impl Readers {
                     // window of nanoseconds, not one counted twice
                     (o == 0 || dead(o))
                         && s.mark
-                            .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
+                            .compare_exchange(m, 0, Ordering::AcqRel, Ordering::Acquire)
                             .is_ok()
                         && s.owner.load(Ordering::Acquire) == o
-                }
+                })
+                .then_some(m)
             })
-            .count()
+            .for_each(&mut died);
     }
 
     /// The writer's side, after it changed the state (or before it writes

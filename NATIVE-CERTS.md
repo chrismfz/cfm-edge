@@ -1,9 +1,10 @@
 # Native certificates: phase 4
 
-**Status, 2026-12-23: 4a (`callback=on`) is on on all 8 nodes since 01:23
-Athens; its first night was clean (3.1 M of 3.3 M handshakes native, no
-disagreement, no failed set). 4b's plan is approved; both parts of it
-(`alone=on` here, `cfm edge certs alone on` in CFM) are written, on nowhere.** The store itself (load, blob,
+**Status, 2026-12-24: 4a (`callback=on`) is on on all 8 nodes since
+2026-12-23 01:23 Athens; its first 24 h were clean (11.6 M of 12.5 M handshakes
+native, no disagreement, no failed set). 4b (`alone=on`) is on on titan since
+2026-12-24 01:22 Athens. 4c is approved (2026-12-24); its step A (`own=on`) is
+written, on no node yet.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -38,7 +39,7 @@ CFM's `edge-native/` rules).
 | 3b (today) | the Lua, with native objects when both agree | full | `serve off` |
 | **4a** | native first; the Lua when native passes | full, warm | `native off` + reload |
 | **4b** | native only | asleep: not loaded, started by itself only if the native store cannot answer | `alone off` + reload |
-| **4c** | native only, its own callback | removed | the previous CFM release |
+| **4c** | native only, its own callback | removed; when the store cannot serve, the origin does | step A: `own off` + reload; then the previous CFM release |
 
 ## 4a: native first, the Lua behind it
 
@@ -195,12 +196,152 @@ load and every 10 minutes.
 
 ## 4c: the Lua goes
 
-Only once all 8 nodes have run 4b for two weeks.
-- `ngx_cfm` installs the callback itself; the Lua patch and block go.
-- Removed: `sslcollector.lua`, its 256 MB shared dict, the edge's socket
-  token. The daemon's socket stays for its own tools.
-- an `edge-native/` entry (the next free number) holds the Lua and the way back.
-- Then, separately, the ROADMAP's "the edge follows the blob, not the JSON".
+**Approved 2026-12-24, with decisions 6 and 7 as recommended. Step A is
+written; "As built" below says where it differs.**
+
+### What reading the code changed
+The first text was four lines: `ngx_cfm` installs the callback, the Lua is
+deleted. Four things stand in the way:
+
+| Found | What would happen | 4c does |
+|---|---|---|
+| 4b still has the Lua to wake | an empty or damaged store, or an open breaker, is the self-signed certificate on every site until a human comes | the edge says it cannot serve, and CFM's failsafe takes it out of the path (below) |
+| the store is a hand-made drop-in, off by default | a **new node** has no store: self-signed for everything | the store is in CFM's shipped configuration, on |
+| the CFM package owns the Lua files, and a deploy whose test fails leaves the old configuration in place | the file is gone, the old configuration still calls it: at the next reload no handshake gets its certificate | configuration first, the file a release later (steps B and C) |
+| a cfm-edge without its own callback, under a configuration without the Lua block | it starts, and serves the self-signed certificate, silently | that configuration uses a directive an older cfm-edge refuses: loud, and the running edge stays |
+
+### The callback of its own
+`own=on` on the `cfm_certs_shadow` line. At postconfiguration `ngx_cfm` calls
+`SSL_CTX_set_cert_cb` on every server that has a certificate context and the
+store is meant for: 9043 (TCP and QUIC) and the panel listeners.
+- It replaces the Lua's callback where a server still has the block: the
+  Lua's is set earlier, when the servers' configurations are merged. So one
+  configuration works with the switch on and off, which is the canary's way
+  back.
+- OpenSSL copies the callback with the context when the server name picks
+  another server, as it does for the Lua's.
+- Same code behind it (`answer`), same counters. Only the last step differs:
+  what it cannot answer keeps the server's own certificate, and the handshake
+  goes on, never fails.
+- To settle first: reaching a server's `SSL_CTX` from Rust (the bindings read
+  `ngx_http.h`, which should bring `ngx_http_ssl_module.h` in; a few lines of C
+  in the module otherwise), and how a server keeps a certificate of its own.
+
+### What replaces waking the Lua
+The origin has every certificate, and CFM already knows how to step aside:
+its failsafe asks `/__ssl_debug` every 2 s and after 3 answers that are not
+200 takes the DNAT off; 5 good ones put it back. Today that endpoint answers 200
+whatever the store's state. In 4c it answers **503 when the native store
+cannot serve the node**, and only then:
+- nothing loaded, or a damaged blob, for 5 s (a cold start loads in under 1 s);
+- the breaker is open.
+
+A worker without a reader slot is no reason either: it is one worker, and the
+check reaches a random one. In 4b it wakes its own Lua; in 4c it asks for a slot
+again every minute, as it always did, and check L names it.
+
+Not for one name, one refused pair, a store that is behind, or an error in
+asking: those stay 200. A false 503 takes the WAF off a whole node.
+
+| | 4b | 4c |
+|---|---|---|
+| empty or damaged store | default certificate for 30 s plus the Lua's load | default certificate for about 11 s, then the origin |
+| breaker open | 1 s plus the Lua's load | about 6 s, then the origin |
+| meanwhile | WAF and challenge work | **no WAF, no challenge** until the store serves again (the breaker: until a human) |
+| a boot with no file | the Lua asks the daemon | the DNAT stays off until the store has loaded |
+
+**A wrong certificate is not caught by this.** The 503 is the store's own word,
+and a store that answers with another site's certificate thinks it is well.
+Step A adds that to the failsafe: every minute the daemon asks the edge for a
+few names (check J's sample) and compares with its own index. Only when
+**every** name asked is wrong, three times running, does it take the DNAT off;
+fewer is an alert, never an action. Not while a renewal is on its way to the
+edge, and an unreadable answer counts as unknown.
+
+It needs a running daemon: with `cfm` down AND the store unable to serve,
+nothing takes the edge out, and visitors get the self-signed certificate.
+That takes two failures at once; 4b's Lua covers one half of it, an open
+breaker with its file on disk.
+
+### The breaker gets narrower
+Because an open one now costs the node its WAF. The mark a worker leaves
+while it is inside the callback also says which pair it is on. The second
+death on the **same** pair within 10 minutes sets that pair aside: its names
+get the default certificate, an error line and check L (critical) name it, and
+every other site goes on. The node's breaker opens at a death after that, or
+when the deaths are on different pairs.
+
+### As built (step A)
+- The bindings do have `ngx_http_ssl_module`: no C was needed. The callback
+  goes on every server with an SSL context and a certificate. A server keeps
+  certificates of its own by a variable in `ssl_certificate`: nginx's callback
+  stays there, and a warn line counts them.
+- `own=on` implies `callback=on alone=on`; CFM writes all three, so a guard
+  that strips `own=` leaves 4b. `own off` clears the pairs set aside; the
+  breaker still needs `native off` and `native on`.
+- The 5 s are one clock in the zone, not each worker's: the probe reaches a
+  random worker each time.
+- A pair is known by its content (a hash of certificate and key), so a renewed
+  one is served again. At most 8 are set aside; the ninth opens the breaker.
+  A death on a pair already set aside (a worker that went in before) counts
+  for nothing.
+- A node with no certificate at all is `empty`: 503, so no DNAT before its
+  first one.
+- The wrong-certificate guard is in the daemon (`served_cert_guard.go`), only
+  where `own=on` runs. It asks only for names whose certificate in the index
+  is good, so a self-signed or missing one never counts. It acts only when at
+  least three certificates are wrong, and more than are set aside: a small node
+  must not lose its WAF for one bad pair. Its verdict outlives a daemon
+  restart.
+- A pair set aside gives its place back at the first load that no longer holds
+  it.
+
+### What else goes, or moves
+- `/__ssl_debug` and `cfm-admin`'s counts read the native store through a
+  small `cfm_certs.lua` (the state and the counts, no key ever); the endpoint
+  stays Lua on purpose, it proves the Lua the WAF needs is alive.
+- `init_worker`'s bootstrap, the shared dict `sslcache` (256 MB reserved, a
+  few keys used: hardly any real memory), the edge's socket token, and the
+  daemon's reload of the edge at its first certificates (the store finds the
+  file by itself).
+- The daemon's socket stays for its own tools. Lua-nginx stays for the WAF
+  and the challenge: 4c is about certificates only.
+- The switches `serve`, `native`, `alone` and their guards go in step C.
+
+### Three steps, each its own release
+| Step | What | Way back |
+|---|---|---|
+| **A** | cfm-edge: `own=`, the narrow breaker, its symbol and guard. CFM: `cfm edge certs own on\|off`, the 503, checks K and L. The Lua sleeps behind the switch, as in 4b | `own off` + reload: 4b |
+| **B** | CFM: the shipped configuration has the store on and no Lua block. The deploy, and the package before it installs, refuse a cfm-edge without `own=`. `sslcollector.lua` is still shipped, used by nobody | the previous CFM package |
+| **C** | CFM: `sslcollector.lua` and the rest deleted, with the `edge-native/` entry in the same change; the package refuses to install where the live configuration still names the file. cfm-edge, later: patch `0002` goes | the previous CFM package |
+
+A downgrade of cfm-edge below step A, on a node at B or C, needs CFM
+downgraded first. Without that the older binary refuses the configuration: a
+running edge goes on, a cold start fails, and the failsafe leaves the origin
+serving.
+
+### When
+The first text asked for two weeks of 4b before anything. Proposed instead,
+because step A keeps 4b one reload away:
+- **A** is written now; its canary starts on titan once all 8 nodes have run 4b
+  clean for 3 days, and goes on to all 8 after 48 h.
+- **B** after 7 clean days of A on all 8.
+- **C** after 7 clean days of B on all 8.
+
+### Tests
+- For A: each reason not to answer (the handshake completes, with the
+  default certificate); a configuration with and without the Lua block, the
+  switch on and off; two servers with different contexts; TLS 1.2 / 1.3, QUIC, a
+  panel port; a pair set aside while the others go on; ASan over the same.
+- The failsafe end to end, with CFM's real configuration: an empty store
+  answers 503, a loaded one 200, a store behind 200.
+- For B: a deploy over an older cfm-edge changes nothing; a **new node** from
+  nothing: no DNAT before the first certificate is loaded. For C: a node that
+  skipped B is refused.
+- On the canary, at the operator's word: a forced renewal, a reload, a hot
+  upgrade, a stop of the daemon, and once the failsafe for real (the breaker
+  opened on purpose), with a probe every 100 ms that measures how long the
+  default certificate is seen.
 
 ## What can go wrong
 
@@ -248,8 +389,10 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | | | *canary 4a, all 8 nodes* |
 | 3 | cfm-edge | `alone=`: the passes' new answers, when the Lua is needed, the symbol, the package's guard; the cold start |
 | 4 | cfm | the Lua sleeps and wakes, `/__ssl_debug` and the counts from the native store, checks J, K and L, `cfm edge certs alone on\|off`, the start guard, the `NATIVE:` notes |
-| | | *canary 4b, all 8 nodes, two weeks* |
-| 5 | both | 4c |
+| | | *canary 4b, all 8 nodes* |
+| 5 | both | 4c, step A: `own=`, the narrow breaker, the 503 |
+| 6 | cfm | 4c, step B: the store in the shipped configuration, no Lua block |
+| 7 | cfm, then cfm-edge | 4c, step C: the Lua deleted, its `edge-native/` entry; patch `0002` |
 
 Tests for 3: Test::Nginx for each row of 4b's table (no pass that ends on the
 default certificate while the store holds the name), the cold start with a
@@ -286,3 +429,13 @@ For 4b (approved 2026-12-23, both as recommended):
 5. **A store that is behind keeps serving**, with an alert, instead of waking the
    Lua. Recommended: its certificates are good for weeks; a wake-up costs every
    worker its memory again and a few seconds of certificate errors.
+
+For 4c (approved 2026-12-24, both as recommended):
+
+6. **When the store cannot serve a whole node, CFM takes the edge out of the
+   path**, instead of leaving the self-signed certificate up. Recommended: a
+   site without the WAF for some minutes, against a site nobody can open. It
+   uses the failsafe that already guards a dead edge.
+7. **The schedule**: 3 days of 4b, then 7 days for each step, instead of two
+   weeks of 4b first. Recommended: step A's way back is one reload, and only
+   step B removes it.
