@@ -401,3 +401,41 @@ fn a_cut_value_and_the_budget() {
     assert!(need(2) - need(1) > 70, "{} {}", need(1), need(2));
     assert!(need(4) - need(3) < 60, "{} {}", need(3), need(4));
 }
+
+/// A worker serves nobody else while a check reads a value, so what one costs
+/// is the value's length whatever is in it. Each value here is half openers and
+/// half what every one of them comes to. Each table `php.rs` keeps has a value
+/// that takes over 10 s without it.
+#[test]
+fn a_value_costs_its_length() {
+    const HALF: usize = 1 << 19;
+    let fill = |s: &str| s.repeat(HALF / s.len());
+    let values = [
+        ("<?=/*", "*/", " ", ""),  // blanks behind a comment
+        ("<?=/*", "", " ", ""),    // a comment without its end
+        ("<?=#", "", " ", ""),     // a line comment without its end
+        ("<?=!'", "", "a", ""),    // a string without its end
+        ("<?=1/*", "*/", ")", ""), // closing brackets
+        ("<?=1/*", "*/", "]", ""),
+        ("<?=!\\'", "", "\\\"", ""), // quotes behind backslashes
+        ("<?=!\\\"", "", "$", "\""), // `$`, none of them a value
+        ("<?=1/*", "*/", "+1", ""),  // operands
+        ("<?=1/*", "*/", "a", ""),
+        ("<?=/*", "*/", "a", ""), // one long name
+        ("<?xml ", "", " ", ""),  // an attribute that does not come
+        ("<script ", "", " ", ""),
+    ];
+    for (opener, then, tail, end) in values {
+        let v = [&fill(opener), then, &fill(tail), end].concat();
+        for name in CHECKS {
+            let t = std::time::Instant::now();
+            check(name, v.as_bytes());
+            let took = t.elapsed();
+            println!("{name} {opener:?} {tail:?} {took:?}");
+            assert!(
+                took.as_secs() < 3,
+                "{name} on {opener:?}.. {tail:?}..: {took:?}"
+            );
+        }
+    }
+}
