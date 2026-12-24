@@ -262,6 +262,47 @@ server's own certificate, and the handshake goes on. A server whose
 - `cfm_certs_aside_v1()` gives how many pairs are set aside;
   `cfm_certs_alone_v1()` always says 1.
 
+## The country and ASN table (`cfm_geo_table`, shadow)
+
+`cfm_geo_table <path> [max=<size>] [interval=<time>] [owner=<uid>];` in the
+http block loads the table the cfm daemon builds
+(`/var/lib/cfm/edge-geo.bin`; NATIVE-GEO.md) into shared memory, once for all
+workers. Off when absent: no zone, no timer, and each process says so at info
+(`ngx_cfm: cfm_geo_table not set: no country and ASN table`).
+
+| | default | |
+|---|---|---|
+| `max=` | 32m | the largest table (1m to 512m); two of these are reserved, and only what a table fills is used |
+| `interval=` | 10s | how often each worker looks at the file (1s or more); every second while nothing is loaded |
+| `owner=` | 0 | whose file it must be, writable by nobody else |
+
+Two variables answer for the client's address, after the real-IP step. They
+always exist, and nothing decides from them:
+
+| | `$cfm_geo_cc` | `$cfm_asn` |
+|---|---|---|
+| a value | `GR` | `6799` |
+| looked up, no record | `--` | `0` |
+| not reported (no directive, no table, no database for it, a unix socket) | empty, nil in Lua | empty, nil in Lua |
+
+- The first use in a request looks both up, without a lock; the answer is kept
+  for the request, so both come from one table.
+- One worker loads a new file, in slices of about 4 ms between which it serves
+  requests, into the half no lookup reads. The table is checked there (the
+  checksum and every rule of its layout, `../cfm_geo`), and then one word makes
+  it the current one: `loaded gen= bytes= ipv4= ipv6= pairs= country= asn= ms=
+  slices= work_us= longest_us=` at warn.
+- A file that is not a good table is refused once (`refused`, at error) and not
+  read again until it changes or nginx reloads; so is one whose load three
+  workers did not live to finish. Anything that may pass (no file, a link, a
+  directory others can write) is `not loaded`, said once and then hourly. The
+  table in place stays in all of these.
+- A reload keeps the table, also one that names another path or `owner=`, until
+  a good file is there. Another `max=` starts empty: one smaller than the file
+  leaves no table at all (`refused ... over`).
+- A cfm-edge older than the directive refuses it at `-t`. CFM writes it nowhere
+  yet.
+
 ## Build
 
 - nginx's official Rust bindings (crates.io `ngx` / `nginx-sys`, pinned in
@@ -336,6 +377,10 @@ and partly unloadable file, the FFI, `body_status` with `cfm_body on`, and
 the body targets with rule 402's shape (legs, `nr=`, small chunks, HTTP/2
 frames, the 2 KB line), the transforms and operators, and `"scope": "whole"`
 (past 32 KB, on disk, in small chunks and HTTP/2 frames).
+`tests/t/cfm_geo.t` asks the module for every edge of four tables CFM's Go
+wrote and compares with what CFM's own lookup says; the refusals, a swap and
+the reloads are there too. A stress run (45 s, two builds, a new table every
+second, reloads, workers killed at random): 1.85 M requests, no wrong answer.
 
 ## Turning it on
 

@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
+use crate::shared::str_of;
 use cfm_body::Tap;
 use cfm_waf::{Body, BodyStatus, Needs, Part, Request, RuleSet, Whole};
 use ngx::ffi::{
@@ -45,14 +46,6 @@ pub static ANY: AtomicBool = AtomicBool::new(false);
 /// This worker's set, for `cfm_waf_loaded_v1` (set by init_process from the
 /// worker's own cycle; null outside a worker or without the directive).
 static WORKER_SET: AtomicPtr<RuleSet> = AtomicPtr::new(ptr::null_mut());
-
-fn str_of(s: &ngx_str_t) -> &[u8] {
-    if s.data.is_null() || s.len == 0 {
-        return &[];
-    }
-    // SAFETY: an nginx string of the configuration, alive with the cycle
-    unsafe { core::slice::from_raw_parts(s.data, s.len) }
-}
 
 unsafe extern "C" fn set_drop(data: *mut c_void) {
     if !data.is_null() {

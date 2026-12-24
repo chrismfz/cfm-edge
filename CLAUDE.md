@@ -83,7 +83,8 @@ a canary**.
   are vendored (offline, `--locked`). A `cfm_body` change runs `make
   fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
-  fuzz-certs` the same way, and a `cfm_waf` change `make fuzz-waf`.
+  fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, and a
+  `cfm_geo` change `make fuzz-geo`.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in
@@ -94,7 +95,9 @@ a canary**.
   so each step (`serve=`, `callback=`, `alone=`, `own=`; `NATIVE-CERTS.md`) is a switch, off by
   default, with the Lua store and nginx's default certificate behind it
   (`own=on`: that certificate only, and CFM's failsafe, which acts on
-  `cfm_certs_own_v1`; so that answer never says "cannot serve" for one name). Link `-static-libgcc` (the binary itself
+  `cfm_certs_own_v1`; so that answer never says "cannot serve" for one name). `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
+  unless set and decides nothing; "no record" and "not reported" stay two
+  answers. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
   workers.
@@ -181,7 +184,7 @@ a canary**.
   (its CLAUDE.md §9): a high-effort review of the diff (the `code-review`
   skill, or a skeptical read that tries to break it), with the confirmed
   findings folded into the same PR and noted in its body. A patch, a module
-  (`ngx_cfm`, `cfm_body`, `cfm_certs`) or a script that runs on a node also
+  (`ngx_cfm`, `cfm_body`, `cfm_certs`, `cfm_geo`) or a script that runs on a node also
   gets a second, independent review: a fresh reviewer given the code and the
   consumers it feeds (CFM's Lua for the facts), not the author's
   conclusions. On #62 the author's review found one gap in the docs; the

@@ -1,0 +1,29 @@
+[package]
+name = "cfm-geo-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not part of any package build (the modules tarball excludes it), and its
+# own workspace (below). Run it with `make fuzz-geo`. The same
+# libfuzzer-sys as cfm_body/fuzz, pinned exactly.
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+cfm-geo = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "table"
+path = "fuzz_targets/table.rs"
+test = false
+doc = false
+bench = false
