@@ -140,8 +140,9 @@ ranges.
 is in the log and in the status):
 - a database that does not open or has an unknown type. The next directory's copy
   is not used in its place: on titan that one is of September 2025;
-- one older than the last table's, of the same source: the current file is gone
-  and an old copy took its place. The operator can accept it, as a shrink;
+- one older than the last table's (from the other source: by over 60 days): the
+  current file is gone and an old copy took its place. The operator can accept
+  it, as a shrink;
 - a fall under two thirds of the last table's countries, ASNs, ranges, or
   addresses that have a value: a database that lost its content still gives a
   well-formed table, and one that lost only the records of a few large
