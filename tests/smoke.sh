@@ -46,6 +46,7 @@ check "ngx_cfm compiled in" test "$NGX_CFM" = 1
 # CFM's sslcollector.lua resolves it by name, so the binary must export it.
 check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_lookup_v1"
 check "exports cfm_certs_serve_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_serve_v1"
+check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_native_status_v1"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
