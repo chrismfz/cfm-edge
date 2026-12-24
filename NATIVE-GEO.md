@@ -1,6 +1,7 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-24: plan only.** Nothing is built. It is CFM's
+**Status, 2026-12-24: plan only**, corrected the same day after an independent
+review. Nothing is built. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -13,7 +14,9 @@ step of the access phase.
 
 - **The country** comes from `configs/lua/cfm_geo.lua` in CFM: `resty.maxminddb`
   (FFI on libmaxminddb) on `/var/lib/cfm/maxmind/GeoLite2-City.mmdb`. The
-  answer is cached per address for 90 s in the shared dict `cfm_geocache`.
+  answer is cached per address for 90 s in the shared dict `cfm_geocache`. An
+  address without a record is not cached, and the Lua reports it as it reports
+  a failed lookup.
 - **The ASN does not exist at the edge.** The daemon resolves it when the edge
   asks for a decision.
 - **It comes late.** `cfm.lua` asks for the country in two places: Step 2b (a
@@ -79,7 +82,7 @@ first text was the `maxminddb` crate in the edge. Compared:
 | | mmdb read in the edge | table built by the daemon |
 |---|---|---|
 | who reads MaxMind's and IPLocate's formats | the daemon and the edge | the daemon only |
-| daemon and edge disagree on a client | possible (different generation, different reader) | no: same source, and the version is in the file |
+| daemon and edge disagree on a client | possible (different generation, different reader) | only around an update (the daemon keeps an address' answer for 24 h); the versions in the file say which side is older |
 | new crate in the edge | yes | no |
 | a database overwritten in place, not renamed | the worker dies (SIGBUS on the mapping) | nothing: the edge reads a copy, checked before use |
 | memory | the page cache the daemon uses anyway | about 12 MB per half, two halves, estimated from the counts below |
@@ -90,12 +93,13 @@ Speed does not decide between them; both are far below what a request costs.
 
 ### The file
 
-`/var/lib/cfm/edge-geo.bin`, 0644, temporary file and rename. A flat blob, no
-pointers, as `cfm_certs`' blob:
+`/var/lib/cfm/edge-geo.bin`, root, 0644, temporary file and rename. A flat
+blob, no pointers, as `cfm_certs`' blob:
 
-- header: magic, format version, length, SHA-256 of the body, the build time
-  and type of both databases;
-- IPv4: sorted range starts (u32) and one value index each;
+- header: magic, format version, length, counts, and for each database whether
+  it is present, its type and its build time; the prefixes that stand for IPv4
+  (below); a SHA-256 over everything else;
+- IPv4: sorted range starts (u32) and one value index each (u32);
 - IPv6: the same with the top 64 bits;
 - pairs: country (2 letters), ASN (u32), flags (reserved, 0).
 
@@ -103,28 +107,76 @@ Counted on titan's databases of 2026-12-24, neighbours with the same answer
 merged: 684,943 IPv4 ranges, 440,886 IPv6 ranges, 115,963 distinct
 (country, ASN) pairs.
 
-Two details the counting showed:
-- the tree holds the IPv4 part three times: MaxMind points IPv4-in-IPv6 ranges
-  at it. The table keeps it once, and the lookup unwraps those addresses the
-  way the database does;
-- only one IPv6 range starts below a /64. The builder counts such ranges and
-  says so; the top 64 bits decide.
+**IPv4 inside IPv6.** Both databases point three prefixes at their IPv4 part:
+`::ffff:0:0/96`, `2002::/16` (6to4, IPv4 in bits 16-47) and `2001::/32`
+(Teredo, bits 32-63, which is the Teredo server's address and not the
+client's). That is a choice of whoever writes the file, not part of the format,
+and IPLocate's may differ. So the builder finds the prefixes in each database
+and writes them in the header, and the lookup unwraps exactly those, and
+`::/96`, before the IPv6 table. When the two databases differ, the build stops
+with an error. The goal is the daemon's answer, not a better one.
 
-**Three answers, never two:** a value; "looked up, no record" (`--`, ASN `0`);
-"not reported" (an empty variable: an older cfm-edge, no table, a failed load).
-CFM treats the last as unknown, never as "not from GR" and never as "no
-policy".
+**Below a /64.** Neither database has an IPv6 record longer than /64, IPv4
+apart. The builder refuses one that does, instead of choosing a half.
+
+**What the builder refuses to write** (the last good file stays, and the error
+is in the log and in the status):
+- a database that does not open or has an unknown type;
+- ranges, countries or ASNs under two thirds of the last table's: a database
+  that lost its content still gives a well-formed table. The operator can
+  accept a real shrink;
+- a table that does not answer a sample of addresses as the databases do.
+
+### The three answers
+
+Per field: an address can have a country and no ASN, or the reverse.
+
+| | in the edge | on the wire to the daemon |
+|---|---|---|
+| a value | `GR`, `6799` | `country=GR`, `asn=6799` |
+| looked up, no record | `--`, `0` | `country=` (empty), `asn=0` |
+| not reported | empty; nil in the Lua on an older cfm-edge | `country=` (empty), no `asn` |
+
+- **`--` never leaves the edge.** The daemon has one unknown, the empty
+  country, and `country_not_in` leaves an empty one alone on purpose. A `--`
+  there would match every such rule, skip the daemon's own lookup and stand in
+  for the country in a client Deny.
+- `asn=` is new: an older daemon ignores it, and without it the daemon looks
+  the ASN up as today.
+- **No condition matches an unknown, the `not` forms included** (the rule
+  `NATIVE-WAF.md` has for `client.country`).
+- **A database that is absent is "not reported" for its field**, never "no
+  record" for the whole internet: the two files are downloaded separately and
+  fail separately.
+- "Not reported" also covers: no table yet, no free reader slot, a load that
+  failed.
+- nginx refuses a configuration that names an unknown variable. So a
+  `log_format` or a `map` that uses these goes in the guarded drop-in, never in
+  the main configuration.
 
 ### The load
 
 As `cfm_certs` does it: one worker claims the load, writes the idle half,
-checks all of it (length, SHA-256, starts strictly ascending, every index in
-range), then one word makes it current. Readers take no lock. A table that
+checks it, then one word makes it current. Readers take no lock. A table that
 fails keeps the old one and logs an error. A reload keeps the zone.
 
-The reader-slot code (`Readers`) and the claim are `cfm_certs`' and are shared,
-not copied. The new crate (`modules/cfm_geo`) is `#![forbid(unsafe_code)]` with
-no dependency, and gets `make fuzz-geo`.
+- **Who wrote it:** root's, not writable by others, a regular file and not a
+  link, in a directory that passes the same test (`cfm_certs`' `open_dir` and
+  `read_at`). The SHA-256 is inside the file, so it shows damage and not a
+  writer.
+- **What it says:** length and SHA-256, counts above 0, each family starting at
+  0 and strictly ascending, every index in range, every country two letters or
+  none.
+- **Size:** `max=` per half. A larger table is refused with an error of its own
+  in the status, because after G5 it would mean no country at all.
+- **A new zone starts empty** (a restart, a hot upgrade, another `max=`). The
+  Lua covers that in G3. Before G4 the first worker loads the table before it
+  accepts connections, for at most a few seconds, as `cfm_certs`' `cold_start`
+  does.
+
+The claim, the reader slots (`Readers`), the file checks and SHA-256 move to
+code both stores share; they are not copied. The new crate (`modules/cfm_geo`)
+is `#![forbid(unsafe_code)]` with no dependency, and gets `make fuzz-geo`.
 
 The loading worker serves requests too, so how long it stops is measured on a
 canary; past 20 ms the load is split over timer ticks.
@@ -134,6 +186,8 @@ canary; past 20 ms the load is split over timer ticks.
 - On first use in a request, from the client's address after the real-IP
   step, so a visitor behind Cloudflare is the visitor, not Cloudflare.
 - No cache per address: the lookup is cheaper than the cache's own.
+- Country and ASN come from one lookup. Read as two variables around a swap
+  they could come from two tables, so a policy reads both at once.
 - A request that reads neither variable pays nothing. Without the directive
   there is no zone and no timer.
 
@@ -148,15 +202,16 @@ canary; past 20 ms the load is split over timer ticks.
 | Panel ports | neither at the edge | the same variables |
 | Logs, evidence, ASN reputation | the daemon | one source for both |
 
-Rules that stay whatever the speed:
+Rules:
 - **An ASN or a country never arms anything alone** (P10,
   `challenge-arming.md` §6.6). It is a population. A Deny on one is the
   operator's, with an expiry.
-- **A country or an ASN never switches the whole WAF off.** An exclude that
-  uses one also names a rule and a host or a path, and never the
-  `WAF_CVE` / `WAF_WEBSHELL` families.
 - Country is weak evidence for a hosting address or a VPN; geolocation is wrong
   for some addresses, and both sides get the same wrong answer.
+- **New, for the operator to approve** (no exclude can use either today): a
+  country or an ASN never switches the whole WAF off. An exclude that uses one
+  also names a rule and a host or a path, and never the `WAF_CVE` /
+  `WAF_WEBSHELL` families.
 
 ## Phases
 
@@ -166,21 +221,45 @@ moves on a node without the operator.
 | | What | Goes on when |
 |---|---|---|
 | **G0** | CFM clean-up, useful without the rest (below): written 2026-12-24 | - |
-| **G1** | The daemon writes the file; nothing reads it. Test: the table answers as the daemon's own lookup does, on databases of both formats | build time, CPU and size read on a canary |
-| **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | no unexplained disagreement, 48 h on a canary, then 48 h on the fleet; different database versions are counted apart |
+| **G1** | The daemon writes the file; nothing reads it | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
+| **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
-| **G4** | Consumers, one PR each: policies at the edge, then WAF conditions, then the panel | each its own reading |
-| **G5** | `cfm_geo.lua`, `cfm_geocache`, `lua-resty-maxminddb` and the libmaxminddb dependency go; a record in CFM's `edge-native/` | every node runs a cfm-edge that has it |
+| **G4** | The cold start above, then consumers, one PR each: policies at the edge, WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
+| **G5** | The Lua goes (below) | every node runs a cfm-edge that has it |
+
+**G1's comparison** walks every network of both databases, not a sample: its
+first and last address and the ones next to them, IPv4, IPv6 and each IPv4
+prefix, against the daemon's reader.
+
+**G2's gate.** "No disagreement" alone would pass with nothing loaded. It needs:
+- a minimum of comparisons, IPv4 and IPv6 apart, next to the count of "not
+  reported" and the table's generation;
+- first a small change in `cfm_geo.lua`, so it tells "no record" from a failed
+  lookup;
+- the database's identity on both sides (the Lua notes the file it opened, with
+  time and inode), so that different versions are counted apart;
+- the ASN compared with the daemon's direct read (`LookupASNFast`), not with
+  its 24 h cache.
+
+**G5 removes:** `cfm_geo.lua`; `cfm_geocache` with its uses in `cfm_purge.lua`
+and `cfm_stats.lua`; the file's places in the installer's `CFM_LUA_MANIFEST` and
+in `edge_health`; `lua-resty-maxminddb` with its patch and smoke check; and
+libmaxminddb from both packages, cfm-edge's and CFM's own.
+
+**At every stage**, CFM's rule for a piece that moves: the `NATIVE:` note at the
+Lua, the stage in the doc that defines the reading, the row in
+`edge-native/README.md`; at G5 the record in `edge-native/`.
 
 Rollback: G2 and G3 are one directive in a drop-in, removed and reloaded.
 
 ### G0: found while measuring
 
-- **Daemon readers look in `/etc/cfm` before `/var/lib/cfm/maxmind`:**
+- **Readers look in `/etc/cfm` before `/var/lib/cfm/maxmind`:**
   `internal/logingeo` (mailbox hijack and account takeover checks), the
   firewall backend's reader, which the alerts share, `internal/outbound`,
-  `internal/nflog` (`smtp_snoop.go`), `cfm status`, the IP lookup, and ten
-  detectors when `ENRICH_DIRS` is not set. titan has databases from September
+  `internal/nflog` (`smtp_snoop.go`), the CLI's IP lookup, and ten detectors
+  when `ENRICH_DIRS` is not set. `cfm status` never looked in the updater's
+  directory at all, so elsewhere it had no country. titan has databases from September
   2025 in `/etc/cfm`, so there these answer from 15-month-old data. Compared
   on its log of 2026-12-24: for 6,033 of 33,839 clients (18 %) the old file
   names another country, and 36 of 2,130 Greek clients are placed abroad. The
@@ -200,13 +279,15 @@ From CFM's list for every native job:
   than the databases on disk;
 - **the panel listeners** (2083 / 2087 / 2096): covered, the variables exist
   there;
-- **tests:** Test::Nginx for the three answers, IPv4, IPv6, IPv4-in-IPv6, a
-  truncated and a corrupt file, a swap under load; the ASan build; the fuzzer.
+- **tests:** Test::Nginx for the three answers per field, IPv4, IPv6, each IPv4
+  prefix, one database absent, a truncated, a corrupt, a too large and a
+  wrongly owned file, a swap under load; the ASan build; the fuzzer.
 
 ## Not measured yet
 
-- IPLocate's files: range counts and size. No node uses them now, but a node
-  without a key gets them.
+- IPLocate's files: range counts, size and IPv4 prefixes. No node uses them now,
+  but a node without a key gets them. The "12 MB" is MaxMind's: CFM's code
+  notes 1.68 M networks in IPLocate's ASN file, so its table may be larger.
 - The build in Go. The same walk in LuaJIT took 4 s on titan.
 - The load, in milliseconds of a serving worker.
 
@@ -214,7 +295,8 @@ From CFM's list for every native job:
 
 1. The daemon builds the table, instead of the edge reading the mmdb.
    Recommended: yes.
-2. G0 as a small CFM PR of its own, first. Recommended: yes.
+2. The new rule for WAF excludes above. Recommended: yes.
 3. After G3, which consumer first. Recommended: the country / ASN / IP
-   policies, because in a flood of new addresses they spare the daemon a
-   question for each.
+   policies. An armed Deny is then answered without the daemon, which counts in
+   the flood it is armed for. A client that passes still asks the daemon for
+   its decision, and a Challenge is still checked there.

@@ -707,7 +707,8 @@ field, a rule that uses it is not loaded:
 - **`client`:** `country`, `cleared` (it passed a challenge) and `proxied`,
   each with a `not` form; the Lua applies them as a gate on the hit. An
   unknown country matches neither form. `asn` and `goodbot` need a source
-  first: at the edge the Lua knows neither (the daemon does). **No
+  first: at the edge the Lua knows neither (the daemon does; for `asn` the plan
+  is `NATIVE-GEO.md`). **No
   fingerprint:** CFM's rule is that only the operator's own policy enforces
   on one (CFM CLAUDE.md §6).
 - **The Lua gets both from the loaded set, by FFI,** never by reading the file
@@ -1359,12 +1360,12 @@ No `edge-native/` record and no `NATIVE:` note: no Lua moves.
 ### The PRs, in order
 
 1. CFM: step 0's measurement in `docs/waf.md` (written 2026-12-22). The rest
-   is on hold.
+   is not built (decided, above).
 2. cfm-edge: the pin, the addon, the fuzz target, the tests.
 3. CFM: the shadow in Lua, off by default, `docs/waf.md`.
 4. CFM: the week's reading, and the decision.
 
-### Open questions (operator)
+### Open questions (operator), closed with the decision above
 
 1. Step 0's thresholds: 5 to 1, and 10 client and path pairs a week.
 2. The canary's CPU limit: 2 %.
@@ -1394,7 +1395,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | Capability | Their name | CFM Lua today | Here |
 |---|---|---|---|
 | Per-target exclusions | `ctl:ruleRemoveTargetById` | host / path + rule id | in Lua, from the hit's `t` / `k` |
-| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow is planned but on hold ("libinjection in shadow"); `xss` not planned |
+| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow was planned and decided against ("libinjection in shadow"); `xss` not planned |
 | Encoding validators | `@validateUtf8Encoding`, `@validateUrlEncoding`, `@validateByteRange` | 611 (off), 601 | ops reserved |
 | JSON / XML bodies as args | `requestBodyProcessor=JSON/XML` | readers for one rule each | `json` / `xml` targets reserved; JSON as PHP's `json_decode` reads it, with an oracle |
 | Response inspection | phases 3 / 4, `RESPONSE_BODY` | none | `phase: response` reserved; logonly at most, and it must cost nothing when off |
