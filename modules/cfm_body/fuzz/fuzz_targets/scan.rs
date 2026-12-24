@@ -1,9 +1,10 @@
 //! The scanner never panics, reads every byte, gives the same facts however the
 //! body is cut into chunks, and writes a well-formed summary line, whole or
-//! within a budget (summary_max).
+//! within a budget (summary_max). What it says of the values as it reads them
+//! (with_tap) does not depend on the chunks either.
 #![no_main]
 use cfm_body::markers::Needles;
-use cfm_body::{Facts, Limits, Policy, Scanner};
+use cfm_body::{Facts, Limits, Policy, Scanner, Tap};
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
 
@@ -29,6 +30,50 @@ fn run_with(ct: &[u8], chunks: &[&[u8]], limits: Limits) -> Facts {
     s.finish()
 }
 
+/// A value: file, name, class, and each byte with its offset.
+type Value = (bool, Vec<u8>, &'static str, Vec<(u64, u8)>);
+
+/// The values either reading was said to have, but for the empty ones.
+fn tapped(ct: &[u8], chunks: &[&[u8]], limits: Limits) -> ([Vec<Value>; 2], Facts) {
+    let mut out: [Vec<Value>; 2] = Default::default();
+    let mut s = Scanner::new(needles(), ct, limits, Policy::default()).with_tap(|t| match t {
+        Tap::Part { inside, file, name, class } => {
+            let class = if file { class.name() } else { "" };
+            out[usize::from(inside)].push((file, name[..name.len().min(64)].to_vec(), class, Vec::new()));
+        }
+        Tap::Bytes { inside, at, bytes } => {
+            let v = &mut out[usize::from(inside)].last_mut().expect("bytes of no part").3;
+            assert!(v.last().is_none_or(|l| l.0 < at), "a byte twice, or back");
+            v.extend(bytes.iter().enumerate().map(|(k, &b)| (at + k as u64, b)));
+        }
+    });
+    for c in chunks {
+        s.feed(c);
+    }
+    let f = s.finish();
+    for o in &mut out {
+        o.retain(|v| !v.3.is_empty());
+    }
+    (out, f)
+}
+
+fn check_tap(ct: &[u8], body: &[u8], cuts: &[usize], whole: &Facts) {
+    let (vals, f) = tapped(ct, &[body], Limits::default());
+    // it only listens
+    assert_eq!((f.bytes, f.n_parts, f.parts.len()), (whole.bytes, whole.n_parts, whole.parts.len()));
+    let (cut, _) = tapped(ct, &common::chunks(body, cuts), Limits::default());
+    assert_eq!(cut, vals, "tap, cuts {cuts:?}");
+    // few parts kept: the pairs past them are told all the same
+    let few = Limits { max_parts: 1, ..Limits::default() };
+    if f.enc == cfm_body::Encoding::Urlencoded {
+        assert_eq!(tapped(ct, &[body], few).0, vals, "tap, max_parts 1");
+    }
+    for (at, b) in vals.iter().flatten().flat_map(|v| &v.3) {
+        let raw = body[*at as usize];
+        assert!(raw == *b || f.enc == cfm_body::Encoding::Urlencoded, "byte {at}");
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((ct, body, cuts, _)) = common::split(data) else { return };
     let whole = run(&ct, &[body]);
@@ -42,6 +87,7 @@ fuzz_target!(|data: &[u8]| {
         let bytewise: Vec<&[u8]> = body.chunks(1).collect();
         assert_eq!(run(&ct, &bytewise), whole, "byte by byte");
     }
+    check_tap(&ct, body, &cuts, &whole);
     common::check_summary(&whole.summary(), whole.bytes);
     common::check_past(&whole);
     // a small window, so markers end past it in the fuzzer's short bodies:

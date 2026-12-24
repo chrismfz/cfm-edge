@@ -65,6 +65,7 @@ fn ask(set: &RuleSet, value: &[u8], budget: Option<usize>) -> (Vec<u32>, Vec<u32
         body_len: raw.len() as u64,
         body: Body::Parts(&part),
         body_status: BodyStatus::Ok,
+        whole: None,
     };
     let (hits, nr) = match budget {
         Some(b) => set.eval_within(&req, b),

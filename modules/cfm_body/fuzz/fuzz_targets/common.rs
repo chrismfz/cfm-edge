@@ -163,18 +163,32 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     check_summary(&toks.join(" "), f.bytes);
     let listed: Vec<&str> = toks[head_toks(&s)..].to_vec();
     assert_eq!(listed.len() as u64 + drop, f.parts.len() as u64);
+    // a part's own token, or its compact one for the files PHP reads (ranks 0
+    // and 1) only
+    let own: Vec<[String; 2]> = f.parts.iter()
+        .map(|p| [p.token(), if p.rank() <= 1 { p.token_compact() } else { p.token() }])
+        .collect();
+    let next = |t: &str, j: usize| (j..own.len()).find(|&j| own[j].iter().any(|o| o == t));
+    let rest_fits = |ts: &[&str], j: usize| ts.iter().try_fold(j, |j, t| next(t, j).map(|j| j + 1)).is_some();
     let mut j = 0;
     let mut kept: Vec<Option<usize>> = vec![None; f.parts.len()];
-    for t in &listed {
-        // a part's own token, or its compact one for the files PHP reads
-        // (ranks 0 and 1) only
-        let is = |p: &cfm_body::Part| p.token() == *t || (p.rank() <= 1 && p.token_compact() == *t);
-        while j < f.parts.len() && !is(&f.parts[j]) {
-            j += 1;
+    for (k, t) in listed.iter().enumerate() {
+        // two parts may read the same (an empty file whose name says something,
+        // compact, and one whose name says nothing): the lower rank was written
+        // first
+        let mut best: Option<usize> = None;
+        while let Some(i) = next(t, j) {
+            if !rest_fits(&listed[k + 1..], i + 1) {
+                break;
+            }
+            if best.is_none_or(|b| f.parts[i].rank() < f.parts[b].rank()) {
+                best = Some(i);
+            }
+            j = i + 1;
         }
-        assert!(j < f.parts.len(), "token {t:?} not a part's, or out of order");
-        kept[j] = Some(t.len());
-        j += 1;
+        let i = best.unwrap_or_else(|| panic!("token {t:?} not a part's, or out of order"));
+        kept[i] = Some(t.len());
+        j = i + 1;
     }
     let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
