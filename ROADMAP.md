@@ -280,6 +280,10 @@ already include:
 `NATIVE-WAF.md`, approved by the operator 2026-12-21; phase 1 built, phase 2
 planned there.
 
+**Native country and ASN** (`$cfm_geo_cc`, `$cfm_asn` from one table in shared
+memory, built by the CFM daemon): plan in `NATIVE-GEO.md` (2026-12-24),
+nothing built.
+
 Done (spec `--without-*`):
 - auth_basic, fastcgi, uwsgi, scgi, grpc, memcached, ssi, autoindex,
   userid, mirror, empty_gif, split_clients.

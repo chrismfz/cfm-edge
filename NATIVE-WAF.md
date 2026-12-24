@@ -1167,8 +1167,9 @@ SQL tokenizing for query values, per value, **recorded in a log line and
 nothing else**. No rule, no mode, no header, no push to the daemon. CFM's
 `docs/ROADMAP.md` §1 ("libinjection SQLi tokenizer") holds the case for it.
 
-**Status: on hold after step 0** (2026-12-22, below). Nothing is built, and
-steps 1 to 3 start only if the operator reopens it.
+**Status: [decided] not built** (operator, 2026-12-24). Step 0 (2026-12-22,
+below) and the reading at the week's end both came out under the bar. The
+plan stays as the record; CFM's `docs/ROADMAP.md` §1 says what would reopen it.
 
 ### Is there still a gap?
 
@@ -1200,8 +1201,8 @@ answered (`E`); drop the excludes below, then read every `O` hit.
 
 Both numbers are proposals (open question 1).
 
-**Result (2026-12-22): under the bar, so stop here**; the final word on the
-shadow is the operator's. Instead of waiting for new logs, CFM's `libinjection_scan/replay.sh`
+**Result (2026-12-22): under the bar, so stop here** (the
+operator's decision, 2026-12-24). Instead of waiting for new logs, CFM's `libinjection_scan/replay.sh`
 sent every flagged request of the kept logs that had reached the origin through
 the Lua WAF the node runs now, rule 334 included. 8 nodes, 3 to 7 days each,
 49.4 M requests with a query, 75.7 M values:
