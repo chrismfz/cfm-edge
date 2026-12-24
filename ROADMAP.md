@@ -281,8 +281,8 @@ already include:
 planned there.
 
 **Native country and ASN** (`$cfm_geo_cc`, `$cfm_asn` from one table in shared
-memory, built by the CFM daemon): plan in `NATIVE-GEO.md` (2026-12-24),
-nothing built.
+memory, built by the CFM daemon): plan in `NATIVE-GEO.md` (2026-12-24). The
+daemon's half (G1) is live and measured; this repository's (G2) is next.
 
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
