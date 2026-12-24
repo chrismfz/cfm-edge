@@ -19,7 +19,7 @@
 //! - operators `pm`, `pm_all`, `eq`, `check`, each with `negate`;
 //! - `all_of`, `when` (`method`, `ct`), `engine_min`, `head`.
 //!
-//! Built for engine 2 ([`ENGINE`] says 2 when its last piece is in):
+//! Since engine 2 (phase 2):
 //! - targets `raw` (needs `head`), `file` (with `class` / `class_not`),
 //!   `field` (with `part`: `value` or `name`), `file_name`, `file_ct`, and
 //!   `raw_max` for the last four;
@@ -29,6 +29,7 @@
 //! - the transforms of [`crate::tf`];
 //! - operators `rx` ([`crate::rx`]), `prefix`, `suffix`, `byte_range`,
 //!   `validate_utf8`, `validate_urlenc`, and `multi`;
+//! - the checks `php_short_echo` and `php_opener_loose` ([`crate::php`]);
 //! - `"scope": "whole"` ([`crate::whole`]).
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -52,7 +53,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 1;
+pub const ENGINE: i64 = 2;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -1822,15 +1823,20 @@ impl<'a> Run<'_, 'a> {
                 }),
                 OpKind::Urlenc => find(bad_escape(val, short)),
                 OpKind::Check(c) => {
-                    let s = c(val);
-                    (Some(s.is_some()), s, None)
+                    if !self.pay((c.work - 1) * val.len()) {
+                        return Ans::Unread;
+                    }
+                    let s = (c.run)(val);
+                    (Some(s.is_some()), s.filter(|s| !s.is_empty()), None)
                 }
             };
             // decided by the first bytes, or not said above
             let whole = matches!(op.kind, OpKind::Eq(_) | OpKind::Prefix(_));
+            // code in the first bytes may be none with the rest there
+            let open = matches!(&op.kind, OpKind::Check(c) if !c.settled);
             match hit {
                 None => unread = true,
-                Some(h) if op.negate && more && !(exact && (h || whole)) => unread = true,
+                Some(h) if op.negate && more && (open || !(exact && (h || whole))) => unread = true,
                 Some(h) if h == op.negate => return Ans::No,
                 Some(_) => {}
             }
