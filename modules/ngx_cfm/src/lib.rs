@@ -34,6 +34,11 @@
 //! body filter is installed for it too (to keep a body's first 256 bytes),
 //! and without the directive nothing of it runs.
 //!
+//! `cfm_geo_table <path>;` (http block) is the country and ASN table
+//! (`geo.rs`, NATIVE-GEO.md): the file CFM's daemon builds, in shared memory,
+//! behind `$cfm_geo_cc` and `$cfm_asn`. It decides nothing; without the
+//! directive there is no zone and no timer, and both variables are not found.
+//!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input; the
 //! release profile aborts on a panic, so a bug kills one worker (the master
