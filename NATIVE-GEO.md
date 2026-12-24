@@ -1,8 +1,8 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-24:** G0 is merged. G1 is written in CFM (`internal/edgegeo`,
-`cfm edge geo`): the daemon makes the table and nothing reads it. In this
-repository nothing is built. It is CFM's
+**Status, 2026-12-24:** G0 is merged. G1 is live on all 8 nodes and passed its
+gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
+nothing reads it. G2 is next; in this repository nothing is built yet. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -50,6 +50,20 @@ Speed, on titan, one thread, 30,000 real IPv4 clients of its log:
 
 The flat table gave the same country and the same ASN as the databases for all
 30,000.
+
+Again with G1's own file, CFM's `cfm_geo.lua` against a prototype of the lookup
+in C (not the module: G2 measures that), one thread, 200,000 random addresses a
+row:
+
+| | the Lua, country only | the table, country and ASN |
+|---|---|---|
+| IPv4 | 15.4 µs | 0.06 µs |
+| IPv4, 2,000 clients that repeat | 9.3 µs | 0.06 µs |
+| IPv6 | 10.4 µs | 0.12 µs |
+| Lua garbage per lookup | 3.6-4.3 KB | 0 |
+
+The country was the same for all 600,000. Reading the file took 5.4 ms, its
+SHA-256 and the checks not included.
 
 **CPU is not the reason to do this.** titan serves 76 requests/s, and the 90 s
 cache would miss at most 14.4 times a second (19 %): about 0.2 ms of CPU a
@@ -111,7 +125,7 @@ must check.
 
 Counted on titan's databases of 2026-12-24, neighbours with the same answer
 merged: 684,943 IPv4 ranges, 440,886 IPv6 ranges, 115,963 distinct
-(country, ASN) pairs. The daemon's own build has not run on a node yet.
+(country, ASN) pairs. The daemon's build on titan gave the same counts.
 
 **IPv4 inside IPv6.** Both databases point three prefixes at their IPv4 part:
 `::ffff:0:0/96`, `2002::/16` (6to4, IPv4 in bits 16-47) and `2001::/32`
@@ -128,13 +142,16 @@ separately. The plan was to stop the build with an error, which would have left
 such a node with no table. Instead each prefix says which field it is for
 (country, ASN or both), and the other field comes from the IPv6 list.
 
-**Below a /64.** Neither database of December 2026 on titan has an IPv6 record
-longer than /64, IPv4 apart. MaxMind's City file of July 2018 has 551 that
-differ from the rest of their /64, single addresses among them, so a refusal
-could leave a node on an old table because of one record. The builder gives such
-a /64 the answer of its largest part, counts them (`cfm edge geo` says how
-many), and refuses a database where they are more than one in twenty of the IPv6
-ranges.
+**Below a /64.** The table has one answer for a /64. MaxMind's databases of
+December 2026 divide none, IPv4 apart; its City file of July 2018 had 551 such
+records, and IPLocate's country file of 2026-12-24 divides at most 8,377 /64s
+(its ASN file none). A refusal at the first one could leave a node on an old
+table because of one record. So the builder gives such a /64 the answer of its largest part,
+counts the /64s (`cfm edge geo` says how many), and refuses a database where
+they are more than one in twenty of the IPv6 ranges; the operator can accept
+one, and the table keeps the count, so that the next is not refused for the
+same. IPLocate's file is at 1.7 % at most. (The first version counted records
+instead, with no override: the same file was at 3.6 %.)
 
 **What the builder refuses to write** (the last good file stays, and the error
 is in the log and in the status):
@@ -248,7 +265,7 @@ moves on a node without the operator.
 | | What | Goes on when |
 |---|---|---|
 | **G0** | CFM clean-up, useful without the rest (below): merged 2026-12-24 | - |
-| **G1** | The daemon writes the file; nothing reads it. Written 2026-12-24 | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
+| **G1** | The daemon writes the file; nothing reads it. Live on the fleet and measured 2026-12-24: the gate passed | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
 | **G4** | The cold start above, then consumers, one PR each: policies at the edge, WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
@@ -353,24 +370,32 @@ back and why.
   `cfm_geo.lua` opened, its date and its last error, which nothing shows today
   and G2's comparison needs anyway.
 
+## G1 as measured, 2026-12-24
+
+All 8 nodes made the table by themselves about a minute after the daemon's
+start: 0.6 to 4.0 s of one core, 11.7 MB, 250 countries, about 84,100 ASNs.
+
+The full comparison, on titan at the lowest priority, eight threads:
+
+| | MaxMind (the node's own files) | IPLocate (its files of the day) |
+|---|---|---|
+| table | 11.7 MB, built in 1.1 s | 12.7 MB, built in 1.2 s |
+| ranges, IPv4 / IPv6 | 684,943 / 440,886 | 722,042 / 500,345 |
+| countries / ASNs | 250 / 84,155 | 248 / 82,932 |
+| prefixes that stand for IPv4 | `::/96`, `2001::/32`, `2002::/16` | `::/96` |
+| addresses compared | 103.3 M over 19.6 M networks | 31.8 M over 3.9 M networks |
+| **differ** | **0** | **0** |
+| inside a divided /64 | 0 | 72,731 |
+| time / CPU / peak memory of the command | 24 s / 184 s / 127 MB | 5.5 s / 35 s / 251 MB |
+
+IPLocate's table was built in a mount namespace of its own; no node uses those
+files. What the build adds to the daemon's own memory was not isolated: about
+260 MB is allocated in passing.
+
 ## Not measured yet
 
-- **G1's gate on the real files of today.** No node has run it, and
-  IPLocate's files cannot be downloaded from where this was written. After the
-  deploy, on a canary: `cfm edge geo` and `cfm edge geo check`; then `cfm edge
-  geo check --country FILE --asn FILE` with IPLocate's two files. With files, the command also says
-  whether the daemon would refuse them.
-  What ran so far, on a 4-core container: MaxMind's City file of July 2018 with
-  an ASN file of June 2026 (MaxMind's data repackaged by a third party):
-  76.2 M addresses of 13.8 M networks compared, 0 differ, and 2,195 more fall
-  inside a divided /64 (above). Build 1.2 s, one core; file 8.3 MB; about
-  260 MB allocated in passing. A repackaged IPLocate ASN file of December 2025
-  also gave 0 differences, but its schema is MaxMind's, so it says nothing about
-  the reader of IPLocate's own schema; only small made-up files test that.
-- IPLocate's files: range counts, size and IPv4 prefixes. No node uses them now,
-  but a node without a key gets them. The "12 MB" is MaxMind's: CFM's code
-  notes 1.68 M networks in IPLocate's ASN file, so its table may be larger.
-- The load, in milliseconds of a serving worker.
+- The load, in milliseconds of a serving worker, and the module's own lookup
+  (G2).
 
 ## Open question for the operator
 
