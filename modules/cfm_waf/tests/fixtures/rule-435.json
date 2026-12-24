@@ -1,0 +1,6 @@
+{"id": 435, "name": "rule_php_concat_funcname_eval",
+ "description": "PHP code that calls a function whose name it joins from two short strings, in the first 2 KB of a POST body",
+ "rev": 1, "tag": "CONCAT_FUNCNAME_CALL", "tags": ["WAF_BACKDOOR"], "engine_min": 4, "phase": "body",
+ "when": {"method": ["POST"]},
+ "where": [{"t": "raw"}], "head": 2048, "tf": [],
+ "match": [{"op": "check", "v": "php_concat_call"}]}

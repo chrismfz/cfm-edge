@@ -35,6 +35,9 @@
 //! Since engine 3: the checks `php_short_tag` and `php_short_tag_code`
 //! ([`crate::php`]).
 //!
+//! Since engine 4: the checks `php_char_pool`, `php_eval_loader_b64`,
+//! `php_concat_call` and `php_decode_chain` ([`crate::hidden`]).
+//!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `uri query args args_get args_post cookie json xml`, `not`, the transforms
 //! `base64 json_unescape`, the operators `sqli xss`, `phase:
@@ -57,7 +60,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 3;
+pub const ENGINE: i64 = 4;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.

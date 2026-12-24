@@ -16,22 +16,22 @@ fn blank(b: u8) -> bool {
 }
 
 /// Lua's `%s`.
-fn space(b: u8) -> bool {
+pub(crate) fn space(b: u8) -> bool {
     blank(b) || matches!(b, 0x0b | 0x0c)
 }
 
 /// Lua's `[%a_]`.
-fn alpha(b: u8) -> bool {
+pub(crate) fn alpha(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
 
 /// Lua's `[%w_]`.
-fn word(b: u8) -> bool {
+pub(crate) fn word(b: u8) -> bool {
     alpha(b) || b.is_ascii_digit()
 }
 
 /// Where the bytes from `i` on that are `f` end.
-fn run(s: &[u8], i: usize, f: impl Fn(u8) -> bool) -> usize {
+pub(crate) fn run(s: &[u8], i: usize, f: impl Fn(u8) -> bool) -> usize {
     i + s[i..].iter().take_while(|&&b| f(b)).count()
 }
 

@@ -1,0 +1,6 @@
+{"id": 433, "name": "rule_php_eval_loader_b64",
+ "description": "PHP code that runs what a variable decodes, with a long base64 string, in the first 2 KB of a POST body",
+ "rev": 1, "tag": "EVAL_LOADER_B64", "tags": ["WAF_BACKDOOR"], "engine_min": 4, "phase": "body",
+ "when": {"method": ["POST"]},
+ "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"],
+ "match": [{"op": "check", "v": "php_eval_loader_b64"}]}

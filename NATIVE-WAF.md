@@ -592,7 +592,8 @@ rules read, and those the schema reserved for rules that do not exist yet
 engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
 and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
 is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 402, 403,
-404, 412, 415, 431 (a backreference), 433 (`%b`), 435, 436 and 439.
+404, 412, 415, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
+checks since engine 3; 431, 433, 435 and 436 since engine 4.)
 
 - **One capture: the body's first bytes, as many as the largest `head` or
   `raw_max` of a loaded rule** (at most the window, 32 KB: what the Lua
@@ -1182,6 +1183,40 @@ code follows, `<jsp:`. Block since 2026-11-24, its ban held. The rule is
   module's.
 - **CFM's part, after a release with engine 3:** the rule in its file, in shadow,
   with a `why=` for the cases above.
+
+### Rules 431, 433, 435 and 436 (engine 4)
+
+PHP that hides the names of the functions it calls, in the first 2 KB of a POST
+body, whatever its type. All four are logonly. Each is one Lua function with
+logic no pattern can say, so each gets one named check (`src/hidden.rs`), and one
+rule of one condition (`tests/fixtures/rule-43*.json`):
+
+| rule | check | its twin in `cfm_waf_detectors.lua` | the value |
+|---|---|---|---|
+| 431 | `php_char_pool`: `$p[61].$p[7].$p[34]`, the same variable each time | `detect_php_char_pool_obfuscation` | as sent |
+| 433 | `php_eval_loader_b64`: an `eval`, `assert` or `call_user_func` fed by a variable, and a quoted literal of 200 bytes or more, nine in ten of them base64's | `detect_php_eval_loader_b64` | lowercased |
+| 435 | `php_concat_call`: `$f = "sys"."tem"` and a call of `$f`, not behind a `>` | `detect_php_concat_funcname_eval` | as sent |
+| 436 | `php_decode_chain`: three decoders, the first call of each, within 300 bytes | `detect_php_decode_chain` | lowercased |
+
+- **One engine for four rules,** so that the edge is released once. They move one
+  by one after that if they have to: each has its own id, source and parity.
+- **What stays in the Lua:** `legit_archive_upload` (the known endpoints that take
+  an archive), as for 434, 437 and 438.
+- **Where the twins can disagree:** nowhere known. The Lua reads
+  `php_webshell_max_scan_len` bytes, which an operator can set; CFM compares only
+  where it is 2 KB, as for the other three.
+- **What they cost:** a clean 2 KB body about 3.5 us for 431 and 435 together,
+  which have no word to look for first, and nothing for 433 and 436, whose words
+  are in the shared look. A hostile body at most about 25 ns a byte for a check,
+  50 us on 2 KB; each pays ten times its bytes from the budget.
+- **What they find in a value's first bytes they find in the whole value**
+  (`settled`), unlike 402's and 415's.
+- **The tests:** `make test-rust` asks CFM's Lua about 600,000 values for the four
+  checks and 60,000 whole bodies for the four rules (`tests/hidden.rs`), with a
+  floor of hits for each; 1,200 recorded answers run without the Lua.
+  `tests/t/cfm_waf.t` 50 is the module's.
+- **CFM's part, after a release with engine 4:** the four rules in its file, in
+  shadow.
 
 ### Gates
 
