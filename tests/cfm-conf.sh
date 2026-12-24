@@ -110,6 +110,10 @@ if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"
 # CFM config without that include could never turn the module on: fail. A
 # binary without the module fails too.
 NGX_CFM=0
+# Phase 4c step B (NATIVE-CERTS.md): CFM's config holds the store's directive
+# itself, own=on with no Lua behind it, instead of including a drop-in.
+CERTS_SHIPPED=0
+if grep -qE "^[[:space:]]*cfm_certs_shadow[[:space:]]+$R/lib/sslcollector/dump\.json[[:space:]][^;#]*own=on;" "$R/conf/nginx.conf"; then CERTS_SHIPPED=1; fi
 if ! grep -q 'modules/ngx_cfm' <<<"$("$BIN" -V 2>&1)"; then
     bad "the binary has no ngx_cfm (every build has it)"
 else
@@ -157,6 +161,9 @@ EOF
     if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
         echo "cfm_certs_shadow $R/no-sslcollector/dump.json;" >"$R/conf/cfm-certs.conf"
         ok "ngx_cfm: the certificate store's shadow drop-in is in place (cfm-certs.con[f])"
+    elif [ "$CERTS_SHIPPED" = 1 ]; then
+        # no file for it yet: a new node before the daemon's first snapshot
+        ok "ngx_cfm: CFM's config has the certificate store itself (own=on)"
     else
         echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-certs.con[f] (an older CFM): the store's drop-in not tried"
     fi
@@ -344,6 +351,109 @@ if [ "$NGX_CFM" = 1 ]; then
         bash -c "[ \$(grep -c ' POST /upload .*php_tag' '$R/logs/body_facts.log') -ge 2 ]"
 fi
 
+# One real pair, the daemon's snapshot with it, and TLS handshakes: for the
+# certificate store's checks below.
+certs_pair() {
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
+        -addext "subjectAltName=DNS:example.com,DNS:*.example.com" \
+        -keyout "$R/3b.key" -out "$R/3b.crt" >/dev/null 2>&1
+}
+# the PEMs as JSON strings (the test images have no python): base64
+# armour has no quote or backslash, so newlines are all to escape
+pem_json() { awk 'BEGIN{ORS=""} {print $0 "\\n"}' "$1"; }
+# an exact name and a wildcard, one pair; $1 pads the file (another
+# file, the same content for the Lua: a new native generation under the
+# same version, which drops and frees the workers' caches)
+write_dump() {
+    local c k
+    c="$(pem_json "$R/3b.crt")"; k="$(pem_json "$R/3b.key")"
+    printf '{"version":"cfm-conf-3b","complete":true,"exact":[{"host":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}],"wild":[{"suffix":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}]}%s\n' \
+        "$c" "$k" "$c" "$k" "${1:-}" >"$R/lib/sslcollector/dump.json.tmp"
+    chown 0:0 "$R/lib/sslcollector/dump.json.tmp"; chmod 0644 "$R/lib/sslcollector/dump.json.tmp"
+    mv -f "$R/lib/sslcollector/dump.json.tmp" "$R/lib/sslcollector/dump.json"
+}
+shake() {  # $1 SNI, $2 count: the fingerprints served
+    for _ in $(seq 1 "$2"); do
+        echo | timeout 3 openssl s_client -connect 127.0.0.1:9043 -servername "$1" 2>/dev/null \
+            | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true
+    done
+}
+# has a QUIC client (openssl 3.2 or later)
+has_quic() { [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; }
+quic10() {  # $1 the fingerprint wanted: how many of 10 QUIC handshakes got it
+    local f q=0
+    for _ in $(seq 1 10); do
+        f="$(timeout 5 openssl s_client -quic -alpn h3 -connect 127.0.0.1:9043 -servername example.com </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)"
+        [ "$f" = "$1" ] && q=$((q + 1))
+    done
+    echo "$q"
+}
+# /__ssl_debug's status on http and https, the body of the last in $R/dbg4c
+dbg_code() { curl -sk -o "$R/dbg4c" -w '%{http_code}' -m 5 "$1/__ssl_debug" || true; }
+dbg_both() { echo "$(dbg_code http://127.0.0.1:9080) $(dbg_code https://127.0.0.1:9043)"; }
+
+# Phase 4c step B: CFM's configuration as it ships, the store answering alone.
+# This edge started with nothing for it to load, as a new node does.
+if [ "$NGX_CFM" = 1 ] && [ "$CERTS_SHIPPED" = 1 ]; then
+    self="$(openssl x509 -in "$(sed -n 's/^[[:space:]]*ssl_certificate[[:space:]]\{1,\}\([^;]*\);.*/\1/p' "$R/conf/nginx.conf" | head -1)" -noout -fingerprint -sha256)"
+    check "4c: no Lua certificate store in CFM's configuration" \
+        bash -c "! grep -rhE '^[^#]*(ssl_certificate_by_lua|sslcollector\"|sslcache)' '$R/conf'"
+    a="$(dbg_both)"
+    check "4c: a new node, nothing to load yet: /__ssl_debug says 503 on http and https ($a)" test "$a" = "503 503"
+    check "4c: and why" bash -c "grep -qx 'native_own=empty' '$R/dbg4c' && grep -qx 'probe_503=1' '$R/dbg4c' && grep -qx 'ready=0' '$R/dbg4c'"
+    n="$(shake example.com 5 | grep -cxF "$self" || true)"
+    check "4c: the handshake completes meanwhile, with the server's own certificate ($n/5)" test "$n" = 5
+    mkdir -p "$R/lib/sslcollector"
+    chown 0:0 "$R/lib/sslcollector"; chmod 0755 "$R/lib/sslcollector"
+    certs_pair
+    want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
+    write_dump
+    for _ in $(seq 1 60); do a="$(dbg_both)"; [ "$a" = "200 200" ] && break; sleep 0.5; done
+    check "4c: the first snapshot is there: 200 with no reload ($a)" test "$a" = "200 200"
+    check "4c: ready, the snapshot's version, native_own=on" bash -c \
+        "grep -qx 'ready=1' '$R/dbg4c' && grep -qx 'version=cfm-conf-3b' '$R/dbg4c' && grep -qx 'native_own=on' '$R/dbg4c'"
+    served() {  # $1 when
+        local n
+        n="$( (shake example.com 60; shake www.example.com 60) | grep -cxF "$want" || true)"
+        check "4c: $1: every handshake got the snapshot's certificate, exact and wildcard ($n/120)" test "$n" = 120
+        n="$(shake nope.invalid 20 | grep -cxF "$self" || true)"
+        check "4c: $1: a name the store lacks gets the server's own certificate ($n/20)" test "$n" = 20
+        if has_quic; then
+            n="$(quic10 "$want")"
+            check "4c: $1: QUIC handshakes got the snapshot's certificate ($n/10)" test "$n" = 10
+        else
+            echo "  note: this openssl has no QUIC client: 4c over QUIC not tried"
+        fi
+    }
+    served "loaded while running"
+    # a renewal: another pair is served, with no reload
+    old="$want"
+    certs_pair
+    want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
+    write_dump
+    for _ in $(seq 1 40); do [ "$(shake example.com 1)" = "$want" ] && break; sleep 0.5; done
+    sleep 1
+    check "4c: the renewal is another certificate" test "$old" != "$want"
+    served "after a renewal"
+    # a file it cannot take: the store is behind it and still serves
+    cp -p "$R/lib/sslcollector/dump.json" "$R/dump.keep"
+    echo '{"version":' >"$R/lib/sslcollector/dump.json"
+    sleep 7
+    a="$(dbg_both)"
+    n="$(shake example.com 20 | grep -cxF "$want" || true)"
+    check "4c: a damaged snapshot: still 200, still serving ($a, $n/20)" test "$a $n" = "200 200 20"
+    cp -p "$R/dump.keep" "$R/lib/sslcollector/dump.json"
+    # the breaker, the empty store and the refusals of this start are said in
+    # the log; from here on nothing of the kind may be
+    sed -i '/own=on: the store cannot serve this node: the store is empty/d' "$R/logs/error.log"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop
+    for _ in $(seq 1 100); do pgrep -f "master process.*$R/conf/nginx.conf" >/dev/null || break; sleep 0.1; done
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf"
+    served "from the first handshake after a restart"
+    check "4c: nothing refused, no worker lost, the breaker shut" \
+        bash -c "! grep -aqE 'cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|own=on: the store cannot)' '$R'/logs/error.log"
+fi
+
 # Phase 3b (ROADMAP §4): the native store SERVES, through CFM's own Lua, on
 # this real binary: a dump with one real pair, the drop-in with serve=on, a
 # reload, then TLS handshakes with that SNI must get exactly that pair, and the
@@ -354,23 +464,7 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
    && grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf"; then
     mkdir -p "$R/lib/sslcollector"
     chown 0:0 "$R/lib/sslcollector"; chmod 0755 "$R/lib/sslcollector"
-    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=example.com" \
-        -addext "subjectAltName=DNS:example.com,DNS:*.example.com" \
-        -keyout "$R/3b.key" -out "$R/3b.crt" >/dev/null 2>&1
-    # the PEMs as JSON strings (the test images have no python): base64
-    # armour has no quote or backslash, so newlines are all to escape
-    pem_json() { awk 'BEGIN{ORS=""} {print $0 "\\n"}' "$1"; }
-    # an exact name and a wildcard, one pair; $1 pads the file (another
-    # file, the same content for the Lua: a new native generation under the
-    # same version, which drops and frees the workers' caches)
-    write_dump() {
-        local c k
-        c="$(pem_json "$R/3b.crt")"; k="$(pem_json "$R/3b.key")"
-        printf '{"version":"cfm-conf-3b","complete":true,"exact":[{"host":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}],"wild":[{"suffix":"example.com","cert_pem":"%s","key_pem":"%s","fingerprint":"x"}]}%s\n' \
-            "$c" "$k" "$c" "$k" "${1:-}" >"$R/lib/sslcollector/dump.json.tmp"
-        chown 0:0 "$R/lib/sslcollector/dump.json.tmp"; chmod 0644 "$R/lib/sslcollector/dump.json.tmp"
-        mv -f "$R/lib/sslcollector/dump.json.tmp" "$R/lib/sslcollector/dump.json"
-    }
+    certs_pair
     write_dump
     chown 0:0 "$R/lib/sslcollector/dump.json"; chmod 0644 "$R/lib/sslcollector/dump.json"
     want="$(openssl x509 -in "$R/3b.crt" -noout -fingerprint -sha256)"
@@ -387,12 +481,6 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
         bad "3b: the drop-in with serve=on"; cat "$R/t3b.out"
     fi
     sleep 4
-    shake() {  # $1 SNI, $2 count: the fingerprints served
-        for _ in $(seq 1 "$2"); do
-            echo | timeout 3 openssl s_client -connect 127.0.0.1:9043 -servername "$1" 2>/dev/null \
-                | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true
-        done
-    }
     got="$(shake example.com 60; shake www.example.com 60)"
     # a new native generation, the same version and pair: every worker's
     # cache dropped and its objects freed in a timer (under ASan too)
@@ -592,7 +680,7 @@ if [ "$NGX_CFM" = 1 ] && grep -q 'cfm_certs_serve_v1' "$R/lib/lua/sslcollector.l
     echo "  3b    off: ${soff:-no summary}"
     check "3b off: the shadow built the objects (shadow=ok:N) and nothing served natively" \
         bash -c "grep -aE '3b serve=off native=0 .*shadow=ok:[1-9]' $R/logs/*.log >/dev/null"
-else
+elif [ "$CERTS_SHIPPED" = 0 ]; then
     echo "  note: CFM's Lua has no 3b (cfm_certs_serve_v1) or no store drop-in: the serving path not tried"
 fi
 

@@ -196,8 +196,9 @@ load and every 10 minutes.
 
 ## 4c: the Lua goes
 
-**Approved 2026-12-24, with decisions 6 and 7 as recommended. Step A is
-written; "As built" below says where it differs.**
+**Approved 2026-12-24, with decisions 6 and 7 as recommended. Steps A and B
+are written (B ships after its 7 days of A); "As built" says where they
+differ.**
 
 ### What reading the code changed
 The first text was four lines: `ngx_cfm` installs the callback, the Lua is
@@ -307,13 +308,31 @@ when the deaths are on different pairs.
 - The daemon's socket stays for its own tools. Lua-nginx stays for the WAF
   and the challenge: 4c is about certificates only.
 - The switches `serve`, `native`, `alone` and their guards go in step C.
+- `sslcollector.lua` itself is not lost: step C moves it whole to CFM's
+  `edge-native/`, outside every package, with the steps to put it back
+  (operator, 2026-12-24).
 
 ### Three steps, each its own release
 | Step | What | Way back |
 |---|---|---|
 | **A** | cfm-edge: `own=`, the narrow breaker, its symbol and guard. CFM: `cfm edge certs own on\|off`, the 503, checks K and L. The Lua sleeps behind the switch, as in 4b | `own off` + reload: 4b |
 | **B** | CFM: the shipped configuration has the store on and no Lua block. The deploy, and the package before it installs, refuse a cfm-edge without `own=`. `sslcollector.lua` is still shipped, used by nobody | the previous CFM package |
-| **C** | CFM: `sslcollector.lua` and the rest deleted, with the `edge-native/` entry in the same change; the package refuses to install where the live configuration still names the file. cfm-edge, later: patch `0002` goes | the previous CFM package |
+| **C** | CFM: `sslcollector.lua` leaves the package and is kept whole in the repo, in its `edge-native/` entry, with the steps to put it back; the rest goes; the package refuses to install where the live configuration still names the file. cfm-edge, later: patch `0002` goes | the previous CFM package |
+
+**Step B, as built** (CFM `docs/ssl-collector.md`, "Phase 4c, step B"):
+- the line in CFM's configuration is `cfm_certs_shadow … blob=on own=on;`. It
+  replaces the include of the drop-in, which stays on the node, unread: the
+  previous CFM package reads it again;
+- `cfm edge certs` only reports there, its switches refuse: with no Lua behind
+  the store there is nothing to switch to. The breaker is closed by a restart;
+- the refusal is in three places: the packages (rpm `Conflicts`, deb
+  `Breaks`), the deploy and the installer (the symbol in the installed
+  binary, before the configuration test, which would refuse too);
+- `cfm edge on` asks `/__ssl_debug` first. On a new node it leaves the redirect
+  off and the failsafe turns it on once the store can serve;
+- `tests/cfm-conf.sh` runs CFM's configuration as it ships: started with no
+  snapshot, then its first one, a renewal, a damaged one, a restart. With an
+  older CFM checkout it runs the 3b to 4c blocks as before.
 
 A downgrade of cfm-edge below step A, on a node at B or C, needs CFM
 downgraded first. Without that the older binary refuses the configuration: a
@@ -392,7 +411,7 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | | | *canary 4b, all 8 nodes* |
 | 5 | both | 4c, step A: `own=`, the narrow breaker, the 503 |
 | 6 | cfm | 4c, step B: the store in the shipped configuration, no Lua block |
-| 7 | cfm, then cfm-edge | 4c, step C: the Lua deleted, its `edge-native/` entry; patch `0002` |
+| 7 | cfm, then cfm-edge | 4c, step C: the Lua out of the package and into its `edge-native/` entry, whole; patch `0002` |
 
 Tests for 3: Test::Nginx for each row of 4b's table (no pass that ends on the
 default certificate while the store holds the name), the cold start with a
