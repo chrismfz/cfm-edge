@@ -113,7 +113,12 @@ NGX_CFM=0
 # Phase 4c step B (NATIVE-CERTS.md): CFM's config holds the store's directive
 # itself, own=on with no Lua behind it, instead of including a drop-in.
 CERTS_SHIPPED=0
-if grep -qE "^[[:space:]]*cfm_certs_shadow[[:space:]]+$R/lib/sslcollector/dump\.json[[:space:]][^;#]*own=on;" "$R/conf/nginx.conf"; then CERTS_SHIPPED=1; fi
+if grep -qE "^[[:space:]]*cfm_certs_shadow[[:space:]]+$R/lib/sslcollector/dump\.json[[:space:]][^;#]*own=on([[:space:]][^;#]*)?;" "$R/conf/nginx.conf"; then CERTS_SHIPPED=1
+elif grep -qE '^[[:space:]]*cfm_certs_shadow[[:space:]]' "$R/conf/nginx.conf"; then
+    bad "CFM's config has a cfm_certs_shadow line this test does not know: its certificate checks would not run"
+elif ! grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-certs\.con\[f\];" "$R/conf/nginx.conf" && ! grep -q ssl_certificate_by_lua "$R/conf/nginx.conf"; then
+    bad "CFM's config has no certificate store at all, neither cfm-edge's nor the Lua's"
+fi
 if ! grep -q 'modules/ngx_cfm' <<<"$("$BIN" -V 2>&1)"; then
     bad "the binary has no ngx_cfm (every build has it)"
 else
