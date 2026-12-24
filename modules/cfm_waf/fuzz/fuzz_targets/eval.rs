@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
         Some(2) => cfm_waf::BodyStatus::Unparsed,
         _ => cfm_waf::BodyStatus::Budget,
     };
-    let req = cfm_waf::Request { method, headers: &hs, raw: head, body_len: head.len() as u64, body: cfm_waf::Body::Other, body_status: status };
+    let req = cfm_waf::Request { method, headers: &hs, raw: head, body_len: head.len() as u64, body: cfm_waf::Body::Other, body_status: status, whole: None };
     let line = set().line(&req);
     assert!(line.is_ascii() && !line.contains('\n'));
     for f in line.split(' ').skip(3) {

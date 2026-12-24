@@ -26,6 +26,7 @@ fn req<'a>(method: &'a [u8], headers: &'a [(&'a [u8], &'a [u8])], head: &'a [u8]
         body_len: head.len() as u64,
         body: Body::Other,
         body_status: BodyStatus::Ok,
+        whole: None,
     }
 }
 
@@ -79,8 +80,8 @@ fn not_loaded_per_rule() {
             "engine_min 9",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw"}], "head": 9, "scope": "whole", "match": [{"op": "pm", "v": "a"}]}"#,
-            "scope: not in this engine",
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw"}], "rate": {}, "match": [{"op": "pm", "v": "a"}]}"#,
+            "rate: not in this engine",
         ),
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw"}], "match": [{"op": "pm", "v": "a"}]}"#,
@@ -283,6 +284,7 @@ fn operators() {
             body_len: 0,
             body: Body::Other,
             body_status: st,
+            whole: None,
         })
         .0
     };

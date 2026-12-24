@@ -19,11 +19,13 @@ pub mod rules;
 pub mod rx;
 pub mod sha256;
 pub mod tf;
+pub mod whole;
 
 pub use rules::{
     escape, Body, BodyStatus, Hit, Needs, Part, Request, Rule, RuleSet, BUDGET, CLASSES, ENGINE,
     FILE_VERSION, WINDOW_DEFAULT,
 };
+pub use whole::Whole;
 
 /// How many of a body's first bytes the `raw_head` target reads.
 pub const RAW_HEAD: usize = 256;

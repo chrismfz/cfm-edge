@@ -66,6 +66,7 @@ fn matches(op: &str, value: &[u8]) -> &'static str {
         body_len: raw.len() as u64,
         body: Body::Parts(&[field]),
         body_status: BodyStatus::Ok,
+        whole: None,
     });
     assert!(nr.is_empty());
     ["0", "1"][hits.len()]

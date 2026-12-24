@@ -25,7 +25,11 @@
 #         Content-Type changed after the body was read;
 #   36-39 engine 2's transforms and operators, end to end: each transform in a
 #         rule, rx / prefix / suffix / byte_range / validate_*, multi, and
-#         lua_base64 against the edge's own ngx.decode_base64.
+#         lua_base64 against the edge's own ngx.decode_base64;
+#   40-47 "scope": "whole": a needle past the 32 KB window in a file, a field
+#         (multipart, urlencoded) and the raw bytes, one on each side of it, over
+#         small chunks and HTTP/2 frames, in a body nginx writes to disk, behind
+#         300 decoy files, with cfm_body off and a Content-Type changed later.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -58,6 +62,10 @@ our $R402 = '{"id": 402, "name": "rule_upload_content", "rev": 1,'
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
 our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
 our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
+# rules that search the whole body: raw, file, field
+sub whole { my ($id, $t, @v) = @_;
+    qq({"id": $id, "tag": "W$id", "scope": "whole", "where": [{"t": "$t"}], "tf": ["lowercase"], "match": [{"op": "pm_all", "v": [) . join(", ", map { qq("$_") } @v) . "]}]}" }
+our $RULES5 = rules(whole(1, "raw", "marker"), whole(2, "file", "marker", '$_get['), whole(3, "field", "marker"));
 our $RULES4 = rules($R402, $R416, $RFIELD, $RNAME, $RHID);
 our $BodyOn = "    cfm_body on;\n    cfm_waf_rules \$TEST_NGINX_HTML_DIR/rules.json;\n";
 our $MP = "multipart/form-data; boundary=b";
@@ -838,5 +846,161 @@ my $bad = join "", map { rand() < 0.5 ? "a" : "b" } 1..32768;
 GET /up
 --- response_body
 enough bad=0
+--- no_error_log
+[error]
+
+
+
+=== TEST 40: "scope": "whole": a file, a field and the raw bytes past 32 KB
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+[::post("/up", ::mp(["up", "a.jpg", "." x 40000 . 'Marker $_GET[1]']), ct => $::MP),
+ ::post("/up", ::mp(["pad", undef, "." x 40000], ["q", undef, "x MARKER"]), ct => $::MP),
+ ::post("/up", "pad=" . "." x 40000 . "&q=x+M%41RKER+y", ct => "application/x-www-form-urlencoded"),
+ ::post("/up", "." x 40000 . "marker"),
+ ::post("/up", "." x 40000)]
+--- response_body_like eval
+my $f = ::mp(["up", "a.jpg", "." x 40000 . 'Marker $_GET[1]']);
+my $q = ::mp(["pad", undef, "." x 40000], ["q", undef, "x MARKER"]);
+[qr/\Ahits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=@{[index($f, "Marker") + 6]};past=1 2:W2;t=file;k=up;o=@{[index($f, '$_GET[') + 6]};past=1\]\n\z/,
+ qr/ done=1 1:W1;t=raw;o=@{[index($q, "MARKER") + 6]};past=1 3:W3;t=field;k=q;o=@{[index($q, "MARKER") + 6]};past=1\]$/,
+ qr/ done=1 3:W3;t=field;k=q;o=40017;past=1\]$/,
+ qr/ done=1 1:W1;t=raw;o=40006;past=1\]$/,
+ qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 41: a match on each side of the window, and one that ends on its last byte
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+[::post("/up", "marker" . "." x 40000 . "marker"), ::post("/up", "." x 32762 . "marker"), ::post("/up", "." x 32763 . "marker")]
+--- response_body_like eval
+[qr/ done=1 1:W1;t=raw;o=6;past=0 1:W1;t=raw;o=40012;past=1\]$/,
+ qr/ done=1 1:W1;t=raw;o=32768;past=0\]$/,
+ qr/ done=1 1:W1;t=raw;o=32769;past=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 42: the body in chunks of 1 to 5 bytes behind the padding
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+my $b = ::mp(["up", "a.jpg", "." x 33000 . 'marker $_GET[1]']);
+my $out = sprintf("%x\r\n", 33000) . substr($b, 0, 33000, "") . "\r\n"; my $i = 0;
+while (length $b) { my $n = 1 + $i++ % 5; $n = length $b if $n > length $b;
+    $out .= sprintf("%x\r\n", $n) . substr($b, 0, $n, "") . "\r\n" }
+::post("/up", $out . "0\r\n\r\n", te => 1, ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(["up", "a.jpg", "." x 33000 . 'marker $_GET[1]']);
+qr/ done=1 1:W1;t=raw;o=@{[index($b, "marker") + 6]};past=1 2:W2;t=file;k=up;o=@{[index($b, '$_GET[') + 6]};past=1\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 43: a body nginx writes to disk
+--- http_config eval: $::BodyOn
+--- config eval: "    client_body_buffer_size 1k;\n    client_body_in_file_only clean;\n" . $::Config
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+::post("/up", ::mp(["up", "a.jpg", "." x 300000 . 'marker $_GET[1]']), ct => $::MP)
+--- response_body_like eval
+my $b = ::mp(["up", "a.jpg", "." x 300000 . 'marker $_GET[1]']);
+qr/ done=1 1:W1;t=raw;o=@{[index($b, "marker") + 6]};past=1 2:W2;t=file;k=up;o=@{[index($b, '$_GET[') + 6]};past=1\]\n\z/
+--- no_error_log
+[error]
+
+
+
+=== TEST 44: behind 300 files that each have all of it but one byte, and two files' needles are not one's
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules(::whole(2, "file", "marker", '$_get['))
+--- raw_request eval
+my @d = map { ["f$_", "a.txt", $_ % 2 ? 'marker marker $_GET' : '$_GET[ $_GET[ marke'] } 1..300;
+[::post("/up", ::mp(@d, ["last", "a.txt", '$_GET[1] marker']), ct => $::MP), ::post("/up", ::mp(@d), ct => $::MP)]
+--- response_body_like eval
+my @d = map { ["f$_", "a.txt", $_ % 2 ? 'marker marker $_GET' : '$_GET[ $_GET[ marke'] } 1..300;
+my $b = ::mp(@d, ["last", "a.txt", '$_GET[1] marker']);
+[qr/ done=1 2:W2;t=file;k=last;o=@{[index($b, '$_GET[1] marker') + 15]};past=\d\]$/, qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 45: cfm_body off: the raw bytes are searched, a file or a field is nr=
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+::post("/up", ::mp(["up", "a.jpg", "." x 40000 . 'marker $_GET[1]']), ct => $::MP)
+--- response_body_like
+ done=1 nr=2,3 1:W1;t=raw;o=\d+;past=1\]$
+--- no_error_log
+[error]
+
+
+
+=== TEST 46: a Content-Type changed after the body was read: the parts are nr=, the raw bytes are what they were
+--- http_config eval: $::BodyOn
+--- config
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "text/plain")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+::post("/up", ::mp(["up", "a.jpg", "." x 40000 . 'marker $_GET[1]']), ct => $::MP)
+--- response_body_like
+ done=1 nr=2,3 1:W1;t=raw;o=\d+;past=1\]$
+--- no_error_log
+[error]
+
+
+
+=== TEST 47: HTTP/2: DATA frames of 7 bytes behind the padding
+--- http_config eval: $::BodyOn
+--- config
+    http2 on;
+    location = /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.log(ngx.WARN, "hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+            ngx.say("ok")
+        }
+    }
+--- user_files eval
+">>> rules.json\n$::RULES5"
+--- raw_request eval
+my $b = ::mp(['up', 'a.jpg', "." x 33000 . 'marker $_GET[1]']);
+my $out = ::preface() . ::settings() . ::frame(1, 0x04, 1, "\x83\x86\x04\x03/up\x41\x09localhost"
+  . "\x0f\x10" . chr(length $::MP) . $::MP . "\x0f\x0d" . chr(length length $b) . length($b));
+while (length $b > 1000) { $out .= ::frame(0, 0, 1, substr($b, 0, 1000, "")) }
+while (length $b) { my $d = substr($b, 0, 7, ""); $out .= ::frame(0, length $b ? 0 : 1, 1, $d) }
+$out
+--- ignore_response
+--- abort
+--- timeout: 1
+--- error_log eval
+qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;past=1\]/
 --- no_error_log
 [error]

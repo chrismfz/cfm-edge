@@ -623,7 +623,11 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
                 let scan = on.then(|| {
                     let ct = content_type((*main).headers_in.content_type);
                     let s = Scanner::new(needles(), &ct, limits, Policy::default());
-                    Box::new(s.with_ranges(upto))
+                    let s = s.with_ranges(upto);
+                    Box::new(match waf.as_ref().and_then(|w| w.tap()) {
+                        Some(tap) => s.with_tap(tap),
+                        None => s,
+                    })
                 });
                 let c = Ctx {
                     scan,

@@ -219,7 +219,9 @@ or any bytes), up to seven cut points and the body:
   part tokens (a compact one at rank 0 only) in body order, `drop=` and
   `hidden=` that add up, and no part with evidence dropped while it would
   still fit after the kept parts of its rank or a lower one. At most 20
-  parts at rank 0, and the kept parts within the caps.
+  parts at rank 0, and the kept parts within the caps. What a listener is told
+  of the values (`with_tap`): the same whatever the chunking, each byte once and
+  where it stands in the body, also for the pairs past `max_parts`.
 - **`ffi`**: the C ABI as `ngx_cfm` calls it: feeds per chunk and a NULL
   feed, then `cfm_body_finish` into a buffer of any size up to 4 KB (the
   whole line's length returned, nothing written past `cap`, the bytes equal
@@ -279,6 +281,10 @@ The cost of a hostile body, per byte against plain bytes (~5 ns; 2026-12-22):
 multipart value of CRLFs 17 to 30 (52 to 104), the same read twice
 (`MAX_FILE_SIZE`, above) twice that, an image of CRLFs 25 to 40. An urlencoded pair past `max_parts` that
 will not be listed is only counted (`only_counted`).
+
+`Scanner::with_tap` hands the decoded bytes of each value PHP registers to a
+listener as they are read (the native WAF's whole-body rules,
+`cfm_waf/src/whole.rs`). Without one it costs a test per run of bytes.
 
 Urlencoded decodes byte by byte; that is the obvious place to make it
 faster. For scale, the Lua WAF averages 14 ms per cut body today. Speed is
