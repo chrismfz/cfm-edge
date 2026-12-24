@@ -274,7 +274,7 @@ Rollback: G2 and G3 are one directive in a drop-in, removed and reloaded.
 From CFM's list for every native job:
 - **the downgrade guard:** the drop-in names the cfm-edge it needs, and an
   older one does not get it;
-- **status:** generation, database dates, ranges, last error, read by
+- **status:** the `geo` part of the native module's status (below), read by
   `edge_health`, with a warning when the table is older than 14 days or older
   than the databases on disk;
 - **the panel listeners** (2083 / 2087 / 2096): covered, the variables exist
@@ -282,6 +282,45 @@ From CFM's list for every native job:
 - **tests:** Test::Nginx for the three answers per field, IPv4, IPv6, each IPv4
   prefix, one database absent, a truncated, a corrupt, a too large and a
   wrongly owned file, a swap under load; the ASan build; the fuzzer.
+
+### The native module's status
+
+Asked for by the operator (2026-12-24), for the whole module and not only for
+this table: is it loaded, how big is it, what memory does it use, did it fall
+back and why.
+
+- **Where:** `/cfm-admin/native-stats`, next to `/cfm-admin/lua-stats` and
+  behind the same check: an admin session, a site owner's token is refused. The
+  daemon reads the same JSON over loopback with the bridge's token, for
+  `edge_health`, the CLI and MCP. cfm-admin shows it later, as a card of its
+  dashboard.
+- **How:** one function of the module, `cfm_native_status_v1`, writes the JSON,
+  and a few lines of Lua serve it. Read-only, no lock a request waits on, no
+  walk over a table.
+- **One answer for the node.** The counters `cfm_certs` has today
+  (`cfm_certs_callback_stats_v1`) are each worker's own, so an endpoint on top
+  of them would show another number at every refresh. The counters go to shared
+  memory, and what is truly a worker's (its generation, its last error) is
+  listed per worker.
+
+| | |
+|---|---|
+| every part | on / shadow / off, version, last load (time, duration), last error and its time |
+| memory | the zone's size and what is used of it |
+| fallbacks | how many, by reason, and the time of the last: "the Lua answered", "the daemon was asked", "not reported" |
+| `geo` | MaxMind or IPLocate, each database's date, generation, ranges, agreed / disagreed in shadow |
+| `certs` | names, wildcards, version, breaker, which steps are on |
+| `waf` | rules loaded and left out, the reason, hits |
+| `body` | on or off, bodies read, cut, malformed |
+
+- **A part that does not answer is "not reported"**, never "off" and never 0:
+  so on an older cfm-edge, and for a counter that does not exist yet.
+- **No visitor data:** no address, name, path or query. Counts, times and
+  reasons.
+- **When:** the endpoint and `geo` come with G2. `certs`, `waf` and `body`
+  follow, one PR each. In the same step `lua-stats` says which file
+  `cfm_geo.lua` opened, its date and its last error, which nothing shows today
+  and G2's comparison needs anyway.
 
 ## Not measured yet
 
