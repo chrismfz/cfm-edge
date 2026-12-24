@@ -47,6 +47,8 @@ args=(run --rm --network host -v "${REPO_DIR}:/src:ro${Z}")
 # AddressSanitizer + no pool (Makefile CFM_EDGE_ASAN=1): the build, and
 # tests/test-nginx.sh, which then fails on any ASan report.
 args+=(-e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}")
+# How many cases tests/test-nginx.sh runs at a time (unset: 4 per CPU).
+[ -n "${TEST_NGINX_JOBS:-}" ] && args+=(-e TEST_NGINX_JOBS)
 # CFM sets worker_rlimit_nofile 65535. Where the host allows it, give the
 # container that much (EDGE_NOFILE=1048576); a sandbox that caps it lower
 # refuses to even start the container, so it is opt-in.

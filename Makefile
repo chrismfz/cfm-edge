@@ -27,6 +27,7 @@
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make test-nginx   the Test::Nginx suite (tests/t) on the .deb, Debian 13
+#                     (TEST_NGINX_JOBS= cases at a time, default 4 per CPU)
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)

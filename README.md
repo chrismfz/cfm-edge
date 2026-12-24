@@ -198,7 +198,9 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   variable case by case, with the inputs curl cannot send. Examples: an
   HTTP/2 preface written byte by byte, a PROXY protocol listener, nginx's own
   proxy_ssl as the TLS client. It runs on Debian 13, whose archive has the
-  framework's Perl modules; the framework is pinned in `versions.env`.
+  framework's Perl modules; the framework is pinned in `versions.env`. The
+  cases run side by side, 4 per CPU (`TEST_NGINX_JOBS=`; 1 = one after the
+  other), because nearly all of their time is waiting.
 
 On every PR, CI runs lint, builds the rpm once on EL8, then runs smoke and
 cfm-conf on that same rpm on EL8, EL9 and EL10, the same two on its .deb on

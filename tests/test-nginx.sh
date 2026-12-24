@@ -8,6 +8,12 @@
 #
 # A test that cannot run fails (CLAUDE.md): a missing framework, a missing
 # binary, or a binary without ngx_cfm (every build has it), is a failure.
+#
+# Nearly all of a run is waiting (a store's 1 s tick, a sleep in a case), so
+# the cases run side by side: JOBS at a time (TEST_NGINX_JOBS; 1 = one after
+# the other), each with its own servroot and its own ports. A case that passes
+# is one line, one that fails is printed whole at the end, and the run fails
+# unless every case of every file ran, once.
 set -euo pipefail
 
 SRC="${SRC:-/src}"
@@ -74,7 +80,6 @@ for f in real.crt lua.key default.crt weak.key ec.chain.crt ec.key old.crt; do
     [ -s "$TEST_NGINX_CERT_DIR/$f" ] || { echo "FAIL  the test certificates were not made ($f)" >&2; exit 1; }
 done
 
-export TEST_NGINX_SERVROOT="$W/servroot"
 # As root, Test::Nginx runs the workers as nobody: give them the work dir.
 chmod 755 "$W"
 cd "$SRC/tests"
@@ -83,7 +88,62 @@ compgen -G 't/*.t' >/dev/null || { echo "FAIL  no tests in $SRC/tests/t" >&2; ex
 for t in t/*.t; do
     grep -q '^use CfmEdge;' "$t" || { echo "FAIL  $t does not load CfmEdge (tests/lib)" >&2; exit 1; }
 done
+
+# 4 per CPU: a case is about 0.3 s of CPU in seconds of waiting
+JOBS="${TEST_NGINX_JOBS:-}"
+[ -n "$JOBS" ] || { JOBS=$(( $(nproc) * 4 )); [ "$JOBS" -le 32 ] || JOBS=32; }
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "FAIL  TEST_NGINX_JOBS=$JOBS is not a number from 1" >&2; exit 1; }
+
+# run_case <dir> <port> <file> <k/n>: the k-th of the file's n cases; its exit
+# code goes to <dir>/rc
+run_case() {
+    local d="$1" rc=0 t0=$SECONDS
+    TEST_NGINX_SERVROOT="$d/servroot" TEST_NGINX_SERVER_PORT="$2" CFM_EDGE_PORTS=19 \
+    CFM_EDGE_PART="$4" CFM_EDGE_RAN="$d/ran" \
+        prove -I"$TN/lib" -Ilib "$3" >"$d/log" 2>&1 </dev/null || rc=$?
+    echo "$rc" >"$d/rc"
+    if [ "$rc" = 0 ]; then echo "  ok    $3 $4 ($((SECONDS - t0)) s)"
+    else echo "  FAIL  $3 $4 ($((SECONDS - t0)) s), printed below"; fi
+}
+
+# The callback's cases first: the longest wait 40 s, and started last they
+# would be the run's tail.
+first=t/cfm_certs_callback.t
+i=0
+dirs=()
+: >"$W/want"
+for t in "$first" t/*.t; do
+    [ "$t" != "$first" ] || [ "$i" = 0 ] || continue
+    n="$(grep -c '^=== ' "$t")" || { echo "FAIL  $t has no case" >&2; exit 1; }
+    sed -n 's/^=== *//p' "$t" | sed 's/ *$//' >>"$W/want"
+    for ((k = 1; k <= n; k++)); do
+        while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+        # 20 ports of its own for every case, never reused in a run, all
+        # below the ephemeral ones (32768 on)
+        port=$((21000 + i * 20))
+        [ "$port" -le 32740 ] || { echo "FAIL  more cases than ports: see run_case's caller" >&2; exit 1; }
+        i=$((i + 1))
+        mkdir -m 755 "$W/c$i"
+        dirs+=("$W/c$i")
+        run_case "$W/c$i" "$port" "$t" "$k/$n" &
+    done
+done
+wait
+
 rc=0
-prove -I"$TN/lib" -Ilib -r t/ || rc=$?
+for d in "${dirs[@]}"; do
+    [ "$(cat "$d/rc" 2>/dev/null)" = 0 ] && continue
+    rc=1
+    echo "---- $(basename "$d")" >&2
+    cat "$d/log" >&2 || true
+done
+# every case, once: one that did not run is a failure even when prove says ok
+if ! diff <(sort "$W/want") <(cat "$W"/c*/ran | sort) >"$W/cases.diff"; then
+    echo "FAIL  the cases that ran are not the files' cases (<: did not run, >: ran and is not there or ran twice):" >&2
+    cat "$W/cases.diff" >&2
+    rc=1
+fi
 asan_check || exit 1
+checks="$(cat "$W"/c*/log | sed -n 's/^Files=.* Tests=\([0-9]*\),.*/\1/p' | awk '{ n += $1 } END { print n + 0 }')"
+[ "$rc" = 0 ] && echo "TEST NGINX OK: $(wc -l <"$W/want") cases, $checks checks in $SECONDS s ($JOBS at a time)"
 exit "$rc"

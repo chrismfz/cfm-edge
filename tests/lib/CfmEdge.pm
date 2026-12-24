@@ -8,10 +8,54 @@
 # Every case fails on a worker crash ("[alert] ... exited on signal") or a
 # [crit], which Test::Nginx on its own only prints as a WARNING. A case's own
 # no_error_log patterns are kept.
+#
+# tests/test-nginx.sh runs the cases side by side, a process each, through
+# three variables (none set: a plain `prove` runs the whole file, as ever):
+#   CFM_EDGE_PART=k/n   only every n-th case, from the k-th
+#   CFM_EDGE_PORTS=n    $TEST_NGINX_RAND_PORT_* from the n ports after
+#                       TEST_NGINX_SERVER_PORT, so no case takes another's
+#   CFM_EDGE_RAN=file   each case's name is added as it starts: the script
+#                       fails unless every case ran, once
 package CfmEdge;
 use strict;
 use warnings;
+use IO::Socket::INET ();
 use Test::Nginx::Util ();
+
+if (defined(my $part = $ENV{CFM_EDGE_PART})) {
+    my ($k, $n) = $part =~ m{^([1-9]\d*)/([1-9]\d*)$} or die "CFM_EDGE_PART=$part: not k/n";
+    no warnings qw(redefine prototype);
+    my $all = \&Test::Base::blocks;
+    # run_tests asks for the list when it starts, long after this
+    *Test::Base::blocks = sub () {
+        my $i = 0;
+        grep { $i++ % $n == $k - 1 } $all->();
+    };
+}
+
+if (defined(my $ports = $ENV{CFM_EDGE_PORTS})) {
+    my $base = $ENV{TEST_NGINX_SERVER_PORT} or die "CFM_EDGE_PORTS without TEST_NGINX_SERVER_PORT";
+    no warnings qw(redefine prototype);
+    *Test::Nginx::Util::gen_rand_port = sub (;$$) {
+        my (undef, $used) = @_;
+        for my $port ($base + 1 .. $base + $ports) {
+            next if $used->{$port};
+            my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port,
+                Proto => "tcp", Listen => 5, ReuseAddr => 1) or next;
+            close $s;
+            return $port;
+        }
+        return undef;
+    };
+}
+
+if (defined(my $ran = $ENV{CFM_EDGE_RAN})) {
+    Test::Nginx::Util::add_block_preprocessor(sub {
+        open my $f, '>>', $ran or die "$ran: $!";
+        print $f $_[0]->name, "\n";
+        close $f or die "$ran: $!";
+    });
+}
 
 Test::Nginx::Util::add_block_preprocessor(sub {
     my $block = shift;

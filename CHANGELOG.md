@@ -93,6 +93,10 @@ Fixed / Hardened / Security / Removed**.
   node: no rule in CFM's file uses this yet, and rule 416 answers as before.
 
 ### Changed
+- **`make test-nginx` runs its cases side by side.** Nearly all of the suite
+  was waiting, one case after the other: about 13 minutes, now about one on a
+  4-CPU host. `TEST_NGINX_JOBS=` sets how many at a time. A run also fails now
+  when any case of any file did not run (a forgotten `--- ONLY`, for one).
 - **A damaged certificate blob found by a handshake is checked and loaded
   again at the next tick**, not at the 10-minute recheck and a tick after it.
   A pair a handshake could not parse or set is tried again later, not refused
