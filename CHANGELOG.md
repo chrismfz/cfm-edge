@@ -46,6 +46,11 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine looks for every rule's strings in one pass over the
+  body.** The cost of a clean request no longer grows with each rule CFM adds:
+  with 40 more rules a 300 KB upload takes 0.1 ms instead of 2.7. Rules 402 and
+  416 answer as before, 3 to 7 µs a request instead of 4 to 20. The rules
+  file and the engine's version (2) do not change.
 - **The native WAF engine is engine 2 (last of four steps, NATIVE-WAF.md).** It
   has the two checks rule 402 (PHP, JSP or ImageMagick code in an upload)
   needs, so CFM can carry that rule in its rules file, in shadow first. The

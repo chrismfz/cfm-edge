@@ -663,7 +663,7 @@ fn what_work_costs() {
     let q = req(b"POST", CT_UE, &raw);
     let pm = r#""match": [{"op": "pm", "v": "zz"}]"#;
     assert_eq!(cost(&rule("raw_head", pm), &q), 116);
-    // lowercase: the capture once, whatever number of rules reads it
+    // lowercase: the capture once
     let low = format!(r#""tf": ["lowercase"], {pm}"#);
     assert_eq!(cost(&rule("raw_head", &low), &q), 216);
     // a transform, by what its worst byte takes
@@ -680,18 +680,19 @@ fn what_work_costs() {
         cost(&rule("field", &tfs), &tiny),
         400 + 100 * (18 + 2 * 19 + 17) + 16
     );
-    let two = RuleSet::load(
-        file(
-            &[1, 2]
-                .map(|i| {
-                    format!(r#"{{"id": {i}, "tag": "T", "where": [{{"t": "raw_head"}}], {low}}}"#)
-                })
-                .each_ref()
-                .map(String::as_str),
-        )
-        .as_bytes(),
-    );
-    assert_eq!(cost(&two, &q), 332);
+    // rules whose strings are not in the body: one look at it for all of them,
+    // beside the budget, then 16 a rule (else each its own)
+    let many = |n: i32| {
+        let r: Vec<String> = (1..=n)
+            .map(|i| format!(r#"{{"id": {i}, "tag": "T", "where": [{{"t": "raw_head"}}], {low}}}"#))
+            .collect();
+        RuleSet::load(file(&r.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes())
+    };
+    assert_eq!(cost(&many(2), &q), 2 * 16);
+    assert_eq!(cost(&many(400), &q), 400 * 16);
+    assert_eq!(cost(&many(400).each_alone(), &q), 100 + 400 * 116);
+    let here = req(b"POST", CT_UE, b"zz");
+    assert_eq!(cost(&many(2), &here), 2 + 2 * 18);
     // needles inside each other: every match
     let all = r#""match": [{"op": "pm_all", "v": ["a", "aa", "zz"]}]"#;
     assert_eq!(cost(&rule("raw_head", all), &q), 116 + 4 * (100 + 99));
@@ -1591,5 +1592,178 @@ fn patterns_are_bounded() {
     assert_eq!(
         set.not_loaded.last().unwrap().1,
         "rx: the file's rules pass 67108864 bytes of memory"
+    );
+}
+
+/// The one look for every rule's strings changes what an answer costs, never
+/// the answer: rules put together at random, on bodies made of their strings,
+/// whole and cut, against the same rules each on its own.
+#[test]
+#[rustfmt::skip]
+fn strings_looked_up_together_change_no_answer() {
+    struct Gen(u64);
+    impl Gen {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 33) as usize % n
+        }
+        fn of<'a, T: ?Sized>(&mut self, s: &[&'a T]) -> &'a T {
+            s[self.next(s.len())]
+        }
+    }
+    let mut g = Gen(0x5EED_5EED);
+    let words = [
+        "<?php", "<?PHP", "<?=", "$_get", "$_GET", "eval(", "ab", "abc", "bcd", "x", "<script", "é", "É",
+        "$_g", "et", "<", "?php", "ev%61l(", "<script language=php>",
+    ];
+    fn op(g: &mut Gen, words: &[&str], negate: bool) -> String {
+        let v: Vec<String> = (0..1 + g.next(3)).map(|_| format!("\"{}\"", g.of(words))).collect();
+        let negate = if negate && g.next(4) == 0 { r#", "negate": true"# } else { "" };
+        let v = v.join(",");
+        match g.next(8) {
+            0 => format!(r#"{{"op": "check", "v": "php_short_echo"{negate}}}"#),
+            1 => format!(r#"{{"op": "check", "v": "php_opener_loose"{negate}}}"#),
+            2 => format!(r#"{{"op": "check", "v": "php_file_start"{negate}}}"#),
+            3 => format!(r#"{{"op": "prefix", "v": [{v}]{negate}}}"#),
+            4 | 5 => format!(r#"{{"op": "pm_all", "v": [{v}]{negate}}}"#),
+            _ => format!(r#"{{"op": "pm", "v": [{v}]{negate}}}"#),
+        }
+    }
+    fn cond(g: &mut Gen, words: &[&str], leg: bool) -> String {
+        let t = g.of(&["raw", "raw", "raw_head", "file", "field", "file_name", "header"]);
+        let key = match (t, g.next(4)) {
+            ("header", _) => r#", "key": "x-a""#,
+            ("field", 0) => r#", "part": "name""#,
+            _ => "",
+        };
+        let size = [8, 40, 300][g.next(3)];
+        let size = match t {
+            "raw" => format!(r#", "head": {size}"#),
+            "file" | "field" if leg => format!(r#", "raw_max": {size}"#),
+            _ => String::new(),
+        };
+        let tf = g.of(&[
+            r#"["lowercase"]"#, r#"["lowercase"]"#, "[]", r#"["php", "lowercase"]"#,
+            r#"["remove_nulls", "lowercase"]"#, r#"["lua_normalize"]"#,
+        ]);
+        let multi = leg && g.next(4) == 0;
+        let ops: Vec<String> = (0..1 + g.next(2)).map(|_| op(g, words, !multi)).collect();
+        let multi = if multi { r#", "multi": true"# } else { "" };
+        format!(r#""where": [{{"t": "{t}"{key}}}], "tf": {tf}, "match": [{}]{size}{multi}"#, ops.join(","))
+    }
+    let (mut hit, mut unread, mut miss) = (0, 0, 0);
+    for _ in 0..400 {
+        let rules: Vec<String> = (1..=1 + g.next(6))
+            .map(|id| {
+                let legs: Vec<String> = (0..1 + g.next(3))
+                    .map(|n| format!(r#"{{"tag": "L{n}", {}}}"#, cond(&mut g, &words, true)))
+                    .collect();
+                let all = match g.next(3) {
+                    0 => format!(r#", "all_of": [{{{}}}]"#, cond(&mut g, &words, false)),
+                    _ => String::new(),
+                };
+                let when = g.of(&["", "", r#", "when": {"ct": ["multipart"]}"#]);
+                format!(r#"{{"id": {id}, "tags": ["T"], "legs": [{}]{all}{when}}}"#, legs.join(","))
+            })
+            .collect();
+        let load = || RuleSet::load(file(&rules.iter().map(String::as_str).collect::<Vec<_>>()).as_bytes());
+        let (set, alone) = (load(), load().each_alone());
+        assert!(set.not_loaded.is_empty(), "{}", set.summary());
+        for _ in 0..100 {
+            let mut raw = Vec::new();
+            let mut at = Vec::new();
+            for _ in 0..1 + g.next(3) {
+                raw.extend_from_slice(b"\r\n--b\r\n");
+                let from = raw.len();
+                raw.extend(std::iter::repeat_n(b'.', [0, 3, 30, 250][g.next(4)]));
+                for _ in 0..g.next(5) {
+                    raw.extend_from_slice(g.of(&words).as_bytes());
+                    raw.extend_from_slice(g.of(&["", " ", "\0", "1"]).as_bytes());
+                }
+                at.push((from, raw.len(), g.next(2) == 0));
+            }
+            let form = raw.iter().map(|&b| if b == b'.' { b'&' } else { b }).collect::<Vec<_>>();
+            let parts: Vec<Part> = at
+                .iter()
+                .map(|&(start, end, file)| Part {
+                    file,
+                    name: b"abc",
+                    filename: if file { b"<?php" } else { b"" },
+                    ct: b"",
+                    class: "text",
+                    start,
+                    end,
+                })
+                .collect();
+            let (raw, body): (&[u8], _) = match g.next(6) {
+                0 => (&form, Body::Form),
+                1 => (&raw, Body::SomeParts(&parts)),
+                2 => (&raw, Body::Unread),
+                3 => (&raw, Body::Other),
+                _ => (&raw, Body::Parts(&parts)),
+            };
+            let kept = if g.next(3) == 0 { g.next(raw.len() + 1) } else { raw.len() };
+            let q = Request {
+                method: b"POST",
+                headers: &[(b"Content-Type", b"multipart/form-data"), (b"X-A", b"<?php $_GET abc")],
+                raw: &raw[..kept],
+                body_len: raw.len() as u64,
+                body,
+                body_status: BodyStatus::Ok,
+                whole: None,
+            };
+            let (hits, nr) = set.eval(&q);
+            assert_eq!((&hits, &nr), (&alone.eval(&q).0, &alone.eval(&q).1), "{rules:?} on {raw:?}");
+            hit += hits.len();
+            unread += nr.len();
+            miss += set.rules.len() - hits.len() - nr.len();
+            // a budget: never another answer than the whole one, and no fewer
+            // than without the look
+            let budget = g.next(2000);
+            let (some, left) = set.eval_within(&q, budget);
+            let (few, most) = alone.eval_within(&q, budget);
+            assert!(few.iter().all(|h| some.contains(h)), "{rules:?} on {raw:?}");
+            assert!(left.iter().all(|i| most.contains(i)), "{rules:?} on {raw:?}");
+            assert!(some.iter().all(|h| hits.contains(h) && !left.contains(&h.id)));
+            assert!(hits.iter().all(|h| some.contains(h) || left.contains(&h.id)));
+        }
+    }
+    assert!(hit > 5000 && unread > 5000 && miss > 5000, "{hit} {unread} {miss}");
+}
+
+/// A body made of the strings is not walked match by match, and a string that
+/// stands past what one rule reads is still not in that rule's value.
+#[test]
+fn strings_looked_up_together_at_the_edges() {
+    let nested: Vec<String> = (2..=64).map(|n| format!("\"{}\"", "a".repeat(n))).collect();
+    let pm = format!(
+        r#"{{"id": 1, "tag": "A", "where": [{{"t": "raw"}}], "head": 4096, "match": [{{"op": "pm", "v": [{}, "zz"]}}]}}"#,
+        nested.join(",")
+    );
+    let short = r#"{"id": 2, "tag": "B", "where": [{"t": "raw"}], "head": 4, "match": [{"op": "pm", "v": ["zz"]}]}"#;
+    let set = RuleSet::load(file(&[&pm, short]).as_bytes());
+    let long = [b'a'; 4096];
+    assert_eq!(
+        hits(&set, &req(b"POST", CT_UE, &long)),
+        "1:A;t=raw;o=0;past=0"
+    );
+    assert_eq!(
+        hits(&set, &req(b"POST", CT_UE, b"....zz")),
+        "1:A;t=raw;o=4;past=0"
+    );
+    assert_eq!(
+        hits(&set, &req(b"POST", CT_UE, b"..zz")),
+        "1:A;t=raw;o=2;past=0 2:B;t=raw;o=2;past=0"
+    );
+    assert_eq!(hits(&set, &req(b"POST", CT_UE, b"..ZZ")), "");
+    // given up on after so many matches, not taken for all there is
+    let end = r#"{"id": 3, "tag": "C", "where": [{"t": "raw"}], "head": 4096, "match": [{"op": "pm_all", "v": ["zz", "a"]}]}"#;
+    let set = RuleSet::load(file(&[&pm, end]).as_bytes());
+    let long = [&[b'a'; 4094][..], b"zz"].concat();
+    assert_eq!(
+        hits(&set, &req(b"POST", CT_UE, &long)),
+        "1:A;t=raw;o=0;past=0 3:C;t=raw;o=0;past=0"
     );
 }

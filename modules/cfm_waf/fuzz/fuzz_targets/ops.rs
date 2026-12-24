@@ -4,7 +4,8 @@
 //   was it says so;
 // - `rx` with any pattern (`~`: one put together of `PIECES`) agrees with the plain matcher, or says it is too much;
 // - a rules file with each operator and transform: a rule is hit or in `nr=`,
-//   never both, and a smaller budget only takes answers away;
+//   never both, and a smaller budget only takes answers away; the same rules,
+//   each looking for its strings on its own (src/present.rs), answer the same;
 // - a value cut where the bytes read end says what the whole one says, or
 //   that it does not know; of a needle past them, nothing.
 use cfm_waf::rx::{Found, Rx};
@@ -133,6 +134,11 @@ fuzz_target!(|data: &[u8]| {
     let all = load(&ALL, include_str!("../seeds/rules-ops.json"));
     let (hits, nr) = ask(all, value, None);
     assert!(nr.is_empty() || value.len() > 4096, "{nr:?}");
+    static ALONE: OnceLock<RuleSet> = OnceLock::new();
+    let alone = ALONE.get_or_init(|| RuleSet::load(include_bytes!("../seeds/rules-ops.json")).each_alone());
+    if value.len() <= 4096 {
+        assert_eq!(ask(alone, value, None), (hits.clone(), nr.clone()));
+    }
     let (some, left) = ask(all, value, Some(p.len() * 64));
     assert!(some.iter().all(|i| hits.contains(i)));
     assert!(hits.iter().all(|i| some.contains(i) || left.contains(i)));

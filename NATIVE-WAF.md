@@ -870,7 +870,10 @@ stage 3 waits for a week of fleet parity in which:
 6. **cfm-edge:** 402's two checks; the engine says 2 only here, so one
    release carries it all, and a release cut earlier is still an engine 1.
    **Done** (2026-12-24); "As built (PR 6)" below.
-7. **CFM:** rule 402 in the rules file and in shadow, canary first.
+7. **CFM:** rule 402 in the rules file and in shadow, canary first. **Done**
+   (2026-12-24, chrismfz/cfm#2214).
+   Between 7 and 8, **cfm-edge:** one look at the body for every rule's
+   strings; "As built (the shared look)" below.
 8. **CFM:** the first whole-scope rule, its held id at logonly.
 
 Then 415 and the others, one at a time; `json` when its reader is ready.
@@ -909,13 +912,14 @@ What the text above left open:
   `head` counts bytes of the value.
 - **The budget is 4 MB** of bytes read by transforms and operators (rule 402's
   shape: about 10 KB); 300 hostile rules cost 5 to 10 ms, the rest in `nr=`.
-  137 rules that each read a whole 32 KB would spend it: weigh it again when
-  the block rules move. Looking a header up is paid for too. `when.ct` is
+  137 rules that each read a whole 32 KB would spend it, since the shared look
+  ("As built (the shared look)") only on a body that holds their strings.
+  Looking a header up is paid for too. `when.ct` is
   outside it: every rule's strings are
   searched in one pass (0.5 ms for a 64 KB Content-Type and 274 strings).
 - **What a file may cost to load:** 1 MB of strings to compare with, and 64 MB
   of automata made of them (16 MB of the fast kind, then the compact one). A
-  rule past either is left out. The worst file found takes 37 MB, and one
+  rule past either is left out. The worst file found takes 60 MB, and one
   of regular expressions 1 to 2 s, so
   none exhausts a `-t`.
 - **Every transport:** `smoke.sh` uploads a file whose needle is split over
@@ -1085,6 +1089,48 @@ What the text above left open:
   scanner) against `detect_upload_content`, tag for tag. The bodies hold only
   parts PHP stores (one that may hide a part in another is `nr=`, or a hit); where the two may differ is above ("Where the twins can
   disagree").
+
+### As built (the shared look)
+
+Each rule used to search the bytes it reads on its own, so every rule moved
+from the Lua would have cost another pass over the same body. Now
+(`cfm_waf/src/present.rs`):
+
+- **One automaton holds the strings of every condition that needs one:** the
+  `pm` and `pm_all` lists, and what `php_short_echo` and `php_opener_loose`
+  cannot match without; not a negated operator's, nor a string of one byte.
+  One pass over the body as it was sent, the first time a rule asks, says which
+  are there, whatever the case of their letters. A condition that needs one that
+  is not is a miss without a look at its value.
+- **It only says "not there".** The string stands somewhere in the bytes: the
+  condition runs as before. So an answer is the same with it or without. Only a
+  request that would run out of its budget differs: it may get more rules
+  answered, never fewer. The tests and two fuzz targets hold the two to that.
+- **It speaks of values cut from the body as they are:** `raw`, `raw_head`, a
+  part's or a plain form value's bytes, under `php` and `lowercase` only. A
+  decoded value, a header, a name or any other transform runs as before.
+- **It reads no further than the rules would,** and not at all when they would
+  read no more than it does: one rule on its own, or rules on files when the
+  body has none of their class.
+- **What it costs:** one pass over the bytes the rules read, beside the
+  request's budget, so that a string that is there costs no other rule its
+  answer; then 16 of the budget for each value it answers. 3 ns a byte, up to 35
+  on random letters with 40,000 strings (1 ms for 32 KB). After one match for
+  every 8 bytes (a body made of the strings) it gives up, and the rules run as
+  before.
+- **What it takes to load:** up to 256 KB of strings, tens of times what CFM
+  has. A file past that, or past the 64 MB of automata, loads and runs without
+  it. At the limit it adds 0.1 s and 15 MB to a `-t`.
+- **Measured** (one core at 2.1 GHz, the whole line per request, each rule on
+  its own and together; the "more" rules read 32 KB for 12 strings each):
+
+| Body | 402 + 416 | with 10 more | with 40 more |
+|---|---|---|---|
+| 1 KB photo | 10 → 3 µs | 35 → 4 µs | 107 → 7 µs |
+| 300 KB photo | 19 → 5 µs | 705 → 96 µs | 2,706 → 98 µs |
+| 300 KB of text | 20 → 5 µs | 693 → 100 µs | 2,752 → 107 µs |
+| 40 form fields | 17 → 7 µs | 176 → 31 µs | 656 → 30 µs |
+| a PHP shell | 4 → 3 µs | 14 → 4 µs | 42 → 6 µs |
 
 ### Gates
 
