@@ -46,6 +46,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use crate::checks::{self, Check};
 use crate::form;
 use crate::json::{self, Value};
+use crate::present::{self, Strings};
 use crate::rx::{self, Found, Rx};
 use crate::sha256;
 use crate::tf::{self, Out, Tf};
@@ -91,7 +92,8 @@ pub const MAX_CAPTURE: u64 = 1 << 20;
 /// operator's), plus [`STEP`] for every value and operator: 2 ns each, 5 at
 /// worst. Regular expressions may compute for as much again. Past it no rule is
 /// answered: the ones left are named in `nr=`. A rule like 402 reads about
-/// 10 KB.
+/// 10 KB. Beside it, one look for every rule's strings ([`crate::present`]): the
+/// bytes the rules read, once.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
 /// A match of `pm_all`, of which needles inside each other make many a byte.
@@ -248,6 +250,13 @@ impl Target {
         }
     }
 
+    /// Its values are bytes of the body as it was sent (a form's, the ones
+    /// without an escape).
+    fn in_place(&self) -> bool {
+        use Target::*;
+        matches!(self, RawHead | Raw | File(..) | Field)
+    }
+
     /// It is a list of values, one per part or field: the operators must all
     /// hold on one of them, and a body without any matches nothing (a negated
     /// operator included).
@@ -304,6 +313,11 @@ struct Cond {
     parts_upto: usize,
     /// `"scope": "whole"`: what it looks for in the whole body; it has no `ops`.
     whole: Option<Wanted>,
+    /// The strings a value cut from the body as it was sent needs, to match at
+    /// all: of each list, one at least ...
+    musts: Vec<Vec<Vec<u8>>>,
+    /// ... and its place in [`Strings::needs`], once they are there.
+    must: Option<usize>,
 }
 
 struct Leg {
@@ -343,6 +357,8 @@ pub struct RuleSet {
     pub window: u64,
     pub rules: Vec<Rule>,
     cts: Option<Cts>,
+    /// The strings of every [`Cond::musts`]; None without any.
+    pub(crate) strings: Option<Strings>,
     pub(crate) search: Option<Search>,
     /// (id or `#<index>` when it has none, reason)
     pub not_loaded: Vec<(String, String)>,
@@ -350,7 +366,7 @@ pub struct RuleSet {
     pub error: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: u32,
     pub tag: String,
@@ -564,10 +580,31 @@ fn needles(v: &Value, what: &str, max: usize, len: usize, env: &Env) -> R<Vec<Ve
     Ok(s)
 }
 
+/// The strings an operator needs in the value: of each list, one at least.
+fn musts(o: &Op, ns: &[Vec<u8>]) -> Vec<Vec<Vec<u8>>> {
+    // as the pass reads the body: whatever the case
+    let low = |s: &[u8]| s.to_ascii_lowercase();
+    match &o.kind {
+        _ if o.negate => Vec::new(),
+        OpKind::Pm(_) => vec![ns.iter().map(|n| low(n)).collect()],
+        OpKind::PmAll(..) => ns.iter().map(|n| vec![low(n)]).collect(),
+        OpKind::Check(c) if !c.needs.is_empty() => {
+            vec![c.needs.iter().map(|n| low(n.as_bytes())).collect()]
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn automaton(needles: &[Vec<u8>], env: &Env) -> R<AhoCorasick> {
+    automaton_of(needles, false, env)
+}
+
+/// `nocase`: the case of ASCII letters in the text does not matter.
+fn automaton_of(needles: &[Vec<u8>], nocase: bool, env: &Env) -> R<AhoCorasick> {
     let build = |kind| {
         AhoCorasickBuilder::new()
             .kind(kind)
+            .ascii_case_insensitive(nocase)
             .build(needles)
             .map(|a| (a.memory_usage() + AUTOMATON, a))
             .map_err(|e| format!("pm: {e}"))
@@ -629,7 +666,8 @@ fn byte_range(v: &Value) -> R<Box<[bool; 256]>> {
     Ok(ok)
 }
 
-fn op(v: &Value, env: &Env) -> R<Op> {
+/// An operator, and the strings it needs in the value ([`musts`]).
+fn op(v: &Value, env: &Env) -> R<(Op, Vec<Vec<Vec<u8>>>)> {
     let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
     let name = string(get(&m, "op").ok_or("match: no op")?, "match.op")?;
     let negate = match get(&m, "negate") {
@@ -646,20 +684,20 @@ fn op(v: &Value, env: &Env) -> R<Op> {
             "validate_utf8" => OpKind::Utf8,
             _ => OpKind::Urlenc,
         };
-        return Ok(Op { kind, negate });
+        return Ok((Op { kind, negate }, Vec::new()));
     }
+    let mut ns = Vec::new();
     let val = v.ok_or("match: no v")?;
     let kind = match name {
-        "pm" => OpKind::Pm(automaton(
-            &needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?,
-            env,
-        )?),
+        "pm" => {
+            ns = needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?;
+            OpKind::Pm(automaton(&ns, env)?)
+        }
         "pm_all" => {
-            let n = needles(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE, env)?;
-            let mut d = n.clone();
-            d.sort();
-            d.dedup();
-            OpKind::PmAll(automaton(&d, env)?, d.len())
+            ns = needles(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE, env)?;
+            ns.sort();
+            ns.dedup();
+            OpKind::PmAll(automaton(&ns, env)?, ns.len())
         }
         "eq" => OpKind::Eq(needles(val, "eq", MAX_NEEDLES, MAX_NEEDLE, env)?),
         "prefix" => OpKind::Prefix(needles(val, "prefix", MAX_NEEDLES, MAX_NEEDLE, env)?),
@@ -674,7 +712,9 @@ fn op(v: &Value, env: &Env) -> R<Op> {
         o => return Err(format!("op: unknown {o}")),
     };
     // a negated check matches when the check does not, and names no suffix
-    Ok(Op { kind, negate })
+    let o = Op { kind, negate };
+    let musts = musts(&o, &ns);
+    Ok((o, musts))
 }
 
 /// `head` / `raw_max`: a count of bytes.
@@ -792,11 +832,20 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     if ms.is_empty() || ms.len() > MAX_OPS {
         return Err(format!("match: 1 to {MAX_OPS} operators"));
     }
-    let (mut ops, mut wants) = (Vec::new(), None);
+    let (mut ops, mut wants, mut musts) = (Vec::new(), None, Vec::new());
     if whole {
         wants = Some(wanted(ms, &targets, &tf, env)?);
     } else {
-        ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
+        // of the body as it was sent, but for the case of its letters
+        let sent = tf.iter().all(|t| matches!(t, Tf::Php | Tf::Lowercase))
+            && targets.iter().any(Target::in_place);
+        for o in ms {
+            let (o, needs) = op(o, env)?;
+            ops.push(o);
+            // a string of one byte is in every body
+            let needs = needs.into_iter().filter(|l| l.iter().all(|n| n.len() > 1));
+            musts.extend(needs.filter(|_| sent));
+        }
     }
     let multi = match get(m, "multi") {
         None => false,
@@ -830,6 +879,8 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         raw_upto,
         parts_upto,
         whole: wants,
+        musts,
+        must: None,
     })
 }
 
@@ -1043,6 +1094,7 @@ impl RuleSet {
             window: WINDOW_DEFAULT,
             rules: Vec::new(),
             cts: None,
+            strings: None,
             search: None,
             not_loaded: Vec::new(),
             error: Some(error),
@@ -1109,6 +1161,7 @@ impl RuleSet {
             window,
             rules: Vec::new(),
             cts: None,
+            strings: None,
             search: None,
             not_loaded: Vec::new(),
             error: None,
@@ -1166,7 +1219,111 @@ impl RuleSet {
             Ok(s) => set.search = s,
             Err(e) => return RuleSet::empty(sha, e),
         }
+        set.index_strings(&env);
         set
+    }
+
+    /// One automaton for the strings the conditions need ([`crate::present`]).
+    /// Without the room for it the rules run as they would without it.
+    fn index_strings(&mut self, env: &Env) {
+        let conds = self.rules.iter_mut().flat_map(|r| {
+            let legs = r.legs.iter_mut().map(|l| &mut l.cond);
+            legs.chain(&mut r.all_of)
+        });
+        let mut asks: Vec<_> = conds
+            .filter(|c| !c.musts.is_empty())
+            .map(|c| (std::mem::take(&mut c.musts), &mut c.must))
+            .collect();
+        let strings = || asks.iter().flat_map(|(m, _)| m.iter().flatten());
+        if asks.is_empty() || strings().map(Vec::len).sum::<usize>() > present::MAX_BYTES {
+            return;
+        }
+        let mut all: Vec<Vec<u8>> = strings().cloned().collect();
+        all.sort();
+        all.dedup();
+        let Ok(ac) = automaton_of(&all, true, env) else {
+            return;
+        };
+        let id = |s: &Vec<u8>| all.binary_search(s).expect("collected above") as u32;
+        let mut needs = Vec::new();
+        for (lists, must) in &mut asks {
+            **must = Some(needs.len());
+            needs.push(lists.iter().map(|l| l.iter().map(id).collect()).collect());
+        }
+        let n = all.len();
+        self.strings = Some(Strings { ac, n, needs });
+    }
+
+    /// How much of the body to look for the strings in: as far as the values
+    /// lie that the rules which run (`runs`) would search. 0 when they would
+    /// read no more than the look itself: one condition, or parts the body does
+    /// not have.
+    pub(crate) fn look(&self, req: &Request, runs: &[bool]) -> usize {
+        if self.strings.is_none() {
+            return 0;
+        }
+        // the values the body has: (file, class, how many, bytes, where they end)
+        let mut vals: Vec<(bool, &str, usize, usize, usize)> = Vec::new();
+        if let Body::Parts(ps) | Body::SomeParts(ps) = req.body {
+            for p in ps {
+                let start = p.start.min(req.raw.len());
+                let end = p.end.clamp(start, req.raw.len());
+                let class = if p.file { p.class } else { "" };
+                let at = vals.iter().position(|v| (v.0, v.1) == (p.file, class));
+                let at = at.unwrap_or_else(|| {
+                    vals.push((p.file, class, 0, 0, 0));
+                    vals.len() - 1
+                });
+                let v = &mut vals[at];
+                (v.2, v.3, v.4) = (v.2 + 1, v.3 + end - start, v.4.max(end));
+            }
+        }
+        let (mut upto, mut read) = (0, 0);
+        let conds = self.rules.iter().zip(runs).filter(|(_, on)| **on);
+        for c in conds.flat_map(|(r, _)| r.conds()) {
+            if c.must.is_none() {
+                continue;
+            }
+            for t in &c.targets {
+                let mut add = |end: usize, bytes: usize| {
+                    upto = upto.max(end.min(req.raw.len()));
+                    read += bytes.min(end).min(req.raw.len());
+                };
+                match t {
+                    Target::RawHead => add(RAW_HEAD, RAW_HEAD),
+                    Target::Raw => add(c.raw_upto, c.raw_upto),
+                    Target::Field if matches!(req.body, Body::Form) => {
+                        add(c.parts_upto, c.parts_upto)
+                    }
+                    Target::File(..) | Target::Field => {
+                        for &(file, class, n, bytes, end) in &vals {
+                            let of = match t {
+                                Target::File(is, not) => file && Target::of_class(is, not, class),
+                                _ => !file,
+                            };
+                            if of {
+                                let each = n.saturating_mul(c.head.unwrap_or(usize::MAX));
+                                add(end.min(c.parts_upto), bytes.min(each));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if read > upto {
+            upto
+        } else {
+            0
+        }
+    }
+
+    /// The same rules, each searching for its strings on its own: for the tests
+    /// that hold the two to one answer.
+    #[doc(hidden)]
+    pub fn each_alone(mut self) -> RuleSet {
+        self.strings = None;
+        self
     }
 
     /// Which rules' `when` matches, in the file's order.
@@ -1263,7 +1420,7 @@ impl RuleSet {
         let ct = self.cts_in(headers);
         let mut n = Needs::default();
         for r in self.rules.iter().filter(|r| r.when(method, &ct)) {
-            for c in r.legs.iter().map(|l| &l.cond).chain(&r.all_of) {
+            for c in r.conds() {
                 n.capture = n.capture.max(c.raw_upto).max(c.parts_upto);
                 for t in &c.targets {
                     n.parts |= t.parts();
@@ -1286,9 +1443,12 @@ impl RuleSet {
 
     /// [`Self::eval`] with a budget of the caller's.
     pub fn eval_within(&self, req: &Request, budget: usize) -> (Vec<Hit>, Vec<u32>) {
-        let ct = self.cts_in(req.headers);
+        let runs = self.applies(req.method, req.headers);
         let run = Run {
             req,
+            strings: self.strings.as_ref(),
+            sent: &req.raw[..self.look(req, &runs)],
+            unmet: OnceCell::new(),
             lower: OnceCell::new(),
             headers: OnceCell::new(),
             left: Cell::new(budget),
@@ -1297,7 +1457,7 @@ impl RuleSet {
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
         for (i, r) in self.rules.iter().enumerate() {
-            if !r.when(req.method, &ct) {
+            if !runs[i] {
                 continue;
             }
             // what the whole body was searched for is known by now
@@ -1353,6 +1513,11 @@ impl Rule {
                 .is_none_or(|cs| cs.iter().any(|&c| cts[c]))
     }
 
+    /// Every condition it has.
+    fn conds(&self) -> impl Iterator<Item = &Cond> {
+        self.legs.iter().map(|l| &l.cond).chain(&self.all_of)
+    }
+
     /// Its legs that search the whole body.
     pub(crate) fn whole(&self) -> impl Iterator<Item = (usize, &Wanted, &[Target])> {
         self.legs.iter().enumerate().filter_map(|(i, l)| {
@@ -1394,6 +1559,11 @@ struct View<'a> {
 /// One request against the rules.
 struct Run<'r, 'a> {
     req: &'r Request<'a>,
+    strings: Option<&'r Strings>,
+    /// The bytes of the body `strings` are looked for in ...
+    sent: &'a [u8],
+    /// ... and which conditions need one that is not there
+    unmet: OnceCell<Option<Vec<bool>>>,
     /// `Request::raw`, lowercased
     lower: OnceCell<Vec<u8>>,
     /// what looking one header up costs
@@ -1413,6 +1583,21 @@ impl<'a> Run<'_, 'a> {
             None => self.spent.set(true),
         }
         !self.spent.get()
+    }
+
+    /// Whether a value, `n` bytes of the body from `at` on, cannot match: a
+    /// string the condition needs is nowhere in the body.
+    fn missing(&self, c: &Cond, at: Option<usize>, n: usize) -> bool {
+        let (Some(strings), Some(must), Some(at)) = (self.strings, c.must, at) else {
+            return false;
+        };
+        if at + n > self.sent.len() {
+            return false;
+        }
+        // beside the budget: a string that is there must not cost another rule
+        // its answer
+        let unmet = self.unmet.get_or_init(|| strings.unmet(self.sent));
+        unmet.as_ref().is_some_and(|u| u[must])
     }
 
     /// One look at the header list: its lines, and the white space around a
@@ -1644,6 +1829,9 @@ impl<'a> Run<'_, 'a> {
     /// The condition's transforms and operators on one value.
     fn test(&self, c: &Cond, t: &Target, v: View, key: Option<&[u8]>) -> Ans<Match> {
         let n = v.bytes.len().min(c.head.unwrap_or(usize::MAX));
+        if self.missing(c, v.at, n) {
+            return if self.pay(STEP) { Ans::No } else { Ans::Unread };
+        }
         let mut val: Cow<[u8]> = Cow::Borrowed(&v.bytes[..n]);
         // `val` is still the body's bytes from `v.at` on, but for their case
         let mut in_place = true;

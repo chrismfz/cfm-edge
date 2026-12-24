@@ -18,17 +18,31 @@ pub struct Check {
     pub work: usize,
     /// what it finds in a value's first bytes it finds in the whole value too
     pub settled: bool,
+    /// lowercase strings one of which stands in every value it matches; empty:
+    /// not worth a look ([`crate::present`])
+    pub needs: &'static [&'static str],
 }
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
-    let (run, work, settled): (Run, _, _) = match name {
-        "php_file_start" => (php_file_start, 1, true),
-        "php_short_echo" => (|b| php::short_echo(b).then_some(""), 10, false),
-        "php_opener_loose" => (|b| php::opener_loose(b).then_some(""), 1, false),
+    let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
+        // reads 256 bytes, less than looking for its strings would
+        "php_file_start" => (php_file_start, 1, true, &[]),
+        "php_short_echo" => (|b| php::short_echo(b).then_some(""), 10, false, &["<?="]),
+        "php_opener_loose" => (
+            |b| php::opener_loose(b).then_some(""),
+            1,
+            false,
+            &["<?", "<script"],
+        ),
         _ => return None,
     };
-    Some(Check { run, work, settled })
+    Some(Check {
+        run,
+        work,
+        settled,
+        needs,
+    })
 }
 
 /// Lua's `%s` in the C locale: space, \t, \n, \v, \f, \r.

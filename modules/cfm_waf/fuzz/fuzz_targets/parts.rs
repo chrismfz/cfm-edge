@@ -3,7 +3,8 @@
 // and then the engine. Whatever the body: the answer does not depend on how it
 // was cut into chunks; every hit's offset is in the body, and the needle of a
 // raw or a multipart hit stands there; a rule is in `nr=` or hit, never both; a
-// smaller budget only takes answers away, and says so.
+// smaller budget only takes answers away, and says so; the one look for every
+// rule's strings (src/present.rs) changes none.
 //
 // And the rules that search the whole body as it streams past: the same however
 // it is cut, and what a plain search of the values finds.
@@ -24,6 +25,12 @@ fn set() -> &'static RuleSet {
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
         s
     })
+}
+
+/// The same rules, each looking for its strings on its own.
+fn alone() -> &'static RuleSet {
+    static S: OnceLock<RuleSet> = OnceLock::new();
+    S.get_or_init(|| RuleSet::load(RULES.as_bytes()).each_alone())
 }
 
 fn needles() -> &'static Needles {
@@ -204,6 +211,7 @@ fuzz_target!(|data: &[u8]| {
         whole: None,
     };
     let (hits, nr) = set().eval(&req);
+    assert_eq!(alone().eval(&req), (hits.clone(), nr.clone()));
     assert!(nr.is_empty());
     if let Body::Parts(p) = req.body {
         // parts PHP may read otherwise: no other hit, and every rule that
@@ -212,6 +220,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(some.iter().all(|h| hits.contains(h) && !nr.contains(&h.id)));
         assert!(hits.iter().all(|h| some.contains(h) || nr.contains(&h.id)));
         assert_eq!(some.len() + nr.len(), set().rules.len());
+        assert_eq!(alone().eval(&Request { body: Body::SomeParts(p), ..req }), (some, nr));
     }
     let line = set().line(&req);
     assert!(line.is_ascii() && !line.contains('\n'));
