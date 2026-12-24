@@ -273,7 +273,7 @@ workers. Off when absent: no zone, no timer, and each process says so at info
 | | default | |
 |---|---|---|
 | `max=` | 32m | the largest table (1m to 512m); two of these are reserved, and only what a table fills is used |
-| `interval=` | 10s | how often each worker looks at the file (1s or more) |
+| `interval=` | 10s | how often each worker looks at the file (1s or more); every second while nothing is loaded |
 | `owner=` | 0 | whose file it must be, writable by nobody else |
 
 Two variables answer for the client's address, after the real-IP step. They
@@ -297,7 +297,9 @@ always exist, and nothing decides from them:
   workers did not live to finish. Anything that may pass (no file, a link, a
   directory others can write) is `not loaded`, said once and then hourly. The
   table in place stays in all of these.
-- A reload keeps the table, unless `max=` changes.
+- A reload keeps the table, also one that names another path or `owner=`, until
+  a good file is there. Another `max=` starts empty: one smaller than the file
+  leaves no table at all (`refused ... over`).
 - A cfm-edge older than the directive refuses it at `-t`. CFM writes it nowhere
   yet.
 

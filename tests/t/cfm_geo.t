@@ -506,7 +506,26 @@ in the log: GR 0.
 
 
 
-=== TEST 18: the directive refuses a relative path
+=== TEST 18: with nothing loaded the file is looked for every second, whatever interval= says
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
+--- user_files eval: ::files(["1", $::T{both}])
+--- config eval
+::t(q{
+        ngx.say(g.one("94.64.0.1"))
+        g.put("1")
+        ngx.sleep(1.5)
+        ngx.say(g.one("94.64.0.1"))
+})
+--- response_body
+. .
+GR 0
+--- no_error_log
+[error]
+
+
+
+=== TEST 19: the directive refuses a relative path
 --- http_config
     cfm_geo_table t.bin;
 --- must_die
@@ -515,7 +534,7 @@ in the log: GR 0.
 
 
 
-=== TEST 19: the directive refuses a max= out of its bounds
+=== TEST 20: the directive refuses a max= out of its bounds
 --- http_config
     cfm_geo_table /x/t.bin max=10k;
 --- must_die
@@ -524,7 +543,7 @@ in the log: GR 0.
 
 
 
-=== TEST 20: the directive refuses an interval= under a second
+=== TEST 21: the directive refuses an interval= under a second
 --- http_config
     cfm_geo_table /x/t.bin interval=10ms;
 --- must_die
@@ -533,7 +552,7 @@ in the log: GR 0.
 
 
 
-=== TEST 21: the directive refuses an owner= that is no uid
+=== TEST 22: the directive refuses an owner= that is no uid
 --- http_config
     cfm_geo_table /x/t.bin owner=root;
 --- must_die
@@ -542,7 +561,7 @@ in the log: GR 0.
 
 
 
-=== TEST 22: the directive refuses a parameter it does not know
+=== TEST 23: the directive refuses a parameter it does not know
 --- http_config
     cfm_geo_table /x/t.bin serve=on;
 --- must_die
@@ -551,7 +570,7 @@ in the log: GR 0.
 
 
 
-=== TEST 23: the directive once
+=== TEST 24: the directive once
 --- http_config
     cfm_geo_table /x/t.bin;
     cfm_geo_table /x/t.bin;
@@ -561,7 +580,7 @@ in the log: GR 0.
 
 
 
-=== TEST 24: the directive outside the http block's main level
+=== TEST 25: the directive outside the http block's main level
 --- config
     location = /t { cfm_geo_table /x/t.bin; return 200; }
 --- must_die

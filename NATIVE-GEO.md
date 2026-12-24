@@ -226,7 +226,7 @@ is `#![forbid(unsafe_code)]` with no dependency, and gets `make fuzz-geo`.
 
 The loading worker serves requests too, so it loads in slices of about 4 ms, a
 timer tick each. The claim is held over the ticks: a worker that is told to
-quit, or whose configuration a reload replaced, lets go at its next tick, and
+quit, or whose configuration a reload that kept the zone replaced, lets go at its next tick, and
 the master frees a dead one's. In the lab a table of 8.3 MB (793,000 ranges)
 took 13 to 15 ms of work in 4 slices, 17 ms in all.
 

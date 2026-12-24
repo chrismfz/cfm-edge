@@ -18,8 +18,8 @@
 //! **The load does not stop a worker that serves requests:** it runs in
 //! slices of about `SLICE`, a timer tick each. The claim is held over those
 //! ticks. Whoever leaves in the middle lets go of it: a worker that is told to
-//! quit, or whose configuration a reload replaced, at its next tick; one that
-//! dies, by nginx's master (`ngx_unlock_mutexes`). The half it was writing is
+//! quit, or whose configuration a reload that kept the zone replaced, at its
+//! next tick; one that dies, by nginx's master (`ngx_unlock_mutexes`). The half it was writing is
 //! not the current one, so nobody reads it.
 //!
 //! **A lookup takes no lock** (`cfm_certs::readers`, as the certificate
@@ -69,6 +69,9 @@ const MAX_MAX: usize = 512 << 20;
 /// Default and lower bound of `interval=`, in ms.
 const INTERVAL_DEFAULT: ngx_msec_t = 10_000;
 const INTERVAL_MIN: ngx_msec_t = 1_000;
+/// The next look when another worker has the claim, or nothing is loaded:
+/// that worker may not finish, and an empty zone reports nothing.
+const SOON: ngx_msec_t = 1_000;
 
 /// How long one tick of a load works, and the pause before the next.
 const SLICE: Duration = Duration::from_millis(4);
@@ -288,9 +291,9 @@ pub unsafe fn on_commit(g: &Conf) {
     h.said.store(0, Ordering::Release);
     // paired with `Worker::refuse`
     fence(Ordering::SeqCst);
+    h.starts.store(0, Ordering::Release);
     if h.tried_ok.load(Ordering::Acquire) == 0 {
         write_id(&h.tried, [0; ID_LEN]);
-        h.starts.store(0, Ordering::Release);
     }
 }
 
@@ -459,12 +462,21 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
             return;
         }
         let log = (*ev).log;
+        let mut refused = false;
         if w.load.is_none() {
-            w.look(h, log);
+            refused = w.look(h, log);
             w.busy.tick_end();
         }
         w.slice(h, log);
-        ngx_add_timer(ev, if w.load.is_some() { PAUSE } else { w.interval });
+        let empty = rd::half(h.state.load(Ordering::Acquire)) > 1;
+        ngx_add_timer(
+            ev,
+            match w.load {
+                Some(_) => PAUSE,
+                None if refused || empty => SOON.min(w.interval),
+                None => w.interval,
+            },
+        );
     }
 }
 
@@ -505,11 +517,16 @@ impl Worker {
     /// one makes it.
     fn put_off(&mut self, h: &Header) {
         if self.load.take().is_some() {
-            // (a reload may have set it to 0 meanwhile)
-            let n = h.starts.load(Ordering::Acquire);
-            h.starts.store(n.saturating_sub(1), Ordering::Release);
+            Self::uncount(h);
             self.unclaim();
         }
+    }
+
+    /// A start that this worker lived through. Under the claim.
+    fn uncount(h: &Header) {
+        // (0 already after `refuse`, or a reload meanwhile)
+        let n = h.starts.load(Ordering::Acquire);
+        h.starts.store(n.saturating_sub(1), Ordering::Release);
     }
 
     /// Trouble that may pass: said once, by one worker, then hourly.
@@ -559,8 +576,9 @@ impl Worker {
         }
     }
 
-    /// Looks whether the file is another one, and starts its load.
-    fn look(&mut self, h: &Header, log: *mut ngx_log_t) {
+    /// Looks whether the file is another one, and starts its load. Whether
+    /// another worker had the claim.
+    fn look(&mut self, h: &Header, log: *mut ngx_log_t) -> bool {
         if self.slot.is_none() && mono_secs() >= self.slot_retry_at {
             // every slot was a live process's, or its own start time was
             // unreadable: until it has one its lookups say "not reported"
@@ -580,23 +598,30 @@ impl Worker {
         // lstat: a link is another file, and is refused at the open
         let id = match std::fs::symlink_metadata(&self.path) {
             Ok(m) => file_id(&m),
-            Err(e) => return self.say(h, log, &e.to_string()),
+            Err(e) => {
+                self.say(h, log, &e.to_string());
+                return false;
+            }
         };
         if id == read_id(&h.tried) {
             if h.said.load(Ordering::Acquire) != 0 {
                 h.said.store(0, Ordering::Release);
             }
-            return;
+            return false;
         }
         if !self.claim(log) {
-            return;
+            return true;
         }
         if id != read_id(&h.tried) {
             self.start(h, log, id);
+            if self.load.is_none() {
+                Self::uncount(h);
+            }
         }
         if self.load.is_none() {
             self.unclaim();
         }
+        false
     }
 
     /// Under the claim: `load` is set, or the reason why not was said.
@@ -607,6 +632,9 @@ impl Worker {
         } else if h.starts.load(Ordering::Acquire) >= STARTS {
             return self.refuse(h, log, id, "its loads never came to an end");
         }
+        // counted before anything of the file is touched, so that a death
+        // anywhere from here on counts
+        h.starts.fetch_add(1, Ordering::AcqRel);
         let opened = open_dir(&self.path, self.owner)
             .and_then(|(d, name)| open_at(self.owner, &d, &name, Some(id), self.max as u64));
         let (file, len) = match opened {
@@ -631,7 +659,6 @@ impl Worker {
             return self.say(h, log, "SHA-256 is not available");
         };
         h.len[half].store(0, Ordering::Release);
-        h.starts.fetch_add(1, Ordering::AcqRel);
         self.load = Some(Load {
             file,
             id,
