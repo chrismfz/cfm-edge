@@ -707,7 +707,8 @@ field, a rule that uses it is not loaded:
 - **`client`:** `country`, `cleared` (it passed a challenge) and `proxied`,
   each with a `not` form; the Lua applies them as a gate on the hit. An
   unknown country matches neither form. `asn` and `goodbot` need a source
-  first: at the edge the Lua knows neither (the daemon does). **No
+  first: at the edge the Lua knows neither (the daemon does; for `asn` the plan
+  is `NATIVE-GEO.md`). **No
   fingerprint:** CFM's rule is that only the operator's own policy enforces
   on one (CFM CLAUDE.md §6).
 - **The Lua gets both from the loaded set, by FFI,** never by reading the file
@@ -1167,8 +1168,9 @@ SQL tokenizing for query values, per value, **recorded in a log line and
 nothing else**. No rule, no mode, no header, no push to the daemon. CFM's
 `docs/ROADMAP.md` §1 ("libinjection SQLi tokenizer") holds the case for it.
 
-**Status: on hold after step 0** (2026-12-22, below). Nothing is built, and
-steps 1 to 3 start only if the operator reopens it.
+**Status: [decided] not built** (operator, 2026-12-24). Step 0 (2026-12-22,
+below) and the reading at the week's end both came out under the bar. The
+plan stays as the record; CFM's `docs/ROADMAP.md` §1 says what would reopen it.
 
 ### Is there still a gap?
 
@@ -1200,8 +1202,8 @@ answered (`E`); drop the excludes below, then read every `O` hit.
 
 Both numbers are proposals (open question 1).
 
-**Result (2026-12-22): under the bar, so stop here**; the final word on the
-shadow is the operator's. Instead of waiting for new logs, CFM's `libinjection_scan/replay.sh`
+**Result (2026-12-22): under the bar, so stop here** (the
+operator's decision, 2026-12-24). Instead of waiting for new logs, CFM's `libinjection_scan/replay.sh`
 sent every flagged request of the kept logs that had reached the origin through
 the Lua WAF the node runs now, rule 334 included. 8 nodes, 3 to 7 days each,
 49.4 M requests with a query, 75.7 M values:
@@ -1358,12 +1360,12 @@ No `edge-native/` record and no `NATIVE:` note: no Lua moves.
 ### The PRs, in order
 
 1. CFM: step 0's measurement in `docs/waf.md` (written 2026-12-22). The rest
-   is on hold.
+   is not built (decided, above).
 2. cfm-edge: the pin, the addon, the fuzz target, the tests.
 3. CFM: the shadow in Lua, off by default, `docs/waf.md`.
 4. CFM: the week's reading, and the decision.
 
-### Open questions (operator)
+### Open questions (operator), closed with the decision above
 
 1. Step 0's thresholds: 5 to 1, and 10 client and path pairs a week.
 2. The canary's CPU limit: 2 %.
@@ -1393,7 +1395,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | Capability | Their name | CFM Lua today | Here |
 |---|---|---|---|
 | Per-target exclusions | `ctl:ruleRemoveTargetById` | host / path + rule id | in Lua, from the hit's `t` / `k` |
-| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow is planned but on hold ("libinjection in shadow"); `xss` not planned |
+| libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow was planned and decided against ("libinjection in shadow"); `xss` not planned |
 | Encoding validators | `@validateUtf8Encoding`, `@validateUrlEncoding`, `@validateByteRange` | 611 (off), 601 | ops reserved |
 | JSON / XML bodies as args | `requestBodyProcessor=JSON/XML` | readers for one rule each | `json` / `xml` targets reserved; JSON as PHP's `json_decode` reads it, with an oracle |
 | Response inspection | phases 3 / 4, `RESPONSE_BODY` | none | `phase: response` reserved; logonly at most, and it must cost nothing when off |
