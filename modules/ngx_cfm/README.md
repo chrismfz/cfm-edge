@@ -111,7 +111,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A r
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=4` (engine 3: all of that but the checks of 431 to 436; engine 2: rule
+`engine=4` (engine 3: all of that but the checks of 431, 433, 435 and 436; engine 2: rule
 415's neither; engine 1: `raw_head`,
 `header`, `body_status`, `php`, `lowercase`, `pm`, `pm_all`, `eq`,
 `php_file_start`). A change to `cfm_waf` runs `make fuzz-waf` before a canary.

@@ -1201,14 +1201,14 @@ rule of one condition (`tests/fixtures/rule-43*.json`):
 - **One engine for four rules,** so that the edge is released once. They move one
   by one after that if they have to: each has its own id, source and parity.
 - **What stays in the Lua:** `legit_archive_upload` (the known endpoints that take
-  an archive), as for 434, 437 and 438.
-- **Where the twins can disagree:** nowhere known. The Lua reads
-  `php_webshell_max_scan_len` bytes, which an operator can set; CFM compares only
-  where it is 2 KB, as for the other three.
+  an archive), as for 434.
+- **Where the twins can disagree:** nowhere known, as long as both read 2 KB. The
+  Lua reads `php_webshell_max_scan_len` bytes: an operator who changes it gets
+  parity lines for that reason, as for 434, 437 and 438.
 - **What they cost:** a clean 2 KB body about 3.5 us for 431 and 435 together,
   which have no word to look for first, and nothing for 433 and 436, whose words
-  are in the shared look. A hostile body at most about 25 ns a byte for a check,
-  50 us on 2 KB; each pays ten times its bytes from the budget.
+  are in the shared look. A hostile body at most about 28 ns a byte for a check,
+  60 us on 2 KB; each pays ten times its bytes from the budget.
 - **What they find in a value's first bytes they find in the whole value**
   (`settled`), unlike 402's and 415's.
 - **The tests:** `make test-rust` asks CFM's Lua about 600,000 values for the four

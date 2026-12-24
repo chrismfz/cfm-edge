@@ -14,7 +14,7 @@ type Run = fn(&[u8]) -> Option<&'static str>;
 #[derive(Clone, Copy)]
 pub struct Check {
     pub run: Run,
-    /// what a byte costs the request's budget (a hostile one 23 ns, 2026-12-24)
+    /// what a byte costs the request's budget (a hostile one 28 ns, 2026-12-24)
     pub work: usize,
     /// what it finds in a value's first bytes it finds in the whole value too
     pub settled: bool,

@@ -1,5 +1,5 @@
 //! Rules 431, 433, 435 and 436 (`src/hidden.rs`) against the Lua they are twins
-//! of: cases with an answer CFM's own tests give, `fixtures/hidden.tsv` (CFM's
+//! of: cases worked out by hand, `fixtures/hidden.tsv` (CFM's
 //! Lua, recorded), and with `CFM_WAF_LUA` (`make test-rust`) the Lua itself on
 //! made-up values, the whole rules too. `CFM_WAF_LUA_RECORD=1` writes
 //! `fixtures/hidden.tsv` anew.
@@ -222,7 +222,7 @@ fn decode_chain_cases() {
             ]),
             vec![far(301 - 15), {
                 let gap = " ".repeat(400);
-                format!("strrev({gap}hex2bin({gap}strrev(gzdecode(")
+                format!("strrev({gap}hex2bin(strrev(gzdecode(")
             }],
         ]
         .concat(),
@@ -500,6 +500,42 @@ fn the_rules_are_the_luas() {
     }
     assert!(cut > 500, "{cut}");
     assert!(n.len() == 5 && n.values().all(|&n| n > 2_000), "{n:?}");
+}
+
+/// Code in a value's first bytes is code whatever follows them (`settled`): a
+/// negated rule that sees no more than those says no, where it would not know
+/// of bytes that hold none.
+#[test]
+fn a_cut_value() {
+    let lit = format!("eval($a('{}'", "a".repeat(200));
+    let code = [
+        "$t[1].$t[2].$t[3]",
+        &lit,
+        "$a='s'.'y';$a(",
+        "strrev(hex2bin(gzdecode(",
+    ];
+    for (name, code) in CHECKS.iter().zip(code) {
+        for (value, unread) in [(code.to_string(), false), (".".repeat(code.len()), true)] {
+            let body = format!("f={value}...");
+            let window = body.len() - 3;
+            let file = format!(
+                r#"{{"version": 1, "window": {window}, "rules": [{{"id": 1, "tag": "T", "where": [{{"t": "field"}}], "match": [{{"op": "check", "v": "{name}", "negate": true}}]}}]}}"#
+            );
+            let set = RuleSet::load(file.as_bytes());
+            assert_eq!(set.rules.len(), 1, "{}", set.summary());
+            let (hits, nr) = set.eval(&Request {
+                method: b"POST",
+                headers: &[],
+                raw: &body.as_bytes()[..window],
+                body_len: body.len() as u64,
+                body: Body::Form,
+                body_status: BodyStatus::Ok,
+                whole: None,
+            });
+            assert!(hits.is_empty(), "{name} {value}");
+            assert_eq!(!nr.is_empty(), unread, "{name} {value}");
+        }
+    }
 }
 
 /// A value costs what it is long, whatever is in it (as in `checks.rs`): each of
