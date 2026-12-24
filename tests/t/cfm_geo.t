@@ -130,10 +130,13 @@ sub t { my ($lua) = @_;
 
 add_block_preprocessor(sub {
     my $b = shift;
-    return if defined $b->must_die;
+    $b->set_value("request", "GET /t");
+    if (defined $b->must_die) {
+        $b->set_value("config", "") unless defined $b->config;
+        return;
+    }
     $b->set_value("http_config", $::HTTP . ($b->http_config // ""));
     $b->set_value("config", $::ASK . ($b->config // ""));
-    $b->set_value("request", "GET /t");
     $b->set_value("timeout", 15);
 });
 
