@@ -1045,12 +1045,17 @@ What the text above left open:
   other's end, or the same one for several targets), on `raw` and on parts each.
   A rule past any of them is left out, and takes nothing from the others. The automata are full tables, about 1 KB for a needle's
   byte, taken from the file's 64 MB; a request holds about 130 bytes a target.
-- **What it costs** (100 MB, 2026-12-24, one core, the scanner alone first): text
-  0.5 s, 0.7 to 0.8 with three needles on the raw bytes or on parts, 1.0 with
-  600 needles on both; 33 M `a=&` pairs 1.0 s and up to 1.3; 25 M `a=x&` 1.2 to
-  1.8 s and no more than 0.6 on top. So 1.5 to 5 ns a byte. The worst rules file (16 needles like `aaaaa`,
-  `aaaaaa`, … for files and fields, on a file of `a`) takes 0.2 us a byte, 0.5
-  with as many on `raw`: do not write such needles.
+- **What it costs** (100 MB, 2026-12-24, one core; the scanner alone, then with
+  three needles on the raw bytes or on parts, then with 600 on both):
+  - a file of text 0.6 s, 0.65 to 0.8, 1.0; a binary file 0.3, 0.55, 0.75;
+  - pairs, `a=&` 1.0, 1.0 to 1.2, 1.2; `a=x&` 1.0, 1.0 to 1.3, 1.4; `a=%61&`
+    0.6 to 0.75, 1.0 to 1.1, 1.3;
+  - a file of line ends 1.7, 1.7 to 3.0, 3.1: the scanner hands it over in the
+    smallest pieces.
+
+  So 1 to 7 ns a byte on top, 14 on a file of line ends. The worst rules file
+  (needles like `aaaaa`, `aaaaaa`, … for files and fields, on a file of `a`)
+  takes 0.2 us a byte, 0.5 with as many on `raw`: do not write such needles.
 - **The tests:** `cfm_waf/tests/whole.rs` and the fuzz target `parts` compare it
   with a plain search of the values on made-up bodies, whole and in chunks; `scan`
   checks that what the scanner tells does not depend on the chunks.

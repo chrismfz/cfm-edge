@@ -25,8 +25,8 @@ pub(crate) const NEEDLE_BYTES: usize = 16 << 10;
 /// transitions, and the list of the needles that end there.
 pub(crate) const STATE: usize = 1200;
 /// How many needles of a file may end at one byte of a body, each counted once
-/// for every target that looks for it. It bounds what a byte costs: 1.5 to 3 ns,
-/// 0.2 us where that many end (2026-12-23), which takes a file with needles like
+/// for every target that looks for it. It bounds what a byte costs: 1 to 14 ns,
+/// 0.2 us where that many end (2026-12-24), which takes a file with needles like
 /// `aaaaa`, `aaaaaa`, ... The raw bytes and the parts have this many each.
 pub(crate) const ENDS: usize = 32;
 /// Targets in a file that search whole bodies: a request holds about 130 bytes

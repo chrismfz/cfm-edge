@@ -43,7 +43,8 @@ Fixed / Hardened / Security / Removed**.
   in every byte of the body, an uploaded file or a form field as they stream
   past (an archive inside an upload is not unpacked, nor searched as a file), not
   only in the first 32 KB, and says whether a match ended past them
-  (`past=1`). Nothing of the body is kept, and it costs 1.5 to 5 ns a byte.
+  (`past=1`). Nothing of the body is kept, and it costs 1 to 7 ns a byte (14 at
+  worst, on a file of line ends).
   Nothing changes on a node: no rule in CFM's file uses this yet, and the engine
   still says 1.
 - **The native WAF engine has transforms, regular expressions and the other
