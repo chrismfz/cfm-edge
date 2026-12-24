@@ -181,6 +181,25 @@ EOF
     else
         echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-waf.con[f] or no configs/cfm-waf.rules (an older CFM): the native WAF engine not tried"
     fi
+    # The country and ASN table (NATIVE-GEO.md): CFM's drop-in as `cfm edge
+    # geo on` writes it, on a table CFM's own code made (the fixture its tests
+    # pin). Read back below through CFM's Lua. A CFM without the include or
+    # the Lua's half runs as before (an older CFM).
+    GEO=""
+    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-geo\.con\[f\];" "$R/conf/nginx.conf" \
+        && [ -f "$CFM/configs/lua/cfm_native.lua" ]; then
+        geo_table="$CFM/internal/edgegeo/testdata/both.bin"
+        if [ -f "$geo_table" ]; then
+            install -m 0644 "$geo_table" "$R/lib/edge-geo.bin"
+            echo "cfm_geo_table $R/lib/edge-geo.bin;" >"$R/conf/cfm-geo.conf"
+            GEO=1
+            ok "ngx_cfm: the country and ASN table's drop-in is in place (cfm-geo.con[f], a table of CFM's)"
+        else
+            bad "ngx_cfm: CFM reads the country and ASN table, but has no internal/edgegeo/testdata/both.bin"
+        fi
+    else
+        echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-geo.con[f] (an older CFM): the table not tried"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -320,6 +339,24 @@ if [ -n "${WAF_RULES:-}" ]; then
         grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' "$R/logs/waf_hits.log"
     check "native WAF: rule 416 in shadow agrees with the Lua (no kind=waf_parity)" \
         bash -c "! grep -h 'kind=waf_parity ' '$R'/logs/*.log"
+fi
+
+if [ -n "${GEO:-}" ]; then
+    # What the daemon asks (edge_health's native-geo): cfm_native_status_v1
+    # through CFM's Lua, behind the bridge token
+    geo_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    printf 'return "%s"\n' "$geo_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    for _ in $(seq 1 60); do
+        geo_st="$(curl -s -m 5 -H "X-CFM-Token: $geo_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
+        grep -q '"gen":[1-9]' <<<"$geo_st" && break
+        sleep 0.2
+    done
+    cut -c1-300 <<<"  geo   $geo_st"
+    check "native geo: CFM's Lua reports the table loaded (native-stats)" \
+        bash -c 'grep -q "\"state\":\"shadow\"" <<<"$1" && grep -q "\"gen\":[1-9]" <<<"$1" && grep -q "\"trouble\":null" <<<"$1"' _ "$geo_st"
+    check "native geo: and not without the token" \
+        test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/cfm-admin/native-stats || true)" = 403
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"   # the rest runs without a bridge, as before
 fi
 
 if [ "$NGX_CFM" = 1 ]; then

@@ -49,6 +49,7 @@ use core::ffi::{c_char, c_void};
 mod certs;
 mod geo;
 mod shared;
+mod status;
 mod waf;
 use core::ptr;
 use std::borrow::Cow;
@@ -474,6 +475,9 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
                 "ngx_cfm: cfm_geo_table not set: no country and ASN table"
             );
         }
+    }
+    if worker {
+        status::READY.store(true, Ordering::Relaxed);
     }
     Status::NGX_OK.into()
 }

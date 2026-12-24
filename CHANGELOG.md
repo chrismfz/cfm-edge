@@ -28,6 +28,10 @@ Fixed / Hardened / Security / Removed**.
   stopping; `$cfm_geo_cc` and `$cfm_asn` answer from it (`--` and `0`: no
   record; empty: not reported). Nothing decides from them. An older cfm-edge
   refuses the directive.
+- **The native module says what it is doing (`cfm_native_status_v1`).** For
+  now the country and ASN table: on or off, from which databases and of which
+  date, when it was loaded, its memory, the last trouble and whether it still
+  stands. CFM's Lua reads it; no visitor data is in it.
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers
   a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.
   The Lua's store stays loaded and gets every handshake the native one
