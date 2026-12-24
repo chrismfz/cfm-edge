@@ -165,7 +165,7 @@ moves on a node without the operator.
 
 | | What | Goes on when |
 |---|---|---|
-| **G0** | CFM clean-up, useful without the rest (below) | - |
+| **G0** | CFM clean-up, useful without the rest (below): written 2026-12-24 | - |
 | **G1** | The daemon writes the file; nothing reads it. Test: the table answers as the daemon's own lookup does, on databases of both formats | build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | no unexplained disagreement, 48 h on a canary, then 48 h on the fleet; different database versions are counted apart |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
@@ -176,14 +176,16 @@ Rollback: G2 and G3 are one directive in a drop-in, removed and reloaded.
 
 ### G0: found while measuring
 
-- **Three daemon readers look in `/etc/cfm` before `/var/lib/cfm/maxmind`:**
-  `internal/logingeo` (mailbox hijack and account takeover checks),
-  `internal/outbound` and `internal/nflog` (`smtp_snoop.go`). titan has
-  databases from September 2025 in `/etc/cfm`, so there those three answer from
-  15-month-old data; its daemon does have them mapped. The other 7 nodes have
-  no such file. Some detectors have the same order as their default when
-  `ENRICH_DIRS` is not set. Fix: one order everywhere, the updater's directory
-  first.
+- **Daemon readers look in `/etc/cfm` before `/var/lib/cfm/maxmind`:**
+  `internal/logingeo` (mailbox hijack and account takeover checks), the
+  firewall backend's reader, which the alerts share, `internal/outbound`,
+  `internal/nflog` (`smtp_snoop.go`), `cfm status`, the IP lookup, and ten
+  detectors when `ENRICH_DIRS` is not set. titan has databases from September
+  2025 in `/etc/cfm`, so there these answer from 15-month-old data. Compared
+  on its log of 2026-12-24: for 6,033 of 33,839 clients (18 %) the old file
+  names another country, and 36 of 2,130 Greek clients are placed abroad. The
+  other 7 nodes have no such file. Fix: one order everywhere, the updater's
+  directory first.
 - **The updater leaves its temporary files when it is interrupted.** Seven of
   them, about 270 MB, on titan, orion, rigel and qualityweb. Fix: remove old
   ones before a download.
