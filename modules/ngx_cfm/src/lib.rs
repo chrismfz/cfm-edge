@@ -213,6 +213,13 @@ impl HttpModule for Module {
         // that no request ever reaches this module's code (the variables
         // stay empty)
         INSTALLED.store(false, Ordering::Relaxed);
+        // SAFETY: the configuration of the http block being finished: every
+        // server's is merged, so its SSL_CTX is made
+        unsafe {
+            if Module::main_conf(&*cf).is_some_and(|m| m.own) {
+                certs::callback::take_over(cf);
+            }
+        }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }

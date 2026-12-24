@@ -75,6 +75,8 @@ our $FNS = '
                 int cfm_certs_callback_v1(void);
                 int cfm_certs_callback_stats_v1(uint64_t *out, size_t n);
                 int cfm_certs_alone_v1(void);
+                int cfm_certs_own_v1(void);
+                int cfm_certs_aside_v1(void);
                 int cfm_certs_counts_v1(uint64_t *exact, uint64_t *wild);
                 int kill(int pid, int sig);
             ]])
@@ -129,17 +131,35 @@ our $DIE = q{
                     a, b = tonumber(a, 16), tonumber(b, 16)
                     mem:seek("set", a)
                     local s = mem:read(math.min(b - a, 1048576)) or ""
-                    local m = s:find("9TRECMFC", 1, true)
+                    local m = s:find("ATRECMFC", 1, true)
                     local o = m and s:find(owner, m, true)
                     if o then at = a + o - 1 + 24 * 40 end
                 end
             end
             assert(at, "no slot found")
-            local function die()
+            -- mark: what it was working on (8 bytes); without one, only that
+            -- it was in the callback
+            local function die(mark)
                 mem:seek("set", at)
-                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), le(1, 8))
+                mem:write(le(0x3FFFFFFF, 4), le(7, 4), le(0, 8), mark or le(1, 8))
                 mem:flush()
                 ngx.sleep(1.5)
+            end
+};
+
+# Lua: word(name, key) = the mark of a worker working on that pair
+# (callback.rs, pair_word)
+our $WORD = q{
+            local function word(crt, key)
+                local function half(f)
+                    local h = assert(io.open(D .. "/" .. f)); local b = h:read("*a"); h:close()
+                    local s = require("resty.sha256"):new(); s:update(b)
+                    local u = ffi.new("uint64_t[1]"); ffi.copy(u, s:final(), 8)
+                    return u[0]
+                end
+                local bit = require "bit"
+                local w = ffi.new("uint64_t[1]", bit.bxor(half(crt), bit.rol(half(key), 1)))
+                return ffi.string(w, 8)
             end
 };
 
@@ -328,7 +348,7 @@ ec.cn real.cn
 --- user_files eval: ">>> dump.json\n$::ONE"
 --- response_body
 true
-counters=12 only set and sample: true
+counters=13 only set and sample: true
 --- no_error_log
 [error]
 
@@ -783,3 +803,185 @@ the Lua's store is needed: the breaker is open
 --- error_log
 does not parse
 check FAILED
+
+
+
+=== TEST 25: own=on: this module's own callback in place of the Lua's block, which never runs: RSA and ECDSA, TLS 1.2 and 1.3, a HelloRetryRequest; a name the store lacks and no name get the server's own certificate
+--- http_config eval: ::http("own=on")
+--- config eval
+::loc(q{
+            for _, v in ipairs { "-tls1_2", "-tls1_3", "-tls1_3 -groups P-256:X25519" } do
+                ngx.say(who("real.test", v), " ", who("ec.test", v), " ", who("nope.test", v), " ", who(nil, v))
+            end
+            local ok = 0
+            for _ = 1, 150 do if who("real.test") == "real.cn" then ok = ok + 1 end end
+            ngx.say(ok, " lua ran ", ngx.shared.n:get("lua") or 0, " own=", ffi.C.cfm_certs_own_v1(), " alone=", ffi.C.cfm_certs_alone_v1(),
+                " callback=", ffi.C.cfm_certs_callback_v1(), " aside=", ffi.C.cfm_certs_aside_v1())
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+real.cn ec.cn default.cn default.cn
+real.cn ec.cn default.cn default.cn
+real.cn ec.cn default.cn default.cn
+150 lua ran 0 own=1 alone=1 callback=1 aside=0
+--- error_log
+own=on: this module's own callback on 1 TLS server(s)
+--- no_error_log
+[error]
+
+
+
+=== TEST 26: own=on without any ssl_certificate_by_lua block, over servers with contexts of their own: the store answers on each, a miss keeps that server's certificate, and one whose ssl_certificate has a variable is left to nginx
+--- http_config eval
+"cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s own=on;
+    ssl_session_cache off;
+    ssl_session_tickets off;
+    map \$ssl_server_name \$pick { default lua; }
+    server { listen 127.0.0.1:1995 ssl; ssl_certificate $::D/default.crt; ssl_certificate_key $::D/default.key; }
+    server { listen 127.0.0.1:1995 ssl; server_name two.test real.test; ssl_certificate $::D/test.crt; ssl_certificate_key $::D/test.key; }
+    server { listen 127.0.0.1:1995 ssl; server_name var.test ec.test; ssl_certificate $::D/\$pick.crt; ssl_certificate_key $::D/\$pick.key; }
+"
+--- config eval
+::loc(q{ ngx.say(who("nope.test"), " ", who("two.test"), " ", who("real.test"), " ", who("var.test"), " ", who("ec.test")) })
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+default.cn test.local real.cn lua.cn lua.cn
+--- error_log
+own=on: this module's own callback on 2 TLS server(s)
+own=on: 1 server(s) with a variable in ssl_certificate keep nginx's own callback
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: own=on: whether the store can serve the node: not with nothing loaded, at once at the start; a file brings it back; a store behind its file can; a damaged one with no file to load cannot, after 5 s. Every handshake completes
+--- http_config eval: ::http("own=on")
+--- config eval
+::loc($::HURT . q{
+            ngx.say("start own=", ffi.C.cfm_certs_own_v1(), " alone=", ffi.C.cfm_certs_alone_v1(), " ", who("real.test"))
+            put("good.json")
+            ngx.sleep(2.5)
+            ngx.say("loaded own=", ffi.C.cfm_certs_own_v1(), " ", who("real.test"))
+            put("bad.json")
+            ngx.sleep(7)
+            ngx.say("behind own=", ffi.C.cfm_certs_own_v1(), " ", who("real.test"))
+            os.remove(ngx.config.prefix() .. "html/dump.json")
+            hurt()
+            local own, from, took
+            for _ = 1, 200 do
+                who("real.test")
+                own = ffi.C.cfm_certs_own_v1()
+                ngx.update_time()
+                from = from or ngx.now()
+                if own ~= 1 then took = ngx.now() - from break end
+            end
+            ngx.say("damaged own=", own, " ", who("real.test"), " waited ", took and took > 3 and took < 9 or tostring(took))
+            put("again.json")
+            ngx.sleep(2.5)
+            ngx.say("back own=", ffi.C.cfm_certs_own_v1(), " ", who("real.test"), " lua ran ", ngx.shared.n:get("lua") or 0)
+})
+--- user_files eval
+">>> good.json\n$::ONE\n>>> bad.json\n{\"version\":\n>>> again.json\n$::ONE"
+--- response_body
+start own=3 alone=1 default.cn
+loaded own=1 real.cn
+behind own=1 real.cn
+damaged own=4 default.cn waited true
+back own=1 real.cn lua ran 0
+--- error_log
+own=on: every name gets its server's own certificate
+own=on: the store cannot serve this node: the store is empty
+own=on: the store cannot serve this node: the store is damaged
+own=on: the store serves again
+
+
+
+=== TEST 28: own=on: two workers dead on the same pair set it aside, over a reload too, and the other names go on; its next content is served again; a death on another pair after that opens the breaker
+--- http_config eval: ::http("own=on max=1m")
+--- config eval
+::loc($::DIE . $::WORD . q{
+            local function all() return who("real.test") .. " " .. who("ec.test") .. " own=" .. ffi.C.cfm_certs_own_v1() .. " aside=" .. ffi.C.cfm_certs_aside_v1() end
+            local real = word("real.crt", "real.key")
+            die(real)
+            ngx.say("one: ", all())
+            die(real)
+            ngx.say("two: ", all())
+            die(real)
+            ngx.say("late: ", all())
+            local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid")); local pid = tonumber(f:read("*a")); f:close()
+            assert(ffi.C.kill(pid, 1) == 0)
+            ngx.sleep(2.5)
+            ngx.say("reload: ", who("real.test"), " ", who("ec.test"))
+            put("n.json")
+            ngx.sleep(2.5)
+            ngx.say("renewed: ", all())
+            die(word("ec.chain.crt", "ec.key"))
+            ngx.say("another: ", who("real.test"), " ", who("ec.test"), " callback=", ffi.C.cfm_certs_callback_v1(), " own=", ffi.C.cfm_certs_own_v1())
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> n.json\n" . ::dump_of("v2", "real.test", "test.crt", "test.key", "ec.test", "ec.chain.crt", "ec.key")
+--- response_body
+one: real.cn ec.cn own=1 aside=0
+two: default.cn ec.cn own=1 aside=1
+late: default.cn ec.cn own=1 aside=1
+reload: default.cn ec.cn
+renewed: test.local ec.cn own=1 aside=0
+another: default.cn default.cn callback=2 own=2
+--- error_log
+or sets their pair aside if it is the same
+two workers died on the same pair within 600s: it is set aside
+another worker died on a pair already set aside
+a pair two workers died on is asked for and not used: the server's own certificate answers (sni=real.test)
+a pair set aside is no longer in the store: forgotten
+own=on: every name gets its server's own certificate until callback= is turned off and on again
+own=on: the store cannot serve this node: the breaker is open
+
+
+
+=== TEST 29: without own=on two workers dead on the same pair open the breaker, as before: the Lua is there for every name
+--- http_config eval: ::http("callback=on alone=on max=1m")
+--- config eval
+::loc($::DIE . $::WORD . q{
+            local real = word("real.crt", "real.key")
+            die(real)
+            die(real)
+            ngx.say(who("real.test"), " ", who("ec.test"), " alone=", ffi.C.cfm_certs_alone_v1(), " own=", ffi.C.cfm_certs_own_v1(), " aside=", ffi.C.cfm_certs_aside_v1())
+})
+--- user_files eval: ">>> dump.json\n$::ONE"
+--- response_body
+lua.cn lua.cn alone=2 own=0 aside=0
+--- error_log
+cfm_certs_callback: OFF: two workers died
+
+
+
+=== TEST 30: own= switched by a reload, with the Lua's block in place: off, a miss is the Lua's again; on, the server's own; off also forgets the pairs set aside
+--- http_config eval: ::http("", dir => "include $ENV{TEST_NGINX_HTML_DIR}/drop.conf;")
+--- config eval
+::loc($::DIE . $::WORD . q{
+            local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid")); local pid = tonumber(f:read("*a")); f:close()
+            local function own(to)
+                local p = ngx.config.prefix() .. "html/drop.conf"
+                local f = assert(io.open(p)); local b = f:read("*a"); f:close()
+                os.remove(p)
+                f = assert(io.open(p, "w")); f:write((b:gsub("own=%a+", "own=" .. to))); f:close()
+                assert(ffi.C.kill(pid, 1) == 0)
+                ngx.sleep(2.5)
+                ngx.say(to, ": ", who("real.test"), " ", who("nope.test"))
+            end
+            local real = word("real.crt", "real.key")
+            die(real)
+            die(real)
+            ngx.say("start: ", who("real.test"), " ", who("nope.test"))
+            own("off")
+            own("on")
+})
+--- user_files eval
+">>> dump.json\n$::ONE\n>>> drop.conf\ncfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=1m callback=on alone=on own=on;"
+--- response_body
+start: default.cn default.cn
+off: real.cn lua.cn
+on: real.cn default.cn
+--- error_log
+it is set aside
+--- timeout: 70

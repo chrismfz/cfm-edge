@@ -383,6 +383,10 @@ nm -D --defined-only "$bin" | grep -qw cfm_certs_parse_v1
 nm -D --defined-only "$bin" | grep -qw cfm_certs_callback_v1
 # and alone= (phase 4b), which CFM's Lua also asks whether its store may sleep
 nm -D --defined-only "$bin" | grep -qw cfm_certs_alone_v1
+# and own= (phase 4c), which CFM's health endpoint also asks, with the count of
+# the pairs set aside
+nm -D --defined-only "$bin" | grep -qw cfm_certs_own_v1
+nm -D --defined-only "$bin" | grep -qw cfm_certs_aside_v1
 # the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
 # and the loaded-rule question the Lua asks before it trusts a hit
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1

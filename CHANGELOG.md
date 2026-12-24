@@ -38,6 +38,14 @@ Fixed / Hardened / Security / Removed**.
   wakes the Lua's. After a restart or a hot upgrade the workers load the
   certificates before they take connections. The downgrade guard removes
   `alone=` for an older cfm-edge.
+- **`cfm_certs_shadow ... own=on`: certificates without the Lua (phase 4c,
+  step A).** Off by default, and to be turned on only with a CFM that has
+  `cfm edge certs own`. cfm-edge's own callback answers on every TLS server
+  and the Lua's is never asked; a name without a certificate gets the
+  server's own. When the store cannot serve the node, `cfm_certs_own_v1` says
+  so and CFM hands the node to the origin. Two workers dead on the same
+  certificate now set only that one aside; other sites go on. The downgrade
+  guard removes `own=` for an older cfm-edge.
 - **The native WAF engine has transforms, regular expressions and the other
   value operators (engine 2, second of four steps, NATIVE-WAF.md).** A rule
   can decode a value the way CFM's Lua or Coraza does before it looks at it,

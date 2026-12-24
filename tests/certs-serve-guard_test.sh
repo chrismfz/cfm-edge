@@ -126,6 +126,19 @@ got=$(run "$al" package "$in"; echo x)
 got=$(run "$al" remove "$in"; echo x)
 [ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: alone= kept: $(printf %q "${got%x}")"
 
+# own= (phase 4c) on cfm_certs_own_v1: a 4b binary keeps callback= and alone=
+ow=$tmp/ow-cfm-edge
+printf '\177ELF cfm_certs_lookup_v1 cfm_certs_serve_v1 cfm_certs_blob_v1 cfm_certs_parse_v1 cfm_certs_callback_v1 cfm_certs_alone_v1 cfm_certs_own_v1' >"$ow"
+in=$'cfm_certs_shadow /d.json callback=on alone=on own=on max=64m;\n'
+got=$(run "$al" package "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json callback=on alone=on max=64m;\n' ] ||
+    fail "a binary without own: $(printf %q "${got%x}")"
+grep -q 'removed own=' "$tmp/out" || fail "no WARNING line for own="
+got=$(run "$ow" package "$in"; echo x)
+[ "${got%x}" = "$in" ] || fail "a binary with own changed $(printf %q "${got%x}")"
+got=$(run "$ow" remove "$in"; echo x)
+[ "${got%x}" = $'cfm_certs_shadow /d.json max=64m;\n' ] || fail "remove: own= kept: $(printf %q "${got%x}")"
+
 # remove: serve= goes whatever the binary (none left, or this one)
 for b in "$new" "$tmp/absent"; do
     got=$(run "$b" remove $'cfm_certs_shadow /d.json serve=on; # x\n'; echo x)

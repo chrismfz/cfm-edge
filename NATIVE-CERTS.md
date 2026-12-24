@@ -3,7 +3,8 @@
 **Status, 2026-12-24: 4a (`callback=on`) is on on all 8 nodes since
 2026-12-23 01:23 Athens; its first 24 h were clean (11.6 M of 12.5 M handshakes
 native, no disagreement, no failed set). 4b (`alone=on`) is on on titan since
-2026-12-24 01:22 Athens. 4c has a plan, below, not approved yet.** The store itself (load, blob,
+2026-12-24 01:22 Athens. 4c is approved (2026-12-24); its step A (`own=on`) is
+written, on no node yet.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -195,7 +196,8 @@ load and every 10 minutes.
 
 ## 4c: the Lua goes
 
-**Plan, 2026-12-24, not approved yet; nothing of it is written.**
+**Approved 2026-12-24, with decisions 6 and 7 as recommended. Step A is
+written; "As built" below says where it differs.**
 
 ### What reading the code changed
 The first text was four lines: `ngx_cfm` installs the callback, the Lua is
@@ -235,8 +237,8 @@ cannot serve the node**, and only then:
 - the breaker is open.
 
 A worker without a reader slot is no reason either: it is one worker, and the
-check reaches a random one. In 4b it wakes its own Lua; in 4c it retries for a
-slot at every tick (today it asks once, at its start), and check L names it.
+check reaches a random one. In 4b it wakes its own Lua; in 4c it asks for a slot
+again every minute, as it always did, and check L names it.
 
 Not for one name, one refused pair, a store that is behind, or an error in
 asking: those stay 200. A false 503 takes the WAF off a whole node.
@@ -268,6 +270,31 @@ death on the **same** pair within 10 minutes sets that pair aside: its names
 get the default certificate, an error line and check L (critical) name it, and
 every other site goes on. The node's breaker opens at a death after that, or
 when the deaths are on different pairs.
+
+### As built (step A)
+- The bindings do have `ngx_http_ssl_module`: no C was needed. The callback
+  goes on every server with an SSL context and a certificate. A server keeps
+  certificates of its own by a variable in `ssl_certificate`: nginx's callback
+  stays there, and a warn line counts them.
+- `own=on` implies `callback=on alone=on`; CFM writes all three, so a guard
+  that strips `own=` leaves 4b. `own off` clears the pairs set aside; the
+  breaker still needs `native off` and `native on`.
+- The 5 s are one clock in the zone, not each worker's: the probe reaches a
+  random worker each time.
+- A pair is known by its content (a hash of certificate and key), so a renewed
+  one is served again. At most 8 are set aside; the ninth opens the breaker.
+  A death on a pair already set aside (a worker that went in before) counts
+  for nothing.
+- A node with no certificate at all is `empty`: 503, so no DNAT before its
+  first one.
+- The wrong-certificate guard is in the daemon (`served_cert_guard.go`), only
+  where `own=on` runs. It asks only for names whose certificate in the index
+  is good, so a self-signed or missing one never counts. It acts only when at
+  least three certificates are wrong, and more than are set aside: a small node
+  must not lose its WAF for one bad pair. Its verdict outlives a daemon
+  restart.
+- A pair set aside gives its place back at the first load that no longer holds
+  it.
 
 ### What else goes, or moves
 - `/__ssl_debug` and `cfm-admin`'s counts read the native store through a
@@ -403,7 +430,7 @@ For 4b (approved 2026-12-23, both as recommended):
    Lua. Recommended: its certificates are good for weeks; a wake-up costs every
    worker its memory again and a few seconds of certificate errors.
 
-For 4c (open):
+For 4c (approved 2026-12-24, both as recommended):
 
 6. **When the store cannot serve a whole node, CFM takes the edge out of the
    path**, instead of leaving the self-signed certificate up. Recommended: a
