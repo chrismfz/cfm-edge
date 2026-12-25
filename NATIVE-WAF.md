@@ -510,8 +510,9 @@ difference is the smaller step, kept for the phase that needs more):
   Rules 418 / 419 merge into this engine (they already read the facts).
 - **Phase 3: URI, args, headers.** SQLi, XSS, traversal, and the CVE rules
   keyed on a parameter. It is gated on the PHP-request-fields reader passing
-  CFM's oracle fixture. It is the largest phase, and the scored rules (SQLi,
-  XSS) move last of them.
+  CFM's oracle fixture. It is the largest phase. **Its plan is
+  `NATIVE-WAF-REQUEST.md`** (2026-12-25): the 116 rules left, the counters
+  included, in six steps.
 - **Phase 4 (a decision, later):** the decisions themselves.
 
 ## Phase 2, step 1: engine 2 and rule 402 (plan, 2026-12-22)
@@ -772,8 +773,9 @@ become targets, or gates in the Lua until phase 4:
    2026-12-25: nothing is left in a Lua that is on its way out), last among
    the rules. They read no difficult bytes; what they need is a counter the
    module keeps in shared memory, by the same client key as today (an IPv6
-   client is its /64), that no reload or hot upgrade empties. `rate` says the
-   same thing as data.
+   client is its /64), that a reload does not empty (a hot upgrade does, as it
+   does the Lua's: `NATIVE-WAF-REQUEST.md`, "Counters"). `rate` says the same
+   thing as data.
 3. **A body that was not read, was cut, or is too big.** 10022, 10028, 10034,
    10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
    `body_len` and an `unread` status, read in the phase-3 variable after the
