@@ -76,6 +76,8 @@ mkdir -p "$W/bin"
 #   notchild    the pid file names a process that is not the old master's child
 #   usr2late    the new master is up (a root child) but writes no pid file in time
 #   noworkers   the new master starts no workers
+#   lateworkers=1  they take their title only at the second look
+#   crashworkers   each look finds other workers (they die and are respawned)
 #   norepoint   systemd keeps the old MainPID after the reload
 #   confchange  a config file changes between the USR2 and the reload
 #   hotbroken   after the old master's QUIT the edge does not serve (a
@@ -205,7 +207,9 @@ cat >"$W/bin/pgrep" <<'EOF'
 S="$STUB_STATE"
 case "$*" in
   "-u root -P 1001") if [ -e "$S/alive.2002" ] && [ ! -e "$S/notchild" ]; then echo 2002; exit 0; fi; exit 1 ;;
-  "-c -P 2002 -f worker process") if [ -e "$S/noworkers" ]; then echo 0; exit 1; fi; echo 4 ;;
+  "-P 2002 -f worker process") if [ -e "$S/crashworkers" ]; then echo x >>"$S/crashworkers"; wc -l <"$S/crashworkers"; else printf '3001\n3002\n'; fi ;;
+  "-c -P 2002 -f worker process") if [ -e "$S/noworkers" ]; then echo 0; exit 1; fi
+    if [ -s "$S/lateworkers" ]; then sed -i 1d "$S/lateworkers"; echo 0; exit 1; fi; echo 4 ;;
   *) echo 0; exit 1 ;;
 esac
 EOF
@@ -562,6 +566,12 @@ has "kill -USR2 1001"; hasnt "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "d
 run "the new master starts no workers: it is stopped, the old one serves, then a full restart" active ON ON cfm-edge recorded noworkers
 has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "did not start its workers"; state rundir/cfm-edge.pid 1001
 order "kill -QUIT 2002" "cfm edge off"; has "systemctl restart"; state web ON
+
+run "the new workers are slow to start (a cold start): waited for, no restart" active ON ON cfm-edge recorded lateworkers=1
+has "sleep 1"; hasnt "kill -QUIT 2002"; order "sleep 1" "kill -QUIT 1001"; hasnt "systemctl restart"; hasnt "cfm edge off"
+
+run "the new workers start late and keep dying: the new master is stopped, a full restart" active ON ON cfm-edge recorded lateworkers=1 crashworkers
+has "kill -QUIT 2002"; hasnt "kill -QUIT 1001"; says "did not start its workers"; order "kill -QUIT 2002" "cfm edge off"; has "systemctl restart"; state web ON
 
 run "after the QUIT the new edge does not serve: restarted out of the path" active ON ON cfm-edge recorded hotbroken
 says "does not serve after the hot upgrade"; order "kill -QUIT 1001" "cfm edge off"; order "cfm edge off" "systemctl restart"

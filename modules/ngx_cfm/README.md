@@ -303,8 +303,13 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 - A reload keeps the table, also one that names another path or `owner=`, until
   a good file is there. Another `max=` starts empty: one smaller than the file
   leaves no table at all (`refused ... over`).
-- A cfm-edge older than the directive refuses it at `-t`. CFM writes it nowhere
-  yet.
+- An empty zone (a restart, a hot upgrade, another `max=`) is filled before the
+  workers take connections: one loads, the others wait for it, about 1 s at
+  most, after the certificate store's own wait (`no table after 1s at the
+  start`, then the timer goes on). No file, or one
+  that is refused, holds nobody up.
+- A cfm-edge older than the directive refuses it at `-t`. `cfm edge geo on`
+  writes it.
 
 ## The module's status (`cfm_native_status_v1`)
 

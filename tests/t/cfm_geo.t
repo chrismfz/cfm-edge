@@ -9,6 +9,8 @@
 #   - one worker loads a file, once; another file replaces the table;
 #   - a file that is not a good table, or not the daemon's, is refused once
 #     and the table in place still answers;
+#   - a new zone has its table before a worker takes a connection, and a file
+#     that is no good holds none up;
 #   - a reload keeps the table and judges a refused file again;
 #   - the directive refuses what it cannot use;
 #   - cfm_native_status_v1 says all of it, as JSON.
@@ -736,7 +738,71 @@ true true 0 true {} 0
 
 
 
-=== TEST 32: the directive outside the http block's main level
+=== TEST 32: a new zone has its table before any worker takes a connection
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
+    init_worker_by_lua_block {
+        -- the first turn of this worker's event loop
+        ngx.timer.at(0, function()
+            local g = require "geo_test"
+            ngx.log(ngx.WARN, "first turn: ", g.status().geo.table ~= g.null and "loaded" or "empty")
+        end)
+    }
+--- user_files eval: ::files(["t.bin", $::T{both}])
+--- config eval: ::t("ngx.say(g.one('94.64.0.1'))")
+--- response_body
+GR 0
+--- grep_error_log eval: qr/loaded gen=\d+|first turn: \w+/
+--- grep_error_log_out eval
+# "loaded gen=" is written just after the table is there for the other worker
+qr/\A(?=.*loaded gen=1\n)(?:loaded gen=1\n|first turn: loaded\n){3}\z/s
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: a file that is no table holds no worker up at the start
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
+    init_worker_by_lua_block {
+        ngx.update_time()
+        local began = ngx.now()
+        ngx.timer.at(0, function()
+            ngx.update_time()
+            ngx.log(ngx.WARN, "first turn: ", ngx.now() - began < 0.5 and "at once" or "late")
+        end)
+    }
+--- user_files eval: ::files(["t.bin", ::change(600, "\x55")])
+--- config eval: ::t("ngx.say(g.one('94.64.0.1'))")
+--- response_body
+. .
+--- grep_error_log eval: qr/refused \S+: damaged|first turn: .*?(?=,)/
+--- grep_error_log_out eval
+qr/\Arefused \S+: damaged\n(?:first turn: at once\n){2}\z/
+
+
+
+=== TEST 34: no file holds no worker up at the start
+--- http_config
+    cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
+    init_worker_by_lua_block {
+        ngx.update_time()
+        local began = ngx.now()
+        ngx.timer.at(0, function()
+            ngx.update_time()
+            ngx.log(ngx.WARN, "first turn: ", ngx.now() - began < 0.5 and "at once" or "late")
+        end)
+    }
+--- config eval: ::t("ngx.say(g.one('94.64.0.1'))")
+--- response_body
+. .
+--- grep_error_log eval: qr/first turn: .*?(?=,)/
+--- grep_error_log_out eval
+qr/\A(?:first turn: at once\n){2}\z/
+
+
+
+=== TEST 35: the directive outside the http block's main level
 --- config
     location = /t { cfm_geo_table /x/t.bin; return 200; }
 --- must_die

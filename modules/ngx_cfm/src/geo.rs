@@ -22,6 +22,10 @@
 //! next tick; one that dies, by nginx's master (`ngx_unlock_mutexes`). The half it was writing is
 //! not the current one, so nobody reads it.
 //!
+//! **An empty zone is filled before a worker takes a connection** (`cold_start`;
+//! a restart, a hot upgrade, another `max=`): one worker loads, the others
+//! wait for it, `COLD_WAIT` at most.
+//!
 //! **A lookup takes no lock** (`cfm_certs::readers`, as the certificate
 //! store): it pins the state word in its process' slot, and the loader writes
 //! into no half a slot names. The bytes a lookup reads passed the check; it
@@ -80,6 +84,11 @@ const PAUSE: ngx_msec_t = 1;
 /// The work between two looks at the clock: well under a millisecond.
 const CHUNK: usize = 256 << 10;
 const ENTRIES: usize = 64 << 10;
+
+/// How long a new worker waits for the first table (`cold_start`), and how
+/// often one that is not loading it looks.
+const COLD_WAIT: Duration = Duration::from_secs(1);
+const COLD_LOOK: Duration = Duration::from_millis(10);
 
 /// A file whose load this many workers did not live to finish is left alone
 /// until it changes, or a reload.
@@ -485,9 +494,6 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, g: &Conf) {
         (*w).ev.log = log;
         // a pending tick never keeps a worker that is shutting down alive
         (*w).ev.set_cancelable(1);
-        // soon: a new zone is empty until the first load. One worker after
-        // the other, so that they do not all try the claim at once
-        ngx_add_timer(ptr::addr_of_mut!((*w).ev), 1 + 5 * (ngx_worker as ngx_msec_t % 64));
         ngx_log_error!(
             NGX_LOG_INFO,
             log,
@@ -495,7 +501,63 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, g: &Conf) {
             (*w).shown,
             (*w).interval
         );
+        cold_start(&mut *w, h, log);
+        // soon: a load may be on its way, or its file still to come. One
+        // worker after the other, so that they do not all try the claim at once
+        ngx_add_timer(ptr::addr_of_mut!((*w).ev), 1 + 5 * (ngx_worker as ngx_msec_t % 64));
     }
+}
+
+/// Whether nothing is loaded.
+fn is_empty(h: &Header) -> bool {
+    rd::half(h.state.load(Ordering::Acquire)) > 1
+}
+
+/// Whether this process was told to go. Not seen while `cold_start` waits: the
+/// master says it over a channel the worker reads only later.
+fn leaving() -> bool {
+    // SAFETY: nginx's flags, set by its signal handlers in this process
+    unsafe { ngx_exiting != 0 || ngx_quit != 0 || ngx_terminate != 0 }
+}
+
+/// An empty zone (a restart, a hot upgrade, another `max=`): the first table is
+/// loaded here, before this worker takes a connection, so that no request
+/// finds none. One worker loads, the others wait for it; connections queue in
+/// the kernel meanwhile. A file that is not there, or is no good, holds nobody
+/// up, and after `COLD_WAIT` the timer goes on with whatever is left to do.
+/// The clock is read between two slices, so one read that hangs is not cut
+/// short. Until this returns the process has no "worker process" title
+/// (upgrade-restart.sh waits for one) and does not see a QUIT.
+fn cold_start(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
+    if !is_empty(h) {
+        return;
+    }
+    let began = Instant::now();
+    let file = |w: &Worker| std::fs::symlink_metadata(&w.path).ok().map(|m| file_id(&m));
+    while is_empty(h) && !w.stale(h) {
+        let id = file(w);
+        let mut busy = false;
+        if w.load.is_none() {
+            busy = w.look(h, log);
+            w.busy.tick_end();
+        }
+        w.slice(h, log);
+        if w.load.is_none() && is_empty(h) {
+            // not this worker's to load, or not loaded (said there); another
+            // file since is tried
+            if !busy && id == file(w) {
+                break;
+            }
+            std::thread::sleep(COLD_LOOK);
+        }
+        if is_empty(h) && began.elapsed() >= COLD_WAIT {
+            w.say(h, log, &format!("no table after {}s at the start", COLD_WAIT.as_secs()));
+            break;
+        }
+    }
+    // SAFETY: nginx's own clock, in this process's only thread: the timers
+    // set after this count from now, not from before the wait
+    unsafe { ngx::ffi::ngx_time_update() };
 }
 
 /// From exit_process: lets go of the claim and the reader slot.
@@ -523,7 +585,7 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
     unsafe {
         let w = &mut *((*ev).data as *mut Worker);
         let h = &*w.header;
-        if ngx_exiting != 0 || ngx_quit != 0 || ngx_terminate != 0 || w.stale(h) {
+        if leaving() || w.stale(h) {
             // a worker that drains, or of an older configuration, loads no
             // more; its lookups go on
             w.put_off(h);
@@ -536,12 +598,11 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
             w.busy.tick_end();
         }
         w.slice(h, log);
-        let empty = rd::half(h.state.load(Ordering::Acquire)) > 1;
         ngx_add_timer(
             ev,
             match w.load {
                 Some(_) => PAUSE,
-                None if refused || empty => SOON.min(w.interval),
+                None if refused || is_empty(h) => SOON.min(w.interval),
                 None => w.interval,
             },
         );
