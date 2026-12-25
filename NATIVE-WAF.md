@@ -592,9 +592,9 @@ rules read, and those the schema reserved for rules that do not exist yet
 engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
 and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
 is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 402, 403,
-404, 412, 415, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
+404, 405, 412, 415, 417, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
 checks since engine 3; 431, 433, 435 and 436 since engine 4;
-403, 404, 412 and 439 since engine 5.)
+403, 404, 405, 412, 417 and 439 since engine 5.)
 
 - **One capture: the body's first bytes, as many as the largest `head` or
   `raw_max` of a loaded rule** (at most the window, 32 KB: what the Lua
@@ -676,7 +676,8 @@ checks since engine 3; 431, 433, 435 and 436 since engine 4;
   own `tag`, `where`, `tf`, `match`, `head` and `raw_max`; a rule with
   `legs` has none of those itself. The line keeps one hit per id, as
   `native_parse` requires. A check inside a leg returns no suffix: the leg's
-  tag stands.
+  tag stands. (Since engine 5 a leg may go without a `tag`, and have a `when`:
+  "Rules 403, 404, 405, 412, 417 and 439".)
 - **Transforms with a Lua twin:** `lua_normalize` (`normalize()`: `%xx`
   decoded twice, no `+`, lowercased; 404 and 439 use it), `lua_base64`
   (`ngx.decode_base64`, which refuses what PHP's `base64_decode` skips, so
@@ -1242,9 +1243,9 @@ What engine 5 adds:
   it (`as_the_lua` in `tests/score.rs` is that mapping). `php_numeric_xor`.
 - **`when` picks by media type:** `media` and `media_not`, against the type PHP
   picks its reader by (the first Content-Type up to `;`, `,` or a space,
-  lowercased), `*` at either end for "anything". `""` is a body without one. A leg may have its own `when`: 404 and 417 decode a
+  lowercased), `*` at either end for "anything". `""` in the list is a request that names no type. A leg may have its own `when`: 404 and 417 decode a
   form's `+`, and JSON's escapes, only where the type says so.
-- **`file` picks by `ct`** (a string in the part's Content-Type) **and `ext`** (how
+- **`file` picks by `ct`** (a string in the part's Content-Type, up to its first `;`) **and `ext`** (how
   its name ends), whatever the case.
 - **Two transforms:** `plus_to_space`, and `json_doc_unescape_ascii`, which is
   `json_unescape_ascii` for a value that opens like a JSON document.
@@ -1256,8 +1257,11 @@ it could not); the `DEEP_` before 417's tag. The scores and lengths CFM's config
 defaults: an operator who changes one gets parity lines for that reason.
 
 **Where the twins can disagree,** besides that: 412 with several files that hit
-may name another leg's tag; a part with an image Content-Type and no filename is
-a field here, a file to the Lua (PHP stores none). 417 on a multipart body reads
+may name another leg's tag. It reads a part as the scanner does (what is a file,
+its name, its type, where it ends), which follows PHP, and the Lua matches
+patterns over the part's header: an unusual header, or very many parts, can give
+two answers. Several Content-Type lines of which the first is empty: PHP and the
+scanner parse nothing, the Lua reads the next. 417 on a multipart body reads
 the scanner's fields, the Lua its own walk's.
 
 **What they cost** (one core of the build host, µs a request, the whole line;

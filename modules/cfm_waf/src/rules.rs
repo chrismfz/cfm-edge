@@ -43,7 +43,8 @@
 //!   `php_numeric_xor` ([`crate::score`]), the transforms
 //!   `json_doc_unescape_ascii` and `plus_to_space`;
 //! - `when.media` / `when.media_not`: the type PHP picks its reader by; a
-//!   `when` in a leg; `""` in `when.ct` and `when.media`: a request without one;
+//!   `when` in a leg; `""` in the lists of `when.ct` (no Content-Type) and of
+//!   `when.media` (no type in it);
 //! - a leg without a `tag`: the rule's stands, and a check's suffix may replace
 //!   it;
 //! - `ct` and `ext` of a `file` target: what the part says it is.
@@ -344,6 +345,9 @@ impl Media {
         let text = text.unwrap_or(rest);
         if text.contains('*') || (text.is_empty() && (before || after)) {
             return Err(format!("when.media: {s}: a * only at the ends of a type"));
+        }
+        if text.contains([';', ',', ' ']) {
+            return Err(format!("when.media: {s}: a type ends before that"));
         }
         Ok(Media {
             text: text.as_bytes().to_vec(),
@@ -1547,8 +1551,9 @@ impl RuleSet {
 
     /// What every `when` reads of a request.
     fn seen<'a>(&self, method: &'a [u8], headers: &[(&[u8], &[u8])]) -> Seen<'a> {
-        // the first line that is not empty: Apache joins the others behind a
-        // `,`, where the type has ended
+        // the first line that is not empty, as CFM's Lua reads it. The scanner
+        // gets every line joined, as PHP does: behind an empty first line it
+        // parses nothing, whatever type this names
         let ct = first_header(headers, b"content-type").to_ascii_lowercase();
         let mut cts = vec![false; self.cts.as_ref().map_or(0, |c| c.n)];
         let mut left = cts.len();

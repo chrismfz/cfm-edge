@@ -47,7 +47,9 @@ impl Twins {
     /// The hit's tag, as the Lua says it; `nil`, or `nr` (it could not say).
     fn ask(&self, name: &str, cts: &[&str], body: &[u8]) -> String {
         let set = &self.sets[RULES.iter().position(|r| r.0 == name).unwrap()];
-        let ct = cts.iter().find(|c| !c.is_empty()).unwrap_or(&"");
+        // the lines joined, as the module gives them to the scanner
+        let trimmed: Vec<&str> = cts.iter().map(|c| c.trim_matches([' ', '\t'])).collect();
+        let ct = trimmed.join(", ");
         let mut s = Scanner::new(
             &self.needles,
             ct.as_bytes(),

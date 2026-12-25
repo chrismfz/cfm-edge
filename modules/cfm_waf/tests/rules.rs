@@ -221,6 +221,10 @@ fn not_loaded_per_rule() {
             "a * only at the ends",
         ),
         (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"media": ["text/plain; x"]}}"#,
+            "a type ends before that",
+        ),
+        (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"media": []}}"#,
             "when.media",
         ),
