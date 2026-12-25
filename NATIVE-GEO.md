@@ -455,11 +455,11 @@ Early readings, all 8 nodes; the 24 h one comes on 2026-12-26.
 - **The cold start:** after the evening's upgrade restarted every edge the table
   answered 70,144 countries in the first 10 minutes and the Lua none, on every
   node. The load took 9 to 72 ms.
-- **Memory:** a worker holds 34 to 65 MB (PSS) half an hour after a reload, two of
-  48 more (93 and 113 MB, on orion and rigel). Watched.
+- **Memory:** most workers hold 34 to 65 MB (PSS), one on orion 93 and one on
+  rigel 113. Watched.
 - No crash, no refused table.
 
-**The Deny**, armed for one address of ours for an hour:
+**The Deny**, armed for one address of ours:
 
 | | |
 |---|---|
