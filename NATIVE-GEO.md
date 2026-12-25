@@ -280,7 +280,7 @@ moves on a node without the operator.
 | **G1** | The daemon writes the file; nothing reads it. Live on the fleet and measured 2026-12-24: the gate passed | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet. The operator shortened it (2026-12-24): all 8 nodes at once, read after 2, 4, 6 and 12 h |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
-| **G4** | The cold start above, then consumers, one PR each: policies at the edge (the Deny is built), WAF excludes (built), the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
+| **G4** | The cold start above, then consumers, one PR each: policies at the edge (the Deny is built), WAF excludes (built), the panel ports (built). Where the variable is empty, the daemon is asked as today | each its own reading |
 | **G5** | The Lua goes (below) | every node runs a cfm-edge that has it |
 
 **G1's comparison** walks every network of both databases, not a sample: its
@@ -453,3 +453,7 @@ The country / ASN / IP policies, the operator's go-ahead of 2026-12-25. An
 armed Deny is then answered without the daemon, which counts in the flood it is
 armed for. A client that passes still asks the daemon for its decision, and a
 Challenge is still checked there.
+
+The panel ports' login pages do the same (`cfm_panel.lua`), and send the country
+with their question to the daemon. The API, SSO and transfer paths are never
+asked about: they must not break.
