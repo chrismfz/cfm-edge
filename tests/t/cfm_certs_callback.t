@@ -41,7 +41,7 @@ sub http { my ($opts, %o) = @_;
     ssl_session_cache off;
     ssl_session_tickets off;
     server {
-        listen 127.0.0.1:1995 ssl;
+        listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_1 ssl;
         ssl_protocols TLSv1.2 TLSv1.3;
         ssl_certificate $D/default.crt;
         ssl_certificate_key $D/default.key;
@@ -66,7 +66,7 @@ our $FNS = '
                 return "timeout"
             end
             local function who(sni, args)
-                return sh("timeout 4 openssl s_client -connect 127.0.0.1:1995 " ..
+                return sh("timeout 4 openssl s_client -connect 127.0.0.1:$TEST_NGINX_RAND_PORT_1 " ..
                     (sni and ("-servername " .. sni) or "-noservername") .. " " .. (args or "") ..
                     " 2>/dev/null | openssl x509 2>/dev/null -noout -subject -nameopt multiline | sed -n \"s/.*commonName *= //p\"")
             end
@@ -207,7 +207,7 @@ __DATA__
             end
             -- a client that takes only RSA finds none on an ECDSA name
             ngx.say("[", who("ec.test", "-tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256"), "]")
-            local got = sh("timeout 4 openssl s_client -connect 127.0.0.1:1995 -servername ec.test -showcerts 2>/dev/null | sed -n '/BEGIN CERT/,/END CERT/p' | cmp - " .. D .. "/ec.chain.crt && echo same")
+            local got = sh("timeout 4 openssl s_client -connect 127.0.0.1:$TEST_NGINX_RAND_PORT_1 -servername ec.test -showcerts 2>/dev/null | sed -n '/BEGIN CERT/,/END CERT/p' | cmp - " .. D .. "/ec.chain.crt && echo same")
             ngx.say("chain ", got)
             ngx.say("lua ran ", ngx.shared.n:get("lua") or 0)
 })
@@ -333,7 +333,7 @@ ec.cn real.cn
 ::loc(q{
             for _ = 1, 260 do
                 local s = ngx.socket.tcp()
-                assert(s:connect("127.0.0.1", 1995))
+                assert(s:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
                 assert(s:sslhandshake(false, "real.test", false))
                 s:close()
             end
@@ -431,7 +431,7 @@ cfm_certs_callback: OFF: two workers died in the native certificate callback wit
             local function client()
                 while not stop do
                     local s = ngx.socket.tcp()
-                    if s:connect("127.0.0.1", 1995) then
+                    if s:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1) then
                         -- verified against real.crt's and ec's own roots
                         local ok = s:sslhandshake(false, good % 2 == 0 and "real.test" or "ec.test", false)
                         if ok ~= nil and ok ~= false then good = good + 1 else bad = bad + 1 end
@@ -837,9 +837,9 @@ own=on: this module's own callback on 1 TLS server(s)
     ssl_session_cache off;
     ssl_session_tickets off;
     map \$ssl_server_name \$pick { default lua; }
-    server { listen 127.0.0.1:1995 ssl; ssl_certificate $::D/default.crt; ssl_certificate_key $::D/default.key; }
-    server { listen 127.0.0.1:1995 ssl; server_name two.test real.test; ssl_certificate $::D/test.crt; ssl_certificate_key $::D/test.key; }
-    server { listen 127.0.0.1:1995 ssl; server_name var.test ec.test; ssl_certificate $::D/\$pick.crt; ssl_certificate_key $::D/\$pick.key; }
+    server { listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_1 ssl; ssl_certificate $::D/default.crt; ssl_certificate_key $::D/default.key; }
+    server { listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_1 ssl; server_name two.test real.test; ssl_certificate $::D/test.crt; ssl_certificate_key $::D/test.key; }
+    server { listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_1 ssl; server_name var.test ec.test; ssl_certificate $::D/\$pick.crt; ssl_certificate_key $::D/\$pick.key; }
 "
 --- config eval
 ::loc(q{ ngx.say(who("nope.test"), " ", who("two.test"), " ", who("real.test"), " ", who("var.test"), " ", who("ec.test")) })
