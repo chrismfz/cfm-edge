@@ -117,7 +117,7 @@ fn not_loaded_per_rule() {
         ),
         (
             r#"{"id": 9, "tag": "X", "legs": [{"tag": "Y", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}]}"#,
-            "the rule itself has no tag",
+            "each has a tag, so the rule itself has none",
         ),
         (
             r#"{"id": 9, "head": 9, "legs": [{"tag": "Y", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}]}"#,
@@ -153,7 +153,7 @@ fn not_loaded_per_rule() {
             "unknown field",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 5}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 6}"#,
             "engine_min",
         ),
         (
@@ -195,6 +195,50 @@ fn not_loaded_per_rule() {
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": ""}]}"#,
             "pm",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "field", "ct": ["a"]}], "match": [{"op": "pm", "v": "a"}]}"#,
+            "where.ct, where.ext: not for field",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "file_name", "ext": ["a"]}], "match": [{"op": "pm", "v": "a"}]}"#,
+            "where.ct, where.ext: not for file_name",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "file", "ext": [""]}], "match": [{"op": "pm", "v": "a"}]}"#,
+            "where.ext",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "file", "ct": ["a"], "class": ["zip"]}], "scope": "whole", "tf": ["lowercase"], "match": [{"op": "pm", "v": "a"}]}"#,
+            "scope whole: no where.ct",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"media": ["a*b"]}}"#,
+            "a * only at the ends",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"media_not": ["*"]}}"#,
+            "a * only at the ends",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"media": []}}"#,
+            "when.media",
+        ),
+        (
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "when": {"method": [""]}}"#,
+            "when.method",
+        ),
+        (
+            r#"{"id": 9, "legs": [{"tag": "Y", "when": {"zzz": 1}, "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}]}"#,
+            "when: unknown field zzz",
+        ),
+        (
+            r#"{"id": 9, "legs": [{"tag": "Y", "when": {"ct": ["a"]}, "where": [{"t": "file"}], "scope": "whole", "tf": ["lowercase"], "match": [{"op": "pm", "v": "abcde"}]}]}"#,
+            "no when in a leg",
+        ),
+        (
+            r#"{"id": 9, "legs": [{"tag": "Y", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}, {"where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}]}]}"#,
+            "no tag",
         ),
     ];
     for (r, why) in cases {
@@ -241,8 +285,8 @@ fn file_level() {
         (r#"{"version": 2, "rules": []}"#, "version 2"),
         (r#"{"rules": []}"#, "no version"),
         (
-            r#"{"version": 1, "engine_min": 5, "rules": []}"#,
-            "engine_min 5",
+            r#"{"version": 1, "engine_min": 6, "rules": []}"#,
+            "engine_min 6",
         ),
         (
             r#"{"version": 1, "rules": [], "other": 1}"#,
@@ -264,7 +308,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=4 sha256="));
+    assert!(set.summary().starts_with("engine=5 sha256="));
 }
 
 #[test]
@@ -866,6 +910,135 @@ fn each_rule_its_content_types() {
     assert_eq!(r(b"application/json"), [1]);
     assert_eq!(r(b"text/xml"), [3]);
     assert!(r(b"text/plain").is_empty() && r(b"").is_empty());
+}
+
+/// The type PHP reads, whole and with a `*`, and none.
+#[test]
+fn media_types() {
+    let r = |when: &str, cts: &[&str]| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "raw_head"}}], "match": [{{"op": "pm", "v": "x"}}], "when": {{{when}}}}}"#
+        ));
+        let hs: Vec<(&[u8], &[u8])> = cts
+            .iter()
+            .map(|c| (&b"Content-Type"[..], c.as_bytes()))
+            .collect();
+        !hits(&set, &req(b"POST", &hs, b"x")).is_empty()
+    };
+    let json = r#""media": ["Text/JSON"]"#;
+    for ct in ["text/json", " TEXT/json ;a", "text/json,b", "text/json b"] {
+        assert!(r(json, &[ct]), "{ct}");
+    }
+    for ct in [
+        "text/jsonp",
+        "x-text/json",
+        "a;text/json",
+        "text/json\tb",
+        "",
+    ] {
+        assert!(!r(json, &[ct]), "{ct}");
+    }
+    // the first line that says something
+    assert!(r(json, &["", "text/json", "b"]) && !r(json, &["b", "text/json"]));
+    for (m, yes, no) in [
+        ("*json", "a+json", "json+a"),
+        ("json*", "json+a", "a+json"),
+        ("*json*", "a+json+b", "jso"),
+    ] {
+        let when = |k: &str| format!(r#""{k}": ["zz", "{m}"]"#);
+        assert!(
+            r(&when("media"), &[yes]) && !r(&when("media"), &[no]),
+            "{m}"
+        );
+        assert!(
+            !r(&when("media_not"), &[yes]) && r(&when("media_not"), &[no]),
+            "{m}"
+        );
+        assert!(!r(&when("media"), &[]) && r(&when("media_not"), &[]), "{m}");
+    }
+    // `""`: no Content-Type, alone or beside others
+    for k in ["media", "ct"] {
+        for l in [r#"[""]"#, r#"["", "text/"]"#, r#"["text/", ""]"#] {
+            let when = format!(r#""{k}": {l}"#);
+            assert!(
+                r(&when, &[]) && r(&when, &["", " "]) && !r(&when, &["a/b"]),
+                "{when}"
+            );
+            assert_eq!(r(&when, &["text/"]), l.contains("text"), "{when}");
+        }
+    }
+    assert!(!r(r#""media_not": [""]"#, &[]) && r(r#""media_not": [""]"#, &["a"]));
+    // each of them has to hold
+    let all = r#""media": ["*json"], "media_not": ["a/*"], "ct": ["utf"]"#;
+    assert!(r(all, &["b/json; utf"]));
+    assert!(!r(all, &["a/json; utf"]) && !r(all, &["b/json"]) && !r(all, &["b/x; utf"]));
+}
+
+/// A leg for some requests, and the tag of one without its own.
+#[test]
+fn a_legs_when_and_tag() {
+    let set = one(
+        r#"{"id": 7, "tag": "RULES", "when": {"method": ["POST"]}, "legs": [
+        {"when": {"ct": ["json"]}, "where": [{"t": "raw"}], "head": 9, "match": [{"op": "check", "v": "php_file_start"}]},
+        {"when": {"method": ["PUT"]}, "where": [{"t": "file"}], "match": [{"op": "pm", "v": "x"}]},
+        {"tag": "OWN", "when": {"media": ["a/*"]}, "where": [{"t": "raw"}], "head": 300, "match": [{"op": "check", "v": "php_file_start"}]},
+        {"when": {"media": ["a/*", "b"]}, "where": [{"t": "raw"}], "head": 20, "match": [{"op": "pm", "v": "x"}]}]}"#,
+    );
+    let r = |m: &'static [u8], ct: &'static [u8], body: &'static [u8]| {
+        let hs = [(&b"Content-Type"[..], ct)];
+        hits(&set, &req(m, &hs, body))
+    };
+    let suffix = "7:PHP_FILE;t=raw;o=0;past=0";
+    assert_eq!(r(b"POST", b"a/json", b"<?php x"), suffix);
+    assert_eq!(r(b"POST", b"a/b", b"<?php x"), "7:OWN;t=raw;o=0;past=0");
+    assert_eq!(r(b"POST", b"a/json", b"1x"), "7:RULES;t=raw;o=1;past=0");
+    assert_eq!(r(b"POST", b"b", b"<?php x"), "7:RULES;t=raw;o=6;past=0");
+    // no leg is for these: nothing is read for them
+    for (m, ct) in [(&b"POST"[..], &b"c"[..]), (b"PUT", b"a/json")] {
+        assert_eq!(r(b"POST", b"c", b"<?php x"), "");
+        let hs = [(&b"Content-Type"[..], ct)];
+        assert_eq!(set.needs(m, &hs), Needs::default());
+    }
+    // ... and only what the legs that are read
+    let needs = |ct: &'static [u8]| {
+        let n = set.needs(b"POST", &[(b"Content-Type", ct)]);
+        (n.capture, n.parts)
+    };
+    assert_eq!(needs(b"json"), (9, false));
+    assert_eq!(needs(b"b"), (20, false));
+    assert_eq!(needs(b"a/json"), (300, false));
+}
+
+/// What a file says it is: its type holds one, its name ends in one.
+#[test]
+fn files_by_type_and_name() {
+    let r = |of: &str, ct: &'static [u8], name: &'static [u8]| {
+        let set = one(&format!(
+            r#"{{"id": 7, "tag": "T", "where": [{{"t": "file", {of}}}], "match": [{{"op": "pm", "v": "x"}}]}}"#
+        ));
+        let part = |file| Part {
+            file,
+            name: b"f",
+            filename: name,
+            ct,
+            class: "text",
+            start: 0,
+            end: 1,
+        };
+        let ask = |ps: &[Part]| !hits(&set, &mp(b"x", Body::Parts(ps))).is_empty();
+        assert!(!ask(&[part(false)]));
+        ask(&[part(true)])
+    };
+    let ct = r#""ct": ["zz", "Image/"]"#;
+    assert!(r(ct, b"image/png", b"") && r(ct, b"x-IMAGE/", b"a"));
+    assert!(!r(ct, b"image", b"image/") && !r(ct, b"", b"a.png"));
+    let ext = r#""ext": [".zz", ".PnG"]"#;
+    assert!(r(ext, b"", b"a.pNg") && r(ext, b"", b".png"));
+    assert!(!r(ext, b".png", b"png") && !r(ext, b"", b"a.png ") && !r(ext, b"", b""));
+    let both = r#""ct": ["image/"], "ext": [".png"], "class": ["text"]"#;
+    assert!(r(both, b"image/a", b"a.png"));
+    assert!(!r(both, b"image/a", b"a") && !r(both, b"a", b"a.png"));
+    assert!(!r(&both.replace("text", "zip"), b"image/a", b"a.png"));
 }
 
 /// A file's needles are bounded together, so no file exhausts a `-t`.
@@ -1617,13 +1790,16 @@ fn strings_looked_up_together_change_no_answer() {
     let words = [
         "<?php", "<?PHP", "<?=", "$_get", "$_GET", "eval(", "ab", "abc", "bcd", "x", "<script", "é", "É",
         "$_g", "et", "<", "?php", "ev%61l(", "<script language=php>", "$t[1].$t[2].$t[3]", "$a='s'.'y';$a(",
-        "strrev(hex2bin(GZdecode(", &format!("eval($a('{}'", "A".repeat(200)),
+        "strrev(hex2bin(GZdecode(", "system(", "new Function(", "((((((((((1111111111111111111111111^1^1^1^1.1.1.1.1.1.1111", &format!("eval($a('{}'", "A".repeat(200)),
     ];
     fn op(g: &mut Gen, words: &[&str], negate: bool) -> String {
         let v: Vec<String> = (0..1 + g.next(3)).map(|_| format!("\"{}\"", g.of(words))).collect();
         let negate = if negate && g.next(4) == 0 { r#", "negate": true"# } else { "" };
         let v = v.join(",");
-        match g.next(14) {
+        match g.next(17) {
+            14 => format!(r#"{{"op": "check", "v": "php_webshell_score"{negate}}}"#),
+            15 => format!(r#"{{"op": "check", "v": "obfuscation_score"{negate}}}"#),
+            16 => format!(r#"{{"op": "check", "v": "php_numeric_xor"{negate}}}"#),
             10 => format!(r#"{{"op": "check", "v": "php_char_pool"{negate}}}"#),
             11 => format!(r#"{{"op": "check", "v": "php_eval_loader_b64"{negate}}}"#),
             12 => format!(r#"{{"op": "check", "v": "php_concat_call"{negate}}}"#),
@@ -1643,6 +1819,8 @@ fn strings_looked_up_together_change_no_answer() {
         let key = match (t, g.next(4)) {
             ("header", _) => r#", "key": "x-a""#,
             ("field", 0) => r#", "part": "name""#,
+            ("file", 0) => r#", "ext": [".php"]"#,
+            ("file", 1) => r#", "ct": ["image/"], "class_not": ["zip"]"#,
             _ => "",
         };
         let size = [8, 40, 300][g.next(3)];
@@ -1665,7 +1843,12 @@ fn strings_looked_up_together_change_no_answer() {
         let rules: Vec<String> = (1..=1 + g.next(6))
             .map(|id| {
                 let legs: Vec<String> = (0..1 + g.next(3))
-                    .map(|n| format!(r#"{{"tag": "L{n}", {}}}"#, cond(&mut g, &words, true)))
+                    .map(|n| {
+                        let when = g.of(&[
+                            "", "", r#""when": {"media": ["multipart/*"]}, "#, r#""when": {"media_not": ["*data"]}, "#,
+                        ]);
+                        format!(r#"{{"tag": "L{n}", {when}{}}}"#, cond(&mut g, &words, true))
+                    })
                     .collect();
                 let all = match g.next(3) {
                     0 => format!(r#", "all_of": [{{{}}}]"#, cond(&mut g, &words, false)),
@@ -1697,8 +1880,12 @@ fn strings_looked_up_together_change_no_answer() {
                 .map(|&(start, end, file)| Part {
                     file,
                     name: b"abc",
-                    filename: if file { b"<?php" } else { b"" },
-                    ct: b"",
+                    filename: match (file, start % 2) {
+                        (false, _) => b"",
+                        (_, 0) => b"<?php",
+                        _ => b"<?=.PHP",
+                    },
+                    ct: if end % 3 == 0 { b"Image/x" } else { b"" },
                     class: "text",
                     start,
                     end,

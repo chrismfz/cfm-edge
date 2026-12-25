@@ -20,6 +20,7 @@ pub mod php;
 mod present;
 pub mod rules;
 pub mod rx;
+pub mod score;
 pub mod sha256;
 pub mod tf;
 pub mod whole;

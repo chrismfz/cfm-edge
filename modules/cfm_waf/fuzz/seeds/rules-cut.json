@@ -59,5 +59,14 @@
  {"id": 68, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_char_pool", "negate": true}]},
  {"id": 69, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_eval_loader_b64", "negate": true}]},
  {"id": 70, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_concat_call", "negate": true}]},
- {"id": 71, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_decode_chain", "negate": true}]}
+ {"id": 71, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_decode_chain", "negate": true}]},
+ {"id": 72, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_webshell_score", "negate": true}]},
+ {"id": 73, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "obfuscation_score", "negate": true}]},
+ {"id": 74, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_numeric_xor", "negate": true}]},
+ {"id": 75, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_webshell_score"}]},
+ {"id": 76, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "obfuscation_score"}]},
+ {"id": 77, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_numeric_xor"}]},
+ {"id": 50, "tag": "T", "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii"], "match": [{"op": "pm", "v": ["a", "<"], "negate": true}]},
+ {"id": 51, "tag": "T", "where": [{"t": "field"}], "tf": ["plus_to_space"], "match": [{"op": "pm", "v": ["a", "<"], "negate": true}]},
+ {"id": 78, "tag": "T", "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii", "lua_normalize"], "match": [{"op": "check", "v": "php_webshell_score"}]}
 ]}

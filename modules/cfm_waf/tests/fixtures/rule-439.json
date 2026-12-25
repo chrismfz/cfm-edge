@@ -1,0 +1,6 @@
+{"id": 439, "name": "rule_php_numeric_xor_obfuscation",
+ "description": "PHP code spelled with nothing but digits, brackets, dots and ^, in the first 2 KB of a POST body",
+ "rev": 1, "tag": "NUMERIC_XOR_OBFUSCATION", "tags": ["WAF_BACKDOOR"], "engine_min": 5, "phase": "body",
+ "when": {"method": ["POST"]},
+ "where": [{"t": "raw"}], "head": 2048, "tf": ["lua_normalize"],
+ "match": [{"op": "check", "v": "php_numeric_xor"}]}

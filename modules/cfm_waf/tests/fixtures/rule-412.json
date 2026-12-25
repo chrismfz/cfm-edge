@@ -1,0 +1,17 @@
+{"id": 412, "name": "rule_polyglot_upload",
+ "description": "An upload that says it is an image and opens, in its first 64 bytes, with PHP or a script",
+ "rev": 1, "tags": ["WAF_UPLOAD_CONTENT"], "engine_min": 5, "phase": "body",
+ "when": {"method": ["POST"], "media": ["multipart/form-data"]},
+ "legs": [
+  {"tag": "POLYGLOT_PHP", "head": 64, "tf": ["lowercase"],
+   "where": [{"t": "file", "ct": ["image/"]},
+             {"t": "file", "ext": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".tif", ".tiff"]}],
+   "match": [{"op": "pm", "v": ["<?php"]}]},
+  {"tag": "POLYGLOT_PHP_SHORT", "head": 64, "tf": ["lowercase"],
+   "where": [{"t": "file", "ct": ["image/"]},
+             {"t": "file", "ext": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".tif", ".tiff"]}],
+   "match": [{"op": "check", "v": "php_short_echo"}]},
+  {"tag": "POLYGLOT_SCRIPT", "head": 64, "tf": ["lowercase"],
+   "where": [{"t": "file", "ct": ["image/"]},
+             {"t": "file", "ext": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".tif", ".tiff"]}],
+   "match": [{"op": "pm", "v": ["<script"]}]}]}

@@ -5,7 +5,9 @@
 //! - **twins of CFM's Lua**, byte for byte, so that a rule and its Lua twin read
 //!   the same value: `lua_normalize`, `json_unescape_ascii`,
 //!   `remove_sql_comments` (`cfm_waf_util.lua`) and `lua_base64`
-//!   (`ngx.decode_base64`). `tests/transforms.rs` runs them against the Lua.
+//!   (`ngx.decode_base64`). `tests/transforms.rs` runs them against the Lua, and
+//!   `tests/score.rs` the two that `detect_php_webshell_body` has inside it:
+//!   `json_doc_unescape_ascii` and `plus_to_space`.
 //! - **Coraza's**, tested with its own vectors (there too):
 //!   `html_entity`, `remove_nulls`, `compress_ws`, `cmdline`, `escape_seq`.
 //!
@@ -22,6 +24,9 @@ pub enum Tf {
     LuaNormalize,
     LuaBase64,
     JsonUnescapeAscii,
+    /// The same, of a value that opens as a JSON document does.
+    JsonDocUnescapeAscii,
+    PlusToSpace,
     RemoveSqlComments,
     HtmlEntity,
     RemoveNulls,
@@ -48,6 +53,8 @@ pub fn lookup(name: &str) -> Option<Tf> {
         "lua_normalize" => Tf::LuaNormalize,
         "lua_base64" => Tf::LuaBase64,
         "json_unescape_ascii" => Tf::JsonUnescapeAscii,
+        "json_doc_unescape_ascii" => Tf::JsonDocUnescapeAscii,
+        "plus_to_space" => Tf::PlusToSpace,
         "remove_sql_comments" => Tf::RemoveSqlComments,
         "html_entity" => Tf::HtmlEntity,
         "remove_nulls" => Tf::RemoveNulls,
@@ -62,7 +69,7 @@ impl Tf {
     /// What a byte of its value costs at most, in the budget's units (about 2 ns).
     pub fn work(self) -> usize {
         match self {
-            Tf::Php | Tf::Lowercase | Tf::RemoveNulls => 1,
+            Tf::Php | Tf::Lowercase | Tf::RemoveNulls | Tf::PlusToSpace => 1,
             Tf::HtmlEntity => 12, // a name is looked up letter by letter
             _ => 3,
         }
@@ -78,6 +85,13 @@ impl Tf {
             Tf::Lowercase => Out::New(s.to_ascii_lowercase()),
             Tf::LuaNormalize => done(lua_normalize(s)),
             Tf::LuaBase64 => lua_base64(s, cut).map_or(Out::Undecodable, done),
+            Tf::JsonDocUnescapeAscii if !json_doc(s) => Out::Same,
+            Tf::JsonDocUnescapeAscii => Tf::JsonUnescapeAscii.apply(s, cut),
+            Tf::PlusToSpace if !has(b'+') => Out::Same,
+            Tf::PlusToSpace => {
+                let space = |&c: &u8| if c == b'+' { b' ' } else { c };
+                Out::New(s.iter().map(space).collect())
+            }
             Tf::JsonUnescapeAscii if !has(b'\\') => Out::Same,
             Tf::JsonUnescapeAscii => done(json_unescape_ascii(s)),
             Tf::RemoveSqlComments => done(remove_sql_comments(s)),
@@ -111,30 +125,29 @@ fn find(s: &[u8], n: &[u8; 2], from: usize) -> Option<usize> {
 }
 
 /// `cfm_waf_util.lua` `url_decode_once`: `%XX`, no `+`.
-fn url_decode_once(s: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        match (s[i], hex2(&s[i + 1..])) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
+fn url_decode_once(v: &mut Vec<u8>) {
+    let Some(mut w) = v.iter().position(|&c| c == b'%') else {
+        return;
+    };
+    let mut r = w;
+    while r < v.len() {
+        let b = if v[r] == b'%' {
+            hex2(&v[r + 1..])
+        } else {
+            None
+        };
+        v[w] = b.unwrap_or(v[r]);
+        r += if b.is_some() { 3 } else { 1 };
+        w += 1;
     }
-    out
+    v.truncate(w);
 }
 
 /// `cfm_waf_util.lua` `normalize`: `%XX` decoded twice, then lowercased.
 fn lua_normalize(s: &[u8]) -> Vec<u8> {
-    if !s.contains(&b'%') {
-        return s.to_ascii_lowercase();
-    }
-    let mut v = url_decode_once(&url_decode_once(s));
+    let mut v = s.to_vec();
+    url_decode_once(&mut v);
+    url_decode_once(&mut v);
     v.make_ascii_lowercase();
     v
 }
@@ -206,6 +219,14 @@ fn json_unescape_ascii(s: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Whether a value opens as a JSON object or array: Lua's `^%s*[%[{]`.
+fn json_doc(s: &[u8]) -> bool {
+    matches!(
+        s.get(crate::php::run(s, 0, crate::php::space)),
+        Some(b'[' | b'{')
+    )
 }
 
 /// `cfm_waf_util.lua` `strip_sql_comments`: every `/* … */` (an unterminated

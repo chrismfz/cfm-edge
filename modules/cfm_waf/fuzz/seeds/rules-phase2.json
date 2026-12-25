@@ -8,5 +8,11 @@
  {"id": 90002, "tag": "FILE", "where": [{"t": "file", "class_not": ["zip", "text"]}, {"t": "file_name"}, {"t": "file_ct"}], "head": 9,
   "match": [{"op": "pm", "v": ["php"]}, {"op": "eq", "v": ["php"], "negate": true}]},
  {"id": 90003, "tag": "ALL", "where": [{"t": "file", "class": ["php", "gif"]}], "match": [{"op": "check", "v": "php_file_start"}],
-  "all_of": [{"where": [{"t": "field"}], "head": 4, "match": [{"op": "pm", "v": ["on"]}]}]}
+  "all_of": [{"where": [{"t": "field"}], "head": 4, "match": [{"op": "pm", "v": ["on"]}]}]},
+ {"id": 90004, "tag": "SCORE", "legs": [
+  {"when": {"media": ["multipart/form-data"]}, "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii", "lowercase"], "match": [{"op": "check", "v": "php_webshell_score"}]},
+  {"when": {"media_not": ["multipart/*"]}, "where": [{"t": "raw"}], "head": 300, "tf": ["lua_normalize", "plus_to_space"], "match": [{"op": "check", "v": "php_webshell_score"}]},
+  {"tag": "OBFUSCATED", "where": [{"t": "raw"}], "head": 400, "tf": ["lowercase"], "match": [{"op": "check", "v": "obfuscation_score"}]}]},
+ {"id": 90005, "tag": "IMAGE", "where": [{"t": "file", "ct": ["image/"]}, {"t": "file", "ext": [".jpg", ".php"], "class_not": ["zip"]}], "head": 64, "tf": ["lowercase"],
+  "match": [{"op": "pm", "v": ["<?php", "<script"]}]}
 ]}

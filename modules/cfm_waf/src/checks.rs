@@ -7,9 +7,17 @@
 //! A check answers `None` (no match) or `Some(suffix)`: the hit then carries
 //! that suffix in place of the rule's `tag` (`""`: the tag stays).
 
-use crate::{hidden, php};
+use std::borrow::Cow;
 
-type Run = fn(&[u8]) -> Option<&'static str>;
+use crate::{hidden, php, score};
+
+type Suffix = Option<Cow<'static, str>>;
+type Run = fn(&[u8]) -> Suffix;
+
+/// A check that names nothing: the rule's tag stands.
+fn plain(hit: bool) -> Suffix {
+    hit.then_some(Cow::Borrowed(""))
+}
 
 #[derive(Clone, Copy)]
 pub struct Check {
@@ -27,32 +35,37 @@ pub struct Check {
 pub fn lookup(name: &str) -> Option<Check> {
     let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
         // reads 256 bytes, less than looking for its strings would
-        "php_file_start" => (php_file_start, 1, true, &[]),
-        "php_short_echo" => (|b| php::short_echo(b).then_some(""), 10, false, &["<?="]),
+        "php_file_start" => (|b| php_file_start(b).map(Cow::Borrowed), 1, true, &[]),
+        "php_short_echo" => (|b| plain(php::short_echo(b)), 10, false, &["<?="]),
         "php_opener_loose" => (
-            |b| php::opener_loose(b).then_some(""),
+            |b| plain(php::opener_loose(b)),
             1,
             false,
             &["<?", "<script"],
         ),
-        "php_short_tag" => (|b| php::short_tag(b).then_some(""), 10, false, &["<?"]),
-        "php_short_tag_code" => (|b| php::short_tag_code(b).then_some(""), 10, false, &["<?"]),
-        "php_char_pool" => (|b| hidden::char_pool(b).then_some(""), 10, true, &[]),
+        "php_short_tag" => (|b| plain(php::short_tag(b)), 10, false, &["<?"]),
+        "php_short_tag_code" => (|b| plain(php::short_tag_code(b)), 10, false, &["<?"]),
+        "php_char_pool" => (|b| plain(hidden::char_pool(b)), 10, true, &[]),
         "php_eval_loader_b64" => (
-            |b| hidden::eval_loader_b64(b).then_some(""),
+            |b| plain(hidden::eval_loader_b64(b)),
             10,
             true,
             &["eval", "assert", "call_user_func"],
         ),
-        "php_concat_call" => (|b| hidden::concat_call(b).then_some(""), 10, true, &[]),
+        "php_concat_call" => (|b| plain(hidden::concat_call(b)), 10, true, &[]),
         "php_decode_chain" => (
-            |b| hidden::decode_chain(b).then_some(""),
+            |b| plain(hidden::decode_chain(b)),
             10,
             true,
             &hidden::DECODERS,
         ),
+        "php_webshell_score" => (score::php_webshell, 4, true, &score::MARKERS),
+        // a run of base64 may turn out to be none with the rest there
+        "obfuscation_score" => (score::obfuscation, 4, false, &score::OBFUSCATION),
+        "php_numeric_xor" => (|b| plain(score::numeric_xor(b)), 4, true, &[]),
         _ => return None,
     };
+    score::ready();
     Some(Check {
         run,
         work,
