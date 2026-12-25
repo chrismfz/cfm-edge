@@ -281,7 +281,7 @@ with all rules so far loaded:
 | GET, no query | 8 µs |
 | GET, 190-byte query | 18 µs |
 | form 2 KB and 36 KB, JSON 38 KB, photo 200 KB | 5 % |
-| hostile: 8 KB query, 1,000 headers, 1,000 fields | 10 %, and never `nr=` before the Lua is done with it |
+| hostile: 8 KB query, 1,000 headers, 1,000 fields | 10 %, and the match budget is not spent on it |
 
 These are limits for the whole phase, not for each step. After the deploy, the
 WAF's time per request on two nodes, before and after (`cfm_body_facts` already
