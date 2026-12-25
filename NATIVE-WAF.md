@@ -433,7 +433,8 @@ difference is the smaller step, kept for the phase that needs more):
   that excludes the rule (or runs `critical_only`) compares nothing. The
   Lua's own fallbacks (no line, not done, not loaded, a resumed POST) are in
   `scripts/tests/cfm_waf_native_test.lua`. Stage 3 (`native`) is a reviewed
-  change after a canary's parity log; CFM's CI refuses `native` in phase 1.
+  change after a canary's parity log; CFM's CI accepts `native` only for a rule
+  its `nativeDecides` list names, with the parity it moved on.
 
 ## How a rule moves (CFM CLAUDE.md §1, "Moving edge Lua into cfm-edge")
 
@@ -452,7 +453,16 @@ difference is the smaller step, kept for the phase that needs more):
    and judged.
 3. **Native decides.** CFM's CFG sets `source = native` for that rule, with
    Go parity like `DefaultMode`. The Lua detector stays as the fallback in
-   the cases listed under "The Lua side".
+   the cases listed under "The Lua side". The mechanism is in CFM since
+   2026-12-25, with no rule on it yet (`native_says_clean`): the engine is
+   asked first, its clean answer spares the Lua, and the Lua still runs on
+   every hit and on one clean request in 64, to be compared. One node tries a
+   rule with `native_source = { [<id>] = "native" }` in its
+   `cfm_waf_config.lua`. Measured in a container (the shipped .deb, 26 rules,
+   `waf.check()` alone, median): the shadow costs what it did, and with every
+   rule at `native` a login goes from 127 to 101 µs, a 2 KB form from 1.08 to
+   0.68 ms, a 200 KB photo from 8.1 to 5.7 ms, 36 KB of PHP code from 14.0 to
+   5.8 ms.
 4. **The Lua goes.** Three conditions:
    - every node runs a cfm-edge that loads that rule's kind;
    - the resume path has a native answer;
@@ -501,7 +511,7 @@ difference is the smaller step, kept for the phase that needs more):
 - **Phase 3: URI, args, headers.** SQLi, XSS, traversal, and the CVE rules
   keyed on a parameter. It is gated on the PHP-request-fields reader passing
   CFM's oracle fixture. It is the largest phase, and the scored rules (SQLi,
-  XSS) may stay in Lua longest.
+  XSS) move last of them.
 - **Phase 4 (a decision, later):** the decisions themselves.
 
 ## Phase 2, step 1: engine 2 and rule 402 (plan, 2026-12-22)
@@ -753,13 +763,17 @@ Then it still starts at logonly, as every CFM rule does.
 ### What the Lua does today that phases 1 and 2 do not cover
 
 None of the 137 rules is out of a native engine's reach, as long as these
-become targets or stay gates in the Lua:
+become targets, or gates in the Lua until phase 4:
 
 1. **Requests without a body.** `$cfm_waf_hits` exists only for a body read
    whole, and most URI, argument and header rules fire on a GET. Phase 3's
    rules (`"phase": "headers"`) answer in a variable of their own.
-2. **Counters:** 501, 512 and one check of 502. They move last, or stay: they
-   read no difficult bytes. `rate` says the same thing as data.
+2. **Counters:** 501, 512 and one check of 502. They move too (operator,
+   2026-12-25: nothing is left in a Lua that is on its way out), last among
+   the rules. They read no difficult bytes; what they need is a counter the
+   module keeps in shared memory, by the same client key as today (an IPv6
+   client is its /64), that no reload or hot upgrade empties. `rate` says the
+   same thing as data.
 3. **A body that was not read, was cut, or is too big.** 10022, 10028, 10034,
    10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
    `body_len` and an `unread` status, read in the phase-3 variable after the
@@ -1163,8 +1177,9 @@ code follows, `<jsp:`. Block since 2026-11-24, its ban held. The rule is
   logged; `legit_archive_upload`.
 - **Before a hit decides (stage 3):** a `_CHANCE` hit names one file, the first,
   and the Lua lets files go one by one. So on WordPress's endpoint the hit alone
-  never lets a request go: the Lua reads the extension of every file, or runs
-  its own detector. CFM's tests get that case with the rule.
+  never lets a request go: the Lua runs its own detector on every hit and
+  decides it, at `native` too; only the engine's clean answer is taken (built
+  2026-12-25). CFM's tests have the case.
 - **Where the twins can disagree,** beside what 402 lists:
   - the tag, when more than one thing is there. The Lua reads file by file and
     names the first; a rule reads leg by leg. Both hit. And a chance `<?` in
@@ -1722,6 +1737,9 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 2. **First rule:** 416, to prove the plumbing; 402 next, for the coverage.
 3. **The CFG `source` switch:** per rule.
 4. **Phase 3:** not now. Stop after the body rules; the URI / args rules
-   stay in Lua until a reason appears.
+   stay in Lua until a reason appears. **Reopened 2026-12-25:** every rule
+   moves, the CVE rules and the counters too (116 of CFM's 142 are still Lua
+   only). It starts once stage 3 has worked on rules already in shadow, with a
+   plan of its own, reviewed first.
 5. **Past-window hits:** they keep 418 / 419's ids, slot and held bans
    (above), replacing the `past_mode` the first draft proposed.
