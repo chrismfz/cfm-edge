@@ -1,11 +1,13 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-24:** G0 is merged. G1 is live on all 8 nodes and passed its
+**Status, 2026-12-25:** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
-nothing reads it. G2 has begun: `ngx_cfm` loads the table, has the variables
-(`cfm_geo_table`, off) and says what it does (`cfm_native_status_v1`; both in
-`modules/ngx_cfm/README.md`). CFM's half is the comparison with the Lua and
-the daemon, the endpoint and the drop-in (`cfm edge geo on`). It is CFM's
+nothing reads it. G2 is live: `ngx_cfm` loads the table, has the variables
+(`cfm_geo_table`, off by default) and says what it does
+(`cfm_native_status_v1`; both in `modules/ngx_cfm/README.md`), and CFM compares
+it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since
+2026-12-24 23:10 Athens time; the readings are below). G3 is built in CFM, off, with a switch
+of its own (`cfm edge geo native on`). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -272,7 +274,7 @@ moves on a node without the operator.
 |---|---|---|
 | **G0** | CFM clean-up, useful without the rest (below): merged 2026-12-24 | - |
 | **G1** | The daemon writes the file; nothing reads it. Live on the fleet and measured 2026-12-24: the gate passed | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
-| **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet |
+| **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet. The operator shortened it (2026-12-24): all 8 nodes at once, read after 2, 4, 6 and 12 h |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
 | **G4** | The cold start above, then consumers, one PR each: policies at the edge, WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
 | **G5** | The Lua goes (below) | every node runs a cfm-edge that has it |
@@ -295,6 +297,27 @@ and only where the table has the value of that /64's largest part.
 - the ASN compared with the daemon's direct read (`LookupASNFast`), not with
   its 24 h cache.
 
+**G3's switch.** `cfm edge geo native on` adds one line to the drop-in,
+`map 1 $cfm_geo_native { default on; }`; this repository's code does not change.
+CFM's Lua reads it (`cfm_native.lua`):
+- the country of a request is `$cfm_geo_cc`, `--` as the empty one. Where the
+  variable is empty the Lua looks up as before, and that is counted, with the
+  time of the last;
+- the decision request says `asnd=1` next to the ASN, and the daemon uses it at
+  every ASN check of that request (policies, segments, challenge access,
+  challenge excludes) in place of its own lookup. Without an ASN there is no
+  `asnd`, and it looks up as today. The clearance path's policy question
+  carries it too;
+- one country in 16 per worker is still looked up in the Lua, and every ASN in
+  the daemon, and compared as in G2;
+- the daemon's readers with no edge request behind them (the challenge page's
+  exemptions, the detectors) keep their own lookup.
+
+In the lab, with the Lua and the daemon left without a database and a Deny
+armed for one country and one ASN: in shadow the covered clients pass, with the
+switch on they get the 403, IPv4 and IPv6; restarted without a table, the Lua
+and the daemon answer.
+
 **G5 removes:** `cfm_geo.lua`; `cfm_geocache` with its uses in `cfm_purge.lua`
 and `cfm_stats.lua`; the file's places in the installer's `CFM_LUA_MANIFEST` and
 in `edge_health`; `lua-resty-maxminddb` with its patch and smoke check; and
@@ -304,7 +327,8 @@ libmaxminddb from both packages, cfm-edge's and CFM's own.
 Lua, the stage in the doc that defines the reading, the row in
 `edge-native/README.md`; at G5 the record in `edge-native/`.
 
-Rollback: G2 and G3 are one directive in a drop-in, removed and reloaded.
+Rollback: G2 and G3 are one drop-in and a reload (`cfm edge geo native off` back
+to comparing, `cfm edge geo off` to none).
 
 ### G0: found while measuring
 
@@ -399,9 +423,23 @@ IPLocate's table was built in a mount namespace of its own; no node uses those
 files. What the build adds to the daemon's own memory was not isolated: about
 260 MB is allocated in passing.
 
+## G2 as measured, 2026-12-24 and 25
+
+A table loads in 11 to 101 ms on the nodes. The first reading, minutes after
+the last node: countries 6,772 IPv4 and 679 IPv6 agree, ASNs 14,750 and 1,102,
+none differ, none not reported; 137 fell around the load, where the versions
+cannot be told apart. qualityweb had met no IPv6 client yet.
+
+After 12 h, 6.95 million comparisons and none differs: countries 2,060,694 IPv4
+and 224,436 IPv6 agree, ASNs 4,273,742 and 392,038; none not reported, no failed
+lookup in the Lua, and the 137 of the load are still the only ones on another
+version. No crash and no refused table. A worker holds 44 to 106 MB (PSS),
+growing more slowly than in the first hours; there is no reading of workers of
+the same age without the table. Still to be seen on a node: a change of
+database, and an IPv6 client on qualityweb.
+
 ## Not measured yet
 
-- The load on a node. In the lab: above.
 - The lookup on a node. In the lab, the module's own code with its reader slot,
   random addresses: 0.20 µs for IPv4 and 0.07 µs for IPv6.
 
