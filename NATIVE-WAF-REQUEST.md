@@ -2,7 +2,8 @@
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
 (what that changed is in the text). Step A's first part is in cfm-edge (engine 7,
-"As built" at the end); CFM asks nothing yet.** The engine, the rules file and
+"As built" at the end), and CFM asks it in shadow (its `docs/waf.md`, rules 104,
+336, 410, 413, 602 and 612).** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
 remaining rules need.
 
