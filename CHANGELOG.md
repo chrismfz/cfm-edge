@@ -63,6 +63,11 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 6: it has what rules 401 and 414 need** (the
+  names of uploaded files, and the names inside an uploaded zip). CFM can then carry
+  those two in its rules file, in shadow first; CFM's Lua still decides. The load
+  line in the error log says `engine=6`. With the rules a node has today the engine
+  costs what it did. Nothing changes on a node until CFM ships the rules.
 - **The native WAF engine is engine 5: it has what rules 403, 404, 405, 412, 417
   and 439 need** (PHP shells and hidden code in a request body, scored; an image
   upload that opens with PHP or a script). A rule can also pick its requests by

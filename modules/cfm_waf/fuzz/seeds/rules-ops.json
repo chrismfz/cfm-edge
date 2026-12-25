@@ -32,5 +32,8 @@
  {"id": 31, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_numeric_xor"}]},
  {"id": 32, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_doc_unescape_ascii"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
  {"id": 33, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["plus_to_space"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
- {"id": 34, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_doc_unescape_ascii", "lua_normalize", "plus_to_space"], "match": [{"op": "check", "v": "php_webshell_score"}]}
+ {"id": 34, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_doc_unescape_ascii", "lua_normalize", "plus_to_space"], "match": [{"op": "check", "v": "php_webshell_score"}]},
+ {"id": 35, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "check", "v": "multipart_filenames"}]},
+ {"id": 36, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "check", "v": "upload_filename"}]},
+ {"id": 37, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "check", "v": "zip_php_entry"}]}
 ]}

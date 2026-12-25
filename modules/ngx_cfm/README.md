@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=5 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=6 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -107,13 +107,16 @@ transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
 `php_opener_loose`, rule 402's; `php_short_tag` and `php_short_tag_code`, rule
 415's; `php_char_pool`, `php_eval_loader_b64`, `php_concat_call` and
 `php_decode_chain`, rules 431, 433, 435 and 436; `php_webshell_score`, rules 404
-and 417; `obfuscation_score`, rules 403 and 405; `php_numeric_xor`, rule 439) with `negate`, `multi`
+and 417; `obfuscation_score`, rules 403 and 405; `php_numeric_xor`, rule 439;
+`multipart_filenames` and `upload_filename`, rule 401; `zip_php_entry`, rule 414)
+with `negate`, `multi`
 (what each means: NATIVE-WAF.md, "As built (PR 4)"), `"scope": "whole"` ("As
 built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for a rule or one leg), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=5` (engine 4: all of that but the last three checks, the last two
+`engine=6` (engine 5: all of that but the last three checks; engine 4: the three
+checks before those neither, nor the last two
 transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; engine 3: the checks of
 431, 433, 435 and 436 neither; engine 2: rule
 415's neither; engine 1: `raw_head`,

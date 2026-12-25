@@ -64,6 +64,7 @@ our $R402 = join "", fixture("rule-402.json");
 our $R415 = join "", fixture("rule-415.json");
 our $R43x = join ",", map { join "", fixture("rule-$_.json") } 431, 433, 435, 436;
 our $R40x = join ",", map { join "", fixture("rule-$_.json") } 403, 404, 405, 412, 417, 439;
+our $R4names = join ",", map { join "", fixture("rule-$_.json") } 401, 414;
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
 our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
 our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
@@ -150,7 +151,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=5 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=6 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -246,7 +247,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=5 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=6 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -263,7 +264,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=5 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=6 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -309,7 +310,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=5 416=1 402=0 other=0 short=0
+v1=6 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1109,5 +1110,33 @@ my $obf = 'eval(gzinflate(base64_decode($x)));';
  qr/ done=1 412:POLYGLOT_SCRIPT;t=file;\S+\]$/,
  qr/ done=1\]$/,
  qr/ done=1 439:NUMERIC_XOR_OBFUSCATION;\S+\]$/]
+--- no_error_log
+[error]
+
+=== TEST 52: rules 401 and 414: what an uploaded file is called, and the names inside a zip
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R4names)
+--- raw_request eval
+sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" . "x" x 20 }
+[::post("/up", ::mp(["up", "a.PHP", "x"]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.jpg", "x"], ["up2", "b/.user.ini", "x"]), ct => $::MP),
+ # only PHP's reader puts the name together
+ ::post("/up", ::mp(["up", "a.p\r\nhp", "x"]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.pharma.pdf", "x"]), ct => $::MP),
+ ::post("/up", 'filename="a.php"', ct => "application/x-www-form-urlencoded"),
+ ::post("/up", ::mp(["up", "a.zip", zip("fonts/x.woff") . zip("fonts/x.phtml")]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.zip", zip("fonts/x.woff")]), ct => $::MP),
+ ::post("/up", ::mp(["p", undef, "p" x 32700], ["up", "a.php", "x"]), ct => $::MP)]
+--- response_body_like eval
+[qr/ done=1 401:UPLOAD_FNAME_PHP;t=raw;\S+\]$/,
+ qr/ done=1 401:UPLOAD_FNAME_USER_INI;t=raw;\S+\]$/,
+ qr/ done=1 401:UPLOAD_FNAME_PHP;t=file_name;\S+\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 414:ZIP_PHTML;t=raw;\S+\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1\]$/]
 --- no_error_log
 [error]

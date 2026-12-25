@@ -591,10 +591,10 @@ rules read, and those the schema reserved for rules that do not exist yet
 **What this buys, exactly.** A rule made of needles and patterns needs no new
 engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
 and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
-is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 402, 403,
-404, 405, 412, 415, 417, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
+is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 401, 402,
+403, 404, 405, 412, 414, 415, 417, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
 checks since engine 3; 431, 433, 435 and 436 since engine 4;
-403, 404, 405, 412, 417 and 439 since engine 5.)
+403, 404, 405, 412, 417 and 439 since engine 5; 401 and 414 since engine 6.)
 
 - **One capture: the body's first bytes, as many as the largest `head` or
   `raw_max` of a loaded rule** (at most the window, 32 KB: what the Lua
@@ -1291,6 +1291,75 @@ answers run without the Lua. `tests/t/cfm_waf.t` 51 is the module's.
 
 **CFM's part, after a release with engine 5:** the six rules in its file, in
 shadow.
+
+### Rules 401 and 414 (engine 6)
+
+What an uploaded file is called (`tests/fixtures/rule-401.json`, `rule-414.json`):
+
+| rule | what | reads | its twin in `cfm_waf_detectors.lua` |
+|---|---|---|---|
+| 401 | a file name a server may run, or read its settings from | every `filename=` in the first 32 KB, then the name of every file PHP registers | `detect_upload_filename` |
+| 414 | a zip that holds such a name | the headers of a zip in the first 32 KB | `detect_upload_archive_php` |
+
+What engine 6 adds is three named checks (`src/names.rs`):
+
+- **`multipart_filenames`** reads a body's bytes the six ways the Lua's patterns
+  do (quoted, single-quoted, bare, `filename*=`, and to the line's end), in its
+  order; **`upload_filename`** reads one name, for the names only PHP's reader
+  puts together (a header folded in the middle of one). Both return
+  `UPLOAD_FNAME_<KIND>` (`_PHP`, `_USER_INI`, ...).
+- **`zip_php_entry`** returns `ZIP_<KIND>`, the Lua's kinds.
+
+The Lua's tag ends in the file's name, the native one never does (a tag holds
+only capitals, digits and `_`): CFM's side compares the kinds, and the name in the
+log stays the Lua's.
+
+**What stays in the Lua:** `legit_archive_upload` (401), and the endpoints 414
+speaks for (`php_hostile_asset_upload`): the native 414 looks at every upload, so
+a zip that holds a plugin has a hit the Lua does not ask about. **Rule 414 can never
+decide by its hit alone.**
+
+**Where the twins can disagree:** only over a name that no reading of the bytes
+finds and PHP's reader puts together (a header folded in the middle of one). The
+native rule knows it from the scanner, as PHP stores it:
+
+- it is what stands behind the last slash, where the Lua reads all of it;
+- a part whose headers go on past the first 32 KB is none of the scanner's: the Lua
+  has the name, the native rule does not, and says no `nr=`;
+- a part whose name is empty, or one PHP refuses, is no file, nor is any behind a
+  refused one (402's difference too);
+- a type that only mentions `multipart/form-data`: PHP parses no form, nor does the
+  scanner;
+- a line inside a file that looks like the boundary, or one straight behind empty
+  content: the rule is in `nr=` unless the bytes themselves have a hit.
+
+**Rule 440 stays in the Lua.** It reads the URI and the query, mostly of a GET, and
+the engine answers only for a body that was read whole. It goes with phase 3.
+
+**What they cost** (one core of the build host, µs a request, the whole line; the
+Lua's numbers are the two detectors alone):
+
+| body | the 24 rules, engine 5 | the 24, engine 6 | with these two | the Lua's two |
+|---|---|---|---|---|
+| login form | 2.9 | 3.0 | 2.9 | 0.3 |
+| 36 KB form | 174 | 176 | 175 | 0.3 |
+| 38 KB of JSON | 72 | 72 | 72 | 0.2 |
+| 200 KB photo | 91 | 91 | 150 | 1,509 |
+| 22 KB of fields | 56 | 57 | 55 | 1,047 |
+| 60 small photos | 53 | 54 | 107 | 1,283 |
+| a zip of 600 files | 72 | 72 | 202 | 1,664 |
+
+Headers in a zip can overlap, thousands of them naming the same bytes: the names
+are indexed once, as in the Lua. No body costs `zip_php_entry` or
+`upload_filename` more than about 13 ns a byte. `multipart_filenames` reads the
+bytes six times, and a body that lays the six over each other costs it 70: 2.1 ms
+for its 32 KB, where the Lua takes 27. The budget counts it so (15 a byte).
+
+**The tests:** `make test-rust` asks CFM's Lua about 120,000 whole requests for the
+two rules (`tests/names.rs`), with a floor of hits for each of the 30 kinds; 840
+recorded answers run without the Lua. `tests/t/cfm_waf.t` 52 is the module's.
+
+**CFM's part, after a release with engine 6:** the two rules in its file, in shadow.
 
 ### Gates
 

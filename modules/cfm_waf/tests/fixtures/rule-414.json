@@ -1,0 +1,6 @@
+{"id": 414, "name": "rule_upload_archive_php",
+ "description": "An uploaded zip that names a file PHP would run, or one that says what PHP runs",
+ "rev": 1, "tag": "ZIP", "tags": ["WAF_UPLOAD_FNAME"], "engine_min": 6, "phase": "body",
+ "when": {"method": ["POST"], "ct": ["multipart/form-data"]},
+ "where": [{"t": "raw"}], "head": 32768,
+ "match": [{"op": "check", "v": "zip_php_entry"}]}
