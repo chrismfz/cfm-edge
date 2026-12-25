@@ -339,7 +339,7 @@ or said otherwise:
   (point 10). The path `/remote.php/` and cPanel's own `/cpsessN/` are in the rule.
 - **The budget is 4 MB of matching** a request, as a body's. CFM's edge takes
   header lines of 64 KB: a path, a User-Agent, an Accept and a Host of 64 KB each,
-  beside 990 other headers, are answered by all six in under 1 ms, whatever they
+  beside 990 other headers or four lines of white space, are answered by all six in under 1 ms, whatever they
   are made of (`tests/request.rs`). What the transforms leave of a value is made
   once a request, however many conditions ask for it.
 - **The headers are the Lua's**, over HTTP/3 too: there `ngx.req.get_headers` makes

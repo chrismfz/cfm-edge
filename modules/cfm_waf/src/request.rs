@@ -83,6 +83,9 @@ impl RuleSet {
     /// [`Self::ask`] with a budget of the caller's.
     pub fn ask_within(&self, q: &Asked, budget: usize) -> Answer {
         let mut out = Answer::default();
+        if self.request.is_empty() {
+            return out; // a file that did not load has no counters either
+        }
         let req = Request {
             method: q.method,
             headers: q.headers,

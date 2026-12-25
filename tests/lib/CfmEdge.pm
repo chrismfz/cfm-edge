@@ -72,14 +72,27 @@ if (defined(my $ran = $ENV{CFM_EDGE_RAN})) {
 
 Test::Nginx::Util::add_block_preprocessor(sub {
     my $block = shift;
-    die $block->name, ": a list in raw_request is one request in pieces: say raw_requests, or raw_request_middle_delay\n"
-        if ref $block->raw_request && !defined $block->raw_request_middle_delay;
-    if (my $rs = $block->raw_requests) {
-        for my $k (qw(response_body response_body_like error_code)) {
+    if (ref(my $bits = $block->raw_request)) {
+        die $block->name, ": a list in raw_request is one request in pieces: say raw_requests, or raw_request_middle_delay\n"
+            if !defined $block->raw_request_middle_delay || grep { /^[A-Z]+ \S+ HTTP\/1/ } @$bits[1 .. $#$bits];
+    }
+    # what Test::Nginx has no expectation for passes, whatever the answer was: as
+    # many as the requests, and each says something
+    for my $of (qw(raw_requests request pipelined_requests)) {
+        my $rs = $block->$of;
+        next if ref $rs ne "ARRAY";
+        my $said = 0;
+        for my $k (qw(response_body response_body_like response_body_unlike error_code error_code_like
+                      response_headers response_headers_like raw_response_headers_like raw_response_headers_unlike)) {
             my $w = $block->$k;
-            die $block->name, ": ", scalar @$rs, " raw_requests, and not as many $k\n"
-                if ref $w eq "ARRAY" && @$w != @$rs;
+            next if !defined $w;
+            my @w = ref $w eq "ARRAY" ? @$w : ($w);
+            die $block->name, ": ", scalar @$rs, " $of, and not as many $k\n"
+                if @w != @$rs || grep { !defined || !length } @w;
+            $said++;
         }
+        die $block->name, ": $of, and nothing of the answers is looked at\n"
+            if !$said && !defined $block->ignore_response;
     }
     my $nel = $block->no_error_log;
     my @p = defined $nel ? (ref $nel ? @$nel : split /\n/, $nel) : ();

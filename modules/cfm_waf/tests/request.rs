@@ -378,6 +378,9 @@ fn what_a_rule_may_say() {
     assert_eq!(r("request", "uri", two), "match: strings by tag in one operator, not in two");
     let all_of = r#"{"id": 1, "tag": "T", "phase": "request", "where": [{"t": "uri"}], "match": [{"op": "pm", "v": "x"}], "all_of": [{"where": [{"t": "uri"}], "match": [{"op": "pm", "v": {"A": ["x"]}}]}]}"#;
     assert_eq!(why(all_of), "all_of: names no tag, so its strings have none");
+    // a file that did not load answers nothing
+    let none = RuleSet::load(b"x").ask(&Asked::default());
+    assert!(none.hits.is_empty() && none.unread.is_empty() && none.faults.is_empty());
     // as many tags as a file may hold: refused before each is read against the rest
     let many: Vec<String> = (0..200_000).map(|i| format!(r#""T{i}":"x""#)).collect();
     let from = std::time::Instant::now();
@@ -385,6 +388,29 @@ fn what_a_rule_may_say() {
     assert!(from.elapsed().as_secs() < 5, "{:?}", from.elapsed());
     let head = r#"{"id": 1, "tag": "T", "phase": "request", "when": {"header_absent": ["a b"]}, "where": [{"t": "uri"}], "match": [{"op": "eq", "v": "x"}]}"#;
     assert_eq!(why(head), "when.header_absent: header names");
+}
+
+/// More different values than a request's rules share: the file still loads at once,
+/// and the rules past them answer as the others do.
+#[test]
+fn more_values_than_are_shared() {
+    let target = |n: usize| format!(r#"{{"t": "header", "key": "x{n}"}}"#);
+    let rules: Vec<String> = (0..256).map(|r| {
+        let leg = |l: usize| {
+            let ts: Vec<String> = (0..16).map(|t| target(r * 256 + l * 16 + t)).collect();
+            format!(r#"{{"where": [{}], "tf": ["lowercase"], "match": [{{"op": "eq", "v": "abc"}}]}}"#, ts.join(","))
+        };
+        let legs: Vec<String> = (0..16).map(leg).collect();
+        format!(r#"{{"id": {}, "tag": "T", "phase": "request", "legs": [{}]}}"#, r + 1, legs.join(","))
+    }).collect();
+    let from = std::time::Instant::now();
+    let s = load(&rules.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(from.elapsed().as_secs() < 5, "{:?}", from.elapsed());
+    assert_eq!(s.request.len(), 256, "{}", s.summary().len());
+    let headers: [(&[u8], &[u8]); 3] = [(b"X7", b"ABC"), (b"x300", b" abc "), (b"X65535", b"Abc")];
+    let a = s.ask(&Asked { headers: &headers, ..Asked::default() });
+    assert_eq!(a.hits.iter().map(|h| (h.id, &h.value[..])).collect::<Vec<_>>(), [(1, &b"abc"[..]), (2, b"abc"), (256, b"abc")]);
+    assert!(a.unread.is_empty());
 }
 
 /// The first string in the file's order that is there, whatever the value's.
@@ -465,6 +491,7 @@ fn the_budget() {
         ("wp-config.php~", "chrome/9"),
         ("/cpsess1", "gzip(gfe"),
         ("db.sql.", "1"),
+        ("0wny.php1HTPASSWDp", "CHROME/108.0.5359.98"),
     ] {
         let (path, ua) = (path.repeat(65_536 / path.len()), ua.repeat(65_536 / ua.len()));
         let accept = "text/htm".repeat(8191) + "text/html";
@@ -475,6 +502,15 @@ fn the_budget() {
             (b"Host", path.as_bytes()),
         ]);
         let q = Asked { method: b"GET", uri: Some(path.as_bytes()), headers: &many, ..Asked::default() };
+        assert!(s.ask(&q).unread.is_empty(), "{}", &path[..14]);
+        // and the other lines nothing but white space, in place of the 990
+        let tabs = vec![b'\t'; 65_536];
+        let ua = [&tabs[..32_768], &ua.as_bytes()[32_768..]].concat();
+        let lines: Vec<(&[u8], &[u8])> = vec![
+            (b"X", &tabs), (b"X", &tabs), (b"X", &tabs), (b"X", &tabs),
+            (b"User-Agent", &ua), (b"Accept", accept.as_bytes()), (b"Host", path.as_bytes()),
+        ];
+        let q = Asked { headers: &lines, ..q };
         let from = std::time::Instant::now();
         assert!(s.ask(&q).unread.is_empty(), "{}", &path[..14]);
         eprintln!("{}: {:?}", &path[..14], from.elapsed());

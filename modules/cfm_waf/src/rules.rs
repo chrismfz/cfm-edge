@@ -128,6 +128,9 @@ pub const MAX_CAPTURE: u64 = 1 << 20;
 /// bytes the rules read, once.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
+/// How many values made by transforms a request's rules share: each is looked for
+/// among them when the file loads, and has its place in every request.
+const MAX_MADE: usize = 256;
 /// A match of `pm_all`, of which needles inside each other make many a byte.
 const PM_ALL_MATCH: usize = 4;
 /// The part of what is left for regular expressions that one search may take.
@@ -500,8 +503,8 @@ struct Cond {
     must: Option<usize>,
     /// In a rule of `phase: request`, a place in [`Run::made`] for each target:
     /// what the transforms leave of its value, made once for every condition
-    /// that asks the same.
-    made: Vec<usize>,
+    /// that asks the same. None: made for this condition alone.
+    made: Vec<Option<usize>>,
 }
 
 struct Leg {
@@ -1565,10 +1568,11 @@ impl RuleSet {
                 }
                 for t in &c.targets {
                     let one = (t, &c.tf[..]);
-                    let i = all.iter().position(|x| *x == one).unwrap_or_else(|| {
+                    let mut i = all.iter().position(|x| *x == one);
+                    if i.is_none() && all.len() < MAX_MADE {
+                        i = Some(all.len());
                         all.push(one);
-                        all.len() - 1
-                    });
+                    }
                     c.made.push(i);
                 }
             }
@@ -1980,8 +1984,6 @@ pub(crate) struct Run<'r, 'a> {
     /// how many of its first bytes a rule read as `lua_normalize` leaves them,
     /// and those: several rules read as many
     normal: OnceCell<(usize, Out)>,
-    /// what looking one header up costs
-    headers: OnceCell<usize>,
     left: Cell<usize>,
     /// What the regular expressions may still compute ([`crate::rx`]): their
     /// own, so that an input chosen against one leaves the other rules theirs.
@@ -2002,7 +2004,6 @@ impl<'r, 'a> Run<'r, 'a> {
             unmet: OnceCell::new(),
             lower: OnceCell::new(),
             normal: OnceCell::new(),
-            headers: OnceCell::new(),
             left: Cell::new(budget),
             rx: Cell::new(budget),
             spent: Cell::new(false),
@@ -2061,14 +2062,12 @@ impl<'r, 'a> Run<'r, 'a> {
         })
     }
 
-    /// One look at the header list: its lines, and the white space around a
-    /// value, which is at most the value.
-    fn pay_headers(&self) -> bool {
-        let n = self.headers.get_or_init(|| {
-            let blank = |v: &[u8]| v.len() - trim_ows(v).len();
-            self.req.headers.iter().map(|(_, v)| 2 + blank(v)).sum()
-        });
-        self.pay(*n)
+    /// What a look for a header costs: every line's name, and the white space
+    /// around the values of that name, which only those lose.
+    fn pay_header(&self, name: &[u8]) -> bool {
+        let blank = |v: &[u8]| v.len() - trim_ows(v).len();
+        let cost = |(k, v): &(&[u8], &[u8])| 2 + if k.eq_ignore_ascii_case(name) { blank(v) } else { 0 };
+        self.pay(self.req.headers.iter().map(cost).sum())
     }
 
     /// Whether the body's first `n` bytes are here, or the whole body.
@@ -2164,7 +2163,7 @@ impl<'r, 'a> Run<'r, 'a> {
         let req = self.req;
         for (i, t) in c.targets.iter().enumerate() {
             let one = |bytes: &'a [u8], at: Option<usize>| {
-                if let Some(&m) = c.made.get(i) {
+                if let Some(&Some(m)) = c.made.get(i) {
                     return self.once(c, t, bytes, m);
                 }
                 let v = View {
@@ -2179,7 +2178,7 @@ impl<'r, 'a> Run<'r, 'a> {
                 Target::RawHead => one(&req.raw[..req.raw.len().min(RAW_HEAD)], Some(0)),
                 Target::Raw if !self.has(c.raw_upto) => Ans::Unread,
                 Target::Raw => one(&req.raw[..req.raw.len().min(c.raw_upto)], Some(0)),
-                Target::Header(_) if !self.pay_headers() => Ans::Unread,
+                Target::Header(n) if !self.pay_header(n.as_ref()) => Ans::Unread,
                 Target::Header(n) => match one(first_header(req.headers, n), None) {
                     Ans::Hit(mut m) => {
                         m.key = Some(n.clone());
