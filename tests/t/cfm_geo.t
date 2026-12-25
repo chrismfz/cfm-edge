@@ -753,10 +753,9 @@ true true 0 true {} 0
 --- response_body
 GR 0
 --- grep_error_log eval: qr/loaded gen=\d+|first turn: \w+/
---- grep_error_log_out
-loaded gen=1
-first turn: loaded
-first turn: loaded
+--- grep_error_log_out eval
+# "loaded gen=" is written just after the table is there for the other worker
+qr/\A(?=.*loaded gen=1\n)(?:loaded gen=1\n|first turn: loaded\n){3}\z/s
 --- no_error_log
 [error]
 
@@ -766,6 +765,7 @@ first turn: loaded
 --- http_config
     cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
     init_worker_by_lua_block {
+        ngx.update_time()
         local began = ngx.now()
         ngx.timer.at(0, function()
             ngx.update_time()
@@ -786,6 +786,7 @@ qr/\Arefused \S+: damaged\n(?:first turn: at once\n){2}\z/
 --- http_config
     cfm_geo_table $TEST_NGINX_HTML_DIR/t.bin interval=1h;
     init_worker_by_lua_block {
+        ngx.update_time()
         local began = ngx.now()
         ngx.timer.at(0, function()
             ngx.update_time()

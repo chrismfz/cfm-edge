@@ -573,6 +573,15 @@ hot_upgrade() {
         sleep 1
         i=$((i + 1))
     done
+    if [ "$i" -gt 0 ] && [ "$nw" -ge 1 ]; then
+        # Just started: one of them must live on, not a next one in its place.
+        first="$(pgrep -P "$new" -f 'worker process' 2>/dev/null)"
+        sleep 2
+        nw=0
+        for p in $(pgrep -P "$new" -f 'worker process' 2>/dev/null); do
+            case " $(echo $first) " in *" $p "*) nw=$((nw + 1)) ;; esac
+        done
+    fi
     if ! $KILL -0 "$new" 2>/dev/null || [ "$nw" -lt 1 ]; then
         $KILL -QUIT "$new" 2>/dev/null
         hot_wait_gone "$new"
