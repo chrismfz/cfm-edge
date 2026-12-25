@@ -985,3 +985,42 @@ on: real.cn default.cn
 --- error_log
 it is set aside
 --- timeout: 70
+
+
+
+=== TEST 31: alone=on, a file with no usable certificate, already loaded when a worker starts: that worker too needs the Lua's store at once
+--- http_config eval: ::http("callback=on alone=on")
+--- config eval
+"location = /w { content_by_lua_block { pcall(require('ffi').cdef, 'int cfm_certs_alone_v1(void);'); ngx.print(ngx.worker.pid(), ' ', require('ffi').C.cfm_certs_alone_v1()) } }\n" . ::loc(q{
+            local port = ngx.var.server_port
+            local me, old = ngx.worker.pid(), nil
+            -- another worker than those of `not_`, and what it answers
+            local function other(not_)
+                local till = ngx.now() + 20
+                while ngx.now() < till do
+                    local s = ngx.socket.tcp()
+                    assert(s:connect("127.0.0.1", port))
+                    s:send("GET /w HTTP/1.0\r\nHost: x\r\n\r\n")
+                    local b = s:receive("*a") or ""; s:close()
+                    local p, a = b:match("(%d+) (%d+)$")
+                    p = tonumber(p)
+                    if p and p ~= me and p ~= not_ then return p, a end
+                    ngx.sleep(0.005)
+                end
+                return nil, "no other worker"
+            end
+            local a
+            old, a = other()
+            ngx.say("from the start: ", a)
+            -- the master starts another in its place
+            assert(ffi.C.kill(old, 15) == 0)
+            local _, b = other(old)
+            ngx.say("started later: ", b)
+})
+--- user_files eval
+">>> dump.json\n{\"version\":\"v0\",\"complete\":true,\"exact\":[],\"wild\":[]}"
+--- response_body
+from the start: 3
+started later: 3
+--- error_log
+(the file has no usable certificate): the Lua's store is needed
