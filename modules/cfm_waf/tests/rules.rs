@@ -153,7 +153,7 @@ fn not_loaded_per_rule() {
             "unknown field",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 6}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 7}"#,
             "engine_min",
         ),
         (
@@ -289,8 +289,8 @@ fn file_level() {
         (r#"{"version": 2, "rules": []}"#, "version 2"),
         (r#"{"rules": []}"#, "no version"),
         (
-            r#"{"version": 1, "engine_min": 6, "rules": []}"#,
-            "engine_min 6",
+            r#"{"version": 1, "engine_min": 7, "rules": []}"#,
+            "engine_min 7",
         ),
         (
             r#"{"version": 1, "rules": [], "other": 1}"#,
@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=5 sha256="));
+    assert!(set.summary().starts_with("engine=6 sha256="));
 }
 
 #[test]
@@ -1795,15 +1795,20 @@ fn strings_looked_up_together_change_no_answer() {
         "<?php", "<?PHP", "<?=", "$_get", "$_GET", "eval(", "ab", "abc", "bcd", "x", "<script", "é", "É",
         "$_g", "et", "<", "?php", "ev%61l(", "<script language=php>", "$t[1].$t[2].$t[3]", "$a='s'.'y';$a(",
         "strrev(hex2bin(GZdecode(", "system(", "new Function(", "((((((((((1111111111111111111111111^1^1^1^1.1.1.1.1.1.1111", &format!("eval($a('{}'", "A".repeat(200)),
+        "filename=", "FileName=\"", ".PHP", "a.php\"", "%2ehtaccess", &format!("PK\u{3}\u{4}{}\u{5}\0\0\0a.php", "\0".repeat(22)),
+        &format!("PK\u{1}\u{2}{}\u{4}\0{}.pht", "\0".repeat(24), "\0".repeat(16)),
     ];
     fn op(g: &mut Gen, words: &[&str], negate: bool) -> String {
         let v: Vec<String> = (0..1 + g.next(3)).map(|_| format!("\"{}\"", g.of(words))).collect();
         let negate = if negate && g.next(4) == 0 { r#", "negate": true"# } else { "" };
         let v = v.join(",");
-        match g.next(17) {
+        match g.next(20) {
             14 => format!(r#"{{"op": "check", "v": "php_webshell_score"{negate}}}"#),
             15 => format!(r#"{{"op": "check", "v": "obfuscation_score"{negate}}}"#),
             16 => format!(r#"{{"op": "check", "v": "php_numeric_xor"{negate}}}"#),
+            17 => format!(r#"{{"op": "check", "v": "multipart_filenames"{negate}}}"#),
+            18 => format!(r#"{{"op": "check", "v": "upload_filename"{negate}}}"#),
+            19 => format!(r#"{{"op": "check", "v": "zip_php_entry"{negate}}}"#),
             10 => format!(r#"{{"op": "check", "v": "php_char_pool"{negate}}}"#),
             11 => format!(r#"{{"op": "check", "v": "php_eval_loader_b64"{negate}}}"#),
             12 => format!(r#"{{"op": "check", "v": "php_concat_call"{negate}}}"#),

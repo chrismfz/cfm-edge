@@ -3,14 +3,14 @@
 //! recorded), and with `CFM_WAF_LUA` (`make test-rust`) the Lua itself on made-up
 //! requests. Always the whole rule, on a body as the module gives it.
 //! `CFM_WAF_LUA_RECORD=1` writes `fixtures/score.tsv` anew.
-use cfm_body::markers::Needles;
-use cfm_body::{Encoding, Limits, Policy, Scanner};
-use cfm_waf::{Body, BodyStatus, Part, Request, RuleSet};
+use cfm_waf::{Body, BodyStatus, Request, RuleSet};
 use lua::{hex, unhex, Gen};
+use twins::{told, untold, Rule};
 
 mod lua;
+mod twins;
 
-const RULES: [(&str, &str); 6] = [
+const RULES: [Rule; 6] = [
     ("rule_403", include_str!("fixtures/rule-403.json")),
     ("rule_404", include_str!("fixtures/rule-404.json")),
     ("rule_405", include_str!("fixtures/rule-405.json")),
@@ -21,85 +21,16 @@ const RULES: [(&str, &str); 6] = [
 const FORM: &str = "application/x-www-form-urlencoded";
 const PARTS: &str = "multipart/form-data; boundary=b";
 
-struct Twins {
-    sets: Vec<RuleSet>,
-    needles: Needles,
-}
+struct Twins(twins::Twins);
 
 impl Twins {
     fn new() -> Twins {
-        let load = |(_, rule): &(&str, &str)| {
-            let f = format!(r#"{{"version": 1, "window": 32768, "rules": [{rule}]}}"#);
-            let set = RuleSet::load(f.as_bytes());
-            assert!(
-                set.error.is_none() && set.not_loaded.is_empty(),
-                "{}",
-                set.summary()
-            );
-            set
-        };
-        Twins {
-            sets: RULES.iter().map(load).collect(),
-            needles: Needles::new(),
-        }
+        Twins(twins::Twins::new(&RULES))
     }
 
-    /// The hit's tag, as the Lua says it; `nil`, or `nr` (it could not say).
+    /// As [`twins::Twins::ask`], the tag as the Lua says it.
     fn ask(&self, name: &str, cts: &[&str], body: &[u8]) -> String {
-        let set = &self.sets[RULES.iter().position(|r| r.0 == name).unwrap()];
-        // the lines joined, as the module gives them to the scanner
-        let trimmed: Vec<&str> = cts.iter().map(|c| c.trim_matches([' ', '\t'])).collect();
-        let ct = trimmed.join(", ");
-        let mut s = Scanner::new(
-            &self.needles,
-            ct.as_bytes(),
-            Limits::default(),
-            Policy::default(),
-        )
-        .with_ranges(32768);
-        s.feed(body);
-        let f = s.finish();
-        let parts: Vec<Part> = f
-            .ranges
-            .iter()
-            .map(|r| Part {
-                file: r.file,
-                name: &r.name,
-                filename: &r.filename,
-                ct: &r.ct,
-                class: r.class.name(),
-                start: r.start as usize,
-                end: r.end as usize,
-            })
-            .collect();
-        let headers: Vec<(&[u8], &[u8])> = cts
-            .iter()
-            .map(|c| (&b"Content-Type"[..], c.as_bytes()))
-            .collect();
-        let (hits, nr) = set.eval(&Request {
-            method: b"POST",
-            headers: &headers,
-            raw: &body[..body.len().min(32768)],
-            body_len: body.len() as u64,
-            body: match f.enc {
-                Encoding::Multipart if f.glued => Body::SomeParts(&parts),
-                Encoding::Multipart => Body::Parts(&parts),
-                Encoding::Urlencoded => Body::Form,
-                Encoding::Raw => Body::Other,
-            },
-            body_status: BodyStatus::Ok,
-            whole: None,
-        });
-        assert!(
-            nr.is_empty() || f.glued && hits.is_empty(),
-            "{name} {nr:?} {:?}",
-            String::from_utf8_lossy(body)
-        );
-        match (hits.first(), nr.is_empty()) {
-            (Some(h), _) => as_the_lua(&h.tag),
-            (None, true) => "nil".into(),
-            (None, false) => "nr".into(),
-        }
+        as_the_lua(&self.0.ask(name, cts, body))
     }
 }
 
@@ -602,21 +533,13 @@ fn request(g: &mut Gen, rule: &str) -> (Vec<&'static str>, Vec<u8>) {
     (cts.to_vec(), b)
 }
 
-fn told(cts: &[&str], body: &[u8]) -> Vec<u8> {
-    let head: String = cts.iter().map(|c| format!("{c}\n")).collect();
-    [head.as_bytes(), b"\0", body].concat()
-}
-
 /// A tag, or what kind of answer: for counting.
 fn kind(answer: &str) -> String {
     answer.split(':').next().unwrap().into()
 }
 
 fn same(t: &Twins, rule: &str, value: &[u8], lua: &str) {
-    let at = value.iter().position(|&b| b == 0).unwrap();
-    let head = std::str::from_utf8(&value[..at]).unwrap();
-    let cts: Vec<&str> = head.split_terminator('\n').collect();
-    let body = &value[at + 1..];
+    let (cts, body) = untold(value);
     let got = t.ask(rule, &cts, body);
     let text = || format!("{rule} {cts:?} {:?}", String::from_utf8_lossy(body));
     if got == "nr" {

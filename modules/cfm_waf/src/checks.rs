@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use crate::{hidden, php, score};
+use crate::{hidden, names, php, score};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -63,8 +63,14 @@ pub fn lookup(name: &str) -> Option<Check> {
         // a run of base64 may turn out to be none with the rest there
         "obfuscation_score" => (score::obfuscation, 4, false, &score::OBFUSCATION),
         "php_numeric_xor" => (|b| plain(score::numeric_xor(b)), 4, true, &[]),
+        // of a name cut short the rest may make another
+        "upload_filename" => (names::filename, 4, false, &[]),
+        // six readings, which a body can lay over each other: 70 ns a byte then
+        "multipart_filenames" => (names::filenames, 15, false, &["filename"]),
+        "zip_php_entry" => (names::zip_entry, 4, true, &names::ZIP),
         _ => return None,
     };
+    names::ready();
     score::ready();
     Some(Check {
         run,

@@ -1,0 +1,9 @@
+{"id": 401, "name": "rule_upload_filename",
+ "description": "An upload whose file name a server may run, or read its settings from",
+ "rev": 1, "tag": "UPLOAD_FNAME", "tags": ["WAF_UPLOAD_FNAME"], "engine_min": 6, "phase": "body",
+ "when": {"method": ["POST"], "ct": ["multipart/form-data"]},
+ "legs": [
+  {"where": [{"t": "raw"}], "head": 32768,
+   "match": [{"op": "check", "v": "multipart_filenames"}]},
+  {"where": [{"t": "file_name"}], "raw_max": 32768,
+   "match": [{"op": "check", "v": "upload_filename"}]}]}
