@@ -253,7 +253,7 @@ took 13 to 15 ms of work in 4 slices, 17 ms in all.
 |---|---|---|
 | Decision (traffic rules, access control, arming) | the edge sends the country, the daemon finds the ASN | the edge sends both |
 | Country / ASN / IP policies (Challenge, Challenge + click, Deny) | the daemon, per new address | matched at the edge; needs its own review |
-| WAF rules and excludes | neither | both available before the WAF |
+| WAF excludes (a rule itself: never, below) | neither | built in CFM: the operator's exclude of named rules for some countries or ASNs, matched at the edge (`docs/waf.md` there, "For some clients only") |
 | Challenge excludes | the daemon | the daemon decides; the edge can later |
 | Panel ports | neither at the edge | the same variables |
 | Logs, evidence, ASN reputation | the daemon | one source for both |
@@ -264,7 +264,7 @@ Rules:
   operator's, with an expiry.
 - Country is weak evidence for a hosting address or a VPN; geolocation is wrong
   for some addresses, and both sides get the same wrong answer.
-- **[decided]** (operator, 2026-12-24; no exclude can use either today): a
+- **[decided]** (operator, 2026-12-24; built so in CFM, G4): a
   country or an ASN never switches the whole WAF off. An exclude that uses one
   also names a rule and a host or a path, and never the `WAF_CVE` /
   `WAF_WEBSHELL` families.
@@ -280,7 +280,7 @@ moves on a node without the operator.
 | **G1** | The daemon writes the file; nothing reads it. Live on the fleet and measured 2026-12-24: the gate passed | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet. The operator shortened it (2026-12-24): all 8 nodes at once, read after 2, 4, 6 and 12 h |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
-| **G4** | The cold start above, then consumers, one PR each: policies at the edge (the Deny is built), WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
+| **G4** | The cold start above, then consumers, one PR each: policies at the edge (the Deny is built), WAF excludes (built), the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
 | **G5** | The Lua goes (below) | every node runs a cfm-edge that has it |
 
 **G1's comparison** walks every network of both databases, not a sample: its
