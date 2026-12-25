@@ -592,8 +592,9 @@ rules read, and those the schema reserved for rules that do not exist yet
 engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
 and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
 is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 402, 403,
-404, 412, 415, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
-checks since engine 3; 431, 433, 435 and 436 since engine 4.)
+404, 405, 412, 415, 417, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
+checks since engine 3; 431, 433, 435 and 436 since engine 4;
+403, 404, 405, 412, 417 and 439 since engine 5.)
 
 - **One capture: the body's first bytes, as many as the largest `head` or
   `raw_max` of a loaded rule** (at most the window, 32 KB: what the Lua
@@ -675,7 +676,8 @@ checks since engine 3; 431, 433, 435 and 436 since engine 4.)
   own `tag`, `where`, `tf`, `match`, `head` and `raw_max`; a rule with
   `legs` has none of those itself. The line keeps one hit per id, as
   `native_parse` requires. A check inside a leg returns no suffix: the leg's
-  tag stands.
+  tag stands. (Since engine 5 a leg may go without a `tag`, and have a `when`:
+  "Rules 403, 404, 405, 412, 417 and 439".)
 - **Transforms with a Lua twin:** `lua_normalize` (`normalize()`: `%xx`
   decoded twice, no `+`, lowercased; 404 and 439 use it), `lua_base64`
   (`ngx.decode_base64`, which refuses what PHP's `base64_decode` skips, so
@@ -1217,6 +1219,78 @@ rule of one condition (`tests/fixtures/rule-43*.json`):
   `tests/t/cfm_waf.t` 50 is the module's.
 - **CFM's part, after a release with engine 4:** the four rules in its file, in
   shadow.
+
+### Rules 403, 404, 405, 412, 417 and 439 (engine 5)
+
+Six rules on a body that is scored, or read by the type it says it is
+(`tests/fixtures/rule-4*.json`, one file a rule):
+
+| rule | what | reads | its twin in `cfm_waf_detectors.lua` |
+|---|---|---|---|
+| 403 | code that hides what it is, in an upload | the first 8 KB, lowercased | `detect_upload_obfuscation` |
+| 405 | the same in a form, JSON, XML or text body | the first 8 KB, lowercased | `detect_script_obfuscation` |
+| 404 | PHP that reads the request and runs it | the first 2 KB, decoded as the type says | `detect_php_webshell_body` |
+| 417 | the same, deeper | the first 32 KB, or each form field | the same, with a longer head |
+| 412 | an image upload that opens with PHP or a script | a file's first 64 bytes | `detect_polyglot_upload` |
+| 439 | PHP spelled with digits, brackets, `.` and `^` | the first 2 KB, decoded | `detect_php_numeric_xor_obfuscation` |
+
+What engine 5 adds:
+
+- **Three named checks (`src/score.rs`).** `php_webshell_score` returns the
+  Lua's own tag (`RAW_EVAL_POST`, ...). `obfuscation_score` returns
+  `OBFUSCATED_<4 hex digits>`, a bit a signal, because a tag holds only capitals,
+  digits and `_`: CFM's side spells the Lua's `OBFUSCATED:<names>:score=<n>` from
+  it (`as_the_lua` in `tests/score.rs` is that mapping). `php_numeric_xor`.
+- **`when` picks by media type:** `media` and `media_not`, against the type PHP
+  picks its reader by (the first Content-Type up to `;`, `,` or a space,
+  lowercased), `*` at either end for "anything". `""` in the list is a request that names no type. A leg may have its own `when`: 404 and 417 decode a
+  form's `+`, and JSON's escapes, only where the type says so.
+- **`file` picks by `ct`** (a string in the part's Content-Type, up to its first `;`) **and `ext`** (how
+  its name ends), whatever the case.
+- **Two transforms:** `plus_to_space`, and `json_doc_unescape_ascii`, which is
+  `json_unescape_ascii` for a value that opens like a JSON document.
+- **A leg without a `tag` takes the rule's.**
+
+**What stays in the Lua:** `legit_archive_upload`; the order of 404 and 417 (417
+speaks only where 404 did not, on a body longer than 404 reads or one whose head
+it could not); the `DEEP_` before 417's tag. The scores and lengths CFM's config can change are fixed here at their
+defaults: an operator who changes one gets parity lines for that reason.
+
+**Where the twins can disagree,** besides that: 412 with several files that hit
+may name another leg's tag. It reads a part as the scanner does (what is a file,
+its name, its type, where it ends), which follows PHP, and the Lua matches
+patterns over the part's header: an unusual header, or very many parts, can give
+two answers. Several Content-Type lines of which the first is empty: PHP and the
+scanner parse nothing, the Lua reads the next. 417 on a multipart body reads
+the scanner's fields, the Lua its own walk's.
+
+**What they cost** (one core of the build host, µs a request, the whole line;
+the Lua's numbers are the six detectors alone):
+
+| body | the 18 rules, engine 4 | the 18, engine 5 | with these six | the Lua's six |
+|---|---|---|---|---|
+| login form | 2.0 | 1.9 | 3.1 | 4.3 |
+| 2 KB form | 8.2 | 8.1 | 21 | 182 |
+| 36 KB form | 8.2 | 8.2 | 175 | 1,803 |
+| 38 KB of JSON | 8.3 | 8.1 | 72 | 704 |
+| 200 KB photo | 36 | 36 | 92 | 577 |
+| 22 KB of fields | 15 | 15 | 57 | 776 |
+| 36 KB of PHP in a form | 8.9 | 8.8 | 143 | 6,936 |
+
+- In shadow both run, so until the native ones decide a node pays the difference
+  of columns three and four on top of the Lua's.
+- `lua_normalize` of the body's first bytes is kept for the next rule that reads
+  as many (404 and 439), and a request's `when` is asked once a rule, not once a
+  look.
+- A hostile body costs a check at most about 5 ns a byte; each pays four times its
+  bytes from the budget.
+
+**The tests:** `make test-rust` asks CFM's Lua about 120,000 whole requests for
+the six rules (`tests/score.rs`), with a floor of hits for each; 960 recorded
+answers run without the Lua. `tests/t/cfm_waf.t` 51 is the module's.
+
+**CFM's part, after a release with engine 5:** the six rules in its file, in
+shadow.
 
 ### Gates
 

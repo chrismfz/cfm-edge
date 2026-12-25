@@ -1,0 +1,23 @@
+{"id": 417, "name": "rule_php_webshell_body_deep",
+ "description": "PHP code that reads the request and runs it, scored, in the first 32 KB of a form, JSON, XML or text body, or in one field of a multipart one",
+ "rev": 1, "tag": "RAW_SCORING_HIT", "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 5, "phase": "body",
+ "when": {"method": ["POST"],
+          "media": ["multipart/form-data", "", "*application/x-www-form-urlencoded*", "*application/json*", "*application/xml*", "*text/*"]},
+ "all_of": [
+  {"where": [{"t": "raw"}], "head": 32768, "tf": ["lowercase"],
+   "match": [{"op": "pm", "v": ["<?", "$_", "eval", "assert", "system", "exec", "passthru", "popen", "proc_open", "b374k", "c99shell", "r57shell",
+    "indoxploit", "0byt3m1n1", "weevelyshell", "wso",
+    "%3c", "%3f", "%24", "%5f", "%25", "\\u00"]}]}],
+ "legs": [
+  {"when": {"media": ["multipart/form-data"]},
+   "where": [{"t": "field"}], "raw_max": 32768, "tf": ["json_doc_unescape_ascii", "lowercase"],
+   "match": [{"op": "check", "v": "php_webshell_score"}]},
+  {"when": {"media": ["*json*"], "media_not": ["*multipart/form-data*"]},
+   "where": [{"t": "raw"}], "head": 32768, "tf": ["json_unescape_ascii", "lua_normalize"],
+   "match": [{"op": "check", "v": "php_webshell_score"}]},
+  {"when": {"media": ["application/x-www-form-urlencoded"]},
+   "where": [{"t": "raw"}], "head": 32768, "tf": ["json_doc_unescape_ascii", "lua_normalize", "plus_to_space"],
+   "match": [{"op": "check", "v": "php_webshell_score"}]},
+  {"when": {"media_not": ["*json*", "application/x-www-form-urlencoded", "*multipart/form-data*"]},
+   "where": [{"t": "raw"}], "head": 32768, "tf": ["json_doc_unescape_ascii", "lua_normalize"],
+   "match": [{"op": "check", "v": "php_webshell_score"}]}]}

@@ -25,7 +25,7 @@ const PIECES: [&str; 32] = [
     "\\b{end-half}", "(?m:^)", "(?m:$)", "(?mR:^)", "(?mR:$)",
 ];
 
-const TFS: [&str; 10] = [
+const TFS: [&str; 12] = [
     "lowercase",
     "lua_normalize",
     "lua_base64",
@@ -36,6 +36,8 @@ const TFS: [&str; 10] = [
     "compress_ws",
     "cmdline",
     "escape_seq",
+    "json_doc_unescape_ascii",
+    "plus_to_space",
 ];
 
 fn load(s: &'static OnceLock<RuleSet>, rules: &str) -> &'static RuleSet {

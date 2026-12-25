@@ -1,4 +1,4 @@
--- The other side of tests/transforms.rs, tests/checks.rs and tests/hidden.rs: CFM's own functions,
+-- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs and tests/score.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -65,6 +65,25 @@ function checks.rules_hidden(s)
   for _, h in ipairs(hidden) do out[#out + 1] = h[2](s) end
   return out[1] and table.concat(out, ",") or "nil"
 end
+-- rules 403, 404, 405, 412, 417 and 439 (tests/score.rs) on a whole request: its
+-- Content-Type lines, each with a \n behind it, a \0, the body
+local function request(f)
+  return function(s)
+    local head, body = s:match("^(%Z*)%z(.*)$")
+    local lines = {}
+    for l in head:gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+    -- as ngx.req.get_headers() has them: one is a string, several a table
+    local ct = lines
+    if #lines < 2 then ct = lines[1] end
+    return f(body, { ["content-type"] = ct }) or "nil"
+  end
+end
+checks.rule_403 = request(det.detect_upload_obfuscation)
+checks.rule_404 = request(det.detect_php_webshell_body)
+checks.rule_405 = request(det.detect_script_obfuscation)
+checks.rule_412 = request(det.detect_polyglot_upload)
+checks.rule_417 = request(function(b, h) return det.detect_php_webshell_body(b, h, 32768) end)
+checks.rule_439 = request(det.detect_php_numeric_xor_obfuscation)
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,
