@@ -242,7 +242,8 @@ worker started, the times of the last 256 set, from the hook's first line.
 store sleeps, and `cfm_certs_alone_v1()`, asked from a timer in each worker,
 says when it has to wake: 0 not alone, 1 sleep, 2 the breaker is open, 3 the
 store is empty or holds no name, 4 it is damaged, 5 this worker has no reader slot. (3 and 4
-after 3 intervals, 30 s at most; 3 at once when the load at the start failed.)
+after 3 intervals, 30 s at most; 3 at once when the load at the start failed,
+or when the store held no name as the worker started.)
 Nothing is passed on purpose any more, a store behind its file goes on serving
 and says so in the log, and an expired certificate is served, as the Lua does.
 A worker that starts with an empty store loads it before it takes connections

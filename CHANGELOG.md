@@ -149,6 +149,10 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **`cfm_certs_shadow ... alone=on`: every worker asks for the Lua's store at
+  once when the file holds no usable certificate.** A worker that started just
+  after another had loaded such a file waited 3 more intervals before it said
+  so. `own=on`, which every node runs, was never affected.
 - **`cfm_certs_shadow`: no more false `pid N has held the claim over 300s:
   nothing loads until it lets go`.** Two short collisions with the same
   worker, ten minutes apart, were counted as one long hold (seen on virgo,

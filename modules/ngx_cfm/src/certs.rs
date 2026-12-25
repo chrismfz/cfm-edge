@@ -948,6 +948,11 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, mcf: &MainConf) {
         (*w).ev.log = log;
         if (*w).alone && cur_active(h) == NONE {
             cold_start(&mut *w, h, log);
+        } else if (*w).alone && !(*w).own && matches!(callback::names(&*w, h), Some(Ok((0, 0)))) {
+            // another worker loaded a file without one usable certificate
+            // before this one started: as empty here as there, no waiting
+            // (`own=on` has the zone's clock instead)
+            (*w).cb.borrow_mut().cold = true;
         }
         // a pending tick never keeps a worker that is shutting down alive
         (*w).ev.set_cancelable(1);
