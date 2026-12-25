@@ -514,7 +514,8 @@ The one difference: with no table, a WAF exclude by country stops matching.
 
 On the nodes, on at all 8 from 21:19 to 21:21 Athens time (titan first). At
 21:52, half an hour later:
-- 880,848 countries from the table and none left to the daemon;
+- about 250,000 countries from the table since the switch (880,848 since the
+  edges' last restart, 629,200 of them before it) and none left to the daemon;
 - 263,707 ASNs agree since 21:15 and none differs, none on another version, none
   not reported;
 - no worker maps a MaxMind database; each holds 30 to 72 MB (PSS), still
