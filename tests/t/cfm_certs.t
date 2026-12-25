@@ -93,6 +93,47 @@ our $FS = q{
     }
 };
 
+# A worker that dies in a load: while html/armed is there, each worker that
+# starts has 10 ms of its own CPU, then _exit(26). An exit, not a signal: a
+# signal is an [alert], which fails the case. The dump is moved in by a
+# request, and takes far longer than that to load.
+our $KILLED = q{
+    init_worker_by_lua_block {
+        local d = ngx.config.prefix() .. "html/"
+        local f = io.open(d .. "armed")
+        if not f then
+            -- html/touch: the file is another one to stat, with the same content
+            if os.remove(d .. "touch") then
+                os.rename(d .. "dump.json", d .. "t.json")
+                os.rename(d .. "t.json", d .. "dump.json")
+            end
+            return
+        end
+        f:close()
+        local ffi = require "ffi"
+        ffi.cdef [[
+            void _exit(int);
+            void *signal(int sig, void *fn);
+            struct cfm_test_itv { long iv[2]; long va[2]; };
+            int setitimer(int which, const struct cfm_test_itv *new, void *old);
+        ]]
+        ffi.C.signal(26, ffi.cast("void *", ffi.C._exit))
+        local t = ffi.new("struct cfm_test_itv")
+        t.va[1] = 10000
+        assert(ffi.C.setitimer(1, t, nil) == 0)
+    }
+};
+our $PLACE_ONCE = q{
+    location = /put {
+        content_by_lua_block {
+            local d = ngx.config.prefix() .. "html/"
+            os.remove(d .. "armed")
+            assert(os.rename(d .. "big.json", d .. "dump.json"))
+            ngx.say("put")
+        }
+    }
+};
+
 # phase 3c step 2: the daemon's blob and manifest next to the dump. The
 # golden fixture is the dump and the blob cfm_certs' encoder writes for it
 # (modules/cfm_certs/tests/fixtures); CFM's writer is pinned to the same.
@@ -2479,3 +2520,66 @@ put
 --- no_error_log
 ver=v4 holds
 [alert]
+
+
+
+=== TEST 90: the worker loading the first file is killed in it: the file is loaded again, not left for good
+--- http_config eval
+"$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
+--- config eval: $::PLACE_ONCE
+--- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1"
+--- dies_in_claim
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 20
+--- wait: 8
+--- error_log eval
+[qr/the worker loading \S+ died in it, and nothing is loaded: tried again \(2 of 3\)/,
+ qr/loaded ver=v9 complete=1 mode=replace exact=60000 /]
+
+
+
+=== TEST 91: a file that kills every worker loading it: three times, then no more
+--- http_config eval
+"$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
+--- config eval: $::PLACE_ONCE =~ s/os\.remove\(d \.\. "armed"\)//r
+--- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1"
+--- dies_in_claim
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 20
+--- wait: 9
+--- error_log
+tried again (2 of 3)
+tried again (3 of 3)
+--- grep_error_log eval: qr/\d+ of 3|exited with code 26/
+--- grep_error_log_out
+exited with code 26
+2 of 3
+exited with code 26
+3 of 3
+exited with code 26
+--- no_error_log
+loaded ver=
+
+
+
+=== TEST 92: the same, and the daemon re-stamps the file before it is tried again
+--- http_config eval
+"$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
+--- config eval: $::PLACE_ONCE
+--- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1\n>>> touch\n1"
+--- dies_in_claim
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 20
+--- wait: 8
+--- error_log eval
+[qr/the worker loading \S+ died in it, and nothing is loaded: tried again \(2 of 3\)/,
+ qr/loaded ver=v9 complete=1 mode=replace exact=60000 /]

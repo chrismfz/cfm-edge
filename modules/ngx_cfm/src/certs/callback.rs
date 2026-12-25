@@ -288,8 +288,8 @@ pub(super) struct Callback {
     old_since: Option<u64>,
     behind: bool,
     /// `alone=on`: since when the store has been empty or damaged, whether it
-    /// was empty after the load at this worker's start (no waiting then), and
-    /// the last answer of `need`
+    /// was empty at this worker's start, after the first load (no waiting
+    /// then), and the last answer of `need`
     broken_since: Option<u64>,
     pub(super) cold: bool,
     needed: c_int,
@@ -780,7 +780,8 @@ fn need(w: &Worker, h: &Header, cb: &mut Callback, now: u64, log: *mut ngx_log_t
     if w.own {
         return serves(w, h, cb, now, log);
     }
-    let broken = match names(w, h) {
+    let held = names(w, h);
+    let broken = match held {
         // a store without one name answers nobody: as empty as no store
         Some(Err(LOOKUP_EMPTY) | Ok((0, 0))) => NEED_EMPTY,
         Some(Err(_)) => NEED_BAD,
@@ -789,7 +790,8 @@ fn need(w: &Worker, h: &Header, cb: &mut Callback, now: u64, log: *mut ngx_log_t
     };
     let after = ((w.interval as u64 / 1000).max(1) * BROKEN_INTERVALS).min(BROKEN_MAX_SECS);
     let long = lasted(broken != 0, &mut cb.broken_since, now, after);
-    cb.cold &= broken != 0;
+    // only a store seen to hold names ends it, not one that cannot be told now
+    cb.cold &= broken != 0 || held.is_none();
     let (is, why) = if h.cb_off.load(Ordering::Acquire) != 0 {
         (NEED_BREAKER, "the breaker is open")
     } else if w.slot.is_none() {

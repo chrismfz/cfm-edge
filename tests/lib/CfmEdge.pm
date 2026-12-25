@@ -83,7 +83,11 @@ Test::Nginx::Util::add_block_preprocessor(sub {
     }
     my $nel = $block->no_error_log;
     my @p = defined $nel ? (ref $nel ? @$nel : split /\n/, $nel) : ();
-    $block->set_value("no_error_log", [(grep { length } @p), "[alert]",
+    # `--- dies_in_claim`: a case whose worker _exits while it loads a file; the
+    # master frees the claim it held, and says so at [alert]
+    my $alert = defined $block->dies_in_claim
+        ? qr/\[alert\](?!.*cfm_certs_shadow_claim\\?" was locked by)/ : "[alert]";
+    $block->set_value("no_error_log", [(grep { length } @p), $alert,
         defined $block->expects_crit ? () : "[crit]"]);
 });
 
