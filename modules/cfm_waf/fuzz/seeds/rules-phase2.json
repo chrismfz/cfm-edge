@@ -14,5 +14,9 @@
   {"when": {"media_not": ["multipart/*"]}, "where": [{"t": "raw"}], "head": 300, "tf": ["lua_normalize", "plus_to_space"], "match": [{"op": "check", "v": "php_webshell_score"}]},
   {"tag": "OBFUSCATED", "where": [{"t": "raw"}], "head": 400, "tf": ["lowercase"], "match": [{"op": "check", "v": "obfuscation_score"}]}]},
  {"id": 90005, "tag": "IMAGE", "where": [{"t": "file", "ct": ["image/"]}, {"t": "file", "ext": [".jpg", ".php"], "class_not": ["zip"]}], "head": 64, "tf": ["lowercase"],
-  "match": [{"op": "pm", "v": ["<?php", "<script"]}]}
+  "match": [{"op": "pm", "v": ["<?php", "<script"]}]},
+ {"id": 90006, "tag": "NAME", "legs": [
+  {"where": [{"t": "raw"}], "head": 400, "match": [{"op": "check", "v": "multipart_filenames"}]},
+  {"where": [{"t": "file_name"}], "raw_max": 400, "match": [{"op": "check", "v": "upload_filename"}]},
+  {"where": [{"t": "raw"}], "head": 400, "match": [{"op": "check", "v": "zip_php_entry"}]}]}
 ]}

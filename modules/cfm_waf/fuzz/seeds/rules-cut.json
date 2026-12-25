@@ -68,5 +68,9 @@
  {"id": 77, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "php_numeric_xor"}]},
  {"id": 50, "tag": "T", "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii"], "match": [{"op": "pm", "v": ["a", "<"], "negate": true}]},
  {"id": 51, "tag": "T", "where": [{"t": "field"}], "tf": ["plus_to_space"], "match": [{"op": "pm", "v": ["a", "<"], "negate": true}]},
- {"id": 78, "tag": "T", "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii", "lua_normalize"], "match": [{"op": "check", "v": "php_webshell_score"}]}
+ {"id": 78, "tag": "T", "where": [{"t": "field"}], "tf": ["json_doc_unescape_ascii", "lua_normalize"], "match": [{"op": "check", "v": "php_webshell_score"}]},
+ {"id": 79, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "multipart_filenames", "negate": true}]},
+ {"id": 80, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "upload_filename", "negate": true}]},
+ {"id": 81, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "zip_php_entry", "negate": true}]},
+ {"id": 82, "tag": "T", "where": [{"t": "field"}], "match": [{"op": "check", "v": "zip_php_entry"}]}
 ]}

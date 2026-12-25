@@ -1,4 +1,4 @@
--- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs and tests/score.rs: CFM's own functions,
+-- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs and tests/names.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -84,6 +84,15 @@ checks.rule_405 = request(det.detect_script_obfuscation)
 checks.rule_412 = request(det.detect_polyglot_upload)
 checks.rule_417 = request(function(b, h) return det.detect_php_webshell_body(b, h, 32768) end)
 checks.rule_439 = request(det.detect_php_numeric_xor_obfuscation)
+-- rules 401 and 414 (tests/names.rs): the kind of name, not the name
+local function kind(f, head)
+  return request(function(b, h)
+    local tag = f(b, h)
+    return tag and head .. tag:match("^[%w_]+:([^:]*)"):upper():gsub("[^%w]", "_"):gsub("^_", "")
+  end)
+end
+checks.rule_401 = kind(det.detect_upload_filename, "UPLOAD_FNAME_")
+checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,
