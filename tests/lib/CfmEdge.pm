@@ -7,7 +7,8 @@
 #
 # Every case fails on a worker crash ("[alert] ... exited on signal") or a
 # [crit], which Test::Nginx on its own only prints as a WARNING. A case's own
-# no_error_log patterns are kept.
+# no_error_log patterns are kept. The one case that is about a [crit] line says
+# `--- expects_crit` (cfm_waf_request.t: a rule that panics).
 #
 # tests/test-nginx.sh runs the cases side by side, a process each, through
 # three variables (none set: a plain `prove` runs the whole file, as ever):
@@ -57,15 +58,50 @@ if (defined(my $ran = $ENV{CFM_EDGE_RAN})) {
     });
 }
 
+# Test::Nginx reads a list in `--- raw_request` as the pieces of ONE request: only
+# the first of several requests was answered, and its answer the only one compared.
+# `--- raw_requests` is a list of requests, each on a connection of its own.
+{
+    no warnings qw(redefine prototype);
+    my $one = \&Test::Nginx::Socket::get_req_from_block;
+    *Test::Nginx::Socket::get_req_from_block = sub ($) {
+        my $rs = $_[0]->raw_requests;
+        defined $rs ? [map { [{ value => $_ }] } @$rs] : $one->($_[0]);
+    };
+}
+
 Test::Nginx::Util::add_block_preprocessor(sub {
     my $block = shift;
+    if (ref(my $bits = $block->raw_request)) {
+        die $block->name, ": a list in raw_request is one request in pieces: say raw_requests, or raw_request_middle_delay\n"
+            if !defined $block->raw_request_middle_delay || grep { /^[A-Z]+ \S+ HTTP\/1/ } @$bits[1 .. $#$bits];
+    }
+    # what Test::Nginx has no expectation for passes, whatever the answer was: as
+    # many as the requests, and each says something
+    for my $of (qw(raw_requests request pipelined_requests)) {
+        my $rs = $block->$of;
+        next if ref $rs ne "ARRAY";
+        my $said = 0;
+        for my $k (qw(response_body response_body_like response_body_unlike error_code error_code_like
+                      response_headers response_headers_like raw_response_headers_like raw_response_headers_unlike)) {
+            my $w = $block->$k;
+            next if !defined $w;
+            my @w = ref $w eq "ARRAY" ? @$w : ($w);
+            die $block->name, ": ", scalar @$rs, " $of, and not as many $k\n"
+                if @w != @$rs || grep { !defined || !length } @w;
+            $said++;
+        }
+        die $block->name, ": $of, and nothing of the answers is looked at\n"
+            if !$said && !defined $block->ignore_response;
+    }
     my $nel = $block->no_error_log;
     my @p = defined $nel ? (ref $nel ? @$nel : split /\n/, $nel) : ();
     # `--- dies_in_claim`: a case whose worker _exits while it loads a file; the
     # master frees the claim it held, and says so at [alert]
     my $alert = defined $block->dies_in_claim
         ? qr/\[alert\](?!.*cfm_certs_shadow_claim\\?" was locked by)/ : "[alert]";
-    $block->set_value("no_error_log", [(grep { length } @p), $alert, "[crit]"]);
+    $block->set_value("no_error_log", [(grep { length } @p), $alert,
+        defined $block->expects_crit ? () : "[crit]"]);
 });
 
 sub frame { my ($type, $flags, $sid, $payload) = @_;

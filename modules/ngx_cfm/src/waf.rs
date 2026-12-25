@@ -19,7 +19,8 @@
 //! done=1 [nr=<id>,…] <id>:<tag>;t=…`. The whole body goes by the rules that
 //! search it (`"scope": "whole"`, [`Whole`]) and is not kept for them. `nr=` names the rules whose input it did
 //! not have (a part, with `cfm_body` off). A body not read, or cut short, gives
-//! no line ("not found"): not reported, never clean.
+//! no line ("not found"): not reported, never clean. The rules on a request
+//! without its body are asked by the Lua (`waf_request.rs`).
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
@@ -45,7 +46,7 @@ pub static ANY: AtomicBool = AtomicBool::new(false);
 
 /// This worker's set, for `cfm_waf_loaded_v1` (set by init_process from the
 /// worker's own cycle; null outside a worker or without the directive).
-static WORKER_SET: AtomicPtr<RuleSet> = AtomicPtr::new(ptr::null_mut());
+pub(crate) static WORKER_SET: AtomicPtr<RuleSet> = AtomicPtr::new(ptr::null_mut());
 
 unsafe extern "C" fn set_drop(data: *mut c_void) {
     if !data.is_null() {
@@ -108,7 +109,17 @@ pub unsafe extern "C" fn directive(
     }
 }
 
-/// The set of a configuration, if it has the directive and loaded a rule.
+/// How many rules a configuration loaded, on a body and on a request, and the
+/// set's id; None without one.
+pub fn loaded(mcf: Option<&crate::certs::MainConf>) -> Option<(usize, String)> {
+    // SAFETY: as in `active`
+    let s = unsafe { mcf?.waf.as_ref() }?;
+    let n = s.rules.len() + s.request.len();
+    (n > 0).then(|| (n, s.set_id().to_string()))
+}
+
+/// The set of a configuration, if it has the directive and loaded a rule on a
+/// body.
 pub fn active(mcf: Option<&crate::certs::MainConf>) -> Option<&'static RuleSet> {
     let m = mcf?;
     if m.waf.is_null() {
@@ -295,14 +306,29 @@ impl Capture {
     }
 }
 
-/// The request's header lines, in order.
+/// The request's header lines, in order, as CFM's Lua gets them
+/// (`ngx.req.get_headers`): over HTTP/3 nginx keeps `:authority` and Host out of
+/// or beside the list, so both read the host it took from them, first, and no
+/// Host line of the list.
 ///
 /// # Safety
 /// `r` is a live request, and the slices are used only while it is.
-unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
+pub(crate) unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
     let mut hs = Vec::new();
     // SAFETY: the request's header list, alive with it
     unsafe {
+        let of = |s: &ngx_str_t| -> &'a [u8] {
+            if s.data.is_null() || s.len == 0 {
+                return &[];
+            }
+            core::slice::from_raw_parts(s.data, s.len)
+        };
+        let server = &(*r).headers_in.server;
+        let h3 = (*r).http_version == ngx::ffi::NGX_HTTP_VERSION_30 as ngx::ffi::ngx_uint_t
+            && !server.data.is_null();
+        if h3 {
+            hs.push((&b"host"[..], of(server)));
+        }
         let mut part = &raw const (*r).headers_in.headers.part;
         while !part.is_null() {
             let elts = (*part).elts as *const ngx_table_elt_t;
@@ -311,13 +337,11 @@ unsafe fn headers<'a>(r: *mut ngx_http_request_t) -> Vec<(&'a [u8], &'a [u8])> {
                 if h.hash == 0 {
                     continue; // a header nginx removed
                 }
-                let of = |s: &ngx_str_t| -> &'a [u8] {
-                    if s.data.is_null() || s.len == 0 {
-                        return &[];
-                    }
-                    core::slice::from_raw_parts(s.data, s.len)
-                };
-                hs.push((of(&h.key), of(&h.value)));
+                let key = of(&h.key);
+                if h3 && key.eq_ignore_ascii_case(b"host") {
+                    continue;
+                }
+                hs.push((key, of(&h.value)));
             }
             part = (*part).next;
         }

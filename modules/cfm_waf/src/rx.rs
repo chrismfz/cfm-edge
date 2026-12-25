@@ -120,6 +120,13 @@ impl Rx {
         self.dfa.memory_usage() + self.dfa.get_nfa().memory_usage() + price + KEPT
     }
 
+    /// Start afresh: a search that did not end may have left the two tables of
+    /// [`Kept`] apart.
+    pub(crate) fn forget(&self) {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.kept.clear_poison();
+    }
+
     /// Whether `s` holds a match, and where. `more`: more bytes follow it.
     /// `left`: the work it may do besides reading `s` once; what it did is taken
     /// off.

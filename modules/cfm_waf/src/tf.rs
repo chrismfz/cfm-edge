@@ -7,7 +7,9 @@
 //!   `remove_sql_comments` (`cfm_waf_util.lua`) and `lua_base64`
 //!   (`ngx.decode_base64`). `tests/transforms.rs` runs them against the Lua, and
 //!   `tests/score.rs` the two that `detect_php_webshell_body` has inside it:
-//!   `json_doc_unescape_ascii` and `plus_to_space`.
+//!   `json_doc_unescape_ascii` and `plus_to_space`. `cut_query`, `basename` and
+//!   `trim_tilde` are how rules 410, 413 and 104 come to a path's last name
+//!   (`tests/request.rs`).
 //! - **Coraza's**, tested with its own vectors (there too):
 //!   `html_entity`, `remove_nulls`, `compress_ws`, `cmdline`, `escape_seq`.
 //!
@@ -33,6 +35,12 @@ pub enum Tf {
     CompressWs,
     Cmdline,
     EscapeSeq,
+    /// Up to the first `?` or `#`, unless the value opens with it.
+    CutQuery,
+    /// What follows the last `/`.
+    Basename,
+    /// Without one `~` at its end (an editor's copy).
+    TrimTilde,
 }
 
 /// What a transform made of a value.
@@ -61,6 +69,9 @@ pub fn lookup(name: &str) -> Option<Tf> {
         "compress_ws" => Tf::CompressWs,
         "cmdline" => Tf::Cmdline,
         "escape_seq" => Tf::EscapeSeq,
+        "cut_query" => Tf::CutQuery,
+        "basename" => Tf::Basename,
+        "trim_tilde" => Tf::TrimTilde,
         _ => return None,
     })
 }
@@ -70,6 +81,7 @@ impl Tf {
     pub fn work(self) -> usize {
         match self {
             Tf::Php | Tf::Lowercase | Tf::RemoveNulls | Tf::PlusToSpace => 1,
+            Tf::CutQuery | Tf::Basename | Tf::TrimTilde => 1,
             Tf::HtmlEntity => 12, // a name is looked up letter by letter
             _ => 3,
         }
@@ -103,6 +115,20 @@ impl Tf {
             Tf::Cmdline => done(cmdline(s)),
             Tf::EscapeSeq if !has(b'\\') => Out::Same,
             Tf::EscapeSeq => done(escape_seq(s)),
+            // of a value cut short the end is not known
+            Tf::Basename | Tf::TrimTilde if cut => Out::Undecodable,
+            Tf::CutQuery => match s.iter().position(|c| matches!(c, b'?' | b'#')) {
+                None | Some(0) => Out::Same,
+                Some(n) => Out::New(s[..n].to_vec()),
+            },
+            Tf::Basename => match s.iter().rposition(|&c| c == b'/') {
+                None => Out::Same,
+                Some(n) => Out::New(s[n + 1..].to_vec()),
+            },
+            Tf::TrimTilde => match s {
+                [rest @ .., b'~'] => Out::New(rest.to_vec()),
+                _ => Out::Same,
+            },
         }
     }
 }

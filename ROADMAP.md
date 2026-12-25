@@ -387,8 +387,8 @@ Done (spec `--without-*`):
   - node by node, canary first, with an `edge_health` check of the served
     certificate's serial against the daemon's index before anything relies
     on it (CFM side);
-  - no panic reaches nginx (`panic = "abort"` kills one worker, the master
-    starts another), every input fuzzed (`make fuzz-certs`), ASan runs as
+  - no panic reaches nginx (one that arrives at an `extern "C"` function ends the
+    worker, the master starts another), every input fuzzed (`make fuzz-certs`), ASan runs as
     for any `ngx_cfm` change, no new crate (`cfm_certs` has no
     dependency).
 

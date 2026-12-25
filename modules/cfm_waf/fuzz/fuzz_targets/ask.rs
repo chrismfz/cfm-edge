@@ -1,0 +1,39 @@
+#![no_main]
+// The rules on a request without its body (rules 104, 336, 410, 413, 602 and 612
+// as CFM ships them) against any request. The input is split on 0xff: method,
+// path, query, host, cookie, then header name/value pairs. No rule may panic (a
+// fuzz build aborts on one), every rule must answer within the budget for a
+// request as long as nginx takes, and a hit's value stays short.
+use libfuzzer_sys::fuzz_target;
+use std::sync::OnceLock;
+
+fn set() -> &'static cfm_waf::RuleSet {
+    static S: OnceLock<cfm_waf::RuleSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let rules = [
+            include_str!("../../tests/fixtures/rule-104.json"),
+            include_str!("../../tests/fixtures/rule-336.json"),
+            include_str!("../../tests/fixtures/rule-410.json"),
+            include_str!("../../tests/fixtures/rule-413.json"),
+            include_str!("../../tests/fixtures/rule-602.json"),
+            include_str!("../../tests/fixtures/rule-612.json"),
+        ];
+        let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+        assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
+        s
+    })
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut it = data.split(|&b| b == 0xff);
+    let method = it.next().unwrap_or(b"");
+    let (uri, query, host, cookie) = (it.next(), it.next(), it.next(), it.next());
+    let rest: Vec<&[u8]> = it.collect();
+    let headers: Vec<(&[u8], &[u8])> = rest.chunks(2).map(|c| (c[0], *c.get(1).unwrap_or(&&b""[..]))).collect();
+    let q = cfm_waf::Asked { method, uri, raw_uri: uri, query, host, cookie, headers: &headers };
+    let a = set().ask(&q);
+    assert!(a.faults.is_empty() && (a.unread.is_empty() || data.len() > 64 << 10));
+    for h in &a.hits {
+        assert!(h.value.len() <= 128 && !h.tag.is_empty());
+    }
+});

@@ -1,4 +1,5 @@
--- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs and tests/names.rs: CFM's own functions,
+-- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
+-- tests/names.rs and tests/request.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -93,6 +94,41 @@ local function kind(f, head)
 end
 checks.rule_401 = kind(det.detect_upload_filename, "UPLOAD_FNAME_")
 checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
+-- rules 104, 336, 410, 413, 602 and 612 (tests/request.rs) on a request without its
+-- body: method, path, host and then each header's name and value, its length and a :
+-- in front of each
+local function asked(f)
+  return function(s)
+    local v, at = {}, 1
+    while at <= #s do
+      local n, e = s:match("^(%d+):()", at)
+      v[#v + 1], at = s:sub(e, e + n - 1), e + n
+    end
+    -- as ngx.req.get_headers() has them, and then as CFM trims them
+    local h = {}
+    for i = 4, #v, 2 do
+      local k, old = v[i]:lower(), nil
+      old = h[k]
+      if old == nil then h[k] = v[i + 1]
+      elseif type(old) == "table" then old[#old + 1] = v[i + 1]
+      else h[k] = { old, v[i + 1] } end
+    end
+    h = u.waf_request_headers({ get_headers = function() return h end })
+    return f(v[1], v[2], v[3], h) or "nil"
+  end
+end
+checks.rule_104 = asked(function(m, uri, host) return det.detect_secret_file_path(m:lower(), uri, host) end)
+checks.rule_336 = asked(function(_, _, _, h) return det.detect_scanner_ua(h) end)
+checks.rule_410 = asked(function(_, uri)
+  local tag, known = det.detect_webshell_path(uri)
+  return not known and tag
+end)
+checks.rule_413 = asked(function(_, uri)
+  local tag, known = det.detect_webshell_path(uri)
+  return known and tag
+end)
+checks.rule_602 = asked(function(_, _, _, h) return det.detect_ip_host(u.header_string(h.host)) and "IP_HOST" end)
+checks.rule_612 = asked(function(m, uri, _, h) return det.detect_fetch_metadata_missing(h, m, uri) end)
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,

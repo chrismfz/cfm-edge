@@ -1,7 +1,8 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
-(what that changed is in the text). No code yet.** The engine, the rules file and
+(what that changed is in the text). Step A's first part is in cfm-edge (engine 7,
+"As built" at the end); CFM asks nothing yet.** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
 remaining rules need.
 
@@ -313,3 +314,38 @@ there.
 3. **Whether step D waits for step C.** They do not need each other; the CVE rules
    could go before SQLi and XSS. Proposed: keep the order, since C has the hits
    that prove the shared code.
+
+## As built: engine 7, the entry and the first six rules
+
+`cfm_waf/src/request.rs`, `ngx_cfm/src/waf_request.rs`. What the plan left open
+or said otherwise:
+
+- **A rule says `"phase": "request"`** and stands in the same file and array.
+  Such a rule reads only `uri`, `raw_uri`, `query`, `host`, `cookie` and `header`;
+  a body's rule reads none of the first five. An engine 6 leaves it out by its
+  `engine_min`, and everything else in the file runs.
+- **The call has no body fields yet.** Both structs start with their size, so they
+  come with step C, behind the others, and an older caller stays understood. The
+  same goes for a hit's number and flags: there, and 0.
+- **A value the caller does not give matches nothing**, a negated operator
+  included. An empty one is a value.
+- **The lists stay in the rules file.** An operator may give its strings by tag
+  (`{"GIT": ["/.git/"], …}`), and the first string in the file's order that is there
+  names the hit, as the Lua's tables do. So 104 is 12 legs of data, not a Rust function; only 602 and the browser version
+  of 612 are checks.
+- **The value a hit carries** is what the operators saw, after the transforms, at
+  most 128 bytes: 410 and 413 give the file's name so.
+- **Left to the Lua's translator** for 104: the host that is cPanel's web disk
+  (point 10). The path `/remote.php/` and cPanel's own `/cpsessN/` are in the rule.
+- **The budget is 4 MB of matching** a request, as a body's. CFM's edge takes
+  header lines of 64 KB: a path, a User-Agent, an Accept and a Host of 64 KB each,
+  beside 990 other headers or four lines of white space, are answered by all six in under 1 ms, whatever they
+  are made of (`tests/request.rs`). What the transforms leave of a value is made
+  once a request, however many conditions ask for it.
+- **The headers are the Lua's**, over HTTP/3 too: there `ngx.req.get_headers` makes
+  up a Host line from what nginx took the site from, and so does the module.
+- **A fault:** `catch_unwind` around the walk over the rules, not one each, so a
+  request without one pays once; after a fault the walk goes on behind that
+  rule. What the rules share (the Content-Type) is read before the walk, in a catch
+  of its own: a fault there blames no rule. A test-only check, `test_fault`, panics on the value `fault`, and loads in
+  no body rule, so the test runs on the binary that ships.

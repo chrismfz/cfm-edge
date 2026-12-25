@@ -6,12 +6,17 @@
 //! the module writes the hits to `$cfm_waf_hits` ([`RuleSet::line`]) and CFM's
 //! Lua decides on them as it does on its own detectors' tags.
 //!
+//! The rules on a request without its body are asked by the Lua itself
+//! ([`RuleSet::ask`], [`request`]).
+//!
 //! Pure Rust, no `unsafe`, no panic on any input; `fuzz/` runs the loader and
-//! the matcher.
+//! the matcher. A panic in a request's rule all the same costs that rule's
+//! answer, not the worker.
 
 #![forbid(unsafe_code)]
 
 pub mod checks;
+pub mod client;
 pub mod entities;
 pub mod form;
 pub mod hidden;
@@ -19,6 +24,7 @@ pub mod json;
 pub mod names;
 pub mod php;
 mod present;
+pub mod request;
 pub mod rules;
 pub mod rx;
 pub mod score;
@@ -30,6 +36,7 @@ pub use rules::{
     escape, Body, BodyStatus, Hit, Needs, Part, Request, Rule, RuleSet, BUDGET, CLASSES, ENGINE,
     FILE_VERSION, WINDOW_DEFAULT,
 };
+pub use request::{Answer, Asked, SHARED};
 pub use whole::Whole;
 
 /// How many of a body's first bytes the `raw_head` target reads.

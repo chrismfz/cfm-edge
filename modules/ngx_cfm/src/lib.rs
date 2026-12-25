@@ -40,9 +40,10 @@
 //! directive there is no zone and no timer, and both variables are not found.
 //!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
-//! itself (`cfm_body`) is safe Rust that does not panic on any input; the
-//! release profile aborts on a panic, so a bug kills one worker (the master
-//! starts another) and never unwinds through nginx.
+//! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
+//! never unwinds through nginx: every function it calls is `extern "C"`, which
+//! aborts there, so a bug kills one worker (the master starts another). Only the
+//! rules of `cfm_waf_request_v1` are caught before that (`waf_request.rs`).
 
 use core::ffi::{c_char, c_void};
 
@@ -51,6 +52,7 @@ mod geo;
 mod shared;
 mod status;
 mod waf;
+mod waf_request;
 use core::ptr;
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -404,14 +406,14 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: the cycle's http main conf, if there is an http block
     let mcf = unsafe { Module::main_conf(&*cycle) };
     waf::init_worker(mcf);
-    match waf::active(mcf) {
-        Some(s) => {
+    match waf::loaded(mcf) {
+        Some((n, set)) => {
             ngx_log_error!(
                 NGX_LOG_INFO,
                 log,
                 "ngx_cfm: cfm_waf_rules: {} rules loaded, set={}",
-                s.rules.len(),
-                s.set_id()
+                n,
+                set
             );
         }
         None if waf_on => {

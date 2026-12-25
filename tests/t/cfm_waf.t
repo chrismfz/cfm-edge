@@ -151,7 +151,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=6 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=7 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -247,7 +247,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=6 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=7 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -264,7 +264,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=6 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=7 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -310,7 +310,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=6 416=1 402=0 other=0 short=0
+v1=7 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -767,7 +767,7 @@ my $pm = sub { qq({"op": "pm", "v": ["$_[0]"]}) };
   [6, '"cmdline"', $pm->("cat/etc")],
   [7, '"escape_seq"', $pm->("AB")],
   [8, '"lua_base64"', $pm->("<?php")])
---- raw_request eval
+--- raw_requests eval
 [map { "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 1\r\nX-A: $_\r\n\r\na" }
   "%253C%3FPHP &lt;SCRIPT un/*x*/ion a\\u0027b", "x \t y c^a\"t /etc \\x41\\102", "PD9waHAg"]
 --- response_body_like eval
@@ -793,7 +793,7 @@ my $pm = sub { qq({"op": "pm", "v": ["$_[0]"]}) };
   [7, '"lua_normalize"', '{"op": "pm", "v": ["%3c"]}', '"multi": true, '],
   [8, '"lua_normalize"', '{"op": "pm", "v": ["%3c"]}'],
   [9, '', '{"op": "rx", "v": "a(?=b)"}'])
---- raw_request eval
+--- raw_requests eval
 [map { "POST /up HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 1\r\nX-A: $_\r\n\r\na" }
   "x=SyStem ( \$_GET[1])", "xy.php", "a\xffb", "a%zz", "%3c", "clean"]
 --- response_body_like eval
@@ -813,7 +813,7 @@ my $pm = sub { qq({"op": "pm", "v": ["$_[0]"]}) };
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules('{"id": 1, "tag": "T", "where": [{"t": "raw"}], "head": 32768, "match": [{"op": "rx", "v": "a[ab]{100}c"}]}', $::R416)
---- raw_request eval
+--- raw_requests eval
 srand(7);
 my $bad = join "", map { rand() < 0.5 ? "a" : "b" } 1..32768;
 [::post("/up", $bad), ::post("/up", "x" x 9000 . "a" x 101 . "c"), ::post("/up", $bad), ::post("/up", "x")]
@@ -859,7 +859,7 @@ enough bad=0
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n$::RULES5"
---- raw_request eval
+--- raw_requests eval
 [::post("/up", ::mp(["up", "a.jpg", "." x 40000 . 'Marker $_GET[1]']), ct => $::MP),
  ::post("/up", ::mp(["pad", undef, "." x 40000], ["q", undef, "x MARKER"]), ct => $::MP),
  ::post("/up", "pad=" . "." x 40000 . "&q=x+M%41RKER+y", ct => "application/x-www-form-urlencoded"),
@@ -883,7 +883,7 @@ my $q = ::mp(["pad", undef, "." x 40000], ["q", undef, "x MARKER"]);
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n$::RULES5"
---- raw_request eval
+--- raw_requests eval
 [::post("/up", "marker" . "." x 40000 . "marker"), ::post("/up", "." x 32762 . "marker"), ::post("/up", "." x 32763 . "marker")]
 --- response_body_like eval
 [qr/ done=1 1:W1;t=raw;o=6;past=0 1:W1;t=raw;o=40012;past=1\]$/,
@@ -933,7 +933,7 @@ qr/ done=1 1:W1;t=raw;o=@{[index($b, "marker") + 6]};past=1 2:W2;t=file;k=up;o=@
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules(::whole(2, "file", "marker", '$_get['))
---- raw_request eval
+--- raw_requests eval
 my @d = map { ["f$_", "a.txt", $_ % 2 ? 'marker marker $_GET' : '$_GET[ $_GET[ marke'] } 1..300;
 [::post("/up", ::mp(@d, ["last", "a.txt", '$_GET[1] marker']), ct => $::MP), ::post("/up", ::mp(@d), ct => $::MP)]
 --- response_body_like eval
@@ -1015,7 +1015,7 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules($::R402)
---- raw_request eval
+--- raw_requests eval
 [map { ::post("/up", ::mp(['t', undef, 'x'], ['up', 'a.jpg', $_]), ct => $::MP) }
   '..<?=/**/1.SYSTEM("id")?>', '..<?= DEBUG ? "on" : "off" ?>', "." x 2048 . '<?=$x',
   '..<? $_GET[1]', '..<Script Language="PHP"> $_COOKIE[1]', '<?xml version="1.0"?> $_GET[1]', '..<?xml:$_GET[1]']
@@ -1035,7 +1035,7 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules($::R415)
---- raw_request eval
+--- raw_requests eval
 [map { ::post("/up", ::mp(['t', undef, '<?php <jsp:'], ['a', 'a.jpg', 'x'], ['up', 'b.jpg', "\xff\xd8\xff" . $_]), ct => $::MP) }
   '<?PHP f()', '<? Echo $a; f();', '<JSP:x', "<?ABC(\xff", "<?ABC(\xff <JSP:x", '<?xml version="1.0"?>',
   "." x 15000 . '<? system($a);', "." x 16384 . '<?php']
@@ -1056,7 +1056,7 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules($::R43x)
---- raw_request eval
+--- raw_requests eval
 [(map { ::post("/up", $_) }
   '$f = $t_o[61].$t_o[7] . $t_o[34];', '$t[1].$t[2].$T[3]',
   'EVAL(@$a($b("' . "QUJD" x 50 . '")))', 'eval($a($b("' . "QUJD" x 49 . '")))',
@@ -1083,7 +1083,7 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules($::R40x)
---- raw_request eval
+--- raw_requests eval
 my $form = "application/x-www-form-urlencoded";
 my $shell = '<?php eval($_POST[1]);';
 my $obf = 'eval(gzinflate(base64_decode($x)));';
@@ -1101,7 +1101,7 @@ my $obf = 'eval(gzinflate(base64_decode($x)));';
 --- response_body_like eval
 [qr/ done=1 404:RAW_EVAL_POST;\S+ 417:RAW_EVAL_POST;\S+\]$/, qr/ done=1\]$/,
  qr/ done=1\]$/,
- qr/ done=1 417:RAW_EVAL_POST;\S+\]$/,
+ qr/ done=1 405:OBFUSCATED_[0-9A-F]{4};\S+ 417:RAW_EVAL_POST;\S+\]$/,
  qr/ done=1 417:RAW_EVAL_POST;\S+\]$/,
  qr/ done=1 417:RAW_EVAL_POST;t=field;\S+\]$/,
  qr/ done=1\]$/,
@@ -1118,7 +1118,7 @@ my $obf = 'eval(gzinflate(base64_decode($x)));';
 --- config eval: $::Config
 --- user_files eval
 ">>> rules.json\n" . ::rules($::R4names)
---- raw_request eval
+--- raw_requests eval
 sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" . "x" x 20 }
 [::post("/up", ::mp(["up", "a.PHP", "x"]), ct => $::MP),
  ::post("/up", ::mp(["up", "a.jpg", "x"], ["up2", "b/.user.ini", "x"]), ct => $::MP),

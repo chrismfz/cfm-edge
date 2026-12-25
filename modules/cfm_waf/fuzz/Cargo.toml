@@ -52,3 +52,10 @@ path = "fuzz_targets/ops.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ask"
+path = "fuzz_targets/ask.rs"
+test = false
+doc = false
+bench = false
