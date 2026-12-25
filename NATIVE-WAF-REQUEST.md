@@ -1,8 +1,9 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
-**Status: plan, 2026-12-25. No code yet; to be reviewed before any.** The
-engine, the rules file and how a rule moves are in `NATIVE-WAF.md`; this file
-adds only what the remaining rules need.
+**Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
+(what that changed is in the text). No code yet.** The engine, the rules file and
+how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
+remaining rules need.
 
 Operator, 2026-12-25: every rule moves, the CVE rules and the counters too,
 so that nothing is left in a Lua that is on its way out. Speed is not the
@@ -10,9 +11,9 @@ reason, but the edge must not get slower by it.
 
 ## Where we are
 
-CFM has 142 rules. 26 read a body and run in the engine, in shadow since
-2026-12-25. **116 are Lua only.** What they did on the 8 nodes from 2026-12-19
-to 2026-12-25 (headline hits, `cfm.waf.log`):
+CFM has 142 rules. 26 read a body and run in the engine, in shadow. **116 are
+Lua only.** What they did on the 8 nodes from 2026-12-19 to 2026-12-25 (headline
+hits, `cfm.waf.log`):
 
 | Hits in the week | Rules | What it means for the move |
 |---|---|---|
@@ -21,40 +22,42 @@ to 2026-12-25 (headline hits, `cfm.waf.log`):
 | 1 to 19 | 31 | shadow helps, the fixtures carry the proof |
 | none | 37 | **shadow proves only that they stay silent**; see "Evidence" |
 
-What `waf.check()` costs on a GET today (LuaJIT, this repo's container; not a
-node):
+What `waf.check()` costs on a GET today (LuaJIT in a container, not a node):
 
 | Request | Median | Where it goes |
 |---|---|---|
 | GET, no query | 31 µs | 89 functions, none above 2.6 µs |
 | GET, an ordinary shop query with ad parameters (190 bytes) | 134 µs | 91 functions; the first eight take half |
 
-So a native GET pass has something to win only on requests with a query, and
-**in shadow it can only add**: the Lua still runs all of it.
+So a native pass can win something on requests with a query, and **in shadow it
+can only add**: the Lua still runs all of it.
 
-## What is missing: nine things
+## What is missing
 
 1. **An entry for a request without a body.** `$cfm_waf_hits` is computed in
    the body filter, at the body's last buffer.
-2. **Targets:** `uri`, `raw_uri`, `method`, `query`, `cookie`, every header, and
-   the four scan texts the Lua rules share.
-3. **The fields as PHP registers them** (`args_get`, `args_post`, `cookie` by
-   name). The hard part: a difference from PHP is a way around the WAF.
-4. **The structure of a multipart body** (part headers, where PHP stops), for
+2. **Another way for the Lua to ask.** Today's was made for 26 rules on a POST.
+3. **Targets:** `uri`, `raw_uri`, `method`, `query`, `cookie`, the headers as the
+   twins read them, and the texts the Lua rules share.
+4. **The fields as PHP registers them.** The hard part: a difference from PHP is
+   a way around the WAF.
+5. **The structure of a multipart body** (part headers, where PHP stops), for
    the CVE rules about PHP's own parser.
-5. **What happened to the body:** read, cut, not read, held back for a second
-   pass, without a length. 13 rules decide on that.
-6. **About 60 named checks:** a Rust function for each detector with logic of
-   its own.
-7. **Several rule ids from one detector** (10011 / 10042, 10027 / 10028, 10034 /
-   10035, 10039 / 10040 / 10041, 10031 / 10033, 410 / 413, 604 / 613, 311 to 317).
-8. **Counters** (501, 512, one check of 502).
-9. **What only the host knows:** trusted proxies, Jetpack's networks, the
-   client key, cPanel's own config, whether the location streams the body.
-
-Not needed: a JSON or XML parser. The Lua has none: its rules look for keys and
-markers in the text, and the engine does the same. A real JSON reader stays
-the later engine `NATIVE-WAF.md` describes, for new rules.
+6. **What happened to the body:** read, cut, not read, held back for a second
+   pass, without a length.
+7. **About 60 named checks:** a Rust function for each detector with logic of
+   its own. Among them the small readers the Lua wrote by hand: keys in a JSON
+   text, names in an XML text, the method names of an XML-RPC call (CDATA,
+   comments and entities included). They are ported as they are and fuzzed. A real
+   JSON reader stays the later engine of `NATIVE-WAF.md`.
+8. **Richer answers:** a score (201), a second value (410 / 413 "known", 10018 /
+   10020 "logged in", 511 "a real pingback"), evidence (10034, 10036), and
+   detectors that feed several rules: 311 to 317, 329 / 333, 410 / 413,
+   510 / 511, 10011 / 10042, 10018 / 10020, 10027 / 10028, 10034 / 10035,
+   10039 / 10040 / 10041.
+9. **Counters** (501, 512, one check of 502).
+10. **What only the host knows:** trusted proxies, Jetpack's networks, the
+    client key, cPanel's own config, whether the location streams the body.
 
 ## 1. The entry: one call from the Lua
 
@@ -62,17 +65,13 @@ the later engine `NATIVE-WAF.md` describes, for new rules.
 start of `waf.check()`, not a second nginx variable:
 
 - **The Lua gives what its twins read**: `uri`, `args`, `raw_uri`, `method`,
-  `host`, `cookie`, the body as it got it, and flags. Both sides then read the
-  same bytes, also after the Lua changed the request (`cfm_nc` stripped from the
-  query, a resumed POST). A variable would have to guess at that.
-- **The headers come from nginx's own list**, through `r`: copying a Lua table
-  costs more than the scan. A list longer than `max_header_lines` is "not
-  reported".
-- **`flags`** say what the body is (missing point 5) and what the host knows
-  (point 9). Those answers stay the Lua's, which already has them.
-- **The answer** is 0 when every loaded request rule ran and none hit: no
-  string is made, and that is nearly every request. Else a line of the
-  `$cfm_waf_hits` form, for the same reader: `nr=` for a rule without its input.
+  `host`, `cookie`, the body as it got it, `max_header_lines`, and flags. Both
+  sides then read the same bytes, also after the Lua changed the request
+  (`cfm_nc` stripped from the query, a resumed POST). An input that is **absent**
+  is not an empty one: the panel ports give no `raw_uri`.
+- **The flags say what the body is** (point 6), from the first step on.
+- **What the host knows stays a Lua gate** (point 10), asked only when the engine
+  has a hit, never worked out for every GET.
 - **It is called again** where `waf.check()` runs again (the burn-in pass), and
   from the panel ports with "body not read".
 - **It solves the resumed POST too.** A body the Lua put back never passed the
@@ -83,50 +82,114 @@ start of `waf.check()`, not a second nginx variable:
 An older cfm-edge has no such symbol: the Lua sees that once per worker, and its
 twins decide, as today.
 
-**The Lua side does not change.** `native_says_clean` and `native_decide` stay as
-they are, one question per rule at its own place, so the excludes, the order and
-the early end at a block keep working. Asked for 116 rules this costs 1.5 µs a
-request (measured), so nothing cleverer is needed.
+**Memory.** The request pointer comes from lua-resty-core's `get_request`; without
+one, the answer is "not reported". The Lua strings stay referenced from `ctx`
+for the length of the call (a pointer in a C struct keeps nothing alive). The
+answer lies in a buffer of the worker, valid until the next call, and the Lua
+copies it at once.
+
+### Headers
+
+They come from nginx's own list, but **read as the twins read them**:
+
+- every value trimmed, except Content-Length and Transfer-Encoding, as
+  `waf_request_headers` does;
+- a repeated header is what each rule makes of it today, and the check says
+  which: the first non-empty line (most), every line (10025), skipped (308), a
+  finding in itself (608, 610, 613), joined with `, ` (Content-Type);
+- more lines than `max_header_lines`: not reported.
+- 308, 321 and 328 walk the headers in no fixed order, so when two match, the
+  Lua names either. There only the kind of hit is compared.
+
+### How the Lua asks
+
+`native_says_clean` and `native_decide` do not fit, and the first draft of this plan
+was wrong to keep them. Asked rule by rule, 116 clean rules cost 10 to 18 µs a
+request (measured). Their line refuses a tag with `:` or a lowercase letter, which
+ten of these rules have; one such tag makes the whole line unreadable. And
+detectors that return `false` would count as a disagreement on every request.
+So the request rules get a path of their own:
+
+- **One answer, one settlement.** The call returns a number: 0 = every loaded
+  rule was asked and none hit. A twin that hits leaves its tag; at the end of
+  `check()` both sides are compared **once**. Nothing on either side, nearly
+  every request, is one counter. About 3 µs for 116 rules, measured on a mock-up.
+- **A hit is a record, not a line:** rule, kind, number (score), flags (the second
+  value), offset, and up to 128 bytes of evidence. Client bytes never stand in a
+  tag. Each rule has a small translator from the record to the tag the Lua
+  gives today.
+- **A rule may be asked in two forms** (10028 is); each has its own kind.
+- **"Which twins ran" is noted**, so a rule that was excluded, or came after a
+  block that ended the check, is never a disagreement.
+- **At "native"** a clean answer spares all twins at native together, but on 1
+  request in 64, where all run and are compared. A hit always runs its twin.
+- **One summary line per worker** each five minutes, not one per rule: with GETs
+  every rule would write one in every window.
+
+The 26 body rules keep their path.
+
+### Limits an operator may change
+
+These rules also read `uri_scan_len` and `body_scan_budget` (a table), and the
+scores and windows. Today one changed limit sends every rule back to shadow.
+Here a limit sends back **the rules that read it**, and the table is compared
+key by key. A score or a threshold is only compared with, so the Lua keeps doing
+that on the number in the record.
 
 ### A fault must not cost a GET
 
 The crates are built with `panic = "abort"`. Today a bug in a check can kill a
 worker on a crafted POST; from here on, on any request. So, in the first PR:
 
-- the module is built to unwind, and this one call catches a panic: the answer
-  is "not reported", the Lua decides, and the log gets a `[crit]` line (which
-  fails every test). Every other exported function keeps aborting;
-- the PR measures what that does to the binary and checks its hardening. If it
-  cannot be had cleanly, we stay with abort, and the fuzzer and the ASan build
-  carry it alone.
+- the module is built to unwind, and **each rule** is run so that a panic makes
+  only that rule "not reported", and its Lua decides. Tried with a small library
+  linked as ours is (`-static-libgcc`, no `libgcc_s` needed); to be shown on EL8
+  with the pinned toolchain;
+- a rule that faulted three times is dropped in that worker. The log line is
+  `[crit]`, which fails every test, and limited, because a sender can repeat it;
+- the pattern cache is thrown away after a fault: it outlives the request;
+- it does not catch a stack overflow, a loop or failed memory. The match budget,
+  the fuzzer and the ASan build stay for those.
 
-The match budget holds here as for a body, and what it cuts off is `nr=`.
+If it cannot be had cleanly, we stay with abort.
 
-## 2. The scan texts
+**While a rule has its twin, "not reported" is safe.** Once the twin is gone, a
+request that spends the budget, breaks a rule or has too many headers would pass
+unread, and the sender can choose that. What such a request gets is decided
+before the first of these rules loses its Lua (open question 1).
 
-Most general rules do not read the request but one of four texts, made once:
+## 2. The texts
 
-| Name | The Lua's | Made of |
-|---|---|---|
-| `scan_query` | `get_scan_ua` | path `?` query, 8 KB each, `%xx` twice, lowercase |
-| `scan_args` | `get_norm_args`, `_wide` | the query alone, 2 KB or 8 KB |
-| `scan_all` | `get_norm_ab` | query `&` body, each to its own budget, JSON escapes undone |
-| `scan_body` | `get_norm_body` | the body alone, the same way |
+Most general rules read not the request but a text made from it once:
 
-and, for SQLi, each of the first and third without SQL comments.
+| Name | The Lua's | Made of | Read by |
+|---|---|---|---|
+| `scan_query` | `get_scan_ua` | path `?` query, 8 KB each, `%xx` twice, lowercase | most of step B |
+| `scan_query_nodata` | `get_scan_ua_nodata` | the same, the path cut at a `data:` URI | 302 |
+| `scan_args` | `get_norm_args`, `_wide` | the query, 2 KB or 8 KB | 306, 310 to 317, 335, 801 |
+| `scan_all` | `get_norm_ab` | query `&` body, each to its own budget, JSON escapes undone | most of step C |
+| `scan_body` | `get_norm_body` | the body alone, the same way | 330 |
+| `body_lower` | `get_body_lc` | the first 2 KB of the body, lowercase, not decoded | 322 to 325, 327 |
+| SQL texts | `get_sqli_ua`, `_ab` | `scan_query` and `scan_all` without SQL comments, two forms each; the query is stripped by other rules than the body | 301, 309, 319, 334 |
 
-They become targets with these names, made only if a loaded rule reads them.
-They decode twice, which PHP never does. That stays while a rule has a twin: we
-first move a rule as it is, and only then ask whether it should read
-otherwise. **A move never changes a rule.**
+320 also reads the query with `+` as a space, 332 each parameter by itself,
+605 and 606 the raw bytes, 702 a longer query. Those are their checks' own.
+
+A text is made only if a loaded rule reads it. They decode twice, which PHP never
+does. That stays while a rule has a twin: we first move a rule as it is, and
+only then ask whether it should read otherwise. **A move never changes a rule.**
 
 ## 3. The fields PHP sees
 
 The Lua reader (`php_request_fields`) is checked against a real PHP: 414 recorded
 requests in CI, and a random run by hand. The native reader:
 
-- takes multipart from `cfm_body`'s scanner, which follows PHP's `rfc1867.c` and
-  has its own PHP oracle, and queries and forms from the reader rule 404 uses;
+- **reads the buffer the call was given**, also when `cfm_body` is off: the twin
+  sees 32 KB, the streaming scanner the whole body, and mixing them would make
+  every large upload a disagreement. Multipart goes through `cfm_body`'s scanner
+  code, which follows PHP's `rfc1867.c` and has its own PHP oracle;
+- gives the fields by name **and the plain list of pairs in order**, which 329,
+  333, 10011, 10029, 10030, 10038 and 10043 walk;
 - **registers at least every field PHP does, with PHP's value.** It may report
   more (every value of a repeated name, a part behind a `MAX_FILE_SIZE` cut), as
   the Lua does on purpose;
@@ -140,27 +203,31 @@ It is a PR of its own, reviewed on its own, with no rule in it.
 ## 4. Counters
 
 Matching and counting are two things. The engine says that a request counts (a
-login POST with a password field); a second call counts it:
-`cfm_rate_v1(rule, key, window)` returns the count in the window.
+login POST with a password field) and for which kind of login page; a second call
+counts it: `cfm_rate_v1(rule, kind, key, window)` returns the count.
 
-- **The store** is a table in the module's shared memory, of fixed size, written
-  with atomic operations and no lock, as the geo table is. The key is a keyed
-  hash of rule and client, so nobody can choose keys that collide. When a
-  bucket is full, the entry whose window ends first goes, and the module counts
-  that.
-- **The window** opens at the first hit and does not move, as today. The
-  threshold stays the Lua's to compare: operators do change it.
-- **The client key** is the Lua's (`cfm_selfip.count_key`: an IPv6 client is its
-  /64, a guarded one its address).
-- **It survives a reload, and starts empty after a hot upgrade or a restart.**
-  So does the Lua's dictionary today. The windows are 20 to 60 seconds.
-- **The switch differs from other rules.** At "native" a clean answer spares the
-  Lua twin; a counter that is spared no longer counts. So for these three the
-  Lua goes on counting until its code goes. It costs a dictionary write on a
-  login POST, and going back is then instant.
-- No count in the burn-in pass or under `critical_only`, as today.
-
-`rate` in the rules file (reserved since engine 2) names the window and the key.
+- **The key** is rule, kind (501 counts each kind of login page apart) and the
+  Lua's client key (`cfm_selfip.count_key`: an IPv6 client is its /64, a guarded
+  one its address).
+- **The window and the threshold come from the Lua with each call**: operators
+  change them. The window opens at the first hit and does not move, and a
+  threshold of 1 needs two hits, all as today.
+- **The store:** one 64-bit word per entry (a part of the key's hash, the end of
+  the window, the count), changed by compare-and-swap. So there is no lock, and no
+  half-written entry when a worker dies. 65,536 entries are 512 KB. The hash has a
+  secret of its own, so nobody can choose keys that collide.
+- **When a bucket is full** an expired entry goes first, then the one with the
+  **lowest count**. Taking the oldest would let a flood from many /64s push out
+  the counter that is about to reach its threshold. A test floods it, and the
+  module counts what was pushed out.
+- **It survives a reload, and starts empty after a hot upgrade or a restart**, as
+  the Lua's dictionary does today. The windows are 20 to 60 seconds.
+- **What counts stays as today:** nothing in the burn-in pass or under
+  `critical_only`; a vhost that excludes the rule still counts; 512 does not when
+  511 has already banned; the panel ports share the counter.
+- **The switch differs from other rules.** A counter whose twin is spared no
+  longer counts. So for these three the Lua goes on counting until its code goes:
+  a dictionary write on a login POST, and going back is instant.
 
 ## 5. The order
 
@@ -170,19 +237,21 @@ the nodes for a day without a crash or an unexplained difference.
 
 | Step | Rules | New in the engine |
 |---|---|---|
-| **A. URL and headers** (engine 7) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry, plain targets, header checks |
-| **B. Query** (engine 8) | 101 302 306 310 311 312 313 314 315 316 317 320 332 335 611 801 | `scan_query`, `scan_args` |
-| **C. Query and body** (engine 9) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 329 330 331 333 334 601 605 606 701 702 | `scan_all`, `scan_body`, the SQL texts, the SQLi and XSS checks |
-| **D. PHP fields** (engine 10) | 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
-| **E. PHP's multipart, uploads, Magento** (engine 11) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body, the "cut / not read" flags |
+| **A. URL and headers** (engine 7) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry with its body flags, the Lua's new way to ask, plain targets, headers |
+| **B. Query** (engine 8) | 101 302 306 310 311 312 313 314 315 316 317 320 332 335 801 | the query texts |
+| **C. Query and body** (engine 9) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
+| **D. PHP fields** (engine 10) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
+| **E. PHP's multipart, uploads, Magento** (engine 11) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
 | **F. Counters and the rest** (engine 12) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
 
 - **Step A goes first with six rules:** 104, 336, 410, 413, 602 and 612. They are
   simple, and they had 416,000 hits in the week: if the entry is wrong anywhere,
   they show it within hours. The other 17 follow in the same engine.
-- **Step C holds the riskiest rules** (301, 303, 305, 309, 319 block and ban). They
-  were tuned for months against false positives; each keeps its Lua fixtures word
-  for word.
+- **Step C holds the riskiest rules** (301, 303, 305, 309, 319 block). They were
+  tuned for months against false positives; each keeps its Lua fixtures word for
+  word.
+- **10011 and 10042 answer apart:** 10042 must stand when 10011's marker is not
+  one that blocks.
 - **611 is off and 337 reads no request bytes.** Both move for completeness.
 - 418 to 420 already decide on the engine's facts; what moves is the few lines
   that read them.
@@ -192,8 +261,9 @@ the nodes for a day without a crash or an unexplained difference.
 Five kinds, and a rule needs all that apply:
 
 1. every case of its Lua tests, run on both sides;
-2. random requests built from its own markers, both sides compared, at least a
-   million per step (`make test-rust` does this for the body rules);
+2. random requests built from its own markers, both sides compared. **Counted per
+   rule and per tag**, not per step: at least 1,000 that both sides hit and 1,000
+   near misses, or a million requests prove mostly that both say nothing;
 3. a week in shadow without an unexplained difference;
 4. real hits on both sides, where there are any;
 5. for a rule without: a hit made by hand against our own test site on a canary,
@@ -203,16 +273,24 @@ Rules of the last kind turn native last, together, and their Lua goes last.
 
 ## 7. Speed
 
-The gate for every step, measured with the same harness before its PR opens:
+The gate for every step, measured with the same harness before its PR opens,
+with all rules so far loaded:
 
-- the engine's own time on a GET: at most 5 µs without a query and 15 µs with
-  one, with all rules so far loaded;
-- `waf.check()` in shadow: no more than that slower than before the step;
-- after the deploy, the WAF's time per request on two nodes, before and after.
+| Request | `waf.check()` in shadow may grow by |
+|---|---|
+| GET, no query | 8 µs |
+| GET, 190-byte query | 18 µs |
+| form 2 KB and 36 KB, JSON 38 KB, photo 200 KB | 5 % |
+| hostile: 8 KB query, 1,000 headers, 1,000 fields | 10 %, and never `nr=` before the Lua is done with it |
 
-A step over its limit does not ship until it is under it. The gain comes late:
-a scan text costs the Lua the same until the **last** rule that reads it is
-native, so we turn rules native by scan text and not one here, one there.
+These are limits for the whole phase, not for each step. After the deploy, the
+WAF's time per request on two nodes, before and after (`cfm_body_facts` already
+times requests without a body). A step over its limit does not ship until it is
+under it.
+
+The gain comes late: a text costs the Lua the same until the **last** rule that
+reads it is native, so we turn rules native text by text and not one here, one
+there.
 
 ## 8. What this does not do
 
@@ -226,10 +304,12 @@ native, so we turn rules native by scan text and not one here, one there.
 
 ## Open questions
 
-1. **Catching a panic** (section 1): recommended. Decided by what the first PR
-   measures.
-2. **The size of the counter table:** proposed 16,384 entries (512 KB). First
-   count how many clients the fleet has in one window.
+1. **What a request gets that a rule without a twin could not read** (budget,
+   fault, too many headers). Not needed for steps A to F, needed before the first
+   Lua goes. Proposed: a challenge for a page view, a refusal for a POST, first
+   logged only.
+2. **Catching a panic** (section 1): recommended. Decided by what the first PR
+   shows on EL8.
 3. **Whether step D waits for step C.** They do not need each other; the CVE rules
    could go before SQLi and XSS. Proposed: keep the order, since C has the hits
    that prove the shared code.
