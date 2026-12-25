@@ -1,36 +1,39 @@
 # Native country and ASN at the edge: plan
 
 **Status, 2026-12-25:** G0 is merged. G1 is live on all 8 nodes and passed its
-gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
-nothing reads it. G2 is live: `ngx_cfm` loads the table, has the variables
+gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table.
+G2 is live: `ngx_cfm` loads the table, has the variables
 (`cfm_geo_table`, off by default) and says what it does
 (`cfm_native_status_v1`; both in `modules/ngx_cfm/README.md`), and CFM compares
 it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since
 2026-12-24 23:10 Athens time; the readings are below). G3, the table decides
 (`cfm edge geo native on`), is on at all 8 since 2026-12-25 13:31 (titan and
-virgo 13:22). G4 is begun: the cold start is built here, and in CFM the first
-consumer, an armed client Deny matched at the edge, compared only
-(`EDGE_CLIENT_DENY`). It is CFM's
+virgo 13:22). G4 is live on all 8 since the same evening: the cold start here,
+and in CFM the armed client Deny matched at the edge (`EDGE_CLIENT_DENY =
+enforce`, the default), the WAF excludes for some countries or ASNs, and the
+panel ports. Its readings are below. Next: one quiet week of G3, then G5. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
-the client policies and the proxied-client filter follow in the same table.
+the challenge tiers of the client policies can follow. The proxied-client filter
+was measured on 2026-12-25 and stays in the daemon (CFM's
+`docs/proxied-ipfilter.md`).
 
 **In one line:** the CFM daemon writes one small file with the country and the
 ASN of every address range, `ngx_cfm` loads it once per node into shared
 memory, and every request can read `$cfm_geo_cc` and `$cfm_asn` from the first
 step of the access phase.
 
-## Today
+## Before G3
 
-- **The country** comes from `configs/lua/cfm_geo.lua` in CFM: `resty.maxminddb`
+- **The country** came from `configs/lua/cfm_geo.lua` in CFM: `resty.maxminddb`
   (FFI on libmaxminddb) on `/var/lib/cfm/maxmind/GeoLite2-City.mmdb`. The
-  answer is cached per address for 90 s in the shared dict `cfm_geocache`. An
-  address without a record is not cached, and the Lua reports it as it reports
+  answer was cached per address for 90 s in the shared dict `cfm_geocache`. An
+  address without a record was not cached, and the Lua reported it as it reported
   a failed lookup.
-- **The ASN does not exist at the edge.** The daemon resolves it when the edge
-  asks for a decision.
-- **It comes late.** `cfm.lua` asks for the country in two places: Step 2b (a
+- **The ASN did not exist at the edge.** The daemon resolved it when the edge
+  asked for a decision.
+- **It came late.** `cfm.lua` asked for the country in two places: Step 2b (a
   client with a clearance cookie) and Step 3 (the decision). The WAF, its
-  excludes, the bypasses and the panel listeners have neither.
+  excludes, the bypasses and the panel listeners had neither.
 - **The files are CFM's.** The daemon's updater writes both databases under the
   same names, whether they come from MaxMind (with the operator's key) or from
   IPLocate (free). The edge needs no key and never will.
@@ -252,10 +255,10 @@ took 13 to 15 ms of work in 4 slices, 17 ms in all.
 | consumer | today | with the table |
 |---|---|---|
 | Decision (traffic rules, access control, arming) | the edge sends the country, the daemon finds the ASN | the edge sends both |
-| Country / ASN / IP policies (Challenge, Challenge + click, Deny) | the daemon, per new address | matched at the edge; needs its own review |
+| Country / ASN / IP policies (Challenge, Challenge + click, Deny) | the daemon, per new address | the Deny: matched at the edge (live). The two challenge tiers: still the daemon; they need their own review |
 | WAF excludes (a rule itself: never, below) | neither | built in CFM: the operator's exclude of named rules for some countries or ASNs, matched at the edge (`docs/waf.md` there, "For some clients only") |
 | Challenge excludes | the daemon | the daemon decides; the edge can later |
-| Panel ports | neither at the edge | the same variables |
+| Panel ports | neither at the edge | the same variables, on the login pages (live) |
 | Logs, evidence, ASN reputation | the daemon | one source for both |
 
 Rules:
@@ -442,6 +445,40 @@ growing more slowly than in the first hours; there is no reading of workers of
 the same age without the table. Still to be seen on a node: a change of
 database, and an IPv6 client on qualityweb.
 
+## G3 and G4 as measured, 2026-12-25
+
+Early readings, all 8 nodes; the 24 h one comes on 2026-12-26.
+
+- **The comparison that goes on** (one country in 16, every ASN), read at 19:37
+  Athens time: 50,078 countries since 17:51 and 221,151 ASNs since 19:04 agree;
+  none differs, none on another version, none not reported, no failed lookup.
+- **The cold start:** after the evening's upgrade restarted every edge the table
+  answered 70,144 countries in the first 10 minutes and the Lua none, on every
+  node. The load took 9 to 72 ms.
+- **Memory:** a worker holds 34 to 65 MB (PSS) half an hour after a reload, two of
+  48 more (93 and 113 MB, on orion and rigel). Watched.
+- No crash, no refused table.
+
+**The Deny**, armed for one address of ours for an hour:
+
+| | |
+|---|---|
+| compared (`log`), 8 nodes | 178 both refuse, 0 only the edge, 0 only the daemon |
+| `enforce` on virgo | 6 of 6 visits refused by the edge itself (3 sites, 3 panel ports) |
+| from the arm to the nodes | 40 to 80 s, the daemon's pull |
+| an "allowed" cached just before | kept two panel ports open for up to 90 s more in `log`; the edge's match comes before that cache in `enforce` |
+| after the disarm | the client was back in within 90 s |
+
+Static files do not ask about a Deny, in any mode.
+
+**A WAF exclude for one ASN**, on rigel, one rule (201), one path of a test
+domain: for the client's own ASN the rule did not fire and the request reached
+the site; for another ASN the same request met the rule. CFM refused an exclude by ASN
+without a rule, and one that named a webshell rule.
+
+Not tried on live traffic: a Deny on a country or an ASN, a Deny on a client that
+holds a clearance, a WAF exclude by country. The tests cover them.
+
 ## Not measured yet
 
 - The lookup on a node. In the lab, the module's own code with its reader slot,
@@ -449,7 +486,8 @@ database, and an IPv6 client on qualityweb.
 
 ## The first consumer (G4)
 
-The country / ASN / IP policies, the operator's go-ahead of 2026-12-25. An
+The country / ASN / IP policies, the operator's go-ahead of 2026-12-25; live on
+all 8 nodes the same day, compared first (above). An
 armed Deny is then answered without the daemon, which counts in the flood it is
 armed for. A client that passes still asks the daemon for its decision, and a
 Challenge is still checked there.
