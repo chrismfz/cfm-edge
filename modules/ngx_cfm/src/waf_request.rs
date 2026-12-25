@@ -22,8 +22,8 @@
 //! int cfm_waf_request_v1(void *r, const cfm_waf_request_t *in, cfm_waf_answer_t *out);
 //! ```
 //!
-//! 0: every rule was asked and none hit, the answer of nearly every request, and
-//! `out` need not be read. More: that many hits and rules not reported, in
+//! 0: every rule that loaded was asked (`cfm_waf_loaded_v1` with no set says which)
+//! and none hit, the answer of nearly every request, and `out` need not be read. More: that many hits and rules not reported, in
 //! `out`, whose memory is this worker's and good until the next call. Less:
 //! nothing is reported and the Lua's rules decide: -1 there is no rule to ask
 //! (no `cfm_waf_rules`, or no worker), -2 not a call this engine knows, -3 more

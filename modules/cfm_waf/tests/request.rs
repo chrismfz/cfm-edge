@@ -1,7 +1,8 @@
 //! The rules on a request without its body (`src/request.rs`): 104, 336, 410, 413,
 //! 602 and 612 by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua
-//! they are twins of, on made-up requests; what a rule may read, tags by string,
-//! the budget, and a rule that panics.
+//! they are twins of, on made-up requests, and `fixtures/request.tsv` (its answers,
+//! recorded; `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies); what a
+//! rule may read, tags by string, the budget, and a rule that panics.
 use cfm_waf::{Answer, Asked, Request, RuleSet};
 use lua::Gen;
 use std::collections::BTreeMap;
@@ -319,6 +320,9 @@ fn as_the_lua_says() {
         said.push(of(&s, id, &("GET", uri, b"a.gr", h)));
         asked.push((if id == 104 { "rule_104" } else { "rule_612" }, told));
     };
+    for uri in ["/docker-compose.yml", "/a/Docker-Compose.prod-1.yaml", "/docker-compose.a.b.yml"] {
+        add(104, uri.as_bytes(), vec![]);
+    }
     for a in &lists[0] {
         add(104, &[b"/", *a, b"~"].concat(), vec![]);
         for b in lists[0].iter().chain(&[&b""[..]]) {
@@ -341,6 +345,56 @@ fn as_the_lua_says() {
     for ((q, a), l) in asked.iter().zip(&said).zip(&lua) {
         assert_eq!(a, l, "{} {:?}", q.0, String::from_utf8_lossy(&q.1));
     }
+
+    if std::env::var("CFM_WAF_LUA_RECORD").is_ok() {
+        let mut f = String::from(
+            "# A rule, a request in hex (its method, path and host, then each header's name\n\
+             # and value, each behind its length and a `:`), the tag CFM's Lua says. Written\n\
+             # by tests/request.rs (CFM_WAF_LUA_RECORD=1).\n",
+        );
+        let mut n: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for ((r, v), a) in asked.iter().zip(&lua) {
+            let k = n.entry((r, a)).or_default();
+            // 410's and 413's answer is the file's name: a line for each
+            let most = match a.as_str() {
+                "nil" => 80,
+                a if a.starts_with("PATH:") => 3,
+                "IP_HOST" => 60,
+                _ => 15,
+            };
+            if *k < most && v.len() < 200 {
+                *k += 1;
+                f.push_str(&format!("{r}\t{}\t{a}\n", lua::hex(v)));
+            }
+        }
+        let to = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/request.tsv");
+        std::fs::write(to, f).unwrap();
+    }
+}
+
+#[test]
+fn recorded() {
+    let s = all();
+    let mut n = BTreeMap::new();
+    let lines = include_str!("fixtures/request.tsv").lines();
+    for l in lines.filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = l.split('\t').collect();
+        let v = lua::unhex(f[1]);
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut rest = &v[..];
+        while !rest.is_empty() {
+            let at = rest.iter().position(|&c| c == b':').unwrap();
+            let len: usize = std::str::from_utf8(&rest[..at]).unwrap().parse().unwrap();
+            parts.push(&rest[at + 1..at + 1 + len]);
+            rest = &rest[at + 1 + len..];
+        }
+        let heads = parts[3..].chunks(2).map(|h| (h[0], h[1])).collect();
+        let method = std::str::from_utf8(parts[0]).unwrap();
+        let id = f[0].strip_prefix("rule_").unwrap().parse().unwrap();
+        assert_eq!(of(&s, id, &(method, parts[1], parts[2], heads)), f[2], "{l}");
+        *n.entry((id, f[2] == "nil")).or_insert(0) += 1;
+    }
+    assert!(n.len() == 2 * RULES.len() && n.values().all(|&n| n >= 30), "{n:?}");
 }
 
 fn why(rule: &str) -> String {

@@ -94,13 +94,18 @@ run_tests();
 
 __DATA__
 
-=== TEST 1: no cfm_waf_rules: nothing to ask
+=== TEST 1: no cfm_waf_rules: nothing to ask, and nothing loaded
 --- http_config eval: $::HttpConfig
---- config eval: $::Config
+--- config
+    access_by_lua_block {
+        ngx.say(ask(this()), " ", ngx.var.cfm_waf_hits or "nil", " ",
+                require("ffi").C.cfm_waf_loaded_v1(nil, 0, 104))
+        ngx.exit(200)
+    }
 --- request
 GET /.env
 --- response_body
--1 nil
+-1 nil 0
 --- no_error_log
 [error]
 
@@ -130,10 +135,12 @@ $::Config . <<'_EOC_';
             local sha = require("resty.sha256"):new()
             sha:update(f:read("*a"))
             local set = require("resty.string").to_hex(sha:final()):sub(1, 12)
+            local loaded = require("ffi").C.cfm_waf_loaded_v1
             for _, id in ipairs{104, 336, 410, 413, 602, 612, 416, 1} do
-                ngx.print(id, "=", require("ffi").C.cfm_waf_loaded_v1(set, 12, id), " ")
+                -- in this set, and in whichever the worker has
+                ngx.print(id, "=", loaded(set, 12, id), loaded(nil, 0, id), " ")
             end
-            ngx.say()
+            ngx.say("another: ", loaded("0123456789ab", 12, 104), loaded("", 0, 104))
         }
     }
 _EOC_
@@ -155,7 +162,7 @@ _EOC_
  "1 612:NO_FETCH_META_NO_ACCEPT_LANG=mozilla/5.0 chrome/120.0.0.0 safari/537.36\@0 nil\n",
  "0 nil\n",
  "3 104:WPCONFIG=wp-config.php\@0 336:UA_PHPREGEXSCANNER=phpregexscanner\@0 602:IP_HOST=10.0.0.1\@0 nil\n",
- "104=1 336=1 410=1 413=1 602=1 612=1 416=1 1=0 \n"]
+ "104=11 336=11 410=11 413=11 602=11 612=11 416=11 1=00 another: 00\n"]
 --- no_error_log
 [error]
 

@@ -89,7 +89,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   `unparsed` without it).
 - **FFI** (exported, `-Wl,-E`): `int cfm_waf_v1(void)` is the engine
   version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
-  unsigned id)` is 1 only for this worker's own set and a loaded id. The Lua
+  unsigned id)` is 1 only for this worker's own set (`set` NULL: whichever it
+  has) and a loaded id. The Lua
   trusts a hit only then, and runs its twin otherwise.
 - **The rules on a request without its body** (`"phase": "request"`, engine 7,
   [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.
@@ -98,7 +99,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   cfm_waf_answer_t *out)`. The structs and the answers are in
   [`src/waf_request.rs`](src/waf_request.rs): 0 is "every rule asked, none hit",
   a positive number counts the hits and the rules not reported, a negative one is
-  not reported. It gives the path, query, host and cookie its twins read;
+  not reported. "Every rule" is every one that loaded: the Lua asks
+  `cfm_waf_loaded_v1(NULL, 0, id)` for each of its own, once per worker. It gives the path, query, host and cookie its twins read;
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). With a file of such rules only, the
   body filter is there and passes every body on.

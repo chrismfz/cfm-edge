@@ -362,16 +362,27 @@ pub extern "C" fn cfm_waf_v1() -> c_int {
 /// without `cfm_waf_rules`, or outside a worker. A hit is trusted only for a
 /// rule this answers 1 for; otherwise the Lua twin decides.
 ///
+/// `set` null: whichever set this worker has. `cfm_waf_request_v1` names none,
+/// and its "none hit" is of the rules that loaded: the Lua asks this once per
+/// worker for each of its rules. (An engine 7 without this answers 0.)
+///
 /// # Safety
-/// `set` must point to `set_len` readable bytes (or be null with 0). To be
-/// called in a worker's own thread.
+/// `set` is null, or points to `set_len` readable bytes. To be called in a
+/// worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_waf_loaded_v1(set: *const u8, set_len: usize, id: u32) -> c_int {
     let w = WORKER_SET.load(Ordering::Relaxed);
-    if w.is_null() || set.is_null() || set_len != 12 {
+    if w.is_null() {
         return 0;
     }
-    // SAFETY: the caller's bytes; the worker's set lives with its cycle
-    let (want, s) = unsafe { (core::slice::from_raw_parts(set, set_len), &*w) };
-    c_int::from(s.set_id().as_bytes() == want && s.is_loaded(id))
+    // SAFETY: the worker's set lives with its cycle
+    let s = unsafe { &*w };
+    if !set.is_null() {
+        // SAFETY: the caller's bytes
+        let want = unsafe { core::slice::from_raw_parts(set, set_len) };
+        if s.set_id().as_bytes() != want {
+            return 0;
+        }
+    }
+    c_int::from(s.is_loaded(id))
 }
