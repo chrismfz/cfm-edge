@@ -1,12 +1,12 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-24:** G0 is merged. G1 is live on all 8 nodes and passed its
+**Status, 2026-12-25:** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table and
 nothing reads it. G2 is live: `ngx_cfm` loads the table, has the variables
 (`cfm_geo_table`, off by default) and says what it does
 (`cfm_native_status_v1`; both in `modules/ngx_cfm/README.md`), and CFM compares
-it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since 23:10
-Athens time; the readings are below). G3 is built in CFM, off, with a switch
+it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since
+2026-12-24 23:10 Athens time; the readings are below). G3 is built in CFM, off, with a switch
 of its own (`cfm edge geo native on`). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
@@ -423,12 +423,20 @@ IPLocate's table was built in a mount namespace of its own; no node uses those
 files. What the build adds to the daemon's own memory was not isolated: about
 260 MB is allocated in passing.
 
-## G2 as measured, 2026-12-24
+## G2 as measured, 2026-12-24 and 25
 
 A table loads in 11 to 101 ms on the nodes. The first reading, minutes after
 the last node: countries 6,772 IPv4 and 679 IPv6 agree, ASNs 14,750 and 1,102,
 none differ, none not reported; 137 fell around the load, where the versions
 cannot be told apart. qualityweb had met no IPv6 client yet.
+
+After 12 h, 6.95 million comparisons and none differs: countries 2,060,694 IPv4
+and 224,436 IPv6 agree, ASNs 4,273,742 and 392,038; none not reported, no failed
+lookup in the Lua, and the 137 of the load are still the only ones on another
+version. No crash and no refused table. A worker holds 44 to 106 MB (PSS),
+growing more slowly than in the first hours; there is no reading of workers of
+the same age without the table. Still to be seen on a node: a change of
+database, and an IPv6 client on qualityweb.
 
 ## Not measured yet
 
