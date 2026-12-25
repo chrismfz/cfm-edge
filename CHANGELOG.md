@@ -69,7 +69,9 @@ Fixed / Hardened / Security / Removed**.
   and 612 need (files with secrets, webshell names, scanners' User-Agents, sites
   asked for by address, browsers without their usual headers). If one of these
   rules ever panics, that rule goes unanswered and CFM's Lua decides; the
-  worker lives, and the error log gets a `[crit]` line. The load line says
+  worker lives, and the error log gets a `[crit]` line. CFM can ask which rules a
+  worker loaded (`cfm_waf_loaded_v1` without a set), so a rule the engine left out
+  is never taken for one that found nothing. The load line says
   `engine=7`. Nothing changes on a node until CFM ships the rules.
 - **The native WAF engine is engine 6: it has what rules 401 and 414 need** (the
   names of uploaded files, and the names inside an uploaded zip). CFM can then carry
