@@ -412,6 +412,8 @@ fn reload_reseed(h: &Header) {
     write_id(&h.tried_id, [0; ID_LEN]);
     h.tried_len.store(0, Ordering::Release);
     h.tried_sum.store(0, Ordering::Release);
+    // a reload tries again a file that killed its loaders
+    h.begun.store(0, Ordering::Release);
     h.tried_loaded.store(0, Ordering::Release);
     if cur_flags(h) & LOOKUP_FLAG_MERGED != 0 || h.kept_any.load(Ordering::Acquire) != 0 {
         // the merged content is not the file's: a same-content skip
@@ -1035,7 +1037,10 @@ fn cold_start(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         // holder can tell a load under way from one that failed
         if try_claim(w, log) {
             let id = file_id(&m);
-            if cur_active(h) == NONE && (id != read_id(&h.tried_id) || died_loading(w, h, log)) {
+            // first, whatever the file is by now: only touched, it is still
+            // the content a worker died in
+            died_loading(w, h, log, id);
+            if cur_active(h) == NONE && id != read_id(&h.tried_id) {
                 load(w, h, log, id);
                 if core::mem::take(&mut w.wrote) {
                     settle(w, h, log);
@@ -1257,8 +1262,10 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
                 && now >= w.publish_retry_at
                 && try_claim(w, log)
             {
+                // first, whatever the file is by now (cold_start)
+                died_loading(w, h, log, id);
                 // another worker may have just loaded it
-                if id != read_id(&h.tried_id) || died_loading(w, h, log) {
+                if id != read_id(&h.tried_id) {
                     load(w, h, log, id);
                     if core::mem::take(&mut w.wrote) {
                         settle(w, h, log);
@@ -2046,15 +2053,24 @@ fn from_blob(
     })
 }
 
-/// Under the claim: the last load never returned (its worker was killed: out
-/// of memory, a crash) and the store is empty, which takes the node out of the
-/// path. The file is forgotten so that it is loaded again, LOAD_TRIES times in
-/// all: one that kills whoever reads it must not go on doing so. A store that
-/// holds something keeps it, and waits for new content.
-fn died_loading(w: &Worker, h: &Header, log: *mut ngx_log_t) -> bool {
+/// Under the claim, before a look at `tried_id`: if the last load never
+/// returned (its worker was killed: out of memory, a crash) and the store is
+/// empty, which takes the node out of the path, what it was loading is
+/// forgotten, so that the file on the disk, `id`, is loaded again: LOAD_TRIES
+/// times in all, as one that kills whoever reads it must not go on doing so.
+/// A store that holds something keeps it, and waits for new content.
+fn died_loading(w: &Worker, h: &Header, log: *mut ngx_log_t, id: [u64; ID_LEN]) {
     let n = h.begun.load(Ordering::Acquire);
-    if cur_active(h) != NONE || !(1..LOAD_TRIES).contains(&n) || stale(w, h) {
-        return false;
+    if n == 0 || cur_active(h) != NONE || stale(w, h) {
+        return;
+    }
+    if n >= LOAD_TRIES {
+        // died before the load named the file: it is named here, or it would
+        // look new for ever
+        if read_id(&h.tried_id) == [0; ID_LEN] {
+            write_id(&h.tried_id, id);
+        }
+        return;
     }
     write_id(&h.tried_id, [0; ID_LEN]);
     h.tried_len.store(0, Ordering::Release);
@@ -2067,7 +2083,6 @@ fn died_loading(w: &Worker, h: &Header, log: *mut ngx_log_t) -> bool {
         n + 1,
         LOAD_TRIES
     );
-    true
 }
 
 /// `load_file`, counted while it runs (`Header::begun`).

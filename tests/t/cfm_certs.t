@@ -99,8 +99,16 @@ our $FS = q{
 # request, and takes far longer than that to load.
 our $KILLED = q{
     init_worker_by_lua_block {
-        local f = io.open(ngx.config.prefix() .. "html/armed")
-        if not f then return end
+        local d = ngx.config.prefix() .. "html/"
+        local f = io.open(d .. "armed")
+        if not f then
+            -- html/touch: the file is another one to stat, with the same content
+            if os.remove(d .. "touch") then
+                os.rename(d .. "dump.json", d .. "t.json")
+                os.rename(d .. "t.json", d .. "dump.json")
+            end
+            return
+        end
         f:close()
         local ffi = require "ffi"
         ffi.cdef [[
@@ -2520,6 +2528,7 @@ ver=v4 holds
 "$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
 --- config eval: $::PLACE_ONCE
 --- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1"
+--- dies_in_claim
 --- request
 GET /put
 --- response_body
@@ -2537,6 +2546,7 @@ put
 "$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
 --- config eval: $::PLACE_ONCE =~ s/os\.remove\(d \.\. "armed"\)//r
 --- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1"
+--- dies_in_claim
 --- request
 GET /put
 --- response_body
@@ -2546,10 +2556,30 @@ put
 --- error_log
 tried again (2 of 3)
 tried again (3 of 3)
---- grep_error_log eval: qr/exited with code 26/
+--- grep_error_log eval: qr/\d+ of 3|exited with code 26/
 --- grep_error_log_out
 exited with code 26
+2 of 3
 exited with code 26
+3 of 3
 exited with code 26
 --- no_error_log
 loaded ver=
+
+
+
+=== TEST 92: the same, and the daemon re-stamps the file before it is tried again
+--- http_config eval
+"$::KILLED cfm_certs_shadow $ENV{TEST_NGINX_HTML_DIR}/dump.json interval=1s max=64m;"
+--- config eval: $::PLACE_ONCE
+--- user_files eval: ">>> big.json\n" . ::big(60000, "v9") . "\n>>> armed\n1\n>>> touch\n1"
+--- dies_in_claim
+--- request
+GET /put
+--- response_body
+put
+--- timeout: 20
+--- wait: 8
+--- error_log eval
+[qr/the worker loading \S+ died in it, and nothing is loaded: tried again \(2 of 3\)/,
+ qr/loaded ver=v9 complete=1 mode=replace exact=60000 /]

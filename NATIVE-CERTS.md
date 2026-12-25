@@ -360,7 +360,8 @@ first, then the other seven.
 That review found, and this release fixes:
 - one oversized certificate file (over 1 MiB, on a Virtualmin node a tenant's
   own) made the store refuse the whole snapshot, so no renewal reached the
-  node: the daemon now leaves out that pair alone;
+  node: the daemon now sends the PEM blocks only, and leaves out a pair, alone,
+  when even those are too much;
 - a worker killed while loading into an empty store left it empty until the
   file changed: the load is tried again, three times in all.
 
