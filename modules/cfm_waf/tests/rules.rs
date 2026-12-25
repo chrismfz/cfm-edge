@@ -153,7 +153,7 @@ fn not_loaded_per_rule() {
             "unknown field",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 7}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 99}"#,
             "engine_min",
         ),
         (
@@ -289,8 +289,8 @@ fn file_level() {
         (r#"{"version": 2, "rules": []}"#, "version 2"),
         (r#"{"rules": []}"#, "no version"),
         (
-            r#"{"version": 1, "engine_min": 7, "rules": []}"#,
-            "engine_min 7",
+            r#"{"version": 1, "engine_min": 99, "rules": []}"#,
+            "engine_min 99",
         ),
         (
             r#"{"version": 1, "rules": [], "other": 1}"#,
@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=6 sha256="));
+    assert!(set.summary().starts_with("engine=7 sha256="));
 }
 
 #[test]

@@ -741,8 +741,9 @@ field, a rule that uses it is not loaded:
   `json_decode` takes 512. It needs a reader with PHP's semantics, tested
   against PHP. A JSON body larger than the capture is `nr=`, never
   `malformed`: a block-editor save is often over 32 KB.
-- **`uri`, `query`, `args*`, `cookie`, a wider `header`:** phase 3, once the
-  native reader passes CFM's PHP oracle (`php_request_fields_oracle.py`).
+- **`uri`, `query`, `cookie`:** in engine 7, for a rule on a request without its
+  body (`NATIVE-WAF-REQUEST.md`). **`args*`, a cookie by name:** once the native
+  reader passes CFM's PHP oracle (`php_request_fields_oracle.py`).
 - **`sqli`, `xss`:** scorers, so named checks of phase 3's rules.
 - **`xml`, `weight`:** no rule asks for them.
 
@@ -768,7 +769,7 @@ become targets, or gates in the Lua until phase 4:
 
 1. **Requests without a body.** `$cfm_waf_hits` exists only for a body read
    whole, and most URI, argument and header rules fire on a GET. Phase 3's
-   rules (`"phase": "headers"`) answer in a variable of their own.
+   rules (`"phase": "request"`) answer a call of the Lua's own.
 2. **Counters:** 501, 512 and one check of 502. They move too (operator,
    2026-12-25: nothing is left in a Lua that is on its way out), last among
    the rules. They read no difficult bytes; what they need is a counter the

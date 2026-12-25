@@ -7,7 +7,8 @@
 #
 # Every case fails on a worker crash ("[alert] ... exited on signal") or a
 # [crit], which Test::Nginx on its own only prints as a WARNING. A case's own
-# no_error_log patterns are kept.
+# no_error_log patterns are kept. The one case that is about a [crit] line says
+# `--- expects_crit` (cfm_waf_request.t: a rule that panics).
 #
 # tests/test-nginx.sh runs the cases side by side, a process each, through
 # three variables (none set: a plain `prove` runs the whole file, as ever):
@@ -57,11 +58,33 @@ if (defined(my $ran = $ENV{CFM_EDGE_RAN})) {
     });
 }
 
+# Test::Nginx reads a list in `--- raw_request` as the pieces of ONE request: only
+# the first of several requests was answered, and its answer the only one compared.
+# `--- raw_requests` is a list of requests, each on a connection of its own.
+{
+    no warnings qw(redefine prototype);
+    my $one = \&Test::Nginx::Socket::get_req_from_block;
+    *Test::Nginx::Socket::get_req_from_block = sub ($) {
+        my $rs = $_[0]->raw_requests;
+        defined $rs ? [map { [{ value => $_ }] } @$rs] : $one->($_[0]);
+    };
+}
+
 Test::Nginx::Util::add_block_preprocessor(sub {
     my $block = shift;
+    die $block->name, ": a list in raw_request is one request in pieces: say raw_requests, or raw_request_middle_delay\n"
+        if ref $block->raw_request && !defined $block->raw_request_middle_delay;
+    if (my $rs = $block->raw_requests) {
+        for my $k (qw(response_body response_body_like error_code)) {
+            my $w = $block->$k;
+            die $block->name, ": ", scalar @$rs, " raw_requests, and not as many $k\n"
+                if ref $w eq "ARRAY" && @$w != @$rs;
+        }
+    }
     my $nel = $block->no_error_log;
     my @p = defined $nel ? (ref $nel ? @$nel : split /\n/, $nel) : ();
-    $block->set_value("no_error_log", [(grep { length } @p), "[alert]", "[crit]"]);
+    $block->set_value("no_error_log", [(grep { length } @p), "[alert]",
+        defined $block->expects_crit ? () : "[crit]"]);
 });
 
 sub frame { my ($type, $flags, $sid, $payload) = @_;

@@ -390,6 +390,7 @@ nm -D --defined-only "$bin" | grep -qw cfm_certs_aside_v1
 # the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
 # and the loaded-rule question the Lua asks before it trusts a hit
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1
+nm -D --defined-only "$bin" | grep -qw cfm_waf_request_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}

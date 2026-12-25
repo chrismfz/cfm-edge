@@ -89,7 +89,11 @@ a canary**.
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
-  file loads no rule, a rule the engine cannot run is left out. `cfm_certs_shadow` (the certificate store,
+  file loads no rule, a rule the engine cannot run is left out. The module is
+  built to unwind for one reason: a rule on a request without its body
+  (`cfm_waf_request_v1`) that panics costs its own answer, not the worker.
+  Everywhere else a panic still ends the worker, so nothing else may count on
+  being caught, and a panic is a bug to fix wherever it is. `cfm_certs_shadow` (the certificate store,
   ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
   of its own accord: a wrong certificate breaks every site of a node at once,
   so each step (`serve=`, `callback=`, `alone=`, `own=`; `NATIVE-CERTS.md`) is a switch, off by
@@ -180,7 +184,8 @@ a canary**.
   a worker crash or a `[crit]` fails every case). Its cases run side by side,
   a process each, so a case never has a fixed port (`$TEST_NGINX_RAND_PORT_N`)
   or a path outside its servroot, and the run fails unless every case of every
-  file ran. A new patch's variable
+  file ran. Several raw requests in one case are `--- raw_requests` (`tests/lib`):
+  Test::Nginx reads a list in `raw_request` as one request in pieces. A new patch's variable
   gets its cases there: the inputs curl cannot send. nginx >= 1.29.7 keeps upstream connections alive by default,
   so a case that needs a new connection per request has to close it.
 - **The tests run in containers with no network** (`tools/container-build.sh`:

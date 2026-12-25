@@ -1,0 +1,264 @@
+# cfm_waf_request.t: ngx_cfm's cfm_waf_request_v1, the native WAF's rules on a
+# request without its body, as CFM's Lua is to ask them (NATIVE-WAF-REQUEST.md,
+# modules/ngx_cfm/src/waf_request.rs). Run by tests/test-nginx.sh.
+#
+# Cases:
+#   1-2   nothing to ask: no cfm_waf_rules, and a file with body rules only (-1);
+#   3     rules 104, 336, 410, 413, 602 and 612 over HTTP/1.1: each one's tag, the
+#         value it matched, none in $cfm_waf_hits, and is_loaded says each;
+#   4     the same headers over HTTP/2;
+#   5     a string the caller does not give matches nothing, an empty one is read;
+#   6     a rule that panics: not reported for that request, the rules around it
+#         are, the worker lives, and after the third time it is not run again;
+#   7     a call it does not know (-2) and more header lines than asked for (-3);
+#   8     a body's rules and a request's in one request, each in its own place.
+use Test::Nginx::Socket 'no_plan';
+use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
+
+no_shuffle();
+repeat_each(1);
+no_long_string();
+$ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
+
+use FindBin;
+sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]";
+    open my $h, "<", $f or die "$f: $!";
+    <$h> }
+sub rules { ">>> rules.json\n" . '{"version": 1, "window": 32768, "rules": [' . join(",", @_) . ']}' }
+our $R416 = '{"id": 416, "tag": "BODY_IS_", "where": [{"t": "raw_head"}], "match": [{"op": "check", "v": "php_file_start"}]}';
+our @SIX = map { join "", fixture("rule-$_.json") } 104, 336, 410, 413, 602, 612;
+sub on { my ($id, $t, $m) = @_;
+    qq({"id": $id, "tag": "T$id", "phase": "request", "where": [{"t": "$t"}], "match": [$m]}) }
+our $FAULT = '{"op": "check", "v": "test_fault"}';
+
+# ask{uri=, host=, ...}: what the call returns, then each hit and each rule not
+# reported
+our $HttpConfig = <<'_EOC_';
+    init_by_lua_block {
+        local ffi = require "ffi"
+        local base = require "resty.core.base"
+        ffi.cdef[[
+            typedef struct { const unsigned char *data; size_t len; } cfm_waf_str_t;
+            typedef struct {
+                uint32_t size, max_headers;
+                cfm_waf_str_t method, uri, raw_uri, query, host, cookie;
+            } cfm_waf_request_t;
+            typedef struct {
+                uint32_t id, number, flags, offset;
+                cfm_waf_str_t tag, value;
+            } cfm_waf_hit_t;
+            typedef struct {
+                uint32_t size, hits, unread;
+                const cfm_waf_hit_t *hit;
+                const uint32_t *unread_id;
+            } cfm_waf_answer_t;
+            int cfm_waf_request_v1(void *r, const cfm_waf_request_t *q, cfm_waf_answer_t *out);
+            int cfm_waf_loaded_v1(const unsigned char *set, size_t len, unsigned int id);
+        ]]
+        function ask(of)
+            local q, a = ffi.new("cfm_waf_request_t"), ffi.new("cfm_waf_answer_t")
+            q.size, a.size = of.size or ffi.sizeof(q), of.out or ffi.sizeof(a)
+            q.max_headers = of.max or 0
+            for _, k in ipairs{"method", "uri", "raw_uri", "query", "host", "cookie"} do
+                local v = of[k]
+                if v then q[k].data, q[k].len = ffi.cast("const unsigned char *", v), #v end
+            end
+            local n = ffi.C.cfm_waf_request_v1(base.get_request(), q, a)
+            local s = { tostring(n) }
+            if n > 0 then
+                for i = 0, a.hits - 1 do
+                    local h = a.hit[i]
+                    s[#s + 1] = h.id .. ":" .. ffi.string(h.tag.data, h.tag.len) .. "="
+                        .. ffi.string(h.value.data, h.value.len) .. "@" .. h.offset
+                end
+                for i = 0, a.unread - 1 do s[#s + 1] = "nr:" .. a.unread_id[i] end
+            end
+            return table.concat(s, " ")
+        end
+        function this()
+            return { method = ngx.req.get_method(), uri = ngx.var.uri, host = ngx.var.host }
+        end
+    }
+_EOC_
+our $On = $HttpConfig . "    cfm_waf_rules \$TEST_NGINX_HTML_DIR/rules.json;\n";
+# for every location: Test::Nginx has a / of its own
+our $Config = <<'_EOC_';
+    access_by_lua_block { ngx.say(ask(this()), " ", ngx.var.cfm_waf_hits or "nil") ngx.exit(200) }
+_EOC_
+
+our $Chrome = "Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36";
+sub get { my ($path, @h) = @_;
+    join "\r\n", "GET $path HTTP/1.1", (grep { /^host:/i } @h) ? () : "Host: t", "Connection: close", @h, "", "" }
+
+run_tests();
+
+__DATA__
+
+=== TEST 1: no cfm_waf_rules: nothing to ask
+--- http_config eval: $::HttpConfig
+--- config eval: $::Config
+--- request
+GET /.env
+--- response_body
+-1 nil
+--- no_error_log
+[error]
+
+
+
+=== TEST 2: a rules file without a request's rule: the same
+--- http_config eval: $::On
+--- config eval: $::Config
+--- user_files eval: ::rules($::R416)
+--- request
+GET /.env
+--- response_body
+-1 nil
+--- no_error_log
+[error]
+
+
+
+=== TEST 3: the six rules
+--- http_config eval: $::On
+--- config eval
+$::Config . <<'_EOC_';
+    location = /loaded {
+        access_by_lua_block { return }
+        content_by_lua_block {
+            local f = io.open(ngx.config.prefix() .. "html/rules.json", "rb")
+            local sha = require("resty.sha256"):new()
+            sha:update(f:read("*a"))
+            local set = require("resty.string").to_hex(sha:final()):sub(1, 12)
+            for _, id in ipairs{104, 336, 410, 413, 602, 612, 416, 1} do
+                ngx.print(id, "=", require("ffi").C.cfm_waf_loaded_v1(set, 12, id), " ")
+            end
+            ngx.say()
+        }
+    }
+_EOC_
+--- user_files eval: ::rules($::R416, @::SIX)
+--- raw_requests eval
+[::get("/"), ::get("/a/.ENV?x=/.git/"), ::get("/%2egit/config"),
+ ::get("/x", "User-Agent: Nemesiis/1"),
+ ::get("/up/Shell.php?a=b"), ::get("/up/c99.php"),
+ ::get("/", "Host: 10.0.0.1:8080"),
+ ::get("/p", "Accept: text/html", "User-Agent: $::Chrome"),
+ ::get("/p", "Accept: text/html", "User-Agent: $::Chrome", "Accept-Language: "),
+ ::get("/wp-config.php", "Host: 10.0.0.1", "User-Agent: phpregexscanner"),
+ ::get("/loaded")]
+--- response_body eval
+["0 nil\n", "1 104:ENV=.env\@0 nil\n", "1 104:GIT=/.git/config\@0 nil\n",
+ "1 336:UA_NEMESIIS=nemesiis/1\@0 nil\n",
+ "1 410:PATH=shell.php\@0 nil\n", "1 413:PATH=c99.php\@0 nil\n",
+ "1 602:IP_HOST=10.0.0.1:8080\@0 nil\n",
+ "1 612:NO_FETCH_META_NO_ACCEPT_LANG=mozilla/5.0 chrome/120.0.0.0 safari/537.36\@0 nil\n",
+ "0 nil\n",
+ "3 104:WPCONFIG=wp-config.php\@0 336:UA_PHPREGEXSCANNER=phpregexscanner\@0 602:IP_HOST=10.0.0.1\@0 nil\n",
+ "104=1 336=1 410=1 413=1 602=1 612=1 416=1 1=0 \n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 4: over HTTP/2: the host is :authority, names are in lower case
+--- http2
+--- http_config eval: $::On
+--- config eval: $::Config
+--- user_files eval: ::rules(@::SIX)
+--- request
+GET /up/r57.php
+--- more_headers
+User-Agent: Mozilla/5.0 Chrome/120.0.0.0
+Accept: text/html
+--- response_body
+2 413:PATH=r57.php@0 612:NO_FETCH_META_NO_ACCEPT_LANG=mozilla/5.0 chrome/120.0.0.0@0 nil
+--- no_error_log
+[error]
+
+
+
+=== TEST 5: what the caller does not say, and what it says is empty
+--- http_config eval: $::On
+--- config
+    location = /t {
+        content_by_lua_block {
+            ngx.say(ask{}, " | ", ask{ query = "" }, " | ", ask{ query = "", cookie = "a\0b", raw_uri = "//x" })
+        }
+    }
+--- user_files eval
+my $not = '{"op": "pm", "v": "x", "negate": true}';
+::rules(::on(1, "query", $not), ::on(2, "cookie", '{"op": "byte_range", "v": "1-255"}'), ::on(3, "raw_uri", '{"op": "prefix", "v": "//"}'))
+--- request
+GET /t
+--- response_body eval
+"0 | 1 1:T1=\@0 | 3 1:T1=\@0 2:T2=a\0b\@1 3:T3=//x\@0\n"
+--- no_error_log
+[error]
+
+
+
+=== TEST 6: a rule that panics
+--- http_config eval: $::On
+--- config
+    location = /t {
+        content_by_lua_block {
+            for _, u in ipairs{"a", "fault", "fault", "fault", "fault", "a"} do ngx.say(ask{ uri = u }) end
+        }
+    }
+--- user_files eval
+::rules(::on(1, "uri", '{"op": "pm", "v": "a"}'), ::on(2, "uri", $::FAULT), ::on(3, "uri", '{"op": "rx", "v": "u.t"}'))
+--- request
+GET /t
+--- response_body
+1 1:T1=a@0
+3 1:T1=fault@1 3:T3=fault@5 nr:2
+3 1:T1=fault@1 3:T3=fault@5 nr:2
+3 1:T1=fault@1 3:T3=fault@5 nr:2
+3 1:T1=fault@1 3:T3=fault@5 nr:2
+2 1:T1=a@0 nr:2
+--- grep_error_log eval: qr/\[crit\].*rule \d+ panicked: [^,]*(?:, nor for any other in this worker)?/
+--- grep_error_log_out eval
+[qr/\A(?:[^\n]*rule 2 panicked: not reported for this request\n){2}[^\n]*rule 2 panicked: not reported for this request, nor for any other in this worker\n\z/]
+--- expects_crit
+
+
+
+=== TEST 7: a call it does not know, and more header lines than the caller reads
+--- http_config eval: $::On
+--- config
+    location = /t {
+        content_by_lua_block {
+            local C = require("ffi").C
+            ngx.say(ask{ size = 8 }, " ", ask{ out = 8 }, " ", C.cfm_waf_request_v1(nil, nil, nil), " ",
+                ask{ uri = "/.env", max = 3 }, " ", ask{ method = "GET", uri = "/.env", max = 4 }, " ",
+                ask{ size = 4096, uri = "/" })
+        }
+    }
+--- user_files eval: ::rules(@::SIX)
+--- raw_request eval
+::get("/t", "X-A: 1", "X-B: 2")
+--- response_body
+-2 -2 -2 -3 1 104:ENV=.env@0 0
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: a body's rules and a request's, each in its own place
+--- http_config eval: $::On
+--- config
+    location /up {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.say(ask(this()), " ", (ngx.var.cfm_waf_hits:gsub("^.* done", "done"):gsub(";.*", "")))
+        }
+    }
+--- user_files eval: ::rules($::R416, @::SIX)
+--- request eval
+"POST /up/wso.php\n<?php eval(\$_POST[1]);"
+--- more_headers
+Content-Type: application/octet-stream
+--- response_body_like: ^1 413:PATH=wso\.php@0 done=1 416:\w+$
+--- no_error_log
+[error]

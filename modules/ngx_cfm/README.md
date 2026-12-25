@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=6 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=7 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -91,6 +91,24 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
   unsigned id)` is 1 only for this worker's own set and a loaded id. The Lua
   trusts a hit only then, and runs its twin otherwise.
+- **The rules on a request without its body** (`"phase": "request"`, engine 7,
+  [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.
+  The Lua asks them all in one call at the start of its own rules:
+  `int cfm_waf_request_v1(void *r, const cfm_waf_request_t *in,
+  cfm_waf_answer_t *out)`. The structs and the answers are in
+  [`src/waf_request.rs`](src/waf_request.rs): 0 is "every rule asked, none hit",
+  a positive number counts the hits and the rules not reported, a negative one is
+  not reported. It gives the path, query, host and cookie its twins read;
+  the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
+  HTTP/3 the host comes from `:authority`). With a file of such rules only, the
+  body filter is there and passes every body on.
+- **A rule that panics on a request** (a bug: none is known) costs its own answer
+  for that request, not the worker: `[crit] ... rule N panicked`, and after three in
+  a worker that rule is not run there again. A panic in what they share, before
+  the first of them, leaves that request's rules all unreported, and counts the
+  same way. For this the module is built to
+  unwind. Everywhere else a panic ends the worker, as before: every function nginx
+  calls is `extern "C"`, which lets none through.
 - **Off costs nothing.** Without the directive nothing of it runs; each
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).
@@ -115,7 +133,12 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=6` (engine 5: all of that but the last three checks; engine 4: the three
+`engine=7`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`host`, `cookie` and `header`, `when.header_absent`, the transforms `cut_query`,
+`basename` and `trim_tilde`, the checks `ip_host` (rule 602) and
+`ua_fetch_metadata` (612); and `pm`, `eq`, `prefix` and `suffix` may list their
+strings by tag, in either phase. (Engine 6: none of these; engine 5: all of the
+others but the last three checks; engine 4: the three
 checks before those neither, nor the last two
 transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; engine 3: the checks of
 431, 433, 435 and 436 neither; engine 2: rule
@@ -415,6 +438,8 @@ and partly unloadable file, the FFI, `body_status` with `cfm_body on`, and
 the body targets with rule 402's shape (legs, `nr=`, small chunks, HTTP/2
 frames, the 2 KB line), the transforms and operators, and `"scope": "whole"`
 (past 32 KB, on disk, in small chunks and HTTP/2 frames).
+`tests/t/cfm_waf_request.t` asks the rules on a request as the Lua is to: each of
+the first six, HTTP/2, a value not given and an empty one, a rule that panics.
 `tests/t/cfm_geo.t` asks the module for every edge of four tables CFM's Go
 wrote and compares with what CFM's own lookup says; the refusals, a swap and
 the reloads are there too. A stress run (45 s, two builds, a new table every

@@ -19,7 +19,10 @@ cfm_waf = { path = "../cfm_waf", package = "cfm-waf" }
 ngx = { version = "=0.5.1", default-features = false, features = ["std"] }
 
 [profile.release]
-# A panic must never unwind into nginx's C frames: abort the worker (the
-# master starts a new one). cfm_body is written not to panic on any input.
-panic = "abort"
+# A panic never unwinds into nginx's C frames: every function nginx or the Lua
+# calls is `extern "C"`, where one that arrives aborts the worker (the master
+# starts a new one). Only the WAF's request rules catch theirs before that, a rule
+# each (cfm_waf/src/request.rs): they run on every request, and a fault there
+# would let anyone end workers with a GET. Nothing else is to rely on it.
+panic = "unwind"
 codegen-units = 1

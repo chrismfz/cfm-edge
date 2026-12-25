@@ -1,0 +1,1 @@
+{"id": 602, "name": "rule_ip_host", "description": "A request that names its site by an address", "rev": 1, "tag": "IP_HOST", "tags": ["WAF_IP_HOST"], "engine_min": 7, "phase": "request", "where": [{"t": "header", "key": "host"}], "match": [{"op": "check", "v": "ip_host"}]}

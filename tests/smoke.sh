@@ -48,6 +48,7 @@ check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN'
 check "exports cfm_certs_serve_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_serve_v1"
 check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_native_status_v1"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
+check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
 check "exports cfm_certs_parse_v1 (reads parse=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_parse_v1"
@@ -229,10 +230,34 @@ RUSTCONF="" WAFLOC=""
 if [ "$NGX_CFM" = 1 ]; then
     waf_needle="$(seq -s, 1000 1199)"
     printf '%s' '{"version": 1, "rules": [{"id": 7, "tag": "N", "where": [{"t": "file"}],' \
-        ' "match": [{"op": "pm", "v": "'"$waf_needle"'"}]}]}' >"$P/waf.rules"
+        ' "match": [{"op": "pm", "v": "'"$waf_needle"'"}]},' \
+        '{"id": 90002, "tag": "FAULT", "phase": "request", "where": [{"t": "uri"}],' \
+        ' "match": [{"op": "check", "v": "test_fault"}]},' \
+        '{"id": 90003, "tag": "ASKED", "phase": "request", "where": [{"t": "uri"}],' \
+        ' "match": [{"op": "pm", "v": "a"}]},' \
+        '{"id": 90004, "tag": "HOST", "phase": "request", "where": [{"t": "header", "key": "host"}],' \
+        ' "match": [{"op": "prefix", "v": "127.0.0.1"}],' \
+        ' "all_of": [{"where": [{"t": "uri"}], "match": [{"op": "eq", "v": "host"}]}]}]}' >"$P/waf.rules"
     WAFLOC="location = /waf {
             cfm_body on;
             content_by_lua_block { ngx.req.read_body() ngx.say(ngx.var.cfm_waf_hits or 'none') }
+        }
+        # the rules on a request without its body, asked as CFM's Lua is to
+        location = /ask {
+            content_by_lua_block {
+                local ffi = require 'ffi'
+                ffi.cdef[[
+                    typedef struct { const char *data; size_t len; } smoke_str_t;
+                    typedef struct { uint32_t size, max; smoke_str_t method, uri, more[4]; } smoke_in_t;
+                    typedef struct { uint32_t size, hits, unread; const uint32_t *hit, *unread_id; } smoke_out_t;
+                    int cfm_waf_request_v1(void *r, const void *q, void *a);
+                ]]
+                local q, a = ffi.new('smoke_in_t'), ffi.new('smoke_out_t')
+                local u = ngx.var.arg_u
+                q.size, a.size, q.uri.data, q.uri.len = ffi.sizeof(q), ffi.sizeof(a), u, #u
+                local n = ffi.C.cfm_waf_request_v1(require('resty.core.base').get_request(), q, a)
+                ngx.say(n, ' ', n > 0 and a.hit[0] or '-', ' ', n > 1 and a.unread_id[0] or '-')
+            }
         }"
     RUSTCONF="
     cfm_waf_rules $P/waf.rules;
@@ -463,12 +488,22 @@ if [ "$NGX_CFM" = 1 ]; then
     }
     check "cfm_waf: an uploaded file over HTTP/1.1" waf_upload --http1.1
     check "cfm_waf: an uploaded file over HTTP/2" waf_upload --http2
+    # a rule that panics (on purpose) goes unanswered, the next one still is, and
+    # the worker lives: the unwinder is linked in, so this is this system's too
+    waf_ask() { [ "$(curl -fsSk "${3:---http1.1}" "https://127.0.0.1:9443/ask?u=$1")" = "$2" ]; }
+    check "cfm_waf: a request without a hit" waf_ask b "0 - -"
+    check "cfm_waf: a rule that panics costs its own answer only" waf_ask fault "2 90003 90002"
+    check "cfm_waf: a rule on the Host header" waf_ask host "1 90004 -"
+    check "cfm_waf: a rule on the Host header over HTTP/2" waf_ask host "1 90004 -" --http2
+    check "cfm_waf: the worker lives on" waf_ask a "1 90003 -"
+    check "cfm_waf: the panic is logged" grep -q 'rule 90002 panicked: not reported for this request' "$P/logs/error.log"
 fi
 check "UDP 9443 bound for QUIC" bash -c "grep -qi ':24E3 ' /proc/net/udp"
 if curl --version | grep -q HTTP3; then
     check "HTTP/3 request" bash -c "curl -fsSk --http3-only https://127.0.0.1:9443/ | grep -q 'proto=HTTP/3.0'"
     if [ "$NGX_CFM" = 1 ]; then
         check "cfm_waf: an uploaded file over HTTP/3" waf_upload --http3-only
+        check "cfm_waf: a rule on the Host header over HTTP/3" waf_ask host "1 90004 -" --http3-only
     fi
 else
     echo "  skip  HTTP/3 request (this curl has no HTTP/3)"
@@ -496,7 +531,7 @@ else
     done
 fi
 check "no [alert]/[emerg]/lua errors in error.log" bash -c \
-    "! grep -E '\[(alert|emerg|crit)\]|lua entry thread aborted|runtime error' '$P/logs/error.log'"
+    "! grep -E '\[(alert|emerg|crit)\]|lua entry thread aborted|runtime error' '$P/logs/error.log' | grep -v 'rule 90002 panicked'"
 
 "$BIN" -p "$P" -c "$P/conf/nginx.conf" -s quit || true
 if [ "$fail" = 0 ]; then echo "SMOKE OK"; else echo "SMOKE FAILED"; sed -n '1,80p' "$P/logs/error.log"; exit 1; fi

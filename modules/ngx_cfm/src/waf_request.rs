@@ -1,0 +1,196 @@
+//! `cfm_waf_request_v1`: the native WAF's rules on a request without its body
+//! (`"phase": "request"`), asked once by CFM's Lua where its own rules start
+//! (NATIVE-WAF-REQUEST.md). It decides nothing.
+//!
+//! ```c
+//! typedef struct { const unsigned char *data; size_t len; } cfm_waf_str_t;
+//! typedef struct {
+//!     uint32_t size;         /* sizeof of this struct */
+//!     uint32_t max_headers;  /* the most header lines the caller reads; 0: any */
+//!     cfm_waf_str_t method, uri, raw_uri, query, host, cookie;
+//! } cfm_waf_request_t;       /* data NULL: the caller does not say */
+//! typedef struct {
+//!     uint32_t id, number, flags, offset;
+//!     cfm_waf_str_t tag, value;
+//! } cfm_waf_hit_t;           /* number, flags: 0 in engine 7 */
+//! typedef struct {
+//!     uint32_t size;         /* sizeof of this struct */
+//!     uint32_t hits, unread;
+//!     const cfm_waf_hit_t *hit;
+//!     const uint32_t *unread_id;
+//! } cfm_waf_answer_t;
+//! int cfm_waf_request_v1(void *r, const cfm_waf_request_t *in, cfm_waf_answer_t *out);
+//! ```
+//!
+//! 0: every rule was asked and none hit, the answer of nearly every request, and
+//! `out` need not be read. More: that many hits and rules not reported, in
+//! `out`, whose memory is this worker's and good until the next call. Less:
+//! nothing is reported and the Lua's rules decide: -1 there is no rule to ask
+//! (no `cfm_waf_rules`, or no worker), -2 not a call this engine knows, -3 more
+//! header lines than `max_headers`.
+//!
+//! A later engine puts its fields behind these; `size` says which the caller has.
+
+use core::ffi::{c_int, c_void};
+use std::cell::RefCell;
+use std::sync::atomic::Ordering;
+
+use cfm_waf::{Asked, Hit};
+use ngx::ffi::{NGX_LOG_CRIT, ngx_http_request_t};
+use ngx::ngx_log_error;
+
+use crate::waf::{WORKER_SET, headers};
+
+const NO_RULES: c_int = -1;
+const BAD_CALL: c_int = -2;
+const MORE_HEADERS: c_int = -3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Str {
+    data: *const u8,
+    len: usize,
+}
+
+impl Str {
+    fn of(s: &[u8]) -> Str {
+        Str { data: s.as_ptr(), len: s.len() }
+    }
+
+    /// # Safety
+    /// `data` is null or points to `len` bytes that outlive `'a`.
+    unsafe fn get<'a>(self) -> Option<&'a [u8]> {
+        if self.data.is_null() {
+            return None;
+        }
+        // SAFETY: as above
+        Some(unsafe { core::slice::from_raw_parts(self.data, self.len) })
+    }
+}
+
+#[repr(C)]
+pub struct In {
+    size: u32,
+    max_headers: u32,
+    method: Str,
+    uri: Str,
+    raw_uri: Str,
+    query: Str,
+    host: Str,
+    cookie: Str,
+}
+
+#[repr(C)]
+pub struct HitOut {
+    id: u32,
+    number: u32,
+    flags: u32,
+    offset: u32,
+    tag: Str,
+    value: Str,
+}
+
+#[repr(C)]
+pub struct Out {
+    size: u32,
+    hits: u32,
+    unread: u32,
+    hit: *const HitOut,
+    unread_id: *const u32,
+}
+
+/// What the last answer's pointers point to.
+#[derive(Default)]
+struct Held {
+    hits: Vec<Hit>,
+    out: Vec<HitOut>,
+    unread: Vec<u32>,
+}
+
+thread_local! {
+    static HELD: RefCell<Held> = RefCell::default();
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `r` is the live request the caller runs for; `input` and `out` point to
+/// their structs, the strings in `input` to their bytes, for the length of the
+/// call. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_request_v1(
+    r: *mut c_void,
+    input: *const In,
+    out: *mut Out,
+) -> c_int {
+    let set = WORKER_SET.load(Ordering::Relaxed);
+    if set.is_null() {
+        return NO_RULES;
+    }
+    if r.is_null() || input.is_null() || out.is_null() {
+        return BAD_CALL;
+    }
+    let r = r as *mut ngx_http_request_t;
+    // SAFETY: the worker's set lives with its cycle; the rest is the caller's
+    // word (above). `size` is read before anything behind it
+    unsafe {
+        let set = &*set;
+        if set.request.is_empty() {
+            return NO_RULES;
+        }
+        if ((*input).size as usize) < size_of::<In>() || ((*out).size as usize) < size_of::<Out>() {
+            return BAD_CALL;
+        }
+        let q = &*input;
+        let hs = headers(r);
+        if q.max_headers != 0 && hs.len() > q.max_headers as usize {
+            return MORE_HEADERS;
+        }
+        let a = set.ask(&Asked {
+            method: q.method.get().unwrap_or_default(),
+            uri: q.uri.get(),
+            raw_uri: q.raw_uri.get(),
+            query: q.query.get(),
+            host: q.host.get(),
+            cookie: q.cookie.get(),
+            headers: &hs,
+        });
+        // at most cfm_waf's FAULTS lines a rule and worker, and as many for what
+        // they share
+        for (id, last) in &a.faults {
+            let level = NGX_LOG_CRIT;
+            let what = match *id {
+                cfm_waf::SHARED => "what every request rule needs".to_string(),
+                id => format!("rule {id}"),
+            };
+            ngx_log_error!(
+                level,
+                (*(*r).connection).log,
+                "ngx_cfm: cfm_waf: {} panicked: not reported for this request{}",
+                what,
+                if *last { ", nor for any other in this worker" } else { "" }
+            );
+        }
+        if a.hits.is_empty() && a.unread.is_empty() {
+            return 0;
+        }
+        HELD.with_borrow_mut(|h| {
+            h.hits = a.hits;
+            h.unread = a.unread;
+            h.out.clear();
+            h.out.extend(h.hits.iter().map(|x| HitOut {
+                id: x.id,
+                number: 0,
+                flags: 0,
+                offset: u32::try_from(x.offset).unwrap_or(u32::MAX),
+                tag: Str::of(x.tag.as_bytes()),
+                value: Str::of(&x.value),
+            }));
+            (*out).hits = h.out.len() as u32;
+            (*out).unread = h.unread.len() as u32;
+            (*out).hit = h.out.as_ptr();
+            (*out).unread_id = h.unread.as_ptr();
+            (h.out.len() + h.unread.len()) as c_int
+        })
+    }
+}

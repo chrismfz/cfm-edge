@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use crate::{hidden, names, php, score};
+use crate::{client, hidden, names, php, score};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -29,7 +29,13 @@ pub struct Check {
     /// lowercase strings one of which stands in every value it matches; empty:
     /// not worth a look ([`crate::present`])
     pub needs: &'static [&'static str],
+    /// It panics: only for a rule of `phase: request`, where that costs an
+    /// answer. Elsewhere it would end the worker.
+    pub faults: bool,
 }
+
+/// The check that panics, for the tests.
+pub(crate) const FAULT: &str = "test_fault";
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
@@ -68,6 +74,10 @@ pub fn lookup(name: &str) -> Option<Check> {
         // six readings, which a body can lay over each other: 70 ns a byte then
         "multipart_filenames" => (names::filenames, 15, false, &["filename"]),
         "zip_php_entry" => (names::zip_entry, 4, true, &names::ZIP),
+        // each number of it may be cut
+        "ip_host" => (|b| plain(client::ip_host(b)), 2, false, &[]),
+        "ua_fetch_metadata" => (|b| plain(client::ua_fetch_metadata(b)), 2, false, &[]),
+        FAULT => (|b| plain(client::fault(b)), 1, false, &[]),
         _ => return None,
     };
     names::ready();
@@ -77,6 +87,7 @@ pub fn lookup(name: &str) -> Option<Check> {
         work,
         settled,
         needs,
+        faults: name == FAULT,
     })
 }
 
