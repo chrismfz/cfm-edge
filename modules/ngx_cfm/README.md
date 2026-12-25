@@ -183,6 +183,11 @@ restart or hot upgrade (a new zone) starts with no baseline, as the Lua's
 new workers do. CFM's drop-in
 does not set `shrink_hold=` (the tests do); an older cfm-edge refuses it.
 
+A worker killed while it loads into an empty store (out of memory, a crash)
+does not leave it empty: the next one tries the same file again, three times in
+all (`died in it, and nothing is loaded: tried again`). A store that holds
+something keeps it and waits for new content.
+
 `keep_old` (the Lua's, a phase 4 prerequisite): a name whose entry the
 dump refuses (no PEM, or one without a certificate or private-key block)
 keeps the pair the current store holds for it, rather than going to nginx's

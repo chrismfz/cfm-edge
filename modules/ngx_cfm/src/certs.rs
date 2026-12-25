@@ -116,6 +116,8 @@ const COLD_WAIT_MS: u128 = 3000;
 const COLD_LOOK: std::time::Duration = std::time::Duration::from_millis(10);
 /// A missing or unreadable file is logged again at most this often.
 const STAT_LOG_SECS: u64 = 3600;
+/// loads of one file into an empty store, when each kills its worker
+const LOAD_TRIES: u32 = 3;
 /// The shrink guard (the Lua's `merge_shrink`, `sslcollector.lua`): a
 /// complete dump with fewer than two thirds of the names of the last one
 /// taken is merged into what is loaded, not replacing it, for
@@ -257,6 +259,10 @@ struct Header {
     /// when the daemon only re-stamps its time
     tried_len: AtomicU64,
     tried_sum: AtomicU64,
+    /// loads begun on `tried_id`'s file that have not returned. Read under
+    /// the claim, not 0 means the worker that had it died in the load
+    /// (`died_loading`).
+    begun: AtomicU32,
     /// not RESEED_NONE: the next load replaces, even an incomplete dump,
     /// and says why (after a reload over a merged blob, as the Lua's new
     /// workers seed from the file; after a failed check, whose blob must not
@@ -732,6 +738,7 @@ unsafe extern "C" fn zone_init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
                 input_sum: AtomicU64::new(0),
                 tried_len: AtomicU64::new(0),
                 tried_sum: AtomicU64::new(0),
+                begun: AtomicU32::new(0),
                 reseed: AtomicU32::new(RESEED_NONE),
                 tried_loaded: AtomicU32::new(0),
                 epoch: AtomicU64::new(0),
@@ -1028,7 +1035,7 @@ fn cold_start(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
         // holder can tell a load under way from one that failed
         if try_claim(w, log) {
             let id = file_id(&m);
-            if cur_active(h) == NONE && id != read_id(&h.tried_id) {
+            if cur_active(h) == NONE && (id != read_id(&h.tried_id) || died_loading(w, h, log)) {
                 load(w, h, log, id);
                 if core::mem::take(&mut w.wrote) {
                     settle(w, h, log);
@@ -1242,9 +1249,16 @@ fn run(w: &mut Worker, h: &Header, log: *mut ngx_log_t) {
             w.stat_err = None;
             let id = file_id(&m);
             on_disk = Some(id);
-            if id != read_id(&h.tried_id) && now >= w.publish_retry_at && try_claim(w, log) {
+            // `begun` without the claim: also true while another worker loads,
+            // which then holds the claim
+            let maybe_died = cur_active(h) == NONE
+                && (1..LOAD_TRIES).contains(&h.begun.load(Ordering::Acquire));
+            if (id != read_id(&h.tried_id) || maybe_died)
+                && now >= w.publish_retry_at
+                && try_claim(w, log)
+            {
                 // another worker may have just loaded it
-                if id != read_id(&h.tried_id) {
+                if id != read_id(&h.tried_id) || died_loading(w, h, log) {
                     load(w, h, log, id);
                     if core::mem::take(&mut w.wrote) {
                         settle(w, h, log);
@@ -2032,9 +2046,44 @@ fn from_blob(
     })
 }
 
+/// Under the claim: the last load never returned (its worker was killed: out
+/// of memory, a crash) and the store is empty, which takes the node out of the
+/// path. The file is forgotten so that it is loaded again, LOAD_TRIES times in
+/// all: one that kills whoever reads it must not go on doing so. A store that
+/// holds something keeps it, and waits for new content.
+fn died_loading(w: &Worker, h: &Header, log: *mut ngx_log_t) -> bool {
+    let n = h.begun.load(Ordering::Acquire);
+    if cur_active(h) != NONE || !(1..LOAD_TRIES).contains(&n) || stale(w, h) {
+        return false;
+    }
+    write_id(&h.tried_id, [0; ID_LEN]);
+    h.tried_len.store(0, Ordering::Release);
+    h.tried_sum.store(0, Ordering::Release);
+    ngx_log_error!(
+        NGX_LOG_ERR,
+        log,
+        "ngx_cfm: cfm_certs_shadow: the worker loading {} died in it, and nothing is loaded: tried again ({} of {})",
+        w.shown,
+        n + 1,
+        LOAD_TRIES
+    );
+    true
+}
+
+/// `load_file`, counted while it runs (`Header::begun`).
+fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
+    // the count is of one file's deaths; `died_loading` has just forgotten
+    // the file it counts for, so a changed one is told by a tried file
+    let again = read_id(&h.tried_id) == [0; ID_LEN];
+    let n = if again { h.begun.load(Ordering::Acquire) } else { 0 };
+    h.begun.store(n.saturating_add(1), Ordering::Release);
+    load_file(w, h, log, seen);
+    h.begun.store(0, Ordering::Release);
+}
+
 /// Reads, checks and publishes one file. Under the claim; no lookup is
 /// waited for but those still in a half it writes or zeroes. `seen` is the file as stat saw it.
-fn load(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
+fn load_file(w: &mut Worker, h: &Header, log: *mut ngx_log_t, seen: [u64; ID_LEN]) {
     let t = Instant::now();
     let (bytes, dir) = match read_file(w, seen) {
         Ok(bd) => {

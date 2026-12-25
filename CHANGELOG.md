@@ -154,6 +154,11 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **The certificate store loads again when a worker is killed while loading
+  it.** With nothing loaded yet (a restart), a worker stopped in the middle, by
+  the kernel's out-of-memory killer for one, left the store empty until the
+  daemon's file changed, and the node behind its origin. The file is now tried
+  again, three times in all.
 - **`cfm_certs_shadow ... alone=on`: every worker asks for the Lua's store at
   once when the file holds no usable certificate.** A worker that started just
   after another had loaded such a file waited 3 more intervals before it said

@@ -187,7 +187,8 @@ connections queue in the kernel.
   woken Lua store is reported, with why.
 - **`cfm-admin`**'s certificate counts: from the native store.
 - The "cache miss" log line needs nothing: the Lua's `set_cert` still runs on
-  a miss and writes it, with an empty store.
+  a miss and writes it, with an empty store. (Gone with `own=on`: `miss=`
+  counts them, and no line names the host.)
 
 ### What we lose
 The two stores are no longer compared. What is left is check J (50 names of
@@ -307,7 +308,8 @@ when the deaths are on different pairs.
   file by itself).
 - The daemon's socket stays for its own tools. Lua-nginx stays for the WAF
   and the challenge: 4c is about certificates only.
-- The switches `serve`, `native`, `alone` and their guards go in step C.
+- The switches `serve`, `native`, `alone` and their guards go after step C, once
+  no node can go back to the phases before it.
 - `sslcollector.lua` itself is not lost: step C moves it whole to CFM's
   `edge-native/`, outside every package, with the steps to put it back
   (operator, 2026-12-24).
@@ -346,6 +348,21 @@ because step A keeps 4b one reload away:
   clean for 3 days, and goes on to all 8 after 48 h.
 - **B** after 7 clean days of A on all 8.
 - **C** after 7 clean days of B on all 8.
+
+**B and C ship as one CFM release** (operator, 2026-12-25), after a day of A on
+all 8 (7.4 million handshakes in its first night, no wrong certificate), the
+upgrade and downgrade runs in containers, and a review of the native store
+against the Lua's. What kept them apart was a node whose live configuration
+still calls the file. The package now looks for that before it installs
+anything, and refuses unless `own=on` serves there. The canary stays: titan
+first, then the other seven.
+
+That review found, and this release fixes:
+- one oversized certificate file (over 1 MiB, on a Virtualmin node a tenant's
+  own) made the store refuse the whole snapshot, so no renewal reached the
+  node: the daemon now leaves out that pair alone;
+- a worker killed while loading into an empty store left it empty until the
+  file changed: the load is tried again, three times in all.
 
 ### Tests
 - For A: each reason not to answer (the handshake completes, with the
@@ -457,4 +474,4 @@ For 4c (approved 2026-12-24, both as recommended):
    uses the failsafe that already guards a dead edge.
 7. **The schedule**: 3 days of 4b, then 7 days for each step, instead of two
    weeks of 4b first. Recommended: step A's way back is one reload, and only
-   step B removes it.
+   step B removes it. (Shortened 2026-12-25: "When", above.)

@@ -1,8 +1,8 @@
 -- Runs tests/fixtures/lookup.txt through the edge Lua's own set_cert
--- (CFM configs/lua/sslcollector.lua), so the native index and the Lua are
+-- (CFM edge-native/0002-certificate-store/original/sslcollector.lua), so the native index and the Lua are
 -- pinned to the same answers.
 --
---   luajit tools/lookup_parity.lua <cfm checkout>/configs/lua tests/fixtures/lookup.txt
+--   luajit tools/lookup_parity.lua <cfm checkout>/edge-native/0002-certificate-store/original tests/fixtures/lookup.txt
 --
 -- Entries go into the module's store under the module's own normalize_name
 -- (both upvalues of M.set_cert), in fixture order; each query runs the real
