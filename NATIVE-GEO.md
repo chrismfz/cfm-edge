@@ -6,8 +6,11 @@ nothing reads it. G2 is live: `ngx_cfm` loads the table, has the variables
 (`cfm_geo_table`, off by default) and says what it does
 (`cfm_native_status_v1`; both in `modules/ngx_cfm/README.md`), and CFM compares
 it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since
-2026-12-24 23:10 Athens time; the readings are below). G3 is built in CFM, off, with a switch
-of its own (`cfm edge geo native on`). It is CFM's
+2026-12-24 23:10 Athens time; the readings are below). G3, the table decides
+(`cfm edge geo native on`), is on at all 8 since 2026-12-25 13:31 (titan and
+virgo 13:22). G4 is begun: the cold start is built here, and in CFM the first
+consumer, an armed client Deny matched at the edge, compared only
+(`EDGE_CLIENT_DENY`). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the client policies and the proxied-client filter follow in the same table.
 
@@ -218,10 +221,11 @@ fails keeps the old one and logs an error. A reload keeps the zone.
   none.
 - **Size:** `max=` per half. A larger table is refused with an error of its own
   in the status, because after G5 it would mean no country at all.
-- **A new zone starts empty** (a restart, a hot upgrade, another `max=`). The
-  Lua covers that in G3. Before G4 the first worker loads the table before it
-  accepts connections, for at most a few seconds, as `cfm_certs`' `cold_start`
-  does.
+- **A new zone starts empty** (a restart, a hot upgrade, another `max=`). So
+  each new worker, before it takes a connection, loads it or waits for the one
+  that does, for about 1 s at most (`cold_start`, after the certificate
+  store's own); a file that is missing or refused holds nobody up. After that the timer goes on, and the Lua and the daemon
+  answer meanwhile.
 
 The claim, the reader slots (`Readers`), the file checks and SHA-256 move to
 code both stores share; they are not copied. The new crate (`modules/cfm_geo`)
@@ -276,7 +280,7 @@ moves on a node without the operator.
 | **G1** | The daemon writes the file; nothing reads it. Live on the fleet and measured 2026-12-24: the gate passed | the comparison below passes on **the real files of MaxMind and of IPLocate**; build time, CPU and size read on a canary |
 | **G2** | `ngx_cfm` loads it (`cfm_geo_table`, off by default). Shadow: the Lua compares the country at every lookup it does today, the daemon compares the ASN the edge sends | the gate below, 48 h on a canary, then 48 h on the fleet. The operator shortened it (2026-12-24): all 8 nodes at once, read after 2, 4, 6 and 12 h |
 | **G3** | Native first, the Lua behind it where the variable is empty; the decision carries country and ASN | one quiet week |
-| **G4** | The cold start above, then consumers, one PR each: policies at the edge, WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
+| **G4** | The cold start above, then consumers, one PR each: policies at the edge (the Deny is built), WAF conditions, the panel. Where the variable is empty, the daemon is asked as today | each its own reading |
 | **G5** | The Lua goes (below) | every node runs a cfm-edge that has it |
 
 **G1's comparison** walks every network of both databases, not a sample: its
@@ -443,9 +447,9 @@ database, and an IPv6 client on qualityweb.
 - The lookup on a node. In the lab, the module's own code with its reader slot,
   random addresses: 0.20 µs for IPv4 and 0.07 µs for IPv6.
 
-## Open question for the operator
+## The first consumer (G4)
 
-1. After G3, which consumer first. Recommended: the country / ASN / IP
-   policies. An armed Deny is then answered without the daemon, which counts in
-   the flood it is armed for. A client that passes still asks the daemon for
-   its decision, and a Challenge is still checked there.
+The country / ASN / IP policies, the operator's go-ahead of 2026-12-25. An
+armed Deny is then answered without the daemon, which counts in the flood it is
+armed for. A client that passes still asks the daemon for its decision, and a
+Challenge is still checked there.

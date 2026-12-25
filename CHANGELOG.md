@@ -22,11 +22,18 @@ Fixed / Hardened / Security / Removed**.
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Added
+- **`cfm_geo_table`: the table is there before the first request.** After a
+  restart or a hot upgrade the workers served for a moment without it, and CFM's
+  Lua and daemon answered instead. Now one worker loads it before any of them
+  takes a connection (about 1 s at most; a missing or refused file does
+  not hold them up). The hot upgrade waits up to 12 s, was 2, for the new
+  workers.
 - **`cfm_geo_table <file>`: the country and the ASN of every client, from the
-  table the cfm daemon builds (NATIVE-GEO.md, G2).** Off by default, and CFM
-  does not turn it on yet. One worker loads the file into shared memory without
+  table the cfm daemon builds (NATIVE-GEO.md, G2).** Off by default; CFM's
+  `cfm edge geo on` sets it. One worker loads the file into shared memory without
   stopping; `$cfm_geo_cc` and `$cfm_asn` answer from it (`--` and `0`: no
-  record; empty: not reported). Nothing decides from them. An older cfm-edge
+  record; empty: not reported). The module decides nothing from them; CFM does where
+  `cfm edge geo native on`. An older cfm-edge
   refuses the directive.
 - **The native module says what it is doing (`cfm_native_status_v1`).** For
   now the country and ASN table: on or off, from which databases and of which
