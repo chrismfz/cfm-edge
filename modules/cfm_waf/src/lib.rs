@@ -14,6 +14,7 @@
 pub mod checks;
 pub mod entities;
 pub mod form;
+pub mod hidden;
 pub mod json;
 pub mod php;
 mod present;

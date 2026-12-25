@@ -1,4 +1,4 @@
--- The other side of tests/transforms.rs and tests/checks.rs: CFM's own functions,
+-- The other side of tests/transforms.rs, tests/checks.rs and tests/hidden.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -49,6 +49,22 @@ local checks = {
       :gsub(":.*", "") .. ""
   end,
 }
+-- rules 431, 433, 435 and 436 (tests/hidden.rs): each is one function of CFM's
+local hidden = {
+  { "php_char_pool", det.detect_php_char_pool_obfuscation },
+  { "php_eval_loader_b64", det.detect_php_eval_loader_b64 },
+  { "php_concat_call", det.detect_php_concat_funcname_eval },
+  { "php_decode_chain", det.detect_php_decode_chain },
+}
+for _, h in ipairs(hidden) do
+  checks[h[1]] = function(s) return bit[h[2](s) ~= nil] end
+end
+-- the tags of those that hit
+function checks.rules_hidden(s)
+  local out = {}
+  for _, h in ipairs(hidden) do out[#out + 1] = h[2](s) end
+  return out[1] and table.concat(out, ",") or "nil"
+end
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,

@@ -153,7 +153,7 @@ fn not_loaded_per_rule() {
             "unknown field",
         ),
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 4}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "engine_min": 5}"#,
             "engine_min",
         ),
         (
@@ -241,8 +241,8 @@ fn file_level() {
         (r#"{"version": 2, "rules": []}"#, "version 2"),
         (r#"{"rules": []}"#, "no version"),
         (
-            r#"{"version": 1, "engine_min": 4, "rules": []}"#,
-            "engine_min 4",
+            r#"{"version": 1, "engine_min": 5, "rules": []}"#,
+            "engine_min 5",
         ),
         (
             r#"{"version": 1, "rules": [], "other": 1}"#,
@@ -264,7 +264,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=3 sha256="));
+    assert!(set.summary().starts_with("engine=4 sha256="));
 }
 
 #[test]
@@ -1616,13 +1616,18 @@ fn strings_looked_up_together_change_no_answer() {
     let mut g = Gen(0x5EED_5EED);
     let words = [
         "<?php", "<?PHP", "<?=", "$_get", "$_GET", "eval(", "ab", "abc", "bcd", "x", "<script", "é", "É",
-        "$_g", "et", "<", "?php", "ev%61l(", "<script language=php>",
+        "$_g", "et", "<", "?php", "ev%61l(", "<script language=php>", "$t[1].$t[2].$t[3]", "$a='s'.'y';$a(",
+        "strrev(hex2bin(GZdecode(", &format!("eval($a('{}'", "A".repeat(200)),
     ];
     fn op(g: &mut Gen, words: &[&str], negate: bool) -> String {
         let v: Vec<String> = (0..1 + g.next(3)).map(|_| format!("\"{}\"", g.of(words))).collect();
         let negate = if negate && g.next(4) == 0 { r#", "negate": true"# } else { "" };
         let v = v.join(",");
-        match g.next(10) {
+        match g.next(14) {
+            10 => format!(r#"{{"op": "check", "v": "php_char_pool"{negate}}}"#),
+            11 => format!(r#"{{"op": "check", "v": "php_eval_loader_b64"{negate}}}"#),
+            12 => format!(r#"{{"op": "check", "v": "php_concat_call"{negate}}}"#),
+            13 => format!(r#"{{"op": "check", "v": "php_decode_chain"{negate}}}"#),
             0 => format!(r#"{{"op": "check", "v": "php_short_echo"{negate}}}"#),
             6 => format!(r#"{{"op": "check", "v": "php_short_tag"{negate}}}"#),
             7 => format!(r#"{{"op": "check", "v": "php_short_tag_code"{negate}}}"#),

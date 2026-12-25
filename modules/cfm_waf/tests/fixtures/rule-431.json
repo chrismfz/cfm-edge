@@ -1,0 +1,6 @@
+{"id": 431, "name": "rule_php_char_pool_obfuscation",
+ "description": "PHP code that puts a function's name together from the characters of one string, in the first 2 KB of a POST body",
+ "rev": 1, "tag": "CHAR_POOL_BUILDER", "tags": ["WAF_BACKDOOR"], "engine_min": 4, "phase": "body",
+ "when": {"method": ["POST"]},
+ "where": [{"t": "raw"}], "head": 2048, "tf": [],
+ "match": [{"op": "check", "v": "php_char_pool"}]}

@@ -1,0 +1,6 @@
+{"id": 436, "name": "rule_php_decode_chain",
+ "description": "Three PHP decoders called close together, in the first 2 KB of a POST body",
+ "rev": 1, "tag": "DECODE_CHAIN", "tags": ["WAF_BACKDOOR"], "engine_min": 4, "phase": "body",
+ "when": {"method": ["POST"]},
+ "where": [{"t": "raw"}], "head": 2048, "tf": ["lowercase"],
+ "match": [{"op": "check", "v": "php_decode_chain"}]}

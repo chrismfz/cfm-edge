@@ -7,14 +7,14 @@
 //! A check answers `None` (no match) or `Some(suffix)`: the hit then carries
 //! that suffix in place of the rule's `tag` (`""`: the tag stays).
 
-use crate::php;
+use crate::{hidden, php};
 
 type Run = fn(&[u8]) -> Option<&'static str>;
 
 #[derive(Clone, Copy)]
 pub struct Check {
     pub run: Run,
-    /// what a byte costs the request's budget (a hostile one 23 ns, 2026-12-24)
+    /// what a byte costs the request's budget (a hostile one 28 ns, 2026-12-24)
     pub work: usize,
     /// what it finds in a value's first bytes it finds in the whole value too
     pub settled: bool,
@@ -37,6 +37,20 @@ pub fn lookup(name: &str) -> Option<Check> {
         ),
         "php_short_tag" => (|b| php::short_tag(b).then_some(""), 10, false, &["<?"]),
         "php_short_tag_code" => (|b| php::short_tag_code(b).then_some(""), 10, false, &["<?"]),
+        "php_char_pool" => (|b| hidden::char_pool(b).then_some(""), 10, true, &[]),
+        "php_eval_loader_b64" => (
+            |b| hidden::eval_loader_b64(b).then_some(""),
+            10,
+            true,
+            &["eval", "assert", "call_user_func"],
+        ),
+        "php_concat_call" => (|b| hidden::concat_call(b).then_some(""), 10, true, &[]),
+        "php_decode_chain" => (
+            |b| hidden::decode_chain(b).then_some(""),
+            10,
+            true,
+            &hidden::DECODERS,
+        ),
         _ => return None,
     };
     Some(Check {
