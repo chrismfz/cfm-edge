@@ -32,6 +32,23 @@
 //! - the checks `php_short_echo` and `php_opener_loose` ([`crate::php`]);
 //! - `"scope": "whole"` ([`crate::whole`]).
 //!
+//! Since engine 3: the checks `php_short_tag` and `php_short_tag_code`
+//! ([`crate::php`]).
+//!
+//! Since engine 4: the checks `php_char_pool`, `php_eval_loader_b64`,
+//! `php_concat_call` and `php_decode_chain` ([`crate::hidden`]).
+//!
+//! Since engine 5:
+//! - the checks `php_webshell_score`, `obfuscation_score` and
+//!   `php_numeric_xor` ([`crate::score`]), the transforms
+//!   `json_doc_unescape_ascii` and `plus_to_space`;
+//! - `when.media` / `when.media_not`: the type PHP picks its reader by; a
+//!   `when` in a leg; `""` in the lists of `when.ct` (no Content-Type) and of
+//!   `when.media` (no type in it);
+//! - a leg without a `tag`: the rule's stands, and a check's suffix may replace
+//!   it;
+//! - `ct` and `ext` of a `file` target: what the part says it is.
+//!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `uri query args args_get args_post cookie json xml`, `not`, the transforms
 //! `base64 json_unescape`, the operators `sqli xss`, `phase:
@@ -46,6 +63,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 use crate::checks::{self, Check};
 use crate::form;
 use crate::json::{self, Value};
+use crate::present::{self, Strings};
 use crate::rx::{self, Found, Rx};
 use crate::sha256;
 use crate::tf::{self, Out, Tf};
@@ -53,7 +71,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 2;
+pub const ENGINE: i64 = 5;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -91,7 +109,8 @@ pub const MAX_CAPTURE: u64 = 1 << 20;
 /// operator's), plus [`STEP`] for every value and operator: 2 ns each, 5 at
 /// worst. Regular expressions may compute for as much again. Past it no rule is
 /// answered: the ones left are named in `nr=`. A rule like 402 reads about
-/// 10 KB.
+/// 10 KB. Beside it, one look for every rule's strings ([`crate::present`]): the
+/// bytes the rules read, once.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
 /// A match of `pm_all`, of which needles inside each other make many a byte.
@@ -225,8 +244,8 @@ pub(crate) enum Target {
     Header(Vec<u8>),
     BodyStatus,
     Raw,
-    /// The content of a file; the classes it must be of, and must not.
-    File(Option<Vec<String>>, Vec<String>),
+    /// The content of a file.
+    File(FileOf),
     FileName,
     FileCt,
     Field,
@@ -248,6 +267,13 @@ impl Target {
         }
     }
 
+    /// Its values are bytes of the body as it was sent (a form's, the ones
+    /// without an escape).
+    fn in_place(&self) -> bool {
+        use Target::*;
+        matches!(self, RawHead | Raw | File(..) | Field)
+    }
+
     /// It is a list of values, one per part or field: the operators must all
     /// hold on one of them, and a body without any matches nothing (a negated
     /// operator included).
@@ -261,12 +287,128 @@ impl Target {
                 | Target::FieldName
         )
     }
+}
 
-    /// A file's `class` and `class_not`.
-    pub(crate) fn of_class(is: &Option<Vec<String>>, not: &[String], class: &str) -> bool {
-        is.as_ref().is_none_or(|l| l.iter().any(|x| x == class)) && !not.iter().any(|x| x == class)
+/// Which files a `file` target reads.
+#[derive(Debug)]
+pub(crate) struct FileOf {
+    /// the classes it must be of ...
+    class: Option<Vec<String>>,
+    /// ... and must not
+    class_not: Vec<String>,
+    /// the type it declares holds one of these, in any case
+    ct: Option<Vec<Vec<u8>>>,
+    /// its name ends in one of these, in any case
+    ext: Option<Vec<Vec<u8>>>,
+}
+
+impl FileOf {
+    pub(crate) fn of_class(&self, class: &str) -> bool {
+        let is = |l: &[String]| l.iter().any(|x| x == class);
+        self.class.as_deref().is_none_or(is) && !is(&self.class_not)
+    }
+
+    /// What [`Self::says`] reads of a part.
+    fn work(&self, p: &Part) -> usize {
+        let n = |l: &Option<Vec<Vec<u8>>>| l.as_ref().map_or(0, Vec::len);
+        n(&self.ct) * p.ct.len() + n(&self.ext)
+    }
+
+    /// Whether the part says of itself what the rule asks for.
+    fn says(&self, p: &Part) -> bool {
+        let holds = |n: &Vec<u8>| p.ct.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+        let ends = |e: &Vec<u8>| {
+            let at = p.filename.len().checked_sub(e.len());
+            at.is_some_and(|at| p.filename[at..].eq_ignore_ascii_case(e))
+        };
+        self.ct.as_ref().is_none_or(|l| l.iter().any(holds))
+            && self.ext.as_ref().is_none_or(|l| l.iter().any(ends))
     }
 }
+
+/// A media type a `when` names: whole, or with a `*` at either end any that
+/// starts, ends or goes on so. `""`: none.
+struct Media {
+    text: Vec<u8>,
+    before: bool,
+    after: bool,
+}
+
+impl Media {
+    fn new(s: &str) -> R<Media> {
+        let low = s.to_ascii_lowercase();
+        let rest = low.strip_prefix('*');
+        let before = rest.is_some();
+        let rest = rest.unwrap_or(&low);
+        let text = rest.strip_suffix('*');
+        let after = text.is_some();
+        let text = text.unwrap_or(rest);
+        if text.contains('*') || (text.is_empty() && (before || after)) {
+            return Err(format!("when.media: {s}: a * only at the ends of a type"));
+        }
+        if text.contains([';', ',', ' ']) {
+            return Err(format!("when.media: {s}: a type ends before that"));
+        }
+        Ok(Media {
+            text: text.as_bytes().to_vec(),
+            before,
+            after,
+        })
+    }
+
+    fn is(&self, media: &[u8]) -> bool {
+        let t = self.text.as_slice();
+        match (self.before, self.after) {
+            (false, false) => media == t,
+            (false, true) => media.starts_with(t),
+            (true, false) => media.ends_with(t),
+            (true, true) => media.windows(t.len()).any(|w| w == t),
+        }
+    }
+}
+
+/// `when`: what a request must be for a rule, or for a leg of it.
+#[derive(Default)]
+struct When {
+    methods: Option<Vec<Vec<u8>>>,
+    /// lowercased, `""` as the one for a request without a Content-Type
+    ct_strings: Option<Vec<Vec<u8>>>,
+    /// ... and which of `RuleSet::cts` the others are
+    cts: Vec<usize>,
+    media: Option<Vec<Media>>,
+    media_not: Vec<Media>,
+}
+
+impl When {
+    fn is(&self, seen: &Seen) -> bool {
+        let any = |l: &[Media]| l.iter().any(|m| m.is(&seen.ct[..seen.media]));
+        let ct = |l: &[Vec<u8>]| {
+            self.cts.iter().any(|&c| seen.cts[c])
+                || (seen.ct.is_empty() && l.iter().any(Vec::is_empty))
+        };
+        let method = |l: &[Vec<u8>]| l.iter().any(|m| m == seen.method);
+        self.methods.as_deref().is_none_or(method)
+            && self.ct_strings.as_deref().is_none_or(ct)
+            && self.media.as_deref().is_none_or(any)
+            && !any(&self.media_not)
+    }
+}
+
+/// What the rules' `when` reads of a request.
+struct Seen<'a> {
+    method: &'a [u8],
+    /// which of `RuleSet::cts` its Content-Type holds
+    cts: Vec<bool>,
+    /// that, lowercased
+    ct: Vec<u8>,
+    /// how much of it is the type PHP picks its reader by: up to the first `;`,
+    /// `,` or space
+    media: usize,
+}
+
+/// Which legs of a rule are for a request, a bit each; 0: the rule is not.
+type LegsOn = u16;
+const _: () = assert!(MAX_LEGS <= LegsOn::BITS as usize);
 
 enum OpKind {
     Pm(AhoCorasick),
@@ -304,11 +446,18 @@ struct Cond {
     parts_upto: usize,
     /// `"scope": "whole"`: what it looks for in the whole body; it has no `ops`.
     whole: Option<Wanted>,
+    /// The strings a value cut from the body as it was sent needs, to match at
+    /// all: of each list, one at least ...
+    musts: Vec<Vec<Vec<u8>>>,
+    /// ... and its place in [`Strings::needs`], once they are there.
+    must: Option<usize>,
 }
 
 struct Leg {
-    /// None: the rule has no `legs`, and a check's suffix may replace its tag
+    /// None: the rule's, which a check's suffix may replace
     tag: Option<String>,
+    /// only for a request like this one
+    when: Option<When>,
     cond: Cond,
 }
 
@@ -320,15 +469,12 @@ pub struct Rule {
     pub name: Option<String>,
     /// What the rule catches, for people; ignored by the engine.
     pub description: Option<String>,
-    /// The tag of a hit (with `legs`: the first leg's; each has its own).
+    /// The tag of a hit (with `legs`: of those without their own; the first
+    /// leg's when each has one).
     pub tag: String,
     legs: Vec<Leg>,
     all_of: Vec<Cond>,
-    methods: Option<Vec<Vec<u8>>>,
-    /// `when.ct`, lowercased
-    ct_strings: Option<Vec<Vec<u8>>>,
-    /// ... and which of `RuleSet::cts` they are
-    cts: Option<Vec<usize>>,
+    when: When,
 }
 
 /// Every string some rule's `when.ct` looks for, searched once per request.
@@ -343,6 +489,8 @@ pub struct RuleSet {
     pub window: u64,
     pub rules: Vec<Rule>,
     cts: Option<Cts>,
+    /// The strings of every [`Cond::musts`]; None without any.
+    pub(crate) strings: Option<Strings>,
     pub(crate) search: Option<Search>,
     /// (id or `#<index>` when it has none, reason)
     pub not_loaded: Vec<(String, String)>,
@@ -350,7 +498,7 @@ pub struct RuleSet {
     pub error: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: u32,
     pub tag: String,
@@ -454,10 +602,10 @@ fn classes(v: &Value, what: &str) -> R<Vec<String>> {
     Ok(out)
 }
 
-fn target(v: &Value) -> R<Target> {
+fn target(v: &Value, env: &Env) -> R<Target> {
     let m = members(
         obj(v, "where")?,
-        &["t", "part", "key", "not", "class", "class_not"],
+        &["t", "part", "key", "not", "class", "class_not", "ct", "ext"],
         "where",
     )?;
     let t = string(get(&m, "t").ok_or("where: no t")?, "where.t")?;
@@ -477,6 +625,15 @@ fn target(v: &Value) -> R<Target> {
     if t != "file" && (class.is_some() || class_not.is_some()) {
         return Err(format!("where.class: not for {t}"));
     }
+    let of = |k: &str| {
+        let what = format!("where.{k}");
+        let v = get(&m, k).map(|v| needles(v, &what, 64, 256, env));
+        v.transpose()
+    };
+    let (ct, ext) = (of("ct")?, of("ext")?);
+    if t != "file" && (ct.is_some() || ext.is_some()) {
+        return Err(format!("where.ct, where.ext: not for {t}"));
+    }
     let key = match get(&m, "key") {
         None | Some(Value::Null) => None,
         Some(k) => Some(string(k, "where.key")?),
@@ -488,13 +645,15 @@ fn target(v: &Value) -> R<Target> {
         "raw_head" => Ok(Target::RawHead),
         "body_status" => Ok(Target::BodyStatus),
         "raw" => Ok(Target::Raw),
-        "file" => Ok(Target::File(
-            class.map(|c| classes(c, "where.class")).transpose()?,
-            class_not
+        "file" => Ok(Target::File(FileOf {
+            class: class.map(|c| classes(c, "where.class")).transpose()?,
+            class_not: class_not
                 .map(|c| classes(c, "where.class_not"))
                 .transpose()?
                 .unwrap_or_default(),
-        )),
+            ct,
+            ext,
+        })),
         "file_name" => Ok(Target::FileName),
         "file_ct" => Ok(Target::FileCt),
         "field" if name => Ok(Target::FieldName),
@@ -564,16 +723,37 @@ fn needles(v: &Value, what: &str, max: usize, len: usize, env: &Env) -> R<Vec<Ve
     Ok(s)
 }
 
+/// The strings an operator needs in the value: of each list, one at least.
+fn musts(o: &Op, ns: &[Vec<u8>]) -> Vec<Vec<Vec<u8>>> {
+    // as the pass reads the body: whatever the case
+    let low = |s: &[u8]| s.to_ascii_lowercase();
+    match &o.kind {
+        _ if o.negate => Vec::new(),
+        OpKind::Pm(_) => vec![ns.iter().map(|n| low(n)).collect()],
+        OpKind::PmAll(..) => ns.iter().map(|n| vec![low(n)]).collect(),
+        OpKind::Check(c) if !c.needs.is_empty() => {
+            vec![c.needs.iter().map(|n| low(n.as_bytes())).collect()]
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn automaton(needles: &[Vec<u8>], env: &Env) -> R<AhoCorasick> {
+    automaton_of(needles, false, env)
+}
+
+/// `nocase`: the case of ASCII letters in the text does not matter.
+fn automaton_of(needles: &[Vec<u8>], nocase: bool, env: &Env) -> R<AhoCorasick> {
     let build = |kind| {
         AhoCorasickBuilder::new()
             .kind(kind)
+            .ascii_case_insensitive(nocase)
             .build(needles)
             .map(|a| (a.memory_usage() + AUTOMATON, a))
             .map_err(|e| format!("pm: {e}"))
     };
     if needles.iter().map(Vec::len).sum::<usize>() <= DFA_NEEDLE_BYTES && env.dfa.get() > 0 {
-        let (n, a) = build(None)?;
+        let (n, a) = build(Some(AhoCorasickKind::DFA))?;
         if n <= env.dfa.get() && take(&env.automata, n) {
             take(&env.dfa, n);
             return Ok(a);
@@ -629,7 +809,8 @@ fn byte_range(v: &Value) -> R<Box<[bool; 256]>> {
     Ok(ok)
 }
 
-fn op(v: &Value, env: &Env) -> R<Op> {
+/// An operator, and the strings it needs in the value ([`musts`]).
+fn op(v: &Value, env: &Env) -> R<(Op, Vec<Vec<Vec<u8>>>)> {
     let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
     let name = string(get(&m, "op").ok_or("match: no op")?, "match.op")?;
     let negate = match get(&m, "negate") {
@@ -646,20 +827,20 @@ fn op(v: &Value, env: &Env) -> R<Op> {
             "validate_utf8" => OpKind::Utf8,
             _ => OpKind::Urlenc,
         };
-        return Ok(Op { kind, negate });
+        return Ok((Op { kind, negate }, Vec::new()));
     }
+    let mut ns = Vec::new();
     let val = v.ok_or("match: no v")?;
     let kind = match name {
-        "pm" => OpKind::Pm(automaton(
-            &needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?,
-            env,
-        )?),
+        "pm" => {
+            ns = needles(val, "pm", MAX_NEEDLES, MAX_NEEDLE, env)?;
+            OpKind::Pm(automaton(&ns, env)?)
+        }
         "pm_all" => {
-            let n = needles(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE, env)?;
-            let mut d = n.clone();
-            d.sort();
-            d.dedup();
-            OpKind::PmAll(automaton(&d, env)?, d.len())
+            ns = needles(val, "pm_all", MAX_NEEDLES, MAX_NEEDLE, env)?;
+            ns.sort();
+            ns.dedup();
+            OpKind::PmAll(automaton(&ns, env)?, ns.len())
         }
         "eq" => OpKind::Eq(needles(val, "eq", MAX_NEEDLES, MAX_NEEDLE, env)?),
         "prefix" => OpKind::Prefix(needles(val, "prefix", MAX_NEEDLES, MAX_NEEDLE, env)?),
@@ -674,7 +855,9 @@ fn op(v: &Value, env: &Env) -> R<Op> {
         o => return Err(format!("op: unknown {o}")),
     };
     // a negated check matches when the check does not, and names no suffix
-    Ok(Op { kind, negate })
+    let o = Op { kind, negate };
+    let musts = musts(&o, &ns);
+    Ok((o, musts))
 }
 
 /// `head` / `raw_max`: a count of bytes.
@@ -695,6 +878,12 @@ fn wanted(ms: &[Value], targets: &[Target], tf: &[Tf], env: &Env) -> R<Wanted> {
         .any(|t| !matches!(t, Target::Raw | Target::File(..) | Target::Field))
     {
         return Err("scope whole: only for raw, file and field".into());
+    }
+    if targets
+        .iter()
+        .any(|t| matches!(t, Target::File(f) if f.ct.is_some() || f.ext.is_some()))
+    {
+        return Err("scope whole: no where.ct and no where.ext".into());
     }
     if !tf.contains(&Tf::Lowercase) || tf.iter().any(|t| !matches!(t, Tf::Php | Tf::Lowercase)) {
         return Err("scope whole: needs lowercase, and no other transform".into());
@@ -763,7 +952,7 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     if w.is_empty() || w.len() > MAX_TARGETS {
         return Err(format!("where: 1 to {MAX_TARGETS} targets"));
     }
-    let targets = w.iter().map(target).collect::<R<Vec<_>>>()?;
+    let targets = w.iter().map(|t| target(t, env)).collect::<R<Vec<_>>>()?;
     let parts = targets.iter().any(Target::parts);
     if raw_max.is_some() && !parts {
         return Err("raw_max: only for a part or a field".into());
@@ -792,11 +981,20 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
     if ms.is_empty() || ms.len() > MAX_OPS {
         return Err(format!("match: 1 to {MAX_OPS} operators"));
     }
-    let (mut ops, mut wants) = (Vec::new(), None);
+    let (mut ops, mut wants, mut musts) = (Vec::new(), None, Vec::new());
     if whole {
         wants = Some(wanted(ms, &targets, &tf, env)?);
     } else {
-        ops = ms.iter().map(|o| op(o, env)).collect::<R<Vec<_>>>()?;
+        // of the body as it was sent, but for the case of its letters
+        let sent = tf.iter().all(|t| matches!(t, Tf::Php | Tf::Lowercase))
+            && targets.iter().any(Target::in_place);
+        for o in ms {
+            let (o, needs) = op(o, env)?;
+            ops.push(o);
+            // a string of one byte is in every body
+            let needs = needs.into_iter().filter(|l| l.iter().all(|n| n.len() > 1));
+            musts.extend(needs.filter(|_| sent));
+        }
     }
     let multi = match get(m, "multi") {
         None => false,
@@ -830,6 +1028,8 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         raw_upto,
         parts_upto,
         whole: wants,
+        musts,
+        must: None,
     })
 }
 
@@ -869,6 +1069,54 @@ fn tag_of(m: &[(&str, &Value)]) -> R<String> {
         return Err("tag: 1 to 64 of A-Z 0-9 _".into());
     }
     Ok(tag.to_string())
+}
+
+/// The strings of a `when`, one of which may be `""`.
+fn or_none(v: &Value, what: &str, env: &Env) -> R<Vec<Vec<u8>>> {
+    let none = |v: &Value| matches!(v, Value::Str(s) if s.is_empty());
+    match v {
+        Value::Arr(a) if a.iter().any(none) => {
+            let mut rest = a.clone();
+            rest.retain(|v| !none(v));
+            let mut out = vec![Vec::new()];
+            if !rest.is_empty() {
+                out.extend(needles(&Value::Arr(rest), what, 63, 256, env)?);
+            }
+            Ok(out)
+        }
+        _ => needles(v, what, 64, 256, env),
+    }
+}
+
+fn when(w: &Value, env: &Env) -> R<When> {
+    let wm = members(
+        obj(w, "when")?,
+        &["method", "ct", "media", "media_not", "class", "class_not"],
+        "when",
+    )?;
+    if get(&wm, "class").is_some() || get(&wm, "class_not").is_some() {
+        return Err("when.class: not in this engine".into());
+    }
+    let media = |k: &str| {
+        let Some(v) = get(&wm, k) else {
+            return Ok(None);
+        };
+        let l = or_none(v, &format!("when.{k}"), env)?;
+        let l = l.iter().map(|s| Media::new(&String::from_utf8_lossy(s)));
+        l.collect::<R<Vec<_>>>().map(Some)
+    };
+    let low = |l: Vec<Vec<u8>>| l.iter().map(|s| s.to_ascii_lowercase()).collect();
+    Ok(When {
+        methods: get(&wm, "method")
+            .map(|x| strings(x, "when.method", 32, 32))
+            .transpose()?,
+        ct_strings: get(&wm, "ct")
+            .map(|x| or_none(x, "when.ct", env).map(low))
+            .transpose()?,
+        cts: Vec::new(),
+        media: media("media")?,
+        media_not: media("media_not")?.unwrap_or_default(),
+    })
 }
 
 fn rule(v: &Value, env: &Env) -> R<Rule> {
@@ -953,14 +1201,11 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
     let legs = match get(&m, "legs") {
         None => vec![Leg {
             tag: None,
+            when: None,
             cond: cond(&m, env)?,
         }],
         Some(l) => {
-            if let Some(k) = COND_FIELDS
-                .iter()
-                .chain(&["tag"])
-                .find(|k| get(&m, k).is_some())
-            {
+            if let Some(k) = COND_FIELDS.iter().find(|k| get(&m, k).is_some()) {
                 return Err(format!("legs: the rule itself has no {k}"));
             }
             let Value::Arr(l) = l else {
@@ -971,19 +1216,34 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
             }
             let mut legs = Vec::new();
             for x in l {
-                let known: Vec<&str> = COND_FIELDS.iter().chain(&["tag"]).copied().collect();
+                let known: Vec<&str> = COND_FIELDS
+                    .iter()
+                    .chain(&["tag", "when"])
+                    .copied()
+                    .collect();
                 let lm = members(obj(x, "legs")?, &known, "legs")?;
-                legs.push(Leg {
-                    tag: Some(tag_of(&lm)?),
+                let leg = Leg {
+                    tag: match get(&lm, "tag") {
+                        None if get(&m, "tag").is_some() => None,
+                        _ => Some(tag_of(&lm)?),
+                    },
+                    when: get(&lm, "when").map(|w| when(w, env)).transpose()?,
                     cond: cond(&lm, env)?,
-                });
+                };
+                if leg.cond.whole.is_some() && leg.when.is_some() {
+                    return Err("scope whole: no when in a leg".into());
+                }
+                legs.push(leg);
+            }
+            if get(&m, "tag").is_some() && legs.iter().all(|l| l.tag.is_some()) {
+                return Err("legs: each has a tag, so the rule itself has none".into());
             }
             legs
         }
     };
     let tag = match &legs[0].tag {
-        Some(t) => t.clone(),
-        None => tag_of(&m)?,
+        Some(t) if get(&m, "tag").is_none() => t.clone(),
+        _ => tag_of(&m)?,
     };
     let mut all_of = Vec::new();
     if let Some(a) = get(&m, "all_of") {
@@ -1001,28 +1261,6 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
             all_of.push(cond(&cm, env)?);
         }
     }
-    let (mut methods, mut cts) = (None, None);
-    if let Some(w) = get(&m, "when") {
-        let wm = members(
-            obj(w, "when")?,
-            &["method", "ct", "class", "class_not"],
-            "when",
-        )?;
-        if get(&wm, "class").is_some() || get(&wm, "class_not").is_some() {
-            return Err("when.class: not in this engine".into());
-        }
-        if let Some(x) = get(&wm, "method") {
-            methods = Some(strings(x, "when.method", 32, 32)?);
-        }
-        if let Some(x) = get(&wm, "ct") {
-            cts = Some(
-                needles(x, "when.ct", 64, 256, env)?
-                    .into_iter()
-                    .map(|s| s.to_ascii_lowercase())
-                    .collect(),
-            );
-        }
-    }
     Ok(Rule {
         id: id as u32,
         name,
@@ -1030,9 +1268,7 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         tag,
         legs,
         all_of,
-        methods,
-        ct_strings: cts,
-        cts: None,
+        when: get(&m, "when").map_or(Ok(When::default()), |w| when(w, env))?,
     })
 }
 
@@ -1043,6 +1279,7 @@ impl RuleSet {
             window: WINDOW_DEFAULT,
             rules: Vec::new(),
             cts: None,
+            strings: None,
             search: None,
             not_loaded: Vec::new(),
             error: Some(error),
@@ -1109,6 +1346,7 @@ impl RuleSet {
             window,
             rules: Vec::new(),
             cts: None,
+            strings: None,
             search: None,
             not_loaded: Vec::new(),
             error: None,
@@ -1166,30 +1404,143 @@ impl RuleSet {
             Ok(s) => set.search = s,
             Err(e) => return RuleSet::empty(sha, e),
         }
+        set.index_strings(&env);
         set
     }
 
-    /// Which rules' `when` matches, in the file's order.
-    pub(crate) fn applies(&self, method: &[u8], headers: &[(&[u8], &[u8])]) -> Vec<bool> {
-        let ct = self.cts_in(headers);
-        self.rules.iter().map(|r| r.when(method, &ct)).collect()
-    }
-
-    /// One automaton for every rule's `when.ct`.
-    fn index_cts(&mut self, env: &Env) -> R<()> {
-        let mut all: Vec<Vec<u8>> = self
-            .rules
-            .iter()
-            .flat_map(|r| r.ct_strings.iter().flatten().cloned())
+    /// One automaton for the strings the conditions need ([`crate::present`]).
+    /// Without the room for it the rules run as they would without it.
+    fn index_strings(&mut self, env: &Env) {
+        let conds = self.rules.iter_mut().flat_map(|r| {
+            let legs = r.legs.iter_mut().map(|l| &mut l.cond);
+            legs.chain(&mut r.all_of)
+        });
+        let mut asks: Vec<_> = conds
+            .filter(|c| !c.musts.is_empty())
+            .map(|c| (std::mem::take(&mut c.musts), &mut c.must))
             .collect();
+        let strings = || asks.iter().flat_map(|(m, _)| m.iter().flatten());
+        if asks.is_empty() || strings().map(Vec::len).sum::<usize>() > present::MAX_BYTES {
+            return;
+        }
+        let mut all: Vec<Vec<u8>> = strings().cloned().collect();
         all.sort();
         all.dedup();
-        for r in &mut self.rules {
+        let Ok(ac) = automaton_of(&all, true, env) else {
+            return;
+        };
+        let id = |s: &Vec<u8>| all.binary_search(s).expect("collected above") as u32;
+        let mut needs = Vec::new();
+        for (lists, must) in &mut asks {
+            **must = Some(needs.len());
+            needs.push(lists.iter().map(|l| l.iter().map(id).collect()).collect());
+        }
+        let n = all.len();
+        self.strings = Some(Strings { ac, n, needs });
+    }
+
+    /// How much of the body to look for the strings in: as far as the values
+    /// lie that the rules which run (`on`) would search. 0 when they would
+    /// read no more than the look itself: one condition, or parts the body does
+    /// not have.
+    pub(crate) fn look(&self, req: &Request, on: &[LegsOn]) -> usize {
+        if self.strings.is_none() {
+            return 0;
+        }
+        // the values the body has: (file, class, how many, bytes, where they end)
+        let mut vals: Vec<(bool, &str, usize, usize, usize)> = Vec::new();
+        if let Body::Parts(ps) | Body::SomeParts(ps) = req.body {
+            for p in ps {
+                let start = p.start.min(req.raw.len());
+                let end = p.end.clamp(start, req.raw.len());
+                let class = if p.file { p.class } else { "" };
+                let at = vals.iter().position(|v| (v.0, v.1) == (p.file, class));
+                let at = at.unwrap_or_else(|| {
+                    vals.push((p.file, class, 0, 0, 0));
+                    vals.len() - 1
+                });
+                let v = &mut vals[at];
+                (v.2, v.3, v.4) = (v.2 + 1, v.3 + end - start, v.4.max(end));
+            }
+        }
+        let (mut upto, mut read) = (0, 0);
+        for c in self.conds(on) {
+            if c.must.is_none() {
+                continue;
+            }
+            for t in &c.targets {
+                let mut add = |end: usize, bytes: usize| {
+                    upto = upto.max(end.min(req.raw.len()));
+                    read += bytes.min(end).min(req.raw.len());
+                };
+                match t {
+                    Target::RawHead => add(RAW_HEAD, RAW_HEAD),
+                    Target::Raw => add(c.raw_upto, c.raw_upto),
+                    Target::Field if matches!(req.body, Body::Form) => {
+                        add(c.parts_upto, c.parts_upto)
+                    }
+                    Target::File(..) | Target::Field => {
+                        for &(file, class, n, bytes, end) in &vals {
+                            let of = match t {
+                                Target::File(f) => file && f.of_class(class),
+                                _ => !file,
+                            };
+                            if of {
+                                let each = n.saturating_mul(c.head.unwrap_or(usize::MAX));
+                                add(end.min(c.parts_upto), bytes.min(each));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if read > upto {
+            upto
+        } else {
+            0
+        }
+    }
+
+    /// The same rules, each searching for its strings on its own: for the tests
+    /// that hold the two to one answer.
+    #[doc(hidden)]
+    pub fn each_alone(mut self) -> RuleSet {
+        self.strings = None;
+        self
+    }
+
+    /// Which rules, and which legs of them, are for this request.
+    pub(crate) fn applies(&self, method: &[u8], headers: &[(&[u8], &[u8])]) -> Vec<LegsOn> {
+        let seen = self.seen(method, headers);
+        self.rules.iter().map(|r| r.legs_on(&seen)).collect()
+    }
+
+    /// Every condition of those.
+    fn conds<'a>(&'a self, on: &'a [LegsOn]) -> impl Iterator<Item = &'a Cond> {
+        let rules = self.rules.iter().zip(on).filter(|(_, &on)| on != 0);
+        rules.flat_map(|(r, &on)| {
+            let legs = r.legs.iter().enumerate();
+            let legs = legs.filter(move |(n, _)| on >> n & 1 != 0);
+            legs.map(|(_, l)| &l.cond).chain(&r.all_of)
+        })
+    }
+
+    /// One automaton for every `when.ct`, a rule's or a leg's.
+    fn index_cts(&mut self, env: &Env) -> R<()> {
+        fn whens(r: &mut Rule) -> impl Iterator<Item = &mut When> {
+            std::iter::once(&mut r.when).chain(r.legs.iter_mut().filter_map(|l| l.when.as_mut()))
+        }
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        for w in self.rules.iter_mut().flat_map(whens) {
+            all.extend(w.ct_strings.iter().flatten().cloned());
+        }
+        all.retain(|s| !s.is_empty());
+        all.sort();
+        all.dedup();
+        for w in self.rules.iter_mut().flat_map(whens) {
             let of = |s: &Vec<u8>| all.binary_search(s).ok();
-            r.cts = r
-                .ct_strings
-                .as_ref()
-                .map(|v| v.iter().filter_map(of).collect());
+            w.cts = w.ct_strings.iter().flatten().filter_map(of).collect();
         }
         if !all.is_empty() {
             let ac = automaton(&all, env).map_err(|e| format!("when.ct: {e}"))?;
@@ -1198,16 +1549,20 @@ impl RuleSet {
         Ok(())
     }
 
-    /// Which of the `when.ct` strings the request's Content-Type holds.
-    fn cts_in(&self, headers: &[(&[u8], &[u8])]) -> Vec<bool> {
-        let Some(c) = &self.cts else {
-            return Vec::new();
-        };
+    /// What every `when` reads of a request.
+    fn seen<'a>(&self, method: &'a [u8], headers: &[(&[u8], &[u8])]) -> Seen<'a> {
+        // the first line that is not empty, as CFM's Lua reads it. The scanner
+        // gets every line joined, as PHP does: behind an empty first line it
+        // parses nothing, whatever type this names
         let ct = first_header(headers, b"content-type").to_ascii_lowercase();
-        let mut seen = vec![false; c.n];
-        let mut left = c.n;
-        for m in c.ac.find_overlapping_iter(&ct) {
-            let s = &mut seen[m.pattern().as_usize()];
+        let mut cts = vec![false; self.cts.as_ref().map_or(0, |c| c.n)];
+        let mut left = cts.len();
+        for m in self
+            .cts
+            .iter()
+            .flat_map(|c| c.ac.find_overlapping_iter(&ct))
+        {
+            let s = &mut cts[m.pattern().as_usize()];
             if !*s {
                 *s = true;
                 left -= 1;
@@ -1216,7 +1571,13 @@ impl RuleSet {
                 }
             }
         }
-        seen
+        let end = ct.iter().position(|b| matches!(b, b';' | b',' | b' '));
+        Seen {
+            method,
+            cts,
+            media: end.unwrap_or(ct.len()),
+            ct,
+        }
     }
 
     /// The `set=` identity: the file's sha256, first 12 hex digits.
@@ -1260,16 +1621,14 @@ impl RuleSet {
     /// What to keep of a request's body for the rules its method and
     /// Content-Type let run.
     pub fn needs(&self, method: &[u8], headers: &[(&[u8], &[u8])]) -> Needs {
-        let ct = self.cts_in(headers);
         let mut n = Needs::default();
-        for r in self.rules.iter().filter(|r| r.when(method, &ct)) {
-            for c in r.legs.iter().map(|l| &l.cond).chain(&r.all_of) {
-                n.capture = n.capture.max(c.raw_upto).max(c.parts_upto);
-                for t in &c.targets {
-                    n.parts |= t.parts();
-                    if matches!(t, Target::RawHead) {
-                        n.capture = n.capture.max(RAW_HEAD);
-                    }
+        let on = self.applies(method, headers);
+        for c in self.conds(&on) {
+            n.capture = n.capture.max(c.raw_upto).max(c.parts_upto);
+            for t in &c.targets {
+                n.parts |= t.parts();
+                if matches!(t, Target::RawHead) {
+                    n.capture = n.capture.max(RAW_HEAD);
                 }
             }
         }
@@ -1286,10 +1645,14 @@ impl RuleSet {
 
     /// [`Self::eval`] with a budget of the caller's.
     pub fn eval_within(&self, req: &Request, budget: usize) -> (Vec<Hit>, Vec<u32>) {
-        let ct = self.cts_in(req.headers);
+        let on = self.applies(req.method, req.headers);
         let run = Run {
             req,
+            strings: self.strings.as_ref(),
+            sent: &req.raw[..self.look(req, &on)],
+            unmet: OnceCell::new(),
             lower: OnceCell::new(),
+            normal: OnceCell::new(),
             headers: OnceCell::new(),
             left: Cell::new(budget),
             rx: Cell::new(budget),
@@ -1297,7 +1660,7 @@ impl RuleSet {
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
         for (i, r) in self.rules.iter().enumerate() {
-            if !r.when(req.method, &ct) {
+            if on[i] == 0 {
                 continue;
             }
             // what the whole body was searched for is known by now
@@ -1305,7 +1668,7 @@ impl RuleSet {
                 nr.push(r.id);
                 continue;
             }
-            let [near, far] = run.rule(i, r);
+            let [near, far] = run.rule(i, r, on[i]);
             // the line may hold a match past the window next to `nr=`, which
             // then speaks of the window: never one inside it. Nothing in the
             // window and something past it that an unread `all_of` leaves open:
@@ -1343,14 +1706,14 @@ impl RuleSet {
 }
 
 impl Rule {
-    fn when(&self, method: &[u8], cts: &[bool]) -> bool {
-        self.methods
-            .as_ref()
-            .is_none_or(|ms| ms.iter().any(|m| m.as_slice() == method))
-            && self
-                .cts
-                .as_ref()
-                .is_none_or(|cs| cs.iter().any(|&c| cts[c]))
+    /// Which of its legs are for this request.
+    fn legs_on(&self, seen: &Seen) -> LegsOn {
+        if !self.when.is(seen) {
+            return 0;
+        }
+        let on = |l: &Leg| l.when.as_ref().is_none_or(|w| w.is(seen));
+        let legs = self.legs.iter().enumerate();
+        legs.map(|(n, l)| LegsOn::from(on(l)) << n).sum()
     }
 
     /// Its legs that search the whole body.
@@ -1374,8 +1737,11 @@ enum Ans<T> {
     Hit(T),
 }
 
+/// What a check says in place of the rule's tag.
+type Suffix = Option<Cow<'static, str>>;
+
 struct Match {
-    suffix: Option<&'static str>,
+    suffix: Suffix,
     target: &'static str,
     key: Option<Vec<u8>>,
     offset: usize,
@@ -1394,8 +1760,16 @@ struct View<'a> {
 /// One request against the rules.
 struct Run<'r, 'a> {
     req: &'r Request<'a>,
+    strings: Option<&'r Strings>,
+    /// The bytes of the body `strings` are looked for in ...
+    sent: &'a [u8],
+    /// ... and which conditions need one that is not there
+    unmet: OnceCell<Option<Vec<bool>>>,
     /// `Request::raw`, lowercased
     lower: OnceCell<Vec<u8>>,
+    /// how many of its first bytes a rule read as `lua_normalize` leaves them,
+    /// and those: several rules read as many
+    normal: OnceCell<(usize, Out)>,
     /// what looking one header up costs
     headers: OnceCell<usize>,
     left: Cell<usize>,
@@ -1415,6 +1789,34 @@ impl<'a> Run<'_, 'a> {
         !self.spent.get()
     }
 
+    /// Whether a value, `n` bytes of the body from `at` on, cannot match: a
+    /// string the condition needs is nowhere in the body.
+    fn missing(&self, c: &Cond, at: Option<usize>, n: usize) -> bool {
+        let (Some(strings), Some(must), Some(at)) = (self.strings, c.must, at) else {
+            return false;
+        };
+        if at + n > self.sent.len() {
+            return false;
+        }
+        // beside the budget: a string that is there must not cost another rule
+        // its answer
+        let unmet = self.unmet.get_or_init(|| strings.unmet(self.sent));
+        unmet.as_ref().is_some_and(|u| u[must])
+    }
+
+    /// Whether a condition on the body's first bytes cannot match, known without
+    /// a look at them.
+    fn absent(&self, c: &Cond) -> bool {
+        c.targets.iter().all(|t| {
+            let n = match t {
+                Target::RawHead => RAW_HEAD,
+                Target::Raw => c.raw_upto,
+                _ => return false,
+            };
+            self.has(n) && self.missing(c, Some(0), self.req.raw.len().min(n))
+        })
+    }
+
     /// One look at the header list: its lines, and the white space around a
     /// value, which is at most the value.
     fn pay_headers(&self) -> bool {
@@ -1432,9 +1834,15 @@ impl<'a> Run<'_, 'a> {
 
     /// What rule `i` says of the bytes in the window, and of what ends past it,
     /// which only legs that search the whole body can.
-    fn rule(&self, i: usize, r: &Rule) -> [Ans<Hit>; 2] {
-        let mut found = [false, true].map(|past| {
+    fn rule(&self, i: usize, r: &Rule, on: LegsOn) -> [Ans<Hit>; 2] {
+        if r.all_of.iter().any(|c| self.absent(c)) {
+            return [Ans::No, Ans::No];
+        }
+        let leg = |past: bool| {
             for (n, l) in r.legs.iter().enumerate() {
+                if on >> n & 1 == 0 {
+                    continue;
+                }
                 let m = match (&l.cond.whole, past) {
                     (Some(_), _) => self.whole(i, n, &l.cond, past),
                     (None, false) => self.cond(&l.cond),
@@ -1447,7 +1855,7 @@ impl<'a> Run<'_, 'a> {
                     id: r.id,
                     tag: match (&l.tag, m.suffix) {
                         (Some(t), _) => t.clone(),
-                        (None, Some(s)) => s.to_string(),
+                        (None, Some(s)) => s.clone().into_owned(),
                         (None, None) => r.tag.clone(),
                     },
                     target: m.target,
@@ -1457,7 +1865,9 @@ impl<'a> Run<'_, 'a> {
                 });
             }
             Ans::No
-        });
+        };
+        let past = r.legs.iter().any(|l| l.cond.whole.is_some());
+        let mut found = [leg(false), if past { leg(true) } else { Ans::No }];
         if matches!(found, [Ans::No, Ans::No]) {
             return found;
         }
@@ -1558,8 +1968,14 @@ impl<'a> Run<'_, 'a> {
                         (&raw[start..end], Some(start), p.end > raw.len())
                     };
                     let (bytes, at, cut) = match (t, p.file) {
-                        (Target::File(is, not), true) => {
-                            if !Target::of_class(is, not, p.class) {
+                        (Target::File(f), true) => {
+                            if !f.of_class(p.class) {
+                                continue;
+                            }
+                            if !self.pay(f.work(p)) {
+                                return Ans::Unread;
+                            }
+                            if !f.says(p) {
                                 continue;
                             }
                             content()
@@ -1644,10 +2060,13 @@ impl<'a> Run<'_, 'a> {
     /// The condition's transforms and operators on one value.
     fn test(&self, c: &Cond, t: &Target, v: View, key: Option<&[u8]>) -> Ans<Match> {
         let n = v.bytes.len().min(c.head.unwrap_or(usize::MAX));
+        if self.missing(c, v.at, n) {
+            return if self.pay(STEP) { Ans::No } else { Ans::Unread };
+        }
         let mut val: Cow<[u8]> = Cow::Borrowed(&v.bytes[..n]);
         // `val` is still the body's bytes from `v.at` on, but for their case
         let mut in_place = true;
-        let done = |m: (Option<&'static str>, usize), in_place: bool| {
+        let done = |m: (Suffix, usize), in_place: bool| {
             Match {
                 suffix: m.0,
                 target: t.name(),
@@ -1682,6 +2101,18 @@ impl<'a> Run<'_, 'a> {
                     }
                     let low = self.lower.get_or_init(|| raw.to_ascii_lowercase());
                     Cow::Borrowed(&low[at..at + n])
+                }
+                (Tf::LuaNormalize, Some(0))
+                    if i == 0 && self.normal.get().is_none_or(|(of, _)| *of == n) =>
+                {
+                    if self.normal.get().is_none() && !self.pay(STEP + tf.work() * n) {
+                        return Ans::Unread;
+                    }
+                    let (_, out) = self.normal.get_or_init(|| (n, tf.apply(&val, short)));
+                    match out {
+                        Out::New(b) => Cow::Borrowed(b),
+                        _ => continue, // `Same`: it cannot fail
+                    }
                 }
                 _ => {
                     if !self.pay(STEP + tf.work() * val.len()) {
@@ -1740,9 +2171,9 @@ impl<'a> Run<'_, 'a> {
         short: bool,
         more: bool,
         exact: bool,
-    ) -> Ans<(Option<&'static str>, usize)> {
+    ) -> Ans<(Suffix, usize)> {
         let mut unread = false;
-        let mut suffix = None;
+        let mut suffix: Suffix = None;
         let mut offset: Option<usize> = None;
         for op in &c.ops {
             if !self.pay(STEP + val.len()) {

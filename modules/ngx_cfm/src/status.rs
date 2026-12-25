@@ -1,0 +1,68 @@
+//! `cfm_native_status_v1`: what this module's parts do, as one JSON object
+//! (NATIVE-GEO.md, "The native module's status"). CFM's Lua serves it at an
+//! address of its admin, and CFM looks for the name in the binary to know
+//! that `cfm_geo_table` and its status are there.
+//!
+//! `{"v":1,"geo":{...}}`. A part that has no status yet (`certs`, `waf`,
+//! `body`) is not in it: absent is "not reported", never "off". It holds
+//! counts, times, sizes, a path and reasons, nothing of any visitor. It reads
+//! the shared memory without a lock and walks over no table.
+
+use core::ffi::c_int;
+use core::fmt::Write;
+use core::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once this process has its parts: before that (the master, a
+/// configuration test) there is nothing to report.
+pub static READY: AtomicBool = AtomicBool::new(false);
+
+/// `s` as a JSON string.
+pub fn text(o: &mut String, s: &str) {
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                o.push('\\');
+                o.push(c);
+            }
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+}
+
+/// The status, into `out`. Returns its length; one above `cap` means that
+/// nothing was written and how much room it needs. 0: nothing to report.
+///
+/// # Safety
+/// `out` is writable for `cap` bytes, or null with a `cap` of 0. In the
+/// worker's own thread (LuaJIT's FFI).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int {
+    if !READY.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let mut o = String::with_capacity(1024);
+    o.push_str(r#"{"v":1,"geo":"#);
+    crate::geo::status(&mut o);
+    o.push('}');
+    if !out.is_null() && o.len() <= cap {
+        // SAFETY: the caller's buffer, large enough
+        unsafe { ptr::copy_nonoverlapping(o.as_ptr(), out, o.len()) };
+    }
+    o.len() as c_int
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_is_a_json_string() {
+        let mut o = String::new();
+        super::text(&mut o, "a\"b\\c\nd");
+        assert_eq!(o, r#""a\"b\\c\u000ad""#);
+    }
+}

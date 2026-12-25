@@ -280,6 +280,16 @@ already include:
 `NATIVE-WAF.md`, approved by the operator 2026-12-21; phase 1 built, phase 2
 planned there.
 
+**Native country and ASN** (`$cfm_geo_cc`, `$cfm_asn` from one table in shared
+memory, built by the CFM daemon): plan in `NATIVE-GEO.md` (2026-12-24). The
+daemon's half (G1), the shadow (G2) and letting it decide (G3) are live on all
+8 nodes; the consumers (G4) are begun.
+
+**One status for the native module** (geo, certificates, WAF, body facts: what
+is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
+cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`
+"The native module's status"; `geo` is built (`cfm_native_status_v1`).
+
 Done (spec `--without-*`):
 - auth_basic, fastcgi, uwsgi, scgi, grpc, memcached, ssi, autoindex,
   userid, mirror, empty_gif, split_clients.

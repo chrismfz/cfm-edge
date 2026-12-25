@@ -22,6 +22,23 @@ Fixed / Hardened / Security / Removed**.
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Added
+- **`cfm_geo_table`: the table is there before the first request.** After a
+  restart or a hot upgrade the workers served for a moment without it, and CFM's
+  Lua and daemon answered instead. Now one worker loads it before any of them
+  takes a connection (about 1 s at most; a missing or refused file does
+  not hold them up). The hot upgrade waits up to 12 s, was 2, for the new
+  workers.
+- **`cfm_geo_table <file>`: the country and the ASN of every client, from the
+  table the cfm daemon builds (NATIVE-GEO.md, G2).** Off by default; CFM's
+  `cfm edge geo on` sets it. One worker loads the file into shared memory without
+  stopping; `$cfm_geo_cc` and `$cfm_asn` answer from it (`--` and `0`: no
+  record; empty: not reported). The module decides nothing from them; CFM does where
+  `cfm edge geo native on`. An older cfm-edge
+  refuses the directive.
+- **The native module says what it is doing (`cfm_native_status_v1`).** For
+  now the country and ASN table: on or off, from which databases and of which
+  date, when it was loaded, its memory, the last trouble and whether it still
+  stands. CFM's Lua reads it; no visitor data is in it.
 - **`cfm_certs_shadow ... callback=on`: the native certificate store answers
   a handshake before the Lua (phase 4a, NATIVE-CERTS.md).** Off by default.
   The Lua's store stays loaded and gets every handshake the native one
@@ -46,6 +63,29 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 5: it has what rules 403, 404, 405, 412, 417
+  and 439 need** (PHP shells and hidden code in a request body, scored; an image
+  upload that opens with PHP or a script). A rule can also pick its requests by
+  the type PHP reads the body as, and its files by type or extension. CFM can then carry those
+  six in its rules file, in shadow first; CFM's Lua still decides. The load line
+  in the error log says `engine=5`. With the rules a node has today the engine
+  costs what it did. Nothing changes on a node until CFM ships the rules.
+- **The native WAF engine is engine 4: it has the checks rules 431, 433, 435 and
+  436 need** (PHP code that hides the names of the functions it calls, in the
+  first 2 KB of a POST body). CFM can then carry those four in its rules file, in
+  shadow first; CFM's Lua still decides, and all four only log. The load line
+  in the error log says `engine=4`. Nothing changes on a node until CFM ships
+  the rules.
+- **The native WAF engine is engine 3: it has the two checks rule 415 needs**
+  (PHP or JSP code in an uploaded file, in the body's first 16 KB). CFM can then
+  carry that rule in its rules file, in shadow first; CFM's Lua still decides.
+  The load line in the error log says `engine=3`. Nothing changes on a node until
+  CFM ships the rule: 402, 416 and 426 run as before.
+- **The native WAF engine looks for every rule's strings in one pass over the
+  body.** The cost of a clean request no longer grows with each rule CFM adds:
+  with 40 more rules a 300 KB upload takes 0.1 ms instead of 2.7. Rules 402 and
+  416 answer as before, 3 to 7 µs a request instead of 4 to 20. The rules
+  file does not change.
 - **The native WAF engine is engine 2 (last of four steps, NATIVE-WAF.md).** It
   has the two checks rule 402 (PHP, JSP or ImageMagick code in an upload)
   needs, so CFM can carry that rule in its rules file, in shadow first. The
@@ -73,6 +113,16 @@ Fixed / Hardened / Security / Removed**.
   node: no rule in CFM's file uses this yet, and rule 416 answers as before.
 
 ### Changed
+- **`make test-nginx` runs its cases side by side.** Nearly all of the suite
+  was waiting, one case after the other: about 13 minutes, now about one on a
+  4-CPU host. `TEST_NGINX_JOBS=` sets how many at a time. A run also fails now
+  when any case of any file did not run (a forgotten `--- ONLY`, for one).
+- **`make test-all` tests every image side by side.** The package is installed
+  once per image, and smoke and cfm-conf each run in a fresh container of it
+  with no network but loopback, so their ports never meet, nor a service of
+  the build host. With the suite above: about 24 minutes, now under 4 on a
+  4-CPU host. A pass prints one line and what was not tried; the logs are in
+  `build/test-logs`. `TEST_IMAGES_JOBS=` sets how many at a time.
 - **A damaged certificate blob found by a handshake is checked and loaded
   again at the next tick**, not at the 10-minute recheck and a tick after it.
   A pair a handshake could not parse or set is tried again later, not refused

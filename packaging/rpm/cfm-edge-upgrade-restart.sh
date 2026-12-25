@@ -561,10 +561,27 @@ hot_upgrade() {
         say "WARNING: the new cfm-edge did not come up within ${HOT_WAIT}s (/var/log/cfm-edge/error.log); the old master still serves. Restarting instead."
         return 1
     fi
-    # Its workers must start and stay up (not the cache manager / loader).
+    # Its workers must start and stay up (not the cache manager / loader). One
+    # takes that title only once it has loaded its certificates and its country
+    # and ASN table (ngx_cfm's cold starts, seconds where the disk is slow).
     sleep 2
-    nw="$(pgrep -c -P "$new" -f 'worker process' 2>/dev/null)"
-    case "$nw" in "" | *[!0-9]*) nw=0 ;; esac
+    i=0
+    while :; do
+        nw="$(pgrep -c -P "$new" -f 'worker process' 2>/dev/null)"
+        case "$nw" in "" | *[!0-9]*) nw=0 ;; esac
+        if [ "$nw" -ge 1 ] || [ "$i" -ge 10 ] || ! $KILL -0 "$new" 2>/dev/null; then break; fi
+        sleep 1
+        i=$((i + 1))
+    done
+    if [ "$i" -gt 0 ] && [ "$nw" -ge 1 ]; then
+        # Just started: one of them must live on, not a next one in its place.
+        first="$(pgrep -P "$new" -f 'worker process' 2>/dev/null)"
+        sleep 2
+        nw=0
+        for p in $(pgrep -P "$new" -f 'worker process' 2>/dev/null); do
+            case " $(echo $first) " in *" $p "*) nw=$((nw + 1)) ;; esac
+        done
+    fi
     if ! $KILL -0 "$new" 2>/dev/null || [ "$nw" -lt 1 ]; then
         $KILL -QUIT "$new" 2>/dev/null
         hot_wait_gone "$new"

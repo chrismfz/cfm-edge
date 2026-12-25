@@ -14,10 +14,13 @@
 pub mod checks;
 pub mod entities;
 pub mod form;
+pub mod hidden;
 pub mod json;
 pub mod php;
+mod present;
 pub mod rules;
 pub mod rx;
+pub mod score;
 pub mod sha256;
 pub mod tf;
 pub mod whole;

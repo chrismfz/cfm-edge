@@ -1,0 +1,7 @@
+{"id": 405, "name": "rule_script_obfuscation",
+ "description": "Code that hides what it is (decoders, base64 blobs, chr and hex storms), scored, in the first 8 KB of a form, JSON, XML or text body",
+ "rev": 1, "tag": "OBFUSCATED", "tags": ["WAF_SCRIPT_OBFUSCATION"], "engine_min": 5, "phase": "body",
+ "when": {"method": ["POST"],
+          "ct": ["", "application/x-www-form-urlencoded", "application/json", "text/", "application/xml"]},
+ "where": [{"t": "raw"}], "head": 8192, "tf": ["lowercase"],
+ "match": [{"op": "check", "v": "obfuscation_score"}]}

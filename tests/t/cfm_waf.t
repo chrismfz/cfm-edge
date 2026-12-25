@@ -30,7 +30,9 @@
 #         (multipart, urlencoded) and the raw bytes, one on each side of it, over
 #         small chunks and HTTP/2 frames, in a body nginx writes to disk, behind
 #         300 decoy files, with cfm_body off and a Content-Type changed later;
-#   48    rule 402's two checks, end to end: code, and text that is none.
+#   48    rule 402's two checks, end to end: code, and text that is none;
+#   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
+#   50    rules 431, 433, 435 and 436: PHP that hides what it calls, in the first 2 KB.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -59,6 +61,9 @@ sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]"
     open my $h, "<", $f or die "$f: $!";
     <$h> }
 our $R402 = join "", fixture("rule-402.json");
+our $R415 = join "", fixture("rule-415.json");
+our $R43x = join ",", map { join "", fixture("rule-$_.json") } 431, 433, 435, 436;
+our $R40x = join ",", map { join "", fixture("rule-$_.json") } 403, 404, 405, 412, 417, 439;
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
 our $RNAME = '{"id": 90004, "tag": "NAME", "where": [{"t": "file_name"}, {"t": "file_ct"}], "match": [{"op": "eq", "v": ["Shell.PHP", "x/y"]}]}';
 our $RHID = '{"id": 90005, "tag": "HIDDEN", "where": [{"t": "file"}], "match": [{"op": "eq", "v": ["inside"]}]}';
@@ -145,7 +150,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=5 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -241,7 +246,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=2 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=5 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -258,7 +263,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=2 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=5 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -304,7 +309,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=2 416=1 402=0 other=0 short=0
+v1=5 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1020,5 +1025,89 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
  (map { qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/ } 1 .. 2),
  qr/ done=1\]$/,
  qr/ done=1 402:UPLOAD_PHP_SUPERGLOBAL;t=file;k=up;o=\d+;past=0\]$/]
+--- no_error_log
+[error]
+
+
+=== TEST 49: rule 415: PHP or JSP code in a file, what chance puts in a photo, and the 16 KB it reads
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R415)
+--- raw_request eval
+[map { ::post("/up", ::mp(['t', undef, '<?php <jsp:'], ['a', 'a.jpg', 'x'], ['up', 'b.jpg', "\xff\xd8\xff" . $_]), ct => $::MP) }
+  '<?PHP f()', '<? Echo $a; f();', '<JSP:x', "<?ABC(\xff", "<?ABC(\xff <JSP:x", '<?xml version="1.0"?>',
+  "." x 15000 . '<? system($a);', "." x 16384 . '<?php']
+--- response_body_like eval
+[(map { qr/ done=1 415:UPLOAD_PHP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/ } 1 .. 2),
+ qr/ done=1 415:UPLOAD_JSP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1 415:UPLOAD_PHP_TAG_CHANCE;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1 415:UPLOAD_JSP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 415:UPLOAD_PHP_TAG_DEEP;t=file;k=up;o=\d+;past=0\]$/,
+ qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+=== TEST 50: rules 431, 433, 435 and 436: a call by a hidden name, in any body, in the 2 KB they read
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R43x)
+--- raw_request eval
+[(map { ::post("/up", $_) }
+  '$f = $t_o[61].$t_o[7] . $t_o[34];', '$t[1].$t[2].$T[3]',
+  'EVAL(@$a($b("' . "QUJD" x 50 . '")))', 'eval($a($b("' . "QUJD" x 49 . '")))',
+  '$a="sys".\'tem\'; $a($b);', '$a="sys".\'tem\'; $o->$a($b);',
+  'gzinflate(Base64_Decode(strrev($p)))', 'gzinflate(base64_decode($p))',
+  '$t[1].$t[2].$t[3];gzinflate(base64_decode(strrev($p)))',
+  "." x 2031 . '$t[1].$t[2].$t[3]', "." x 2032 . '$t[1].$t[2].$t[3]'),
+ ::post("/up", ::mp(['up', 'b.jpg', "\xff\xd8\xff" . '$t[1].$t[2].$t[3]']), ct => $::MP)]
+--- response_body_like eval
+[qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
+ qr/ done=1 433:EVAL_LOADER_B64;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
+ qr/ done=1 435:CONCAT_FUNCNAME_CALL;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
+ qr/ done=1 436:DECODE_CHAIN;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
+ qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0 436:DECODE_CHAIN;t=raw;o=0;past=0\]$/,
+ qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
+ qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 51: rules 403, 404, 405, 412, 417 and 439: scored code, by the type the body says it is
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R40x)
+--- raw_request eval
+my $form = "application/x-www-form-urlencoded";
+my $shell = '<?php eval($_POST[1]);';
+my $obf = 'eval(gzinflate(base64_decode($x)));';
+[::post("/up", "x=%3C?php+eval(\$_POST[1]);", ct => $form), ::post("/up", "x=<?php+eval+(\$_POST[1]);", ct => "text/plain"),
+ ::post("/up", $shell, ct => "image/png"),
+ ::post("/up", "x" x 2040 . $shell, ct => $form),
+ ::post("/up", '{"a":"\u003c?php eval(\u0024_POST[1]);"}', ct => "application/json"),
+ ::post("/up", ::mp(["a", undef, $shell], ["up", "a.txt", "x"]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.txt", $shell]), ct => $::MP),
+ ::post("/up", $obf, ct => $form), ::post("/up", ::mp(["up", "a.txt", $obf]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.JPG", "\xff\xd8<?php 1"]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.txt", "GIF89a<script>1", "Content-Type: image/gif"]), ct => $::MP),
+ ::post("/up", ::mp(["up", "a.txt", "\xff\xd8<?php 1"]), ct => $::MP),
+ ::post("/up", "(" x 10 . "1" x 42 . "^^^^....")]
+--- response_body_like eval
+[qr/ done=1 404:RAW_EVAL_POST;\S+ 417:RAW_EVAL_POST;\S+\]$/, qr/ done=1\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 417:RAW_EVAL_POST;\S+\]$/,
+ qr/ done=1 417:RAW_EVAL_POST;\S+\]$/,
+ qr/ done=1 417:RAW_EVAL_POST;t=field;\S+\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 405:OBFUSCATED_[0-9A-F]{4};\S+\]$/, qr/ done=1 403:OBFUSCATED_[0-9A-F]{4};\S+\]$/,
+ qr/ done=1 412:POLYGLOT_PHP;t=file;\S+\]$/,
+ qr/ done=1 412:POLYGLOT_SCRIPT;t=file;\S+\]$/,
+ qr/ done=1\]$/,
+ qr/ done=1 439:NUMERIC_XOR_OBFUSCATION;\S+\]$/]
 --- no_error_log
 [error]

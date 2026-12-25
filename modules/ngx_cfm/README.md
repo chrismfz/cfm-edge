@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=2 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=5 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -96,22 +96,29 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   rules loaded, set=…`).
 
 The engine implements the targets `raw_head`, `header`, `body_status`, `raw`
-(with `head`), `file` (with `class` / `class_not`), `field` (with `part`),
+(with `head`), `file` (with `class` / `class_not`, `ct`, `ext`), `field` (with `part`),
 `file_name` and `file_ct` (the last four with `raw_max`), `legs`, the
 transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
 `json_unescape_ascii`, `remove_sql_comments`, `html_entity`, `remove_nulls`,
-`compress_ws`, `cmdline` and `escape_seq`, the operators `pm`, `pm_all`, `eq`,
+`compress_ws`, `cmdline`, `escape_seq`, `json_doc_unescape_ascii` and
+`plus_to_space`, the operators `pm`, `pm_all`, `eq`,
 `prefix`, `suffix`, `rx`, `byte_range`, `validate_utf8`, `validate_urlenc` and
 `check` (`php_file_start`, rule 416's twin; `php_short_echo` and
-`php_opener_loose`, rule 402's) with `negate`, `multi`
+`php_opener_loose`, rule 402's; `php_short_tag` and `php_short_tag_code`, rule
+415's; `php_char_pool`, `php_eval_loader_b64`, `php_concat_call` and
+`php_decode_chain`, rules 431, 433, 435 and 436; `php_webshell_score`, rules 404
+and 417; `obfuscation_score`, rules 403 and 405; `php_numeric_xor`, rule 439) with `negate`, `multi`
 (what each means: NATIVE-WAF.md, "As built (PR 4)"), `"scope": "whole"` ("As
-built (PR 5)"), and `all_of`, `when` (`method`, `ct`), `engine_min`, `head`. A rule's `name`
+built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for a rule or one leg), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=2` (engine 1: `raw_head`, `header`, `body_status`, `php`, `lowercase`,
-`pm`, `pm_all`, `eq`, `php_file_start`). A change to `cfm_waf`
-runs `make fuzz-waf` before a canary.
+`engine=5` (engine 4: all of that but the last three checks, the last two
+transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; engine 3: the checks of
+431, 433, 435 and 436 neither; engine 2: rule
+415's neither; engine 1: `raw_head`,
+`header`, `body_status`, `php`, `lowercase`, `pm`, `pm_all`, `eq`,
+`php_file_start`). A change to `cfm_waf` runs `make fuzz-waf` before a canary.
 
 ## The certificate store (`cfm_certs_shadow`, shadow)
 
@@ -261,6 +268,76 @@ server's own certificate, and the handshake goes on. A server whose
 - `cfm_certs_aside_v1()` gives how many pairs are set aside;
   `cfm_certs_alone_v1()` always says 1.
 
+## The country and ASN table (`cfm_geo_table`)
+
+`cfm_geo_table <path> [max=<size>] [interval=<time>] [owner=<uid>];` in the
+http block loads the table the cfm daemon builds
+(`/var/lib/cfm/edge-geo.bin`; NATIVE-GEO.md) into shared memory, once for all
+workers. Off when absent: no zone, no timer, and each process says so at info
+(`ngx_cfm: cfm_geo_table not set: no country and ASN table`).
+
+| | default | |
+|---|---|---|
+| `max=` | 32m | the largest table (1m to 512m); two of these are reserved, and only what a table fills is used |
+| `interval=` | 10s | how often each worker looks at the file (1s or more); every second while nothing is loaded |
+| `owner=` | 0 | whose file it must be, writable by nobody else |
+
+Two variables answer for the client's address, after the real-IP step. They
+always exist, and the module decides nothing from them (CFM's Lua may, where
+`cfm edge geo native on`; NATIVE-GEO.md, G3):
+
+| | `$cfm_geo_cc` | `$cfm_asn` |
+|---|---|---|
+| a value | `GR` | `6799` |
+| looked up, no record | `--` | `0` |
+| not reported (no directive, no table, no database for it, a unix socket) | empty, nil in Lua | empty, nil in Lua |
+
+- The first use in a request looks both up, without a lock; the answer is kept
+  for the request, so both come from one table.
+- One worker loads a new file, in slices of about 4 ms between which it serves
+  requests, into the half no lookup reads. The table is checked there (the
+  checksum and every rule of its layout, `../cfm_geo`), and then one word makes
+  it the current one: `loaded gen= bytes= ipv4= ipv6= pairs= country= asn= ms=
+  slices= work_us= longest_us=` at warn.
+- A file that is not a good table is refused once (`refused`, at error) and not
+  read again until it changes or nginx reloads; so is one whose load three
+  workers did not live to finish. Anything that may pass (no file, a link, a
+  directory others can write) is `not loaded`, said once and then hourly. The
+  table in place stays in all of these.
+- A reload keeps the table, also one that names another path or `owner=`, until
+  a good file is there. Another `max=` starts empty: one smaller than the file
+  leaves no table at all (`refused ... over`).
+- An empty zone (a restart, a hot upgrade, another `max=`) is filled before the
+  workers take connections: one loads, the others wait for it, about 1 s at
+  most, after the certificate store's own wait (`no table after 1s at the
+  start`, then the timer goes on). No file, or one
+  that is refused, holds nobody up.
+- A cfm-edge older than the directive refuses it at `-t`. `cfm edge geo on`
+  writes it.
+
+## The module's status (`cfm_native_status_v1`)
+
+`int cfm_native_status_v1(unsigned char *out, size_t cap)`, for LuaJIT's FFI:
+one JSON object, its length returned. A length above `cap` means nothing was
+written; 0, that this process has nothing to report. CFM's Lua reads it, and
+CFM looks for the name in the binary to know that `cfm_geo_table` is there.
+
+`{"v":1,"geo":{...}}`. A part without a status yet (`certs`, `waf`, `body`) is
+absent, which means "not reported", never "off". `geo`:
+
+| | |
+|---|---|
+| `state` | `off` (no directive), `shadow`, `failed` (this worker's part did not start: the error log says why) |
+| `path`, `interval_ms`, `max_bytes` | the directive |
+| `zone_bytes`, `used_bytes` | the shared memory reserved, and what the tables in it take |
+| `reader_slot` | false: this worker has no slot, so its variables report nothing |
+| `table` | null when nothing is loaded, or when this worker has no `reader_slot` and cannot look; else `gen`, `bytes`, `ipv4`, `ipv6`, `pairs`, `loaded_at` (Unix time), `ms`, `work_us`, `longest_us`, and per database (`country`, `asn`) `from` (`MaxMind`, `IPLocate`, `absent`) and `build` (its Unix time) |
+| `trouble` | null when none was noted; else the last one: `at` (when it was last logged: one that stands is logged again every hour), `refused` (the file is no good; false: tried again), `now` (it still stands), `why` |
+
+All but `state`, `reader_slot` and a `table` that is null for want of a slot is the
+node's, the same from every worker. It
+holds nothing of a visitor, takes no lock and walks over no table.
+
 ## Build
 
 - nginx's official Rust bindings (crates.io `ngx` / `nginx-sys`, pinned in
@@ -335,6 +412,10 @@ and partly unloadable file, the FFI, `body_status` with `cfm_body on`, and
 the body targets with rule 402's shape (legs, `nr=`, small chunks, HTTP/2
 frames, the 2 KB line), the transforms and operators, and `"scope": "whole"`
 (past 32 KB, on disk, in small chunks and HTTP/2 frames).
+`tests/t/cfm_geo.t` asks the module for every edge of four tables CFM's Go
+wrote and compares with what CFM's own lookup says; the refusals, a swap and
+the reloads are there too. A stress run (45 s, two builds, a new table every
+second, reloads, workers killed at random): 1.85 M requests, no wrong answer.
 
 ## Turning it on
 

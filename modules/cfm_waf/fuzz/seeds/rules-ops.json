@@ -20,5 +20,17 @@
  {"id": 19, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_urlenc"}]},
  {"id": 20, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "match": [{"op": "validate_utf8", "negate": true}, {"op": "eq", "v": ["on"], "negate": true}]},
  {"id": 21, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_echo"}]},
- {"id": 22, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_opener_loose"}]}
+ {"id": 22, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_opener_loose"}]},
+ {"id": 23, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag"}]},
+ {"id": 24, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag_code"}]},
+ {"id": 25, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_char_pool"}]},
+ {"id": 26, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_eval_loader_b64"}]},
+ {"id": 27, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_concat_call"}]},
+ {"id": 28, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_decode_chain"}]},
+ {"id": 29, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_webshell_score"}]},
+ {"id": 30, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "obfuscation_score"}]},
+ {"id": 31, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_numeric_xor"}]},
+ {"id": 32, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_doc_unescape_ascii"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 33, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["plus_to_space"], "match": [{"op": "pm", "v": ["a", "<?", "union"]}]},
+ {"id": 34, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["json_doc_unescape_ascii", "lua_normalize", "plus_to_space"], "match": [{"op": "check", "v": "php_webshell_score"}]}
 ]}

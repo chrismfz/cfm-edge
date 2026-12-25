@@ -12,7 +12,8 @@
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
 #                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, then
-#                     the Test::Nginx suite (tests/t) on Debian 13
+#                     the Test::Nginx suite (tests/t) on Debian 13; the
+#                     images side by side, their logs in build/test-logs
 #   make sync         upload that rpm to repo.nixpal.com (only if test-all passed)
 #
 #   make check        report which pins are behind upstream (changes nothing)
@@ -27,9 +28,11 @@
 #   make smoke-el9    install the el9 rpm in a clean container and smoke it
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make test-nginx   the Test::Nginx suite (tests/t) on the .deb, Debian 13
+#                     (TEST_NGINX_JOBS= cases at a time, default 4 per CPU)
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
+#   make fuzz-geo     the same on cfm_geo (the country and ASN table)
 #   make fuzz-waf     the same on cfm_waf (the native WAF's rules reader and matcher)
 #
 #   Every build has the Rust module ngx_cfm (modules/ngx_cfm, ROADMAP.md),
@@ -54,6 +57,8 @@ RSYNC_FLAGS ?= -av --partial --inplace
 SSH_CMD     ?= ssh -p $(REMOTE_PORT)
 PKG_DIR     := dist/el8
 DEB_DIR     := dist/deb
+# The rpm's test images (built once, on the oldest: CLAUDE.md).
+EL_IMAGES   ?= $(addprefix quay.io/almalinuxorg/almalinux:,8 9 10)
 # The .deb's test images: mirror.gcr.io is Google's mirror of Docker Hub's
 # library images (Docker Hub rate-limits anonymous pulls).
 DEB_IMAGES  ?= mirror.gcr.io/library/debian:12 mirror.gcr.io/library/debian:13 \
@@ -114,7 +119,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-waf test-rust
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-waf test-rust
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -138,12 +143,12 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
-	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs and cfm_waf crates it builds on).
+	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs, cfm_geo and cfm_waf crates it builds on).
 	cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/
 	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	    --exclude=modules/cfm_certs/fuzz --exclude=modules/cfm_certs/tools --exclude=modules/cfm_certs/examples \
-	    --exclude=modules/cfm_waf/fuzz \
-	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
+	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz \
+	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_geo modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec
@@ -171,14 +176,8 @@ deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 22.04+) -> dist/
 test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04, + Test::Nginx (stamps .tested)
 	rm -f $(PKG_DIR)/.tested $(DEB_DIR)/.tested
 	tools/build-deb.sh
-	for img in 8 9 10; do \
-	  IMAGE=quay.io/almalinuxorg/almalinux:$$img tools/container-build.sh 8 smoke && \
-	  IMAGE=quay.io/almalinuxorg/almalinux:$$img tools/container-build.sh 8 cfm-conf || exit 1; \
-	done
-	for img in $(DEB_IMAGES); do \
-	  IMAGE=$$img tools/container-build.sh deb smoke && \
-	  IMAGE=$$img tools/container-build.sh deb cfm-conf || exit 1; \
-	done
+	@# Side by side, TEST_IMAGES_JOBS= at a time (default 2 per CPU).
+	tools/test-images.sh $(EL_IMAGES:%=8=%) $(DEB_IMAGES:%=deb=%)
 	@# Test::Nginx (tests/t): once, on TEST_NGINX_IMAGE.
 	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb test-nginx
 	@# Stamp exactly the bytes that passed: sync refuses anything else.
@@ -313,12 +312,16 @@ test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf agains
 	  || { echo "test-rust: needs luajit and a cfm checkout (CFM_DIR=): the Lua the transforms are compared with" >&2; exit 1; }; \
 	  cd modules/cfm_waf && CFM_WAF_LUA="$$cfm" cargo test --locked --release
 	cd modules/cfm_certs && cargo test --locked --release
+	cd modules/cfm_geo && cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh
 
 fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump reader, shm blob and manifest; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_certs/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-dump blob manifest}" tools/fuzz-body.sh
+
+fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's check and lookup; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops}" tools/fuzz-body.sh

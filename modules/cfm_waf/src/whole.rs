@@ -271,6 +271,7 @@ impl<'r> Whole<'r> {
     pub fn new(set: &'r RuleSet, method: &[u8], headers: &[(&[u8], &[u8])]) -> Option<Whole<'r>> {
         let search = set.search.as_ref()?;
         let on = set.applies(method, headers);
+        let on: Vec<bool> = on.iter().map(|&legs| legs != 0).collect();
         // a rule that is not for this request costs it nothing
         let live = |raw: bool| {
             search
@@ -405,7 +406,7 @@ fn feed(
                 let sl = &search.slots[slot];
                 let wanted = on[sl.rule]
                     && match set.rules[sl.rule].target(sl.leg, sl.target) {
-                        Target::File(is, not) => s.file && Target::of_class(is, not, s.class),
+                        Target::File(f) => s.file && f.of_class(s.class),
                         Target::Field => !s.file,
                         _ => true,
                     };

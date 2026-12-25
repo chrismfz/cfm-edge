@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "BSD-2-Clause"
 publish = false
-description = "cfm-edge's nginx module: request-body facts (cfm_body), the certificate store (cfm_certs), the native WAF engine (cfm_waf)"
+description = "cfm-edge's nginx module: request-body facts (cfm_body), the certificate store (cfm_certs), the country and ASN table (cfm_geo), the native WAF engine (cfm_waf)"
 
 [lib]
 crate-type = ["staticlib"]
@@ -12,6 +12,7 @@ crate-type = ["staticlib"]
 [dependencies]
 cfm_body = { path = "../cfm_body", package = "cfm-body" }
 cfm_certs = { path = "../cfm_certs", package = "cfm-certs" }
+cfm_geo = { path = "../cfm_geo", package = "cfm-geo" }
 cfm_waf = { path = "../cfm_waf", package = "cfm-waf" }
 # nginx's own Rust bindings (github.com/nginx/ngx-rust). Pinned exactly; the
 # lock file holds every crate's checksum (CLAUDE.md "Rust crates").
