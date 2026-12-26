@@ -142,7 +142,7 @@ state and systemd unit, and conflicts with nothing: it can sit next to an
 OpenResty or Angie edge, and the CFM install script switches between them.
 
 %prep
-%setup -q -c -n cfm-edge-%{version} -a 1 -a 2 -a 3 -a 4 -a 5 -a 6 -a 7 -a 8 -a 9 -a 10
+%setup -q -c -n cfm-edge-%{version} -a 1 -a 2 -a 3 -a 4 -a 5 -a 6 -a 7 -a 8 -a 10
 
 tar -xzf %{SOURCE31}
 tar -xzf %{SOURCE32}
