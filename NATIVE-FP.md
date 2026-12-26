@@ -194,7 +194,10 @@ directive starts.
   Lua still computes its own, and the comparison goes on.
   *Gate, before F4* (operator, 2026-12-26; it was 24 hours): 1,000,000 new
   connections and 500 over HTTP/3 on the fleet with 0 differ and nothing only the
-  Lua has, the workers' memory level, no crash. *Next to it:* 1,065,782 random,
+  Lua has, the workers' memory level, no crash. *Met* on 2026-12-27 at 00:50
+  (Athens), after two and a half hours on all 8: 1,043,456 connections and 770
+  over HTTP/3 the same, 0 differ, nothing only the Lua or only the edge; 2,963
+  panel connections, none without; workers at 39 to 96 MB, no crash. *Next to it:* 1,065,782 random,
   broken and chosen hellos through both, 0 differ.
 - **F4, the JA4's Lua goes.** `cfm_ja4.lua` and the hello block, once every node
   runs an edge that carries F2, with the `edge-native/` record. `native-fp` then
