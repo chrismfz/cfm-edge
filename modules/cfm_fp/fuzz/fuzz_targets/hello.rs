@@ -7,7 +7,7 @@
 //!   parameters, GREASE, and for `ja4n` the resumption extensions) changes
 //!   nothing.
 #![no_main]
-use cfm_fp::{compute, Fingerprint, Hello};
+use cfm_fp::{compute, Fingerprint, Hello, MAX_HELLO};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../../tests/common/mod.rs"]
@@ -59,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
         // all of it as one QUIC extension: its parser, past the header
         if let Ok(len) = u16::try_from(rest.len()) {
             let one = [&[0, 57][..], &len.to_be_bytes(), rest].concat();
-            assert!(of(&[0x13, 1], &one, legacy, true).is_some());
+            assert_eq!(of(&[0x13, 1], &one, legacy, true).is_some(), one.len() + 2 <= MAX_HELLO);
         }
     } else {
         built(rest, quic);

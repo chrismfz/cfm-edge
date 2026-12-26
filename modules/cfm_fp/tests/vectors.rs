@@ -2,7 +2,7 @@
 //! values: the JA4s are tshark 4.4's of the same hellos, the qtp a separate
 //! Python reading's.
 mod common;
-use cfm_fp::{compute, Fingerprint, Hello};
+use cfm_fp::{compute, Fingerprint, Hello, MAX_HELLO};
 use common::*;
 
 const FRESH: &str = "t13d1514h2_8daaf6152771_bc9a4605e104";
@@ -118,6 +118,11 @@ fn malformed() {
     assert_eq!(raw(b"\x13\x01\x13", &good, 0x0303, false), None);
     for tail in [&b"\0"[..], b"\0\x17\0", b"\0\x17\0\x09ab"] {
         assert_eq!(raw(&chrome_ciphers(), &[&good, tail].concat(), 0x0303, false), None, "{tail:?}");
+    }
+    let room = MAX_HELLO - chrome_ciphers().len() - good.len() - 4;
+    for (n, read) in [(room, true), (room + 1, false)] {
+        let e = block(&with(&[(21, &vec![0; n])]));
+        assert_eq!(raw(&chrome_ciphers(), &e, 0x0303, false).is_some(), read);
     }
     let ciphers = chrome_ciphers();
     let quic = block(&with(&[(41, b""), (57, &params(&chromium_params()))]));

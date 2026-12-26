@@ -12,7 +12,7 @@
 //! the Lua reads odd bytes in an odd way, so does this.
 //!
 //! The input is a client's, before any check. No dependency, no `unsafe`, no
-//! panic on any input; memory and time are bounded by the hello's own length.
+//! panic on any input; no hello past [`MAX_HELLO`] is read.
 //! The crate has no SHA-256: the caller gives one.
 
 #![forbid(unsafe_code)]
@@ -20,6 +20,11 @@
 /// SHA-256; `None` when it failed, and then the value that needed it is not
 /// reported (the qtp alone, or all of them).
 pub type Sha256<'a> = &'a dyn Fn(&[u8]) -> Option<[u8; 32]>;
+
+/// The most bytes of ciphers and extensions together that are read, the Lua's
+/// bound too. A browser's hello is about 2 KB; a larger one than this has no
+/// fingerprint.
+pub const MAX_HELLO: usize = 8192;
 
 pub const JA4_LEN: usize = 36;
 pub const QTP_LEN: usize = 28;
@@ -66,8 +71,11 @@ const QUIC_TRANSPORT_PARAMETERS: u16 = 57;
 
 const NO_HASH: [u8; 12] = *b"000000000000";
 
-/// The hello's fingerprints; `None` when it is malformed.
+/// The hello's fingerprints; `None` when it is malformed or past [`MAX_HELLO`].
 pub fn compute(hello: &Hello, sha256: Sha256) -> Option<Fingerprint> {
+    if hello.ciphers.len().saturating_add(hello.extensions.len()) > MAX_HELLO {
+        return None;
+    }
     if hello.sslv2 || hello.ciphers.is_empty() || hello.ciphers.len() % 2 != 0 {
         return None;
     }

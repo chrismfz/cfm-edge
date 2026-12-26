@@ -127,8 +127,8 @@ fn edges() -> Vec<Case> {
         let [a, b] = ends.to_be_bytes();
         add(vec![0x13, 1], &[(16, vec![0, 3, 2, a, b])], false);
     }
-    // around the two digits of a count, and a hello as large as they come
-    for n in [98, 99, 100, 101, 250, 16_000] {
+    // around the two digits of a count, and around the most bytes that are read
+    for n in [98, 99, 100, 101, 250, 1364, 1365, 1366, 16_000] {
         let many: Vec<u16> = (0..n).map(|i| (i * 40503 % 65536) as u16).collect();
         let exts: Vec<_> = many.iter().map(|&t| (t, vec![])).collect();
         add(u16s(&many), &exts, false);
