@@ -99,4 +99,4 @@ step lands; delete a section once the code and README say the same thing.
 - **Real JA4: built (2026-12-05).** `patches/openssl/0001` hands the raw
   extensions block to `ngx_cfm` (NATIVE-FP.md; until 2026-12-26 to CFM's
   Lua, now in `cfm/edge-native/0004-client-hello-fingerprints`). Design and
-  measurements: `cfm:docs/abuse-defense-master-plan.md` N6.
+  measurements: `cfm:docs/challenge.md` §10, the `ja4` row.
