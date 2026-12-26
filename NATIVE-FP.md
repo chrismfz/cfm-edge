@@ -1,6 +1,6 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-26: measured and planned, nothing built.** It is CFM's
+**Status, 2026-12-26: F1 is written (`modules/cfm_fp`), in no package yet.** It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -170,6 +170,9 @@ not set.
   CFM's test vectors on both sides; hellos mutated at random through the Lua and
   the Rust, where a disagreement fails; `make fuzz-fp`. The hello is the
   client's bytes before any check, so this is the part to be strict about.
+  *Done 2026-12-26:* 300,000 random and broken hellos and 65,776 chosen edge
+  cases, 0 differ from the Lua; 10 minutes of fuzzing, nothing found. About
+  1.6 µs for a browser's hello.
 - **F2, shadow.** `patches/nginx/0008`, the module, the variables. CFM compares
   on a connection's first request and counts: agree, differ, only the Lua, only
   the native. `edge_health` shows it. Titan and virgo first.

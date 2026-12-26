@@ -17,14 +17,18 @@
 
 #![forbid(unsafe_code)]
 
-/// SHA-256; `None` when it failed, and then there is no fingerprint.
+/// SHA-256; `None` when it failed, and then the value that needed it is not
+/// reported (the qtp alone, or all of them).
 pub type Sha256<'a> = &'a dyn Fn(&[u8]) -> Option<[u8; 32]>;
 
 pub const JA4_LEN: usize = 36;
 pub const QTP_LEN: usize = 28;
 
-/// What the server read of a ClientHello. An SSLv2-format hello has none of
-/// it: do not ask for its fingerprint.
+/// What the server read of a ClientHello. After a HelloRetryRequest there is a
+/// second one: the connection's fingerprint is the first's (NATIVE-FP.md).
+///
+/// From OpenSSL: a hello without extensions gives a NULL pointer with length
+/// 0, which is `&[]` here and never `slice::from_raw_parts`.
 #[derive(Clone, Copy, Debug)]
 pub struct Hello<'a> {
     /// the cipher list as sent, two bytes each
@@ -34,6 +38,9 @@ pub struct Hello<'a> {
     /// (`patches/openssl/0001`)
     pub extensions: &'a [u8],
     pub legacy_version: u16,
+    /// `SSL_client_hello_isv2`: its ciphers are of three bytes, so it has no
+    /// fingerprint
+    pub sslv2: bool,
     /// the connection is QUIC. The transport's word, never the hello's: any
     /// TCP client can send extension 57
     pub quic: bool,
@@ -44,7 +51,8 @@ pub struct Hello<'a> {
 pub struct Fingerprint {
     pub ja4: [u8; JA4_LEN],
     pub ja4n: [u8; JA4_LEN],
-    /// `None` over TCP, and without a well-formed extension 57
+    /// `None` over TCP, without a well-formed extension 57, or when its hash
+    /// failed
     pub qtp: Option<[u8; QTP_LEN]>,
 }
 
@@ -60,7 +68,7 @@ const NO_HASH: [u8; 12] = *b"000000000000";
 
 /// The hello's fingerprints; `None` when it is malformed.
 pub fn compute(hello: &Hello, sha256: Sha256) -> Option<Fingerprint> {
-    if hello.ciphers.is_empty() || hello.ciphers.len() % 2 != 0 {
+    if hello.sslv2 || hello.ciphers.is_empty() || hello.ciphers.len() % 2 != 0 {
         return None;
     }
     let mut ciphers: Vec<u16> = u16s(hello.ciphers).filter(|&c| !is_grease(c)).collect();

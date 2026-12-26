@@ -14,7 +14,7 @@ fn text(b: &[u8]) -> String {
 }
 
 fn raw(ciphers: &[u8], extensions: &[u8], legacy_version: u16, quic: bool) -> Option<Fingerprint> {
-    compute(&Hello { ciphers, extensions, legacy_version, quic }, &sha256)
+    compute(&Hello { ciphers, extensions, legacy_version, sslv2: false, quic }, &sha256)
 }
 
 fn of(extensions: &[(u16, Vec<u8>)]) -> (String, String) {
@@ -92,6 +92,10 @@ fn the_first_part() {
     {
         assert_eq!(legacy(v), is);
     }
+    // a list that offers nothing
+    let mut e = without(43);
+    e.push((43, vec![2, 0, 0]));
+    assert_eq!(&text(&raw(&chrome_ciphers(), &block(&e), 0x0301, false).unwrap().ja4)[1..3], "10");
 }
 
 #[test]
@@ -115,9 +119,20 @@ fn malformed() {
     for tail in [&b"\0"[..], b"\0\x17\0", b"\0\x17\0\x09ab"] {
         assert_eq!(raw(&chrome_ciphers(), &[&good, tail].concat(), 0x0303, false), None, "{tail:?}");
     }
-    // a hash that fails: no fingerprint
-    let hello = Hello { ciphers: &chrome_ciphers(), extensions: &good, legacy_version: 0x0303, quic: true };
-    assert_eq!(compute(&hello, &|_| None), None);
+    let ciphers = chrome_ciphers();
+    let quic = block(&with(&[(41, b""), (57, &params(&chromium_params()))]));
+    let hello = Hello { ciphers: &ciphers, extensions: &quic, legacy_version: 0x0303, sslv2: false, quic: true };
+    assert_eq!(compute(&Hello { sslv2: true, ..hello }, &sha256), None);
+    // the nth hash fails: the three of the JA4s, then the qtp's two
+    for n in 0..6 {
+        let left = std::cell::Cell::new(n);
+        let sum = |s: &[u8]| {
+            left.set(left.get() - 1);
+            if left.get() < 0 { None } else { sha256(s) }
+        };
+        let f = compute(&hello, &sum);
+        assert_eq!((f.is_some(), f.is_some_and(|f| f.qtp.is_some())), (n >= 3, n >= 5), "{n}");
+    }
 }
 
 fn qtp(body: &[u8]) -> Option<String> {
@@ -139,6 +154,7 @@ fn chromiums_parameters() {
     assert_eq!(like(&|p| p.reverse()), CHROMIUM);
     assert_eq!(like(&|p| p[12] = (31 * 9 + 27, vec![7; 10])), CHROMIUM);
     assert_eq!(like(&|p| p[12] = (31 * (1 << 40) + 27, vec![])), CHROMIUM);
+    assert_eq!(like(&|p| p[12] = ((1 << 62) - 1 - ((1u64 << 62) - 1 - 27) % 31, vec![])), CHROMIUM);
     assert_eq!(like(&|p| p.push((0x3127, vec![0, 0, 0, 168]))), CHROMIUM);
     assert_eq!(like(&|p| p[8].1 = vec![1, 2, 3]), CHROMIUM); // a connection ID
     assert_eq!(like(&|p| p[11].1 = b"5AFFORIG".to_vec()), CHROMIUM); // text
@@ -183,7 +199,7 @@ fn malformed_parameters() {
         ([param(1, &varint(30000)), param(1, &varint(30000))].concat(), "a repeated parameter"),
         (param(0x11, &[0, 0, 0, 1, 0]), "version_information not in 4-byte versions"),
         (param(31 * 3 + 27, b""), "GREASE alone"),
-        (vec![1, 192, 0, 0, 1, 0, 0, 0, 0, b'a', b'b'], "a length past 2^32"),
+        (vec![1, 192, 0, 0, 1, 0, 0, 0, 0], "a length past 2^32"),
     ] {
         assert_eq!(qtp(&bad), None, "{what}");
     }

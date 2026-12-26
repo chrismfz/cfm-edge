@@ -27,7 +27,7 @@ fn sum(s: &[u8]) -> Option<[u8; 32]> {
 }
 
 fn of(ciphers: &[u8], extensions: &[u8], legacy_version: u16, quic: bool) -> Option<Fingerprint> {
-    let f = compute(&Hello { ciphers, extensions, legacy_version, quic }, &sum)?;
+    let f = compute(&Hello { ciphers, extensions, legacy_version, sslv2: false, quic }, &sum)?;
     shape(&f, quic);
     Some(f)
 }

@@ -288,7 +288,7 @@ lookup (G5, first step). Left: the Lua is deleted.
 
 **Native client fingerprints** (JA4, its resumption-free form, the QUIC
 parameters, later the `tls_fp` tuple, kept on the connection instead of in a Lua
-LRU): measured and planned in `NATIVE-FP.md` (2026-12-26), nothing built. The
+LRU): plan in `NATIVE-FP.md` (2026-12-26); F1, the parser, is written. The
 cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 

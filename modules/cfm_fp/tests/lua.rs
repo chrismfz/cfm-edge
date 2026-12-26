@@ -115,6 +115,36 @@ impl Gen {
     }
 }
 
+/// ciphers, extensions, legacy version, QUIC
+type Case = (Vec<u8>, Vec<u8>, u16, bool);
+
+/// What random hellos never hold.
+fn edges() -> Vec<Case> {
+    let mut out = Vec::new();
+    let mut add = |ciphers: Vec<u8>, e: &[(u16, Vec<u8>)], quic| out.push((ciphers, block(e), 0x0303, quic));
+    // every pair of ends of an ALPN name
+    for ends in 0..=0xffffu16 {
+        let [a, b] = ends.to_be_bytes();
+        add(vec![0x13, 1], &[(16, vec![0, 3, 2, a, b])], false);
+    }
+    // around the two digits of a count, and a hello as large as they come
+    for n in [98, 99, 100, 101, 250, 16_000] {
+        let many: Vec<u16> = (0..n).map(|i| (i * 40503 % 65536) as u16).collect();
+        let exts: Vec<_> = many.iter().map(|&t| (t, vec![])).collect();
+        add(u16s(&many), &exts, false);
+        let p: Vec<_> = (0..n.min(8000) as u64).map(|i| (64 + 7 * i, vec![])).collect();
+        add(u16s(&many), &[(57, params(&p))], true);
+    }
+    // GREASE and its neighbours, up to the largest QUIC number
+    for bit in 5..62 {
+        let g = (1u64 << bit) / 31 * 31 + 27;
+        for id in [g - 1, g, g + 1, g + 30] {
+            add(vec![0x13, 1], &[(57, params(&[(1, vec![7]), (id.min((1 << 62) - 1), vec![])]))], true);
+        }
+    }
+    out
+}
+
 fn hex(b: &[u8]) -> String {
     if b.is_empty() { "-".into() } else { b.iter().map(|b| format!("{b:02x}")).collect() }
 }
@@ -127,7 +157,7 @@ fn the_same_as_cfms_lua() {
     };
     let n = std::env::var("CFM_FP_N").map_or(20_000, |n| n.parse().unwrap());
     let mut g = Gen(0x9e37_79b9_7f4a_7c15);
-    let hellos: Vec<(Vec<u8>, Vec<u8>, u16, bool)> = (0..n)
+    let mut hellos: Vec<Case> = (0..n)
         .map(|_| {
             let mut ciphers = if g.one_in(3) { g.words(20) } else { chrome_ciphers() };
             if g.one_in(15) {
@@ -140,6 +170,7 @@ fn the_same_as_cfms_lua() {
             (ciphers, exts, [0x0303, 0x0301, 2, g.word()][g.below(4)], g.one_in(2))
         })
         .collect();
+    hellos.extend(edges());
     let asked: String =
         hellos.iter().map(|(c, e, l, q)| format!("{} {} {l} {}\n", hex(c), hex(e), u8::from(*q))).collect();
 
@@ -161,7 +192,7 @@ fn the_same_as_cfms_lua() {
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
     let (mut some, mut quic, mut resumed) = (0, 0, 0);
     for ((ciphers, extensions, legacy_version, q), lua) in hellos.iter().zip(out.lines()) {
-        let hello = Hello { ciphers, extensions, legacy_version: *legacy_version, quic: *q };
+        let hello = Hello { ciphers, extensions, legacy_version: *legacy_version, sslv2: false, quic: *q };
         let ours = match compute(&hello, &sha256) {
             None => "- - -".into(),
             Some(f) => {
@@ -173,7 +204,7 @@ fn the_same_as_cfms_lua() {
         };
         assert_eq!(ours, lua, "ciphers {} extensions {} legacy {legacy_version:#x} quic {q}", hex(ciphers), hex(extensions));
     }
-    println!("{n} hellos: {some} with a fingerprint, {quic} with a qtp, {resumed} where ja4n is not ja4");
+    println!("{} hellos: {some} with a fingerprint, {quic} with a qtp, {resumed} where ja4n is not ja4", hellos.len());
     // a test that compared little is not a pass
-    assert!(some > n / 2 && some < n && quic > n / 20 && resumed > n / 20);
+    assert!(some > n / 2 && some < hellos.len() && quic > n / 20 && resumed > n / 20);
 }
