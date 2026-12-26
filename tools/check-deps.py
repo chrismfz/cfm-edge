@@ -24,9 +24,9 @@ Checked:
                  module. Their util/ver says which nginx they validated it
                  against; a set validated against an OLDER nginx than ours is
                  reported (it is what we run until they catch up).
-    resty-http / maxminddb / test-nginx
-                 newest release tag (no rc) of ledgetech/lua-resty-http,
-                 anjia0532/lua-resty-maxminddb and openresty/test-nginx (the
+    resty-http / test-nginx
+                 newest release tag (no rc) of ledgetech/lua-resty-http
+                 and openresty/test-nginx (the
                  test suite's framework, in no package).
     rust         newest stable Rust (rust.org's channel-rust-stable.toml)
                  against RUST_VERSION, the toolchain that builds ngx_cfm.
@@ -69,7 +69,7 @@ import argparse, hashlib, json, os, re, subprocess, sys, tempfile, urllib.reques
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSIONS = os.path.join(ROOT, "versions.env")
 UA = {"User-Agent": "cfm-edge-check-deps"}
-CHECKS = ("nginx", "openssl", "openresty", "resty-http", "maxminddb", "test-nginx",
+CHECKS = ("nginx", "openssl", "openresty", "resty-http", "test-nginx",
           "rust", "rust-crates")
 # The lock ngx_cfm is built from: fetch-sources vendors exactly these crates.
 CARGO_LOCK = os.path.join(ROOT, "modules", "ngx_cfm", "Cargo.lock")
@@ -89,7 +89,6 @@ OPENRESTY_SET = {
 }
 STANDALONE = {
     "resty-http": ("LUA_RESTY_HTTP",      "ledgetech/lua-resty-http"),
-    "maxminddb":  ("LUA_RESTY_MAXMINDDB", "anjia0532/lua-resty-maxminddb"),
     "test-nginx": ("TEST_NGINX",          "openresty/test-nginx"),
 }
 # A release tag: vX.Y.Z, except test-nginx's vX.Y

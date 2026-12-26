@@ -126,7 +126,6 @@ fetch_git lua-resty-lrucache  "$LUA_RESTY_LRUCACHE_VERSION"  openresty/lua-resty
 fetch_git lua-cjson           "$LUA_CJSON_VERSION"           openresty/lua-cjson            "$LUA_CJSON_VERSION"            "$LUA_CJSON_COMMIT"
 fetch_git lua-resty-string    "$LUA_RESTY_STRING_VERSION"    openresty/lua-resty-string     "v$LUA_RESTY_STRING_VERSION"    "$LUA_RESTY_STRING_COMMIT"
 fetch_git lua-resty-http      "$LUA_RESTY_HTTP_VERSION"      ledgetech/lua-resty-http       "v$LUA_RESTY_HTTP_VERSION"      "$LUA_RESTY_HTTP_COMMIT"
-fetch_git lua-resty-maxminddb "$LUA_RESTY_MAXMINDDB_VERSION" anjia0532/lua-resty-maxminddb  "v$LUA_RESTY_MAXMINDDB_VERSION" "$LUA_RESTY_MAXMINDDB_COMMIT"
 # The test suite's framework (tests/t); never part of a package.
 fetch_git test-nginx          "$TEST_NGINX_VERSION"          openresty/test-nginx           "v$TEST_NGINX_VERSION"          "$TEST_NGINX_COMMIT"
 

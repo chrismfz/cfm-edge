@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: amd64
 Maintainer: cfm-edge builder <noreply@nixpal.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: libc6 (>= 2.28), libpcre2-8-0, zlib1g, libmaxminddb0, logrotate, iproute2, procps
+Depends: libc6 (>= 2.28), libpcre2-8-0, zlib1g, logrotate, iproute2, procps
 Recommends: curl
 Suggests: cfm
 Section: httpd

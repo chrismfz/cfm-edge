@@ -38,7 +38,7 @@ edge, it fails a large upload later.
 | nginx | nginx.org release tarball | sha256 + PGP (`keys/nginx/`) |
 | OpenSSL 3.5 LTS (static, QUIC) | GitHub release tarball | sha256 (same pin as `chrismfz/php`) |
 | LuaJIT2, NDK, lua-nginx-module, lua-resty-core, lua-resty-lrucache, lua-cjson, lua-resty-string | the OpenResty set, as `openresty/openresty` master pins it | tag + commit |
-| lua-resty-http, lua-resty-maxminddb | upstream tags | tag + commit |
+| lua-resty-http | upstream tag | tag + commit |
 | Rust toolchain (builds `ngx_cfm`, never shipped) | rust.org standalone tarball | sha256 + PGP (`keys/rust/`) |
 | `ngx_cfm`'s crates (ngx-rust, `cfm_body`'s dependencies) | crates.io, vendored | `modules/ngx_cfm/Cargo.lock` checksums, offline `--locked` |
 
@@ -64,11 +64,6 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   reading gets the same names today through lua-nginx-module's internal FFI,
   which is not a public API: CFM compares the two in shadow first, then moves
   to the variable. CFM's Lua keeps the hash and the names it skips.
-- `patches/lua-resty-maxminddb/0001`: upstream loads `libmaxminddb.so`,
-  which only the -devel package ships. CFM solved that on 2026-04-15 by
-  making its own package require `libmaxminddb-devel`. cfm-edge loads the
-  runtime soname `.so.0` first, so the edge does not depend on a -devel
-  package.
 - `patches/lua-nginx-module/0001`: `shdict:incr(key, n, init)` on a new key
   put its node into the dict's tree before copying the key in, so a key
   whose crc32 equals another's was filed where no lookup finds it: both
@@ -112,8 +107,8 @@ are vendored from `Cargo.lock`, and the build is offline. See
 
 **One rpm for every EL.** It is built on EL8, the oldest glibc we serve
 (2.28; glibc is backward compatible), and the same rpm is installed and tested
-on EL8, EL9 and EL10. It needs only glibc, pcre2 and zlib from the system,
-plus libmaxminddb (FFI); OpenSSL is static and LuaJIT is private. The same
+on EL8, EL9 and EL10. It needs only glibc, pcre2 and zlib from the system;
+OpenSSL is static and LuaJIT is private. The same
 binary also runs on Debian and Ubuntu, which is why private files live under
 `/usr/lib/cfm-edge` and not `/usr/lib64`. **`make deb`** repacks that rpm as
 `dist/deb/cfm-edge_<v>-<r>_amd64.deb` for Debian 12+ / Ubuntu 22.04+ (the
@@ -121,8 +116,8 @@ unit's `ProtectProc=` needs systemd 247): the same files, with no dpkg
 conffile (`/etc` is seeded by postinst from `/usr/share/cfm-edge/defaults/`,
 `packaging/config-files.list`) and the upgrade restart as a dpkg trigger;
 `tools/build-deb.sh` lists every difference. A *fully* static nginx is not an option: `cjson.so` is
-dlopen'ed, `libmaxminddb` comes in through the FFI, and `user cfm;` needs
-NSS. All three break in a static binary.
+dlopen'ed and `user cfm;` needs
+NSS. Both break in a static binary.
 
 **What a build host needs.** Any Linux works, as long as it can run
 containers. Everything that compiles (gcc, rpm-build, perl, the pcre2/zlib
@@ -179,8 +174,7 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
 - **`tests/smoke.sh`** (installed rpm, scratch prefix) checks:
   - the binary: linkage (private LuaJIT, no system libssl) and the exported
     OpenSSL symbols that FFI users need;
-  - Lua: every non-CFM module CFM requires, `resty.sha256`, the shared dict,
-    and maxminddb's FFI load;
+  - Lua: every non-CFM module CFM requires, `resty.sha256`, the shared dict;
   - TLS + HTTP/2, the QUIC listener, `ssl_certificate_by_lua` cert swap by
     SNI (sslcollector's path), and `balancer_by_lua`.
 - **`tests/cfm-conf.sh CFM_DIR`** is the contract with CFM. It runs

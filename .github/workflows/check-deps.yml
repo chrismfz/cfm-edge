@@ -1,6 +1,6 @@
 # The watcher: every 2 hours, tools/check-deps.py --bump. When any pin is
-# behind (nginx on our line, OpenSSL 3.5.x, the OpenResty Lua set, resty-http,
-# maxminddb), it opens or updates ONE PR (branch deps/auto-update) with the
+# behind (nginx on our line, OpenSSL 3.5.x, the OpenResty Lua set,
+# resty-http), it opens or updates ONE PR (branch deps/auto-update) with the
 # rewritten versions.env. An nginx release with a "Security:" entry gets
 # "SECURITY" in the PR title. It also reports a newer stable Rust (never
 # bumped) and checks modules/ngx_cfm/Cargo.lock against the RustSec

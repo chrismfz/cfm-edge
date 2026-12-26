@@ -110,7 +110,6 @@ RPM_DEFINES := \
   --define "lua_cjson_version $(LUA_CJSON_VERSION)" \
   --define "lua_resty_string_version $(LUA_RESTY_STRING_VERSION)" \
   --define "lua_resty_http_version $(LUA_RESTY_HTTP_VERSION)" \
-  --define "lua_resty_maxminddb_version $(LUA_RESTY_MAXMINDDB_VERSION)" \
   --define "rust_version $(RUST_VERSION)" \
   --define "edge_changelog_date $(CHANGELOG_DATE)" \
   --define "dist %{nil}" \

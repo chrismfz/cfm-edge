@@ -223,8 +223,7 @@ make release      # = make lint package test-all: build on EL8 (its %check
   (glibc 2.28) and tested unchanged on EL8, EL9 and EL10. Never ship a
   per-EL build: built on EL9 it needs GLIBC_2.34 and refuses EL8. When EL8
   leaves the fleet, move the build to the next-oldest EL in one change.
-- **Keep the system dependencies at glibc, pcre2 and zlib** (+ libmaxminddb
-  through the FFI). A module that adds a shared library (auth_basic added
+- **Keep the system dependencies at glibc, pcre2 and zlib.** A module that adds a shared library (auth_basic added
   libcrypt.so.1, which EL9+ only has in libxcrypt-compat) needs a reason.
   Private paths stay under `/usr/lib/cfm-edge`, never `%{_libdir}`: they are
   compiled in, and the same binary must fit a Debian layout.
