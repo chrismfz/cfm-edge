@@ -85,6 +85,11 @@ a canary**.
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, and a `cfm_fp` change `make fuzz-fp`.
+  `cfm_fp` (the ClientHello's fingerprints, NATIVE-FP.md) is the one part that is
+  ON unless the config says `cfm_fp off;`: it decides nothing, and its hook
+  (`patches/nginx/0008`, without which `ngx_cfm` does not link) returns nothing,
+  so it cannot refuse or hold up a handshake. Keep both true, or make it off by
+  default. "Not computed" stays "not found", never an empty value.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in

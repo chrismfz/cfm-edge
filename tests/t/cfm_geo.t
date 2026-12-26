@@ -638,7 +638,7 @@ true absent 0
         ngx.say(g.status_text())
 })
 --- response_body
-{"v":1,"geo":{"state":"off"}}
+{"v":1,"geo":{"state":"off"},"fp":{"state":"on"}}
 --- no_error_log
 [error]
 

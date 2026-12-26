@@ -64,6 +64,9 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   reading gets the same names today through lua-nginx-module's internal FFI,
   which is not a public API: CFM compares the two in shadow first, then moves
   to the variable. CFM's Lua keeps the hash and the names it skips.
+- `patches/nginx/0008`: a hook with each TLS ClientHello, for `ngx_cfm`'s
+  `$cfm_ja4`, `$cfm_ja4n` and `$cfm_qtp` (NATIVE-FP.md). It returns nothing: no
+  handshake depends on it.
 - `patches/lua-nginx-module/0001`: `shdict:incr(key, n, init)` on a new key
   put its node into the dict's tree before copying the key in, so a key
   whose crc32 equals another's was filed where no lookup finds it: both

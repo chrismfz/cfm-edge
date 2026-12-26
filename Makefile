@@ -143,12 +143,12 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
-	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs, cfm_geo and cfm_waf crates it builds on).
+	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs, cfm_fp, cfm_geo and cfm_waf crates it builds on).
 	cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/
 	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	    --exclude=modules/cfm_certs/fuzz --exclude=modules/cfm_certs/tools --exclude=modules/cfm_certs/examples \
-	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz \
-	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_geo modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
+	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz --exclude=modules/cfm_fp/fuzz \
+	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_fp modules/cfm_geo modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec

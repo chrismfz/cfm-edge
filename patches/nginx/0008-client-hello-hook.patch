@@ -1,0 +1,43 @@
+From: cfm-edge
+Subject: [PATCH] ssl: a hook with each ClientHello
+
+ngx_cfm's fingerprints of the ClientHello (cfm_fp, NATIVE-FP.md) are read from
+the raw hello, which OpenSSL shows only inside its ClientHello callback. An SSL
+context has one, and nginx's own (ngx_ssl_client_hello_callback, which picks the
+virtual server by name) is already there, on every TLS listener and for QUIC.
+Where a server has an ssl_client_hello_by_lua block, lua-nginx-module's callback
+takes its place and calls nginx's first.
+
+So nginx's callback calls a function pointer at its start. The hook returns
+nothing: it cannot refuse or suspend a handshake. OpenSSL calls the callback
+again for the second hello of a HelloRetryRequest, and so the hook (not behind
+the Lua's, which stops before nginx's then): the hook keeps the first one's
+answer. NULL, the default, changes nothing; ngx_cfm does not link without this
+patch.
+
+--- a/src/event/ngx_event_openssl.c	2026-12-26 17:15:09.643980242 +0000
++++ b/src/event/ngx_event_openssl.c	2026-12-26 17:15:09.661208237 +0000
+@@ -2011,6 +2011,12 @@
+ 
+ #ifdef SSL_CLIENT_HELLO_SUCCESS
+ 
++/* cfm-edge: called with each ClientHello when set (by ngx_cfm's cfm_fp). It
++ * reads the hello and answers nothing: the handshake goes on as without it. */
++void (*ngx_ssl_cfm_client_hello_hook)(ngx_connection_t *c,
++    ngx_ssl_conn_t *ssl_conn) = NULL;
++
++
+ int
+ ngx_ssl_client_hello_callback(ngx_ssl_conn_t *ssl_conn, int *ad, void *arg)
+ {
+@@ -2025,6 +2031,10 @@
+     cb = SSL_CTX_get_ex_data(c->ssl->session_ctx,
+                              ngx_ssl_client_hello_arg_index);
+ 
++    if (ngx_ssl_cfm_client_hello_hook != NULL) {
++        ngx_ssl_cfm_client_hello_hook(c, ssl_conn);
++    }
++
+     if (SSL_client_hello_get0_ext(ssl_conn, TLSEXT_TYPE_server_name,
+                                   (const unsigned char **) &p, &len)
+         == 0)
