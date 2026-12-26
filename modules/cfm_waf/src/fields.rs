@@ -3,14 +3,16 @@
 //! (`cfm_waf_detectors.lua`), whose rules read a request by its fields' names.
 //!
 //! A field the edge reads otherwise than PHP is a way past the rule, so this reads at
-//! least what PHP does, with PHP's value, and may read more: every value of a name sent
-//! twice, a part PHP's limits may or may not have skipped. Each step is that of the C it
+//! least what a PHP with its limits as they ship does, with PHP's value, and may read more:
+//! every value of a name sent twice, a part PHP's limits may or may not have skipped. (Two
+//! things it leaves out, as the Lua does: [`parts`], [`RESCUE_LINES`].) Each step is that of the C it
 //! names. `tests/fields.rs` compares it with what a real PHP registered, with CFM's Lua
 //! and with `cfm_body`'s scanner. That one follows `rfc1867.c` too, but over a stream,
 //! looking at every byte of the content on the way, and it follows one PHP where a file
 //! was cut short; this gives what the Lua gives, in its order, and copies no value.
 //!
-//! Every step is linear in what it reads, and [`READS`] bounds how often that is.
+//! Every step is linear in what it reads, and [`READS`] bounds how often that is. (The
+//! bytes of files are not read here, and may lie over one another.)
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -78,8 +80,9 @@ pub enum Posted {
     Multipart(Parts),
 }
 
-/// How many times over a body is read at most: once, once more as if PHP had no limit of
-/// files, and three times its length by [`rescue`]; and once to cut the values.
+/// How many times over a body is read at most, but for some KB: once, once more as if PHP
+/// had no limit of files, and three times its length by [`Reader::rescue`]; and once to cut
+/// the fields' values.
 pub const READS: usize = 6;
 
 impl Posted {
@@ -89,10 +92,9 @@ impl Posted {
             return Posted::Nothing;
         }
         let ct = content_type(q.headers);
-        let media = ct.split(|c| b";, ".contains(c)).next().unwrap_or(b"");
-        match () {
-            _ if media.eq_ignore_ascii_case(b"multipart/form-data") => Posted::Multipart(parts(body, &ct)),
-            _ if media.eq_ignore_ascii_case(b"application/x-www-form-urlencoded") => Posted::Form,
+        match &media(&ct)[..] {
+            b"multipart/form-data" => Posted::Multipart(parts(body, &ct)),
+            b"application/x-www-form-urlencoded" => Posted::Form,
             _ => Posted::Nothing,
         }
     }
@@ -155,7 +157,7 @@ pub fn php_name(name: &[u8]) -> Cow<'_, [u8]> {
 
 /// The Content-Type PHP is given: Apache trims each line of a header sent more than once
 /// and joins them.
-fn content_type<'a>(headers: &[(&[u8], &'a [u8])]) -> Cow<'a, [u8]> {
+pub(crate) fn content_type<'a>(headers: &[(&[u8], &'a [u8])]) -> Cow<'a, [u8]> {
     let mut lines = headers
         .iter()
         .filter(|h| h.0.eq_ignore_ascii_case(b"content-type"))
@@ -165,6 +167,11 @@ fn content_type<'a>(headers: &[(&[u8], &'a [u8])]) -> Cow<'a, [u8]> {
         return Cow::Borrowed(b"");
     };
     lines.fold(Cow::Borrowed(first), |ct, line| Cow::Owned([&ct, line].join(&b", "[..])))
+}
+
+/// `php_media_type`: what of it PHP picks the body's parser by.
+pub(crate) fn media(ct: &[u8]) -> Vec<u8> {
+    ct.split(|c| b";, ".contains(c)).next().unwrap_or(b"").to_ascii_lowercase()
 }
 
 /// Without the spaces and tabs around it.
@@ -177,7 +184,7 @@ fn trimmed(s: &[u8]) -> &[u8] {
 /// As `rfc1867_post_handler` finds it: the first `boundary`, in any case if there is none
 /// in lowercase, the first `=` behind it, then up to the closing quote or to a `,` or `;`.
 /// It may be empty.
-fn boundary(ct: &[u8]) -> Option<&[u8]> {
+pub(crate) fn boundary(ct: &[u8]) -> Option<&[u8]> {
     let word = |s: &[u8]| memchr::memmem::find(s, b"boundary");
     let at = word(ct).or_else(|| word(&ct.to_ascii_lowercase()))?;
     let v = &ct[at + memchr::memchr(b'=', &ct[at..])? + 1..];
@@ -190,10 +197,11 @@ fn boundary(ct: &[u8]) -> Option<&[u8]> {
 /// How many files PHP takes: `max_file_uploads` as it ships, and cPanel's.
 const FILES: usize = 20;
 /// `FILLUNIT`: PHP reads the body's lines out of a buffer of so many bytes, or of the
-/// boundary's and 6 where that is more. (PHP 8 refuses a body whose boundary is longer
-/// than 5116; its parts are read here all the same.)
+/// boundary's and 6 where that is more. (A PHP of today refuses a body whose boundary is
+/// longer than 5116; its parts are read here all the same.)
 const LINE: usize = 5120;
-/// How many lines of a part's headers [`rescue`] reads.
+/// How many lines of a part's headers [`Reader::rescue`] reads. A part with more is not found
+/// behind a file that was cut short: it is rule 10021's (`PART_HEADERS`).
 const RESCUE_LINES: usize = 17;
 
 struct Reader<'a> {
@@ -225,7 +233,9 @@ struct Head {
 /// limit is each host's own: a body with more files than PHP's default is read once more
 /// as if all of them were taken. And a field `MAX_FILE_SIZE` cuts the files behind it
 /// short, where PHP goes on in the middle of one: then each part any line of the body
-/// opens is read as well ([`Reader::rescue`]).
+/// opens is read as well ([`Reader::rescue`]). Not followed, as in the Lua, which says more
+/// of them: a host that takes no files at all, or fewer than PHP's default, and one whose
+/// `upload_max_filesize` cuts a file short.
 pub fn parts(body: &[u8], ct: &[u8]) -> Parts {
     let Some(boundary) = boundary(ct) else {
         return Parts::default();
@@ -332,6 +342,9 @@ impl<'a> Reader<'a> {
     fn read(&self, most: usize, parts: &mut Vec<Part>) -> (usize, bool) {
         let (mut p, mut files, mut max_size) = (0, 0, 0);
         let (mut cut, mut refused) = (false, false);
+        // the next boundary, and from where on it is that: behind a file that is not read
+        // PHP goes on in front of it
+        let (mut from, mut bound) = (usize::MAX, None);
         while let Some((line, next)) = self.line(p) {
             p = next;
             if line != self.line {
@@ -345,7 +358,9 @@ impl<'a> Reader<'a> {
             if head.name.is_none() && head.filename.is_none() {
                 break; // "Mime headers garbled"
             }
-            let bound = self.next.find(&self.b[p..]).map(|i| p + i);
+            if p < from || bound.is_some_and(|b| b < p) {
+                (from, bound) = (p, self.next.find(&self.b[p..]).map(|i| p + i));
+            }
             let end = bound.unwrap_or(self.b.len());
             let mut taken = true;
             match &head.filename {

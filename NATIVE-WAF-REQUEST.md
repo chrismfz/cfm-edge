@@ -196,7 +196,9 @@ requests in CI, and a random run by hand. The native reader:
   in the same order. The two follow the same `rfc1867.c`, and a test compares them;
 - gives the fields by name **and the plain list of pairs in order**, which 329,
   333, 10011, 10029, 10030, 10038 and 10043 walk;
-- **registers at least every field PHP does, with PHP's value.** It may report
+- **registers at least every field a PHP with its default limits does, with PHP's
+  value** (but for a part behind a cut file with more than 16 header lines, which is
+  10021's; the Lua leaves out the same). It may report
   more (every value of a repeated name, a part behind a `MAX_FILE_SIZE` cut), as
   the Lua does on purpose;
 - passes the same 414 requests, a random run against a real PHP, and a random

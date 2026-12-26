@@ -43,7 +43,8 @@ fuzz_target!(|data: &[u8]| {
     }
     let again = match &posted {
         Posted::Multipart(p) => {
-            let read: usize = p.parts.iter().map(|p| body[p.at.clone()].len()).sum();
+            let fields = p.parts.iter().filter(|p| p.filename.is_none());
+            let read: usize = fields.map(|p| body[p.at.clone()].len()).sum();
             assert!(read <= 5 * body.len() + 8192);
             assert!(!p.over || p.again);
             p.again
