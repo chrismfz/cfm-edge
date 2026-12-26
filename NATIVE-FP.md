@@ -15,14 +15,24 @@ rest on every request.
 |---|---|---|---|
 | `ja4`, `ja4n` (the JA4 without the two resumption extensions, 41 and 42) | `cfm_ja4.lua`, over the FFI on `patches/openssl/0001` | every handshake of the web listeners | logs and shadows: the ledger, the groups, the farm shadow, `ua_stack` (its Continue button, `CHALLENGE_V2_ASK_UA_STACK`, is off by default and set on no node) |
 | `qtp` (QUIC transport parameters) | `cfm_ja4.lua` | the same, HTTP/3 only | the ledger only |
-| the TLS tuple (protocol, ciphers, curves, ALPN), whose hash is the `tls_fp` id | `cfm_tlsfp.lua`, from nginx's `$ssl_*` | **every TLS request** | the operator's fingerprint policies (web and panel ports), the solver-farm detector, WAF attribution, cfm-web's store |
-| `$cfm_tcpfp` (the SYN) | `patches/nginx/0004`, already native | accept | **`os_lie`, which rejects a solve**; the groups' SYN reading, the ledger |
-| `$cfm_h2fp`, `$cfm_tls_rtt` | patches 0002 and 0003, already native | the connection | the relay reading, the groups, the ledger |
+| the TLS tuple (protocol, ciphers, curves, ALPN), whose hash is the `tls_fp` id | `cfm_tlsfp.lua`, from nginx's `$ssl_*` | **every TLS request** | the operator's fingerprint policies (web and panel ports), **the group challenge and the Continue asks** (below), the solver-farm detector, WAF attribution, cfm-web's store |
+| `$cfm_tcpfp` (the SYN) | `patches/nginx/0004`, already native | accept | **`os_lie`, which rejects a solve**, **the group challenge**, the ledger |
+| `$cfm_tls_rtt` | patch 0003, already native | the connection | **the group challenge** (its relay reading), the ledger |
+| `$cfm_h2fp` | patch 0002, already native | the connection | logs and the ledger |
 
-So two of these decide something today: the **SYN**, through `os_lie` (on by
-default, on all 8), and the **`tls_fp`**, through a policy the operator arms. The
-JA4, `ja4n` and `qtp` decide nothing, which makes them the safe piece to move
-first.
+What decides today, with CFM's defaults and no policy armed:
+
+- **the group challenge** (`CHALLENGE_GROUP_ARM`) finds a client's group by its
+  `tls_fp`, then wants both the relay reading of `$cfm_tls_rtt` and a SYN that
+  is not the browser's system. It challenges on any vhost, armed or not;
+- **the Continue asks** of a group and of a device seen on many networks
+  (`CHALLENGE_V2_ASK_GROUP`, `CHALLENGE_V2_ASK_DEVNETS`) are keyed on the
+  `tls_fp`;
+- **`os_lie`** reads the SYN and rejects a solve.
+
+So an error in the `tls_fp` or in the SYN changes who is challenged on every
+node, at once. The JA4, `ja4n` and `qtp` decide nothing, which makes them the
+safe piece to move first.
 
 `cfm_ja4.lua` hands its value from the handshake to the request through a
 per-worker LRU keyed on the address of OpenSSL's `SSL` object. Addresses are
@@ -44,7 +54,7 @@ Read only, on all 8 nodes: the last 250,000 lines of each access log, the last
 | qualityweb | 33 | 14.4 | 75 | 14.8 % |
 | virgo | 19 | 8.3 | 183 | 0.3 % |
 | speedhost | 9 | 3.4 | 252 | 1.7 % |
-| **together** | **~338** | **~131** | | 3.3 % |
+| **together** | **~338** | **~131** | | 3.3 % of the sampled lines |
 
 A new connection is a first request over TLS (`creq=1`): a handshake that never
 sent a request is not in the log and is not counted.
@@ -81,8 +91,11 @@ this.** An upper bound: a request that leaves before Step 0c builds no tuple.
 2. **State on the connection**, so no reused address, LRU or lost entry.
 3. **The panel ports** have no hello hook, so no JA4. The native hook sits in
    nginx's own callback and covers every TLS listener.
-4. **It is what a reject before the handshake needs** (§9f): a key known at
-   hello time. Only the operator's armed Deny, its own decision, later.
+4. **It is one part of a reject before the handshake** (§9f): a key known at
+   hello time. The rest is missing. Today's policies are keyed on the `tls_fp`,
+   which holds the negotiated protocol and ALPN, unknown at the hello; and the
+   hook below cannot refuse. A policy kind keyed on the JA4 would be a change of
+   its own, with its own decision.
 5. **The SYN's layout** (next section).
 
 ## The licence: only the SYN is affected
@@ -91,7 +104,8 @@ Checked against FoxIO's repository on 2026-12-26:
 
 - **JA4** (TLS) is BSD 3-Clause, and FoxIO says it has no patent claim on it.
 - **JA4+** (JA4T among them) is patent-pending, FoxIO License 1.1: internal use
-  is permitted, monetization needs an OEM licence.
+  is permitted, monetization needs an OEM licence. Its FAQ counts a company that
+  uses JA4+ to serve paying customers, even without showing a fingerprint.
 - **CFM's `ja4n` is not FoxIO's JA4N.** Theirs fingerprints NTP. Ours is the JA4
   with two extensions left out: CFM's own variant of the BSD method, which only
   shares the name. CFM's roadmap listed it as covered by the FoxIO License;
@@ -114,13 +128,17 @@ certificates. The hook returns nothing: it cannot fail or delay a handshake.
 **The first hello counts.** When the server asks for a second one
 (HelloRetryRequest), OpenSSL calls the callback again. lua-nginx-module does not
 run the Lua a second time, so today's value is the first hello's. The native one
-keeps the first too, or the two differ on exactly those connections.
+keeps the first too, or the two can differ on those connections. On a listener
+without the Lua block (the panel ports, and all of them in the end) nothing but
+this rule stops the second hello from replacing the first.
 
 **What it gives.** `$cfm_ja4`, `$cfm_ja4n`, `$cfm_qtp`. "Not computed" stays its
 own answer, never an empty fingerprint.
 
 **What stays per request.** Whether a trusted proxy relays it
-(`$realip_remote_addr`) and the HTTP version.
+(`$realip_remote_addr`) and the HTTP version. The variables hold the
+connection's fingerprint, so behind Cloudflare the proxy's: every reader asks
+about the proxy first, the shadow's counters too.
 
 **The transport letter** (`t` / `q`) comes from the connection, never from the
 hello: any TCP client can send extension 57.
@@ -128,12 +146,20 @@ hello: any TCP client can send extension 57.
 **The `tls_fp` tuple must not change by a byte.** Its hash names every
 fingerprint in cfm-web (420 today) and every policy the operator arms. The
 native code takes the four lists from nginx's own `$ssl_*` variables, once per
-connection, and repeats the Lua's cleaning, cutting and `TRUNC` rules.
+connection and at its first request (some are not known at the hello), and
+repeats the Lua's cleaning, cutting and `TRUNC` rules. The Lua's cut also
+depends on the length of the request's protocol, 8 bytes in every normal
+request; the native one takes 8.
 
 **The SYN's own layout.** A second variable, `$cfm_syn`, with the same facts in
 CFM's order (options first, then window, MSS, scale, TTL, flags). The daemon
 learns to read both before any edge sends it. The two carry the same facts, so
-old log values can be converted.
+old log values can be converted. The readers to change together: `tcpShape`
+(`internal/tlsfp`; a value it refuses is "not reported", which switches off
+`os_lie` and the group challenge without a word), `synFamily` and the splits in
+`challenge_groups.go`, `client_ledger.go` and `stack_readings.go`, and the
+edge's `tcp_field()`, which feeds the verify header, the decision's `tcp=` and
+the log.
 
 **Off by default**: `cfm_fp on`, in a drop-in, like the others. Off, the hook is
 not set.
@@ -149,19 +175,22 @@ not set.
   the native. `edge_health` shows it. Titan and virgo first.
   *Gate:* 24 hours on all 8 with 0 differ and nothing only the Lua has.
 - **F3, it decides.** CFM reads the native `ja4`, `ja4n` and `qtp`, the Lua
-  behind them. The panel ports then have a JA4 for the first time: check first
-  what `ua_stack` does with a panel solve, should its button ever be turned on.
-- **F4, the tuple.** Once per connection, compared byte for byte with the Lua's
-  before it is used. *Gate:* 0 differ over every request of a day.
-- **F5, the Lua goes.** `cfm_ja4.lua`, the hello block, most of `cfm_tlsfp.lua`,
-  with the `edge-native/` record. `cfm_fppolicy.lua` stays: asking the daemon
-  what is armed is policy.
+  behind them. The panel ports then have a JA4 for the first time. It reaches
+  logs and counts only: the `ua_stack` button wants a web solve.
+- **F4, the JA4's Lua goes.** `cfm_ja4.lua` and the hello block, once every node
+  runs an edge that carries F2, with the `edge-native/` record.
+- **F5, the tuple.** Once per connection, compared byte for byte with the Lua's
+  before it is used. *Gate:* 0 differ over every request of a day on all 8,
+  because a different `tls_fp` moves the group challenge and the asks, not only
+  an armed policy.
+- **F6, the tuple's Lua goes**, most of `cfm_tlsfp.lua`. `cfm_fppolicy.lua`
+  stays: asking the daemon what is armed is policy.
+
+**A good place to stop: after F4.** By then the Lua is out of the handshake and
+the address-keyed LRU is gone, which is most of the gain. F5 is the riskier half
+for the smaller one. Decide it on F3's readings.
 
 The SYN's layout depends on none of these and can go before or after.
-
-**A good place to stop:** F1 to F3 remove the handshake's Lua and the
-address-keyed LRU, which is most of the gain. F4 is the riskier half for the
-smaller one. Decide it on F3's readings.
 
 ## Not measured
 
