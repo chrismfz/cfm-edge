@@ -14,8 +14,8 @@ enforce`, the default), the WAF excludes for some countries or ASNs, and the
 panel ports. Its readings are below. G5: `cfm edge geo alone on`, the edge without
 the Lua's lookup, is on at all 8 since 21:21 the same evening ("G5, first step"
 below), and all of it is the default since 2026-12-26 (`cfm edge geo default`).
-The rest of G5 is written: CFM without `cfm_geo.lua`, then this package without
-`lua-resty-maxminddb` and libmaxminddb. It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
+CFM without `cfm_geo.lua` is on all 8 since 2026-12-26 13:43; this package
+without `lua-resty-maxminddb` and libmaxminddb follows. It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the challenge tiers of the client policies can follow. The proxied-client filter
 was measured on 2026-12-25 and stays in the daemon (CFM's
 `docs/proxied-ipfilter.md`).
@@ -537,8 +537,11 @@ On the nodes, on at all 8 from 21:19 to 21:21 Athens time (titan first). At
 
 The gate's changes of database with the switch on: the ASN database changed on
 rigel (2026-12-25 23:23) and on earth, mars, qualityweb and virgo (with the
-restarts of 2026-12-26 02:11 to 02:21), and no ASN differed. A second change is
-still to be seen; no release of the removal before it.
+restarts of 2026-12-26 02:11 to 02:21), and no ASN differed. The second, of the
+country database, came on speedhost at 13:43 the same day, minutes after CFM
+without `cfm_geo.lua` was installed on all 8 (merged on the first change alone,
+the operator's decision): built in 0.7 s, loaded by the running edge, and `cfm
+edge geo check` compared 103.4 M addresses with the databases, 0 differ.
 
 ## Not measured yet
 
