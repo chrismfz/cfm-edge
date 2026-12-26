@@ -78,8 +78,9 @@ check "OPENSSLDIR is the private /usr/lib/cfm-edge/ssl" bash -c \
 # HMAC backend on this edge: there is no ngx.hmac_sha256 in stock ngx_lua)
 # reach it only if the binary exports its symbols (nginx links with -Wl,-E).
 # cfm_SSL_client_hello_get0_extensions_raw is our OpenSSL patch (patches/openssl):
-# without it cfm_ja4.lua writes no JA4 at all. SSL_client_hello_get0_ciphers,
-# _get0_legacy_version and _isv2 are its other FFI reads.
+# ngx_cfm's cfm_fp reads the hello through it. The Lua of a CFM before 2026-12-27
+# does too, over the FFI, with SSL_client_hello_get0_ciphers,
+# _get0_legacy_version and _isv2.
 for sym in SHA256_Init SHA256_Update SHA256_Final ngx_http_lua_ffi_get_ctx_ref \
            cfm_SSL_client_hello_get0_extensions_raw SSL_client_hello_get0_ciphers \
            SSL_client_hello_get0_legacy_version SSL_client_hello_isv2; do
@@ -341,7 +342,7 @@ $RUSTCONF
             assert(ssl.set_cert(assert(ssl.parse_pem_cert(slurp("$P/certs/lua.test.crt")))))
             assert(ssl.set_priv_key(assert(ssl.parse_pem_priv_key(slurp("$P/certs/lua.test.key")))))
         }
-        # cfm_ja4.lua's read: the raw extensions block from our OpenSSL patch
+        # The raw extensions block from our OpenSSL patch
         # (patches/openssl), every type in wire order, unknown ones included.
         ssl_client_hello_by_lua_block {
             local ffi = require "ffi"

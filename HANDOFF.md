@@ -97,6 +97,6 @@ step lands; delete a section once the code and README say the same thing.
   and Angie. check-deps reports a newer minor line but never moves to it on
   its own.
 - **Real JA4: built (2026-12-05).** `patches/openssl/0001` hands the raw
-  extensions block to `cfm/configs/lua/cfm_ja4.lua` (SHADOW), and since
-  2026-12-26 to `ngx_cfm` (NATIVE-FP.md). Design and
-  measurements: `cfm:docs/abuse-defense-master-plan.md` N6.
+  extensions block to `ngx_cfm` (NATIVE-FP.md; until 2026-12-26 to CFM's
+  Lua, now in `cfm/edge-native/0004-client-hello-fingerprints`). Design and
+  measurements: `cfm:docs/challenge.md` §10, the `ja4` row.

@@ -1,4 +1,4 @@
-//! The cases of CFM's scripts/tests/cfm_ja4_test.lua, with its expected
+//! The cases of CFM's cfm_ja4_test.lua (its edge-native/0004-client-hello-fingerprints), with its expected
 //! values: the JA4s are tshark 4.4's of the same hellos, the qtp a separate
 //! Python reading's.
 mod common;

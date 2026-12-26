@@ -46,9 +46,9 @@ Fixed / Hardened / Security / Removed**.
 - **`$cfm_ja4`, `$cfm_ja4n` and `$cfm_qtp`: the TLS fingerprints, computed by the
   edge itself** from each ClientHello, on every TLS port, the panel's and HTTP/3
   included (NATIVE-FP.md). On as soon as it is installed; it decides nothing, and
-  no handshake waits for it or fails by it. A CFM of the same day or later logs
-  these; its Lua still computes its own, as the fallback, and compares the two
-  (`edge_health`, `native-fp`). `cfm_fp off;` in the http block turns it off.
+  no handshake waits for it or fails by it. A CFM of the same day logs these and
+  compares them with its Lua's; a later one has no other source (`edge_health`,
+  `native-fp`, says how many connections have them). `cfm_fp off;` in the http block turns it off.
   `cfm_native_status_v1` says `"fp":{"state":"on"}`.
 - **`cfm_geo_table`: the table is there before the first request.** After a
   restart or a hot upgrade the workers served for a moment without it, and CFM's

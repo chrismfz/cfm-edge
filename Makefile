@@ -304,7 +304,7 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, 
 	bash tests/waf-tolerance_test.sh
 	python3 tests/check-deps_test.py
 
-test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf and cfm_fp against CFM's Lua too), with the host's cargo, php and luajit (CFM_DIR=../cfm)
+test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf against CFM's Lua, cfm_fp against the Lua it replaced), with the host's cargo, php and luajit (CFM_DIR=../cfm)
 	command -v php >/dev/null || { echo "test-rust: needs php (the PHP the scanner is compared with)" >&2; exit 1; }
 	cd modules/cfm_body && CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
 	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && [ -f "$$cfm/configs/lua/cfm_waf_util.lua" ] && command -v luajit >/dev/null \
@@ -312,7 +312,7 @@ test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf and cf
 	  cd modules/cfm_waf && CFM_WAF_LUA="$$cfm" cargo test --locked --release
 	cd modules/cfm_certs && cargo test --locked --release
 	cd modules/cfm_geo && cargo test --locked --release
-	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && cd modules/cfm_fp && CFM_FP_LUA="$$cfm" cargo test --locked --release
+	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh
