@@ -26,11 +26,13 @@ pub mod json;
 pub mod names;
 pub mod php;
 mod present;
+mod query;
 pub mod request;
 pub mod rules;
 pub mod rx;
 pub mod score;
 pub mod sha256;
+mod texts;
 pub mod tf;
 pub mod whole;
 

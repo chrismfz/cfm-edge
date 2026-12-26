@@ -167,6 +167,26 @@ checks.rule_613 = headed(function(h) return det.detect_content_type_repeated(h) 
 checks.rule_10012 = headed(det.detect_cve_woocommerce_payments)
 checks.rule_10023 = headed(det.detect_cve_php2shell_tool)
 checks.rule_10032 = headed(det.detect_cve_php_oversized_auth)
+-- step B, on the query (tests/query.rs): each as CFM's check() calls it
+local det_cap = 2048
+local function args2k(q) return u.normalize(u.cap(q, det_cap)) end
+checks.rule_101 = headed(function(_, _, uri, _, q) return det.detect_traversal(uri, q) and "TRAVERSAL" end)
+checks.rule_302 = headed(function(_, _, uri, _, q)
+  return det.detect_xss(uri, q, u.scan_str(u.strip_data_uri(uri), q)) and "XSS"
+end)
+checks.rule_306 = headed(function(_, _, _, _, q)
+  return det.detect_php_serialize(q, u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
+end)
+checks.rule_310 = headed(function(_, _, uri, _, q) return det.detect_cmd_param_key(q, args2k(q), uri) end)
+checks.rule_312 = headed(function(_, _, _, _, q) return det.detect_cmd_payload(q, args2k(q)) end)
+checks.rule_320 = headed(function(_, _, uri, _, q)
+  local s = u.scan_str(uri, q)
+  if q:find("+", 1, true) and s:find("[;|]") then s = u.scan_str(uri, (q:gsub("%+", " "))) end
+  return det.detect_rce(uri, q, s) and "RCE"
+end)
+checks.rule_332 = headed(function(_, _, _, _, q) return det.detect_php_code_args(u.cap(q, u.uri_scan_cap())) end)
+checks.rule_335 = headed(function(_, _, uri, _, q) return det.detect_probe_marker(uri, u.scan_str(uri, q), args2k(q)) end)
+checks.rule_801 = headed(function(_, _, _, _, q) return det.detect_debug_toggles(q, args2k(q)) end)
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,

@@ -1,0 +1,1 @@
+{"id": 317, "name": "rule_cmd_payload_backtick", "description": "A command between backticks in the query", "rev": 1, "tag": "PAY_BACKTICK", "tags": ["WAF_CMD_PAYLOAD"], "engine_min": 9, "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "cmd_payload_backtick"}]}

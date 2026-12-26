@@ -24,6 +24,10 @@ use regex_automata::util::look::Look;
 use regex_automata::util::primitives::StateID;
 use regex_automata::util::syntax;
 use regex_automata::Input;
+use regex_syntax::hir::{
+    literal::{ExtractKind, Extractor},
+    Hir,
+};
 
 /// The longest pattern.
 pub const MAX_PATTERN: usize = 4096;
@@ -46,6 +50,8 @@ pub struct Rx {
     price: Price,
     /// It looks for the value's end (`$`, `\z`).
     pub at_end: bool,
+    /// One of these is in all it matches, in some case of its letters. None: it cannot say.
+    pub strings: Vec<Vec<u8>>,
     /// It looks at the byte behind a match (`\b`, `\B`).
     at_next: bool,
     /// What was computed so far, made on first use (one per worker: nginx forks
@@ -72,6 +78,26 @@ pub enum Found {
 }
 
 struct TooMuch;
+
+/// What every match opens with, or ends with: the one whose shortest string is longer.
+fn strings(hir: &Hir) -> Vec<Vec<u8>> {
+    let of = |kind| {
+        let seq = Extractor::new().kind(kind).extract(hir);
+        let l = seq.literals().unwrap_or_default();
+        let mut l: Vec<Vec<u8>> = l.iter().map(|s| s.as_bytes().to_ascii_lowercase()).collect();
+        l.sort();
+        l.dedup();
+        l
+    };
+    let short = |l: &Vec<Vec<u8>>| l.iter().map(Vec::len).min().unwrap_or(0);
+    let (opens, ends) = (of(ExtractKind::Prefix), of(ExtractKind::Suffix));
+    let l = if short(&ends) > short(&opens) { ends } else { opens };
+    // two bytes stand in any text
+    if short(&l) < 3 {
+        return Vec::new();
+    }
+    l
+}
 
 impl Rx {
     pub fn new(pattern: &str) -> Result<Rx, String> {
@@ -109,6 +135,7 @@ impl Rx {
             price: Price::new(&dfa),
             dfa,
             at_end,
+            strings: strings(&hir),
             at_next,
             kept: Mutex::new(None),
         })

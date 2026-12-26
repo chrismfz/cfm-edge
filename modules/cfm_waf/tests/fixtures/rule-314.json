@@ -1,0 +1,1 @@
+{"id": 314, "name": "rule_cmd_payload_pipe_curl", "description": "A pipe into curl in the query", "rev": 1, "tag": "PAY_PIPE_CURL", "tags": ["WAF_CMD_PAYLOAD"], "engine_min": 9, "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "cmd_payload_pipe_curl"}]}

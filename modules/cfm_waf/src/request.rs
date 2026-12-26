@@ -18,12 +18,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::rules::{Ans, Run};
+use crate::texts::Texts;
 use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
-pub const BUDGET: usize = 8 << 20;
+pub const BUDGET: usize = 10 << 20;
 /// How many times a rule may panic in one worker.
 pub const FAULTS: u8 = 3;
 
@@ -94,6 +95,14 @@ impl RuleSet {
         self.answer(q, budget, false)
     }
 
+    /// The rules [`Self::ask`] runs on it, and with them what a request costs. For the tests.
+    pub fn runs(&self, q: &Asked) -> Vec<u32> {
+        let texts = Texts::default();
+        let seen = self.gates.look(q, &texts);
+        let runs = |i: &usize| self.gates.legs(*i, &seen) != 0;
+        (0..self.request.len()).filter(runs).map(|i| self.request[i].id).collect()
+    }
+
     fn answer(&self, q: &Asked, budget: usize, gated: bool) -> Answer {
         let mut out = Answer::default();
         if self.request.is_empty() {
@@ -108,12 +117,13 @@ impl RuleSet {
             body_status: BodyStatus::Unread,
             whole: None,
         };
+        let texts = Texts::default();
         let shared = self.request.len();
         let seen = match self.dropped.is(shared) {
             true => None,
             false => {
                 let seen = catch_unwind(AssertUnwindSafe(|| {
-                    (self.seen(q.method, q.headers), gated.then(|| self.gates.look(q)))
+                    (self.seen(q.method, q.headers), gated.then(|| self.gates.look(q, &texts)))
                 }));
                 if seen.is_err() {
                     out.faults.push((SHARED, self.dropped.fault(shared)));
@@ -125,7 +135,7 @@ impl RuleSet {
             out.unread.extend(self.request.iter().map(|r| r.id));
             return out;
         };
-        let run = Run::asked(self, q, &req, budget);
+        let run = Run::asked(self, q, &req, &texts, budget);
         let at = Cell::new(0);
         // once around, and once more for each rule that panics
         while at.get() < self.request.len() {

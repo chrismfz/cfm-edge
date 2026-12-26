@@ -1,0 +1,1 @@
+{"id": 312, "name": "rule_cmd_payload_semi_cmd", "description": "A ; and a command in the query", "rev": 1, "tag": "PAY_SEMI_CMD", "tags": ["WAF_CMD_PAYLOAD"], "engine_min": 9, "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "cmd_payload_semi"}]}
