@@ -386,16 +386,16 @@ or said otherwise:
   that a rule **cannot** match, so no answer changes: `tests/gate.rs` asks random
   rules with it and without, and so do the comparisons with the Lua and the fuzzer.
 - **What it costs**, in the real edge, `waf.check()` with all 23 rules in shadow
-  against none (2026-12-26):
+  against none (2026-12-26, medians of two runs):
 
   | Request | grows by |
   |---|---|
-  | GET, no query | 3 µs |
-  | GET, 190-byte query | 5 µs |
+  | GET, no query | 3 to 7 µs |
+  | GET, 190-byte query | 5 to 7 µs |
   | login form, 100 bytes | 3 to 9 µs (2 to 5 %) |
   | form 2 KB, 36 KB, JSON 38 KB, photo 200 KB | 1.4 % at most |
   | 8 KB query, 1,000 fields | 1 % at most |
-  | 980 headers | 56 µs (130 to 186): **over the 10 % of section 7** |
+  | 980 headers | 52 to 56 µs (130 to 186): **over the 10 % of section 7** |
 
   The last is mostly the reading: 980 headers of one byte, with no rule run, take
   about 20 µs. In shadow the Lua does the same work beside it. A request that costs an
