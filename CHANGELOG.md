@@ -63,6 +63,14 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 8: it has what the other 17 rules on a
+  request's line and headers need** (102, 103, 201, 202, 308, 321, 411, 603, 604, 607
+  to 610, 613, 10012, 10023, 10032): scanners' and empty User-Agents, header floods,
+  odd Content-Types and ranges, requests two servers may read apart. A hit can now
+  carry a number (a score, a length). The longest request the edge takes (512 KB of
+  headers) is read by all of them. A rule that a request has nothing for is not
+  run, so the rules cost an ordinary request a few microseconds. The load line in the error log says
+  `engine=8`. Nothing changes on a node until CFM ships the rules.
 - **The native WAF engine is engine 7: it can answer for a request without a
   body** (phase 3, NATIVE-WAF-REQUEST.md). CFM's Lua will ask it once per request,
   about the path, the host and the headers; it has what rules 104, 336, 410, 413, 602

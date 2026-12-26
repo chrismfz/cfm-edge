@@ -19,6 +19,8 @@ pub mod checks;
 pub mod client;
 pub mod entities;
 pub mod form;
+mod gate;
+mod heads;
 pub mod hidden;
 pub mod json;
 pub mod names;

@@ -17,7 +17,7 @@ fn at_least(d: &[u8], n: u32) -> bool {
 
 /// `strip_host_port`: a host without its port, an IPv6 address without its
 /// brackets.
-fn without_port(host: &[u8]) -> &[u8] {
+pub(crate) fn without_port(host: &[u8]) -> &[u8] {
     let space = |c: &u8| matches!(c, b' ' | b'\t'..=b'\r');
     let Some(from) = host.iter().position(|c| !space(c)) else {
         return b"";
@@ -41,13 +41,17 @@ fn without_port(host: &[u8]) -> &[u8] {
     }
 }
 
+/// `is_ipv4_literal`: four numbers up to 255, of any length.
+pub(crate) fn is_v4(h: &[u8]) -> bool {
+    let four = h.split(|&c| c == b'.');
+    let byte = |d: &[u8]| !d.is_empty() && digits(d).1.is_empty() && !at_least(d, 256);
+    four.clone().count() == 4 && four.clone().all(byte)
+}
+
 /// Rule 602: the site is asked for by an address.
 pub fn ip_host(host: &[u8]) -> bool {
     let h = without_port(host);
-    let four = h.split(|&c| c == b'.');
-    let byte = |d: &[u8]| !d.is_empty() && digits(d).1.is_empty() && !at_least(d, 256);
-    let v4 = four.clone().count() == 4 && four.clone().all(byte);
-    v4 || (h.contains(&b':') && h.iter().all(|&c| c == b':' || c.is_ascii_hexdigit()))
+    is_v4(h) || (h.contains(&b':') && h.iter().all(|&c| c == b':' || c.is_ascii_hexdigit()))
 }
 
 /// Rule 612: a User-Agent, in lower case, that names a browser which sends

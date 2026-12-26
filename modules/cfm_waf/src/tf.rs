@@ -151,7 +151,7 @@ fn find(s: &[u8], n: &[u8; 2], from: usize) -> Option<usize> {
 }
 
 /// `cfm_waf_util.lua` `url_decode_once`: `%XX`, no `+`.
-fn url_decode_once(v: &mut Vec<u8>) {
+pub(crate) fn url_decode_once(v: &mut Vec<u8>) {
     let Some(mut w) = v.iter().position(|&c| c == b'%') else {
         return;
     };
@@ -170,7 +170,7 @@ fn url_decode_once(v: &mut Vec<u8>) {
 }
 
 /// `cfm_waf_util.lua` `normalize`: `%XX` decoded twice, then lowercased.
-fn lua_normalize(s: &[u8]) -> Vec<u8> {
+pub(crate) fn lua_normalize(s: &[u8]) -> Vec<u8> {
     let mut v = s.to_vec();
     url_decode_once(&mut v);
     url_decode_once(&mut v);

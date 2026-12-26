@@ -1,0 +1,1 @@
+{"id": 607, "name": "rule_exploit_methods", "description": "A method that has no use here: TRACE, TRACK, CONNECT", "rev": 1, "tag": "METHOD", "tags": ["WAF_EXPLOIT_METHOD"], "engine_min": 8, "phase": "request", "where": [{"t": "method"}], "tf": ["lowercase"], "match": [{"op": "eq", "v": {"TRACE": ["trace"], "TRACK": ["track"], "CONNECT_NOT_PROXY": ["connect"]}}]}

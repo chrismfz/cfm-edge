@@ -1,0 +1,1 @@
+{"id": 308, "name": "rule_shellshock", "description": "A header that holds a bash function definition (CVE-2014-6271); the value is the header's name", "rev": 1, "tag": "SHELLSHOCK_HDR", "tags": ["WAF_SHELLSHOCK"], "engine_min": 8, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "shellshock_header"}]}

@@ -504,8 +504,8 @@ fn lua_itself() {
 #[test]
 fn a_cut_value() {
     let check = |n: &str| cfm_waf::checks::lookup(n).unwrap();
-    assert!((check("upload_filename").run)(b"a.php").is_some());
-    assert!((check("upload_filename").run)(b"a.phpx").is_none());
+    assert!(check("upload_filename").of(b"a.php", &[]).is_some());
+    assert!(check("upload_filename").of(b"a.phpx", &[]).is_none());
     assert!(!check("upload_filename").settled);
     assert!(!check("multipart_filenames").settled);
     assert!(check("zip_php_entry").settled);
@@ -587,7 +587,7 @@ fn a_value_costs_its_length() {
         for name in ["multipart_filenames", "upload_filename", "zip_php_entry"] {
             let c = cfm_waf::checks::lookup(name).unwrap();
             let t = std::time::Instant::now();
-            std::hint::black_box((c.run)(&v));
+            std::hint::black_box(c.of(&v, &[]));
             let took = t.elapsed();
             let ns = took.as_nanos() as f64 / v.len() as f64;
             println!(

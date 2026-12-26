@@ -36,13 +36,16 @@ fn all() -> RuleSet {
 type Req<'a> = (&'a str, &'a [u8], &'a [u8], Vec<(&'a [u8], &'a [u8])>);
 
 fn ask(s: &RuleSet, (method, uri, host, headers): &Req) -> Answer {
-    s.ask(&Asked {
+    let q = Asked {
         method: method.as_bytes(),
         uri: Some(uri),
         host: Some(host),
         headers,
         ..Asked::default()
-    })
+    };
+    let (a, each) = (s.ask(&q), s.ask_each(&q, cfm_waf::request::BUDGET));
+    assert_eq!(format!("{:?}", a.hits), format!("{:?}", each.hits));
+    a
 }
 
 /// Each rule's tag as the Lua says it.
@@ -416,7 +419,7 @@ fn what_a_rule_may_say() {
     }
     let fault = r#"{"op": "check", "v": "test_fault"}"#;
     assert_eq!(r("request", "uri", fault), "loaded");
-    assert_eq!(r("body", "raw_head", fault), "check test_fault: only in phase request");
+    assert_eq!(r("body", "raw_head", fault), "check: this one is only for phase request");
     let by_tag = |v: &str| r("request", "uri", &format!(r#"{{"op": "eq", "v": {v}}}"#));
     assert_eq!(by_tag(r#"{"A": ["x"], "B": "y"}"#), "loaded");
     for bad in [r#"{"a": ["x"]}"#, r#"{"": ["x"]}"#, r#"{"A": []}"#, "{}", r#"{"A": [1]}"#] {
@@ -571,9 +574,12 @@ fn the_budget() {
     }
     let long = vec![b'a'; 8192];
     let q = Asked { method: b"GET", uri: Some(&long), ..Asked::default() };
-    let a = s.ask_within(&q, 1000);
+    let a = s.ask_each(&q, 1000);
     assert_eq!(a.unread, RULES.map(|r| r.0));
     assert!(a.hits.is_empty());
+    // those that need something it does not have still say so
+    let a = s.ask_within(&q, 1000);
+    assert_eq!((a.unread, a.hits.len()), (vec![104], 0));
 }
 
 /// A rule that panics costs its own answer; three times, and it is not run again.

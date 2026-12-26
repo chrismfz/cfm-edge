@@ -1,0 +1,1 @@
+{"id": 202, "name": "rule_ua_quoted", "description": "A User-Agent that opens with a double quote", "rev": 1, "tag": "QUOTED", "tags": ["WAF_BAD_UA"], "engine_min": 7, "phase": "request", "where": [{"t": "header", "key": "user-agent"}], "match": [{"op": "prefix", "v": ["\""]}]}

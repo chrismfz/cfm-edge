@@ -723,7 +723,7 @@ fn a_value_costs_its_length() {
         for name in ["php_webshell_score", "obfuscation_score", "php_numeric_xor"] {
             let c = cfm_waf::checks::lookup(name).unwrap();
             let t = std::time::Instant::now();
-            std::hint::black_box((c.run)(v.as_bytes()));
+            std::hint::black_box(c.of(v.as_bytes(), &[]));
             let took = t.elapsed();
             let ns = took.as_nanos() as f64 / v.len() as f64;
             println!("{ns:.1} ns a byte: {name} {:?}", &v[..12]);

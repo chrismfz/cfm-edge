@@ -1,0 +1,1 @@
+{"id": 608, "name": "rule_smuggling_cl", "description": "A Content-Length and a Transfer-Encoding that two servers may read apart", "rev": 1, "tag": "CL_AND_TE", "tags": ["WAF_HTTP_SMUGGLING"], "engine_min": 8, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "smuggling_lengths"}]}

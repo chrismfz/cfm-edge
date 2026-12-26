@@ -1,0 +1,1 @@
+{"id": 10032, "name": "rule_cve_php_oversized_auth", "description": "An Authorization line longer than nginx takes by default (CVE-2026-129496; the number is its bytes)", "rev": 1, "tag": "OVERSIZE", "tags": ["WAF_CVE", "CVE-2026-129496"], "engine_min": 8, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "oversized_auth"}]}
