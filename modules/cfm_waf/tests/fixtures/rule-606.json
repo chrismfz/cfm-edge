@@ -1,0 +1,1 @@
+{"id": 606, "name": "rule_http_smuggling", "description": "A request line inside the query or the body", "rev": 1, "tag": "SMUGGLING", "tags": ["WAF_HTTP_SMUGGLING"], "engine_min": 10, "phase": "request", "legs": [{"where": [{"t": "query"}], "match": [{"op": "check", "v": "request_line"}]}, {"where": [{"t": "body"}], "match": [{"op": "check", "v": "request_line"}]}]}

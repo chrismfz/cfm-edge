@@ -1,18 +1,21 @@
-//! The texts most rules on a request's query read, each made once a request, and only when
-//! a rule that may match reads it ([`crate::gate`]).
+//! The texts most rules on a request read, each made once a request, and only when a rule
+//! that may match reads it ([`crate::gate`]).
 //!
-//! They are CFM's (`cfm_waf_util.lua` `scan_str`, `cfm_waf.lua` `get_norm_args`): `%XX`
-//! decoded twice, lowercase, so many bytes of the path and of the query each.
+//! They are CFM's (`cfm_waf_util.lua` `scan_str` and `strip_sql_comments_query`,
+//! `cfm_waf.lua` `get_norm_args`, `get_norm_ab`, `get_norm_body`, `get_body_lc`,
+//! `get_sqli_ua` and `get_sqli_ab`): but for the body of [`Text::Marks`], `%XX` decoded
+//! twice, lowercase, so many bytes of the path, of the query and of the body each.
 
 use std::cell::OnceCell;
 
 use crate::request::Asked;
-use crate::tf::lua_normalize;
+use crate::rules::first_header;
+use crate::tf::{find, json_doc, json_unescape_ascii, lua_normalize, lua_space, remove_sql_comments};
 
 /// How much of the path, and of the query, is read: CFM's `uri_scan_len` as it ships
 /// (at another one the Lua does not ask).
 pub const LINE_READ: usize = 8192;
-/// And of the query, by the rules that read less: CFM's `max_scan_len`.
+/// And of the query or of the body, by the rules that read less: CFM's `max_scan_len`.
 pub const ARGS_READ: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +31,25 @@ pub(crate) enum Text {
     Args,
     /// the query, [`LINE_READ`] of it
     ArgsWide,
+    /// the query, as much of it as of the body where that is more
+    ArgsAll,
+    /// the body, as much of it as CFM reads of its type, a JSON one without its escapes
+    Body,
+    /// `ArgsAll`, `&`, `Body`
+    All,
+    /// the same of a POST with a body; of any other request nothing
+    Post,
+    /// `Query`, and behind a space [`ARGS_READ`] of the body, if there is one, only in
+    /// lowercase
+    Marks,
+    /// `Query` without SQL's comments, as CFM reads them in a query ...
+    SqlQuery,
+    /// ... and each run of blanks and `+` one space
+    SqlQueryWs,
+    /// `Post` without SQL's comments ...
+    SqlPost,
+    /// ... and each run of blanks and `+` one space
+    SqlPostWs,
 }
 
 pub(crate) const TEXTS: usize = Text::ALL.len();
@@ -42,36 +64,161 @@ enum Kept {
     Is(Text),
 }
 
+/// Where the strings a text may hold are looked for.
+pub(crate) enum Look<'a> {
+    /// in that text: it holds every string this one does, a space read as a `+` too
+    In(Text),
+    /// in both of these: this one is the two with a `&` between them
+    Both(Text, Text),
+    /// in these bytes, one behind the other, whatever the case of their letters
+    Of([&'a [u8]; 5]),
+    /// it is empty
+    Nowhere,
+}
+
 fn up_to(s: &[u8], n: usize) -> &[u8] {
     &s[..s.len().min(n)]
 }
 
-impl Text {
-    /// By their numbers.
-    pub(crate) const ALL: [Text; 5] = [Text::Query, Text::QueryNoData, Text::QueryPlus, Text::Args, Text::ArgsWide];
+/// Nothing in it may be encoded.
+fn plain(s: &[u8]) -> bool {
+    memchr::memchr2(b'%', b'\\', s).is_none()
+}
 
-    /// A text that holds every string this one does, a space read as a `+` too.
-    pub(crate) fn within(self, q: &Asked) -> Text {
-        match self {
-            // no `%XX` reaches over the `?` between the two
-            Text::ArgsWide | Text::QueryPlus => Text::Query,
-            Text::Args if q.query.is_none_or(|a| a.len() <= ARGS_READ) => Text::Query,
-            Text::QueryNoData if data_uri_at(q.uri.unwrap_or(b"")).is_none() => Text::Query,
-            t => t,
+/// It holds no comment of SQL's.
+fn no_comment(s: &[u8]) -> bool {
+    find(s, b"/*", 0).is_none() && find(s, b"--", 0).is_none()
+}
+
+fn blank(c: u8) -> bool {
+    lua_space(c) || c == b'+'
+}
+
+/// Without comments, and no two blanks in a row or one that is no space or `+`: taking
+/// both out leaves it as it is, but for a `+` that turns into a space.
+fn simple(s: &[u8]) -> bool {
+    let odd = |w: &[u8]| matches!(w[0], b'\t'..=b'\r') || blank(w[0]) && blank(w[1]);
+    no_comment(s) && !s.windows(2).any(odd) && !matches!(s.last(), Some(b'\t'..=b'\r'))
+}
+
+/// Each run of blanks and `+` as one space; None: that is what it is.
+fn one_space(s: &[u8]) -> Option<Vec<u8>> {
+    if !s.contains(&b'+') && simple_blanks(s) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len());
+    let mut was = false;
+    for &c in s {
+        let is = blank(c);
+        if !(is && was) {
+            out.push(if is { b' ' } else { c });
         }
+        was = is;
+    }
+    Some(out)
+}
+
+fn simple_blanks(s: &[u8]) -> bool {
+    let mut was = false;
+    s.iter().all(|&c| {
+        let is = blank(c);
+        let fine = !(is && (was || c != b' '));
+        was = is;
+        fine
+    })
+}
+
+impl Asked<'_> {
+    fn the_body(&self) -> &[u8] {
+        self.body.unwrap_or(b"")
     }
 
-    /// What it is made of, one behind the other, if it is that but for the case of its
-    /// letters. None: something in it may be encoded, or it is not made as simply.
-    pub(crate) fn as_sent<'a>(self, q: &Asked<'a>) -> Option<[&'a [u8]; 3]> {
-        let (path, query) = (q.uri.unwrap_or(b""), q.query.unwrap_or(b""));
-        let of: [&[u8]; 3] = match self {
-            Text::Query => [up_to(path, LINE_READ), b"?", up_to(query, LINE_READ)],
-            Text::Args => [b"", b"", up_to(query, ARGS_READ)],
-            _ => return None,
+    /// CFM's `body_inspect_ok`.
+    fn posted(&self) -> bool {
+        self.method.eq_ignore_ascii_case(b"post") && !self.the_body().is_empty()
+    }
+
+    fn args_read(&self) -> usize {
+        self.body_budget.max(LINE_READ)
+    }
+}
+
+impl Text {
+    /// By their numbers.
+    pub(crate) const ALL: [Text; 14] = [
+        Text::Query,
+        Text::QueryNoData,
+        Text::QueryPlus,
+        Text::Args,
+        Text::ArgsWide,
+        Text::ArgsAll,
+        Text::Body,
+        Text::All,
+        Text::Post,
+        Text::Marks,
+        Text::SqlQuery,
+        Text::SqlQueryWs,
+        Text::SqlPost,
+        Text::SqlPostWs,
+    ];
+
+    /// It is made of two values with a `&` between them, which no string is looked for
+    /// across ([`Look::Both`]).
+    pub(crate) fn joined(self) -> bool {
+        matches!(self, Text::All | Text::Post | Text::SqlPost | Text::SqlPostWs)
+    }
+
+    /// Where to look for a string of it. Nothing is made for it that can be done without.
+    pub(crate) fn look<'a>(self, q: &'a Asked<'a>, texts: &'a Texts) -> Look<'a> {
+        let (path, query, body) = (q.uri.unwrap_or(b""), q.query.unwrap_or(b""), q.the_body());
+        let made = |t: Text| Look::Of([texts.get(t, q), b"", b"", b"", b""]);
+        let one = |s: &'a [u8]| if plain(s) { Look::Of([s, b"", b"", b"", b""]) } else { made(self) };
+        // `%XX` reaches over no `?` and no `&`
+        let line = || -> [&'a [u8]; 3] {
+            let sent = [up_to(path, LINE_READ), b"?", up_to(query, LINE_READ)];
+            if sent.iter().all(|s| memchr::memchr(b'%', s).is_none()) {
+                return sent;
+            }
+            [texts.get(Text::Query, q), b"", b""]
         };
-        let plain = |s: &&[u8]| memchr::memchr(b'%', s).is_none();
-        of.iter().all(plain).then_some(of)
+        match self {
+            Text::Args | Text::ArgsWide | Text::ArgsAll if query.is_empty() => Look::Nowhere,
+            Text::Body if body.is_empty() => Look::Nowhere,
+            Text::Post | Text::SqlPost | Text::SqlPostWs if !q.posted() => Look::Nowhere,
+            Text::Query => {
+                let [a, b, c] = line();
+                Look::Of([a, b, c, b"", b""])
+            }
+            Text::ArgsWide | Text::QueryPlus => Look::In(Text::Query),
+            Text::Args if query.len() <= ARGS_READ => Look::In(Text::Query),
+            Text::Args => one(up_to(query, ARGS_READ)),
+            Text::ArgsAll if query.len() <= LINE_READ => Look::In(Text::Query),
+            Text::ArgsAll => one(up_to(query, q.args_read())),
+            Text::QueryNoData if data_uri_at(path).is_none() => Look::In(Text::Query),
+            Text::QueryNoData => made(self),
+            Text::Body => one(up_to(body, q.body_budget)),
+            Text::All => Look::Both(Text::ArgsAll, Text::Body),
+            Text::Post => Look::In(Text::All),
+            Text::Marks if body.is_empty() => Look::In(Text::Query),
+            Text::Marks => {
+                let [a, b, c] = line();
+                Look::Of([a, b, c, b" ", up_to(body, ARGS_READ)])
+            }
+            Text::SqlQuery | Text::SqlQueryWs => match line().iter().all(|s| simple(s)) {
+                true => Look::In(Text::Query),
+                false => made(self),
+            },
+            Text::SqlPost | Text::SqlPostWs => {
+                let args = up_to(query, q.args_read());
+                let args = if plain(args) { args } else { texts.get(Text::ArgsAll, q) };
+                let body = up_to(body, q.body_budget);
+                let body = if plain(body) { body } else { texts.get(Text::Body, q) };
+                match simple(args) && simple(body) {
+                    true => Look::In(Text::All),
+                    false => made(self),
+                }
+            }
+        }
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -81,6 +228,15 @@ impl Text {
             Text::QueryPlus => "scan_query_plus",
             Text::Args => "scan_args",
             Text::ArgsWide => "scan_args_wide",
+            Text::ArgsAll => "scan_args_all",
+            Text::Body => "scan_body",
+            Text::All => "scan_all",
+            Text::Post => "scan_post",
+            Text::Marks => "scan_marks",
+            Text::SqlQuery => "sql_query",
+            Text::SqlQueryWs => "sql_query_ws",
+            Text::SqlPost => "sql_post",
+            Text::SqlPostWs => "sql_post_ws",
         }
     }
 
@@ -88,15 +244,45 @@ impl Text {
         Text::ALL.into_iter().find(|t| t.name() == name)
     }
 
-    /// The most bytes making it reads.
-    pub(crate) fn reads(self, q: &Asked) -> usize {
+    /// The text it is made from, if it is made from one.
+    fn from(self) -> &'static [Text] {
+        match self {
+            Text::Marks | Text::SqlQuery => &[Text::Query],
+            Text::All => &[Text::ArgsAll, Text::Body],
+            Text::Post => &[Text::All],
+            Text::SqlQueryWs => &[Text::SqlQuery],
+            Text::SqlPost => &[Text::Post],
+            Text::SqlPostWs => &[Text::SqlPost],
+            _ => &[],
+        }
+    }
+
+    /// The most bytes it is long, or made of.
+    fn reads(self, q: &Asked) -> usize {
         let of = |s: Option<&[u8]>, n| s.map_or(0, |s| s.len().min(n));
         match self {
             Text::Args => of(q.query, ARGS_READ),
             Text::ArgsWide => of(q.query, LINE_READ),
             Text::QueryNoData => q.uri.map_or(0, <[u8]>::len) + of(q.query, LINE_READ),
-            _ => of(q.uri, LINE_READ) + of(q.query, LINE_READ),
+            Text::Query | Text::QueryPlus => of(q.uri, LINE_READ) + of(q.query, LINE_READ),
+            Text::ArgsAll => of(q.query, q.args_read()),
+            Text::Body => of(q.body, q.body_budget),
+            Text::Marks => Text::Query.reads(q) + of(q.body, ARGS_READ),
+            // a query is read up to four times: each parameter and all of it, and again
+            Text::SqlQuery | Text::SqlQueryWs => 4 * Text::Query.reads(q),
+            Text::All => Text::ArgsAll.reads(q) + Text::Body.reads(q),
+            Text::Post | Text::SqlPost | Text::SqlPostWs if !q.posted() => 0,
+            Text::Post | Text::SqlPost | Text::SqlPostWs => Text::All.reads(q),
         }
+    }
+
+    /// What making it costs, in the budget's units, with what it is made from: twice
+    /// decoded, once lowercased.
+    pub(crate) fn work(self, q: &Asked, texts: &Texts) -> usize {
+        if texts.made(self) {
+            return 0;
+        }
+        3 * self.reads(q) + self.from().iter().map(|t| t.work(q, texts)).sum::<usize>()
     }
 
     fn make(self, q: &Asked, texts: &Texts) -> Kept {
@@ -104,6 +290,10 @@ impl Text {
         let line = |path: &[u8], query: &[u8]| {
             let all = [up_to(path, LINE_READ), b"?", up_to(query, LINE_READ)].concat();
             Kept::Own(lua_normalize(&all))
+        };
+        let ws = |of: Text| match one_space(texts.get(of, q)) {
+            Some(v) => Kept::Own(v),
+            None => Kept::Is(of),
         };
         match self {
             Text::Query => line(path, query),
@@ -124,22 +314,125 @@ impl Text {
             Text::Args => Kept::Own(lua_normalize(up_to(query, ARGS_READ))),
             Text::ArgsWide if query.len() <= ARGS_READ => Kept::Is(Text::Args),
             Text::ArgsWide => Kept::Own(lua_normalize(up_to(query, LINE_READ))),
+            Text::ArgsAll if query.len() <= LINE_READ => Kept::Is(Text::ArgsWide),
+            Text::ArgsAll => Kept::Own(lua_normalize(up_to(query, q.args_read()))),
+            Text::Body => Kept::Own(match up_to(q.the_body(), q.body_budget) {
+                // JSON by its type, or by how it opens
+                b if b.contains(&b'\\') && (is_json(q) || json_doc(b)) => lua_normalize(&json_unescape_ascii(b)),
+                b => lua_normalize(b),
+            }),
+            Text::All => Kept::Own([texts.get(Text::ArgsAll, q), b"&", texts.get(Text::Body, q)].concat()),
+            Text::Post | Text::SqlPost | Text::SqlPostWs if !q.posted() => Kept::Own(Vec::new()),
+            Text::Post => Kept::Is(Text::All),
+            Text::Marks if q.the_body().is_empty() => Kept::Is(Text::Query),
+            Text::Marks => {
+                let mut v = [texts.get(Text::Query, q), b" ", up_to(q.the_body(), ARGS_READ)].concat();
+                v.make_ascii_lowercase();
+                Kept::Own(v)
+            }
+            Text::SqlQuery => match texts.get(Text::Query, q) {
+                s if no_comment(s) => Kept::Is(Text::Query),
+                s => Kept::Own(sql_query(s)),
+            },
+            Text::SqlPost => match texts.get(Text::Post, q) {
+                s if no_comment(s) => Kept::Is(Text::Post),
+                s => Kept::Own(remove_sql_comments(s)),
+            },
+            Text::SqlQueryWs => ws(Text::SqlQuery),
+            Text::SqlPostWs => ws(Text::SqlPost),
         }
     }
 }
 
+fn is_json(q: &Asked) -> bool {
+    let ct = first_header(q.headers, b"content-type");
+    ct.windows(4).any(|w| w.eq_ignore_ascii_case(b"json"))
+}
+
 impl Texts {
     /// Whether it is there already: then it costs nothing.
-    pub(crate) fn made(&self, t: Text) -> bool {
+    fn made(&self, t: Text) -> bool {
         self.0[t as usize].get().is_some()
     }
 
     pub(crate) fn get(&self, t: Text, q: &Asked) -> &[u8] {
         match self.0[t as usize].get_or_init(|| t.make(q, self)) {
             Kept::Own(v) => v,
-            Kept::Is(t) => self.get(*t, q), // which is itself
+            Kept::Is(t) => self.get(*t, q),
         }
     }
+}
+
+/// Where what stands behind a `/*` and the number of an executable comment (`!`, `m!`,
+/// MariaDB's) starts.
+fn executable(inner: &[u8]) -> Option<&[u8]> {
+    let s = inner.strip_prefix(b"m").or(inner.strip_prefix(b"M")).unwrap_or(inner);
+    let s = s.strip_prefix(b"!")?;
+    Some(&s[s.iter().take_while(|c| c.is_ascii_digit()).count()..])
+}
+
+/// `strip_sql_comment_part`: without `/* … */`, of an executable one what the server
+/// runs, `glued` to what is around it or a space at both ends; then without each `--` and
+/// the rest of its line, ` --` where that was the last.
+fn sql_part(s: &[u8], glued: bool, out: &mut Vec<u8>) {
+    let mut v: Vec<u8> = Vec::new();
+    let mut s = s;
+    if let Some(first) = find(s, b"/*", 0) {
+        v.reserve(s.len());
+        let (mut i, mut next) = (0, Some(first));
+        while let Some(a) = next {
+            v.extend(&s[i..a]);
+            let Some(b) = find(s, b"*/", a + 2) else {
+                i = a;
+                break;
+            };
+            if let Some(run) = executable(&s[a + 2..b]).filter(|r| !r.is_empty()) {
+                let pad: &[u8] = if glued { b"" } else { b" " };
+                [pad, run, pad].iter().for_each(|p| v.extend(*p));
+            }
+            i = b + 2;
+            next = find(s, b"/*", i);
+        }
+        v.extend(&s[i..]);
+        s = &v;
+    }
+    while let Some(a) = find(s, b"--", 0) {
+        out.extend(&s[..a]);
+        let Some(n) = memchr::memchr(b'\n', &s[a + 2..]) else {
+            out.extend(b" --");
+            return;
+        };
+        out.push(b'\n');
+        s = &s[a + 2 + n + 1..];
+    }
+    out.extend(s);
+}
+
+/// `strip_sql_query_reading`: each parameter alone, and behind a `&` all of them.
+fn sql_reading(s: &[u8], glued: bool, out: &mut Vec<u8>) {
+    if memchr::memchr2(b'&', b'?', s).is_some() {
+        let mut from = 0;
+        for i in memchr::memchr2_iter(b'&', b'?', s) {
+            sql_part(&s[from..i], glued, out);
+            out.push(s[i]);
+            from = i + 1;
+        }
+        sql_part(&s[from..], glued, out);
+        out.push(b'&');
+    }
+    sql_part(s, glued, out);
+}
+
+/// `strip_sql_comments_query`, of one with a comment in it.
+fn sql_query(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 * s.len() + 8);
+    sql_reading(s, false, &mut out);
+    let runs = |i: usize| executable(&s[i + 2..]).is_some();
+    if memchr::memmem::find_iter(s, b"/*").any(runs) {
+        out.push(b'&');
+        sql_reading(s, true, &mut out);
+    }
+    out
 }
 
 /// `strip_data_uri`: where a `data:` URI starts in a path: `data:`, a media type of 59
@@ -157,6 +450,21 @@ fn data_uri_at(path: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_comments_of_a_query() {
+        let of = |s: &str| String::from_utf8(sql_query(s.as_bytes())).unwrap();
+        assert_eq!(of("/a--b"), "/a --");
+        assert_eq!(of("/?a=1/**/x&b=2--c"), "/?a=1x&b=2 --&/?a=1x&b=2 --");
+        assert_eq!(of("1--a\nb--"), "1\nb --");
+        assert_eq!(of("1/*!50000union*/2"), "1 union 2&1union2");
+        assert_eq!(of("a/*b&c*/d/*"), "a/*b&c*/d/*&ad/*");
+        assert_eq!(one_space(b"a b"), None);
+        assert_eq!(one_space(b"a+ \tb+").unwrap(), b"a b ");
+        for (s, is) in [("a b+c", true), ("a  b", false), ("a\tb", false), ("a-b/c", true), ("a--", false), ("a\n", false), ("", true)] {
+            assert_eq!(simple(s.as_bytes()), is, "{s:?}");
+        }
+    }
 
     #[test]
     fn a_data_uri_in_a_path() {

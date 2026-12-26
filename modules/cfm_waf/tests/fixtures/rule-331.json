@@ -1,0 +1,1 @@
+{"id": 331, "name": "rule_shell_write_exec", "description": "A shell command that writes a file PHP would run", "rev": 1, "tag": "SHELL_WRITE", "tags": ["WAF_RCE"], "engine_min": 10, "phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "check", "v": "shell_write"}]}

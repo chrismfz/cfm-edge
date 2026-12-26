@@ -1,0 +1,1 @@
+{"id": 601, "name": "rule_ctrl_chars", "description": "Control characters in the query or in a body that is text", "rev": 1, "tag": "CTRL_CHARS", "tags": ["WAF_CTRL_CHARS"], "engine_min": 10, "phase": "request", "legs": [{"where": [{"t": "query"}], "match": [{"op": "check", "v": "control_query"}]}, {"where": [{"t": "body"}], "match": [{"op": "check", "v": "control_body"}]}]}

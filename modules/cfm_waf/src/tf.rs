@@ -145,9 +145,13 @@ fn hex2(s: &[u8]) -> Option<u8> {
 }
 
 /// Where `n` first stands in `s` from `from` on.
-fn find(s: &[u8], n: &[u8; 2], from: usize) -> Option<usize> {
-    let t = s.get(from..)?;
-    t.windows(2).position(|w| w == n).map(|p| from + p)
+pub(crate) fn find(s: &[u8], n: &[u8; 2], from: usize) -> Option<usize> {
+    memchr::memchr_iter(n[0], s.get(from..)?).map(|p| from + p).find(|&p| s.get(p + 1) == Some(&n[1]))
+}
+
+/// Lua's `%s` in the C locale: space, \t, \n, \v, \f, \r.
+pub(crate) fn lua_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t'..=b'\r')
 }
 
 /// `cfm_waf_util.lua` `url_decode_once`: `%XX`, no `+`.
@@ -178,12 +182,24 @@ pub(crate) fn lua_normalize(s: &[u8]) -> Vec<u8> {
     v
 }
 
+/// The value of each letter of base64; of any other byte 0x80.
+pub(crate) const BASE64: [u8; 256] = {
+    let of = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut t = [0x80; 256];
+    let mut i = 0;
+    while i < 64 {
+        t[of[i] as usize] = i as u8;
+        i += 1;
+    }
+    t
+};
+
 /// `ngx.decode_base64` (nginx's `ngx_decode_base64`): the standard alphabet up
 /// to the first `=`, whatever follows it; any other byte, or one character over
 /// a group of four, is no base64. (PHP's `base64_decode` skips such bytes.) The
 /// first bytes of a longer value are read up to their last whole group: where
 /// they happen to end says nothing about it.
-fn lua_base64(s: &[u8], cut: bool) -> Option<Vec<u8>> {
+pub(crate) fn lua_base64(s: &[u8], cut: bool) -> Option<Vec<u8>> {
     let n = match s.iter().position(|&c| c == b'=') {
         Some(n) => n,
         None if cut => s.len() - s.len() % 4,
@@ -192,30 +208,34 @@ fn lua_base64(s: &[u8], cut: bool) -> Option<Vec<u8>> {
     if n % 4 == 1 {
         return None;
     }
-    let mut out = Vec::with_capacity(n / 4 * 3 + 2);
-    let (mut acc, mut bits) = (0u32, 0);
-    for &c in &s[..n] {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = acc << 6 | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
+    let mut out = Vec::with_capacity(n / 4 * 3 + 3);
+    // of a byte that is no letter of it the high bit stands
+    let mut odd = 0;
+    let of = |c: &[u8; 4]| {
+        let [a, b, c, d] = c.map(|c| u32::from(BASE64[usize::from(c)]));
+        (a << 18 | b << 12 | c << 6 | d, a | b | c | d)
+    };
+    let (fours, rest) = s[..n].as_chunks();
+    for (v, o) in fours.iter().map(of) {
+        odd |= o;
+        out.extend_from_slice(&v.to_be_bytes()[1..]);
+    }
+    if !rest.is_empty() {
+        let mut four = *b"AAAA";
+        four[..rest.len()].copy_from_slice(rest);
+        let (v, o) = of(&four);
+        odd |= o;
+        out.extend_from_slice(&v.to_be_bytes()[1..rest.len()]);
+    }
+    if odd & 0x80 != 0 {
+        return None;
     }
     Some(out)
 }
 
 /// `cfm_waf_util.lua` `json_unescape_ascii`: `\u0020` to `\u007E` and `\/` as
 /// the byte they stand for; every other escape as written, `\\` as one unit.
-fn json_unescape_ascii(s: &[u8]) -> Vec<u8> {
+pub(crate) fn json_unescape_ascii(s: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -248,7 +268,7 @@ fn json_unescape_ascii(s: &[u8]) -> Vec<u8> {
 }
 
 /// Whether a value opens as a JSON object or array: Lua's `^%s*[%[{]`.
-fn json_doc(s: &[u8]) -> bool {
+pub(crate) fn json_doc(s: &[u8]) -> bool {
     matches!(
         s.get(crate::php::run(s, 0, crate::php::space)),
         Some(b'[' | b'{')
@@ -257,7 +277,7 @@ fn json_doc(s: &[u8]) -> bool {
 
 /// `cfm_waf_util.lua` `strip_sql_comments`: every `/* … */` (an unterminated
 /// `/*` stays), then every `--` to the end of its line.
-fn remove_sql_comments(s: &[u8]) -> Vec<u8> {
+pub(crate) fn remove_sql_comments(s: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(s.len());
     let mut i = 0;
     while let Some(a) = find(s, b"/*", i) {

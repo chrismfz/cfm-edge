@@ -11,7 +11,9 @@ use std::borrow::Cow;
 
 use crate::heads::{self, List};
 use crate::request::Asked;
-use crate::{client, hidden, names, php, query, score};
+use crate::texts::Text;
+use crate::tf::lua_space;
+use crate::{body, client, hidden, names, php, query, score, shell};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -89,8 +91,16 @@ pub(crate) enum Gate {
     Address,
     /// of each list one
     Words(&'static [&'static [&'static str]]),
-    /// one of these in the query as [`Text::ArgsWide`](crate::texts::Text) has it
+    /// one of these in the query as [`Text::ArgsWide`] has it
     Line(&'static [&'static str]),
+    /// one of these in that text, whatever the check reads
+    In(Text, &'static [&'static str]),
+    /// a string of the list with this number, or one of these
+    List(usize, &'static [&'static str]),
+    /// a byte of 0x80 or more in the query, encoded or not
+    High,
+    /// a control byte in the query as it was sent
+    Control,
     /// a line of this header
     Header(&'static str),
     /// this header blank, or a string of the list with this number in it
@@ -98,6 +108,7 @@ pub(crate) enum Gate {
     /// as [`crate::gate::Need`]'s
     Lengths,
     Braces,
+    Lookups,
     Bytes(usize),
 }
 
@@ -123,7 +134,7 @@ pub(crate) const FAULT: &str = "test_fault";
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
-    if let Some(c) = of_heads(name).or_else(|| of_query(name)) {
+    if let Some(c) = of_heads(name).or_else(|| of_query(name)).or_else(|| of_body(name)) {
         return Some(c);
     }
     let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
@@ -241,6 +252,60 @@ fn of_query(name: &str) -> Option<Check> {
     })
 }
 
+/// Those of [`body`] and [`shell`]: of the query and the body.
+fn of_body(name: &str) -> Option<Check> {
+    fn tag(t: Option<&'static str>) -> Suffix {
+        t.map(Cow::Borrowed)
+    }
+    let headers = |q: &Asked| q.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
+    type Rule = (Reads, usize, &'static [(&'static str, bool)], &'static [&'static str]);
+    let (reads, work, lists, needs): Rule = match name {
+        "string_tautology" => (Reads::Value(|v| plain(body::string_tautology(v))), 2, &[], &[]),
+        "number_tautology" => (Reads::Value(|v| plain(body::number_tautology(v))), 2, &[], &[]),
+        "union_operand" => (Reads::Value(|v| plain(body::union_operand(v))), 4, &[], &[]),
+        "superglobal_key" => (Reads::Value(|v| tag(body::superglobal_key(v))), 2, &[], &body::SUPERGLOBAL_KEYS),
+        "b64_injection" => (Reads::Told(body::b64_injection), 8, &[("markers", true)], &[]),
+        "xxe" => (Reads::With(body::xxe), 1, &[], &[]),
+        "java_text" => (Reads::Value(|v| tag(body::java_text(v))), 1, &[], &["ro0ab", "aced0005"]),
+        "java_body" => (Reads::Value(|v| tag(body::java_body(v))), 1, &[], &[]),
+        "lookup_strong" => (Reads::Value(|v| tag(body::lookup_strong(v))), 12, &[], &["${"]),
+        "lookup_weak" => (Reads::Value(|v| tag(body::lookup_weak(v))), 2, &[], &["${"]),
+        "lookup_header_strong" => (Reads::Request(|q, _| body::lookup_header(q, body::lookup_strong), headers), 1, &[], &[]),
+        "lookup_header_weak" => (Reads::Request(|q, _| body::lookup_header(q, body::lookup_weak), headers), 1, &[], &[]),
+        "control_query" => (Reads::With(body::control_query), 1, &[], &[]),
+        "control_body" => (Reads::With(body::control_body), 1, &[], &[]),
+        "crlf" => (Reads::Request(body::crlf, |_| 16 * crate::texts::ARGS_READ), 1, &[], &[]),
+        "request_line" => (Reads::Value(body::request_line), 4, &[], &["http/"]),
+        "utf8_query" => (Reads::With(body::utf8_query), 1, &[], &[]),
+        "utf8_body" => (Reads::With(body::utf8_body), 1, &[], &[]),
+        "dword_address" => (Reads::Value(|v| plain(body::dword_address(v))), 1, &[], &["://0", "://1", "://2", "://3", "://4"]),
+        "tunnel_host" => (Reads::Told(body::tunnel_host), 2, &[("hosts", true)], &[]),
+        "xss_body" => (Reads::Told(body::xss_body), 4, &[("handlers", false)], &[]),
+        "shell_write" => (Reads::Value(|v| tag(shell::write_exec(v))), 8, &[], &shell::NAMES),
+        _ => return None,
+    };
+    Some(Check {
+        reads,
+        work,
+        settled: false,
+        needs,
+        asked: true,
+        lists,
+        gate: match name {
+            "string_tautology" => Gate::Words(&[&["and", "or"], &["='", "= '", "=\"", "= \""]]),
+            "number_tautology" => Gate::Words(&[&["and", "or"], &["="]]),
+            "union_operand" => Gate::Words(&[&["union"], &["select"]]),
+            "control_query" => Gate::Control,
+            "utf8_query" => Gate::High,
+            "lookup_header_strong" | "lookup_header_weak" => Gate::Lookups,
+            "crlf" => Gate::In(Text::Marks, &body::RESPONSE_HEADERS),
+            "tunnel_host" => Gate::List(0, &[]),
+            "xss_body" => Gate::List(0, &["<script"]),
+            _ => Gate::Open,
+        },
+    })
+}
+
 /// Those of [`heads`]: of a request's line and headers, which are never cut short.
 fn of_heads(name: &str) -> Option<Check> {
     let lines = |q: &Asked| 16 * q.headers.len();
@@ -290,11 +355,6 @@ fn of_heads(name: &str) -> Option<Check> {
         lists,
         gate,
     })
-}
-
-/// Lua's `%s` in the C locale: space, \t, \n, \v, \f, \r.
-fn lua_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 fn has(h: &[u8], n: &[u8]) -> bool {

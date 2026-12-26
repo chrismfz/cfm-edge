@@ -53,7 +53,7 @@
 //! `zip_php_entry` ([`crate::names`]).
 //!
 //! Since engine 7 (phase 3, NATIVE-WAF-REQUEST.md):
-//! - `"phase": "request"`: a rule on the request without its body, answered to
+//! - `"phase": "request"`: a rule on the request (since engine 10 its body too), answered to
 //!   the Lua's own call ([`crate::request`]) and never in `$cfm_waf_hits`. Its
 //!   targets: `uri`, `raw_uri`, `query`, `host`, `cookie`, `header`;
 //! - `when.header_absent`: only for a request without any of these headers;
@@ -71,6 +71,12 @@
 //!   ones too; `when.header_present`: it has one of each of these;
 //! - the checks of [`crate::heads`], and the `lists` of strings some take;
 //! - a hit's number, and a value a check makes ([`checks::Said`]).
+//!
+//! Since engine 9: the texts of [`crate::texts`] made of the path and the query, the
+//! checks of [`crate::query`].
+//!
+//! Since engine 10, of `phase: request`: the target `body`, the texts with the body in
+//! them and those without SQL's comments, the checks of [`crate::body`].
 //!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
@@ -101,7 +107,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 9;
+pub const ENGINE: i64 = 10;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -280,7 +286,7 @@ pub(crate) fn header_lines(headers: &[(&[u8], &[u8])], name: &[u8]) -> usize {
 }
 
 /// The Content-Type as PHP gets it: the lines that are not empty, `, ` between them.
-fn joined_type<'a>(headers: &[(&'a [u8], &'a [u8])]) -> Cow<'a, [u8]> {
+pub(crate) fn joined_type<'a>(headers: &[(&'a [u8], &'a [u8])]) -> Cow<'a, [u8]> {
     let named = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(b"content-type"));
     let mut lines = named.map(|(_, v)| trim_ows(v)).filter(|v| !v.is_empty());
     let first = lines.next().unwrap_or(b"");
@@ -311,9 +317,11 @@ pub(crate) enum Target {
     Cookie,
     Method,
     ContentType,
+    /// The body as it was sent, as much of it as the caller gave.
+    Body,
     /// Read by its own checks only ([`Reads::Request`]).
     Request,
-    /// The path and the query, or the query, decoded ([`crate::texts`]).
+    /// The path and the query, the query or the body, decoded ([`crate::texts`]).
     Text(Text),
 }
 
@@ -336,6 +344,7 @@ impl Target {
             Target::Cookie => "cookie",
             Target::Method => "method",
             Target::ContentType => "content_type",
+            Target::Body => "body",
             Target::Request => "request",
             Target::Text(t) => t.name(),
         }
@@ -346,7 +355,7 @@ impl Target {
         use Target::*;
         match self {
             Header(_) => true,
-            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Request | Text(_) => request,
+            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Body | Request | Text(_) => request,
             _ => !request,
         }
     }
@@ -483,6 +492,7 @@ impl Cond {
             Target::Header(n) => Some(Src::Header(n.clone())),
             Target::ContentType => Some(Src::Header(b"content-type".to_vec())),
             Target::Text(t) => Some(Src::Text(*t)),
+            Target::Body => Some(Src::Body),
             _ => None,
         };
         // what these leave stood in the value, in some case
@@ -490,6 +500,10 @@ impl Cond {
         let whole = self.tf.iter().all(cut);
         let mut out = Vec::new();
         let mut words = |l: Vec<Vec<u8>>| {
+            // walked for its strings a long body would cost more than the rules on it
+            if *target == Target::Body {
+                return;
+            }
             // a string may stand across two lines of a Content-Type
             let across = |s: &Vec<u8>| *target == Target::ContentType && s.iter().any(|c| b", ".contains(c));
             if let (Some(src), true) = (&src, whole && !l.is_empty() && !l.iter().any(|s| s.is_empty() || across(s))) {
@@ -530,6 +544,14 @@ impl Cond {
                         }
                         // it decodes the value itself
                         (Gate::Line(l), Some(Src::Query)) if whole => more.push(Need::Words(Src::Text(Text::ArgsWide), strings(l))),
+                        (Gate::In(t, l), _) => more.push(Need::Words(Src::Text(t), strings(l))),
+                        (Gate::List(n, l), _) => words(lists[n].strings.iter().cloned().chain(strings(l)).collect()),
+                        // looked for in the query as it was sent; the first also behind its `%XX`
+                        (Gate::High, Some(Src::Query | Src::Text(Text::Args | Text::ArgsWide | Text::ArgsAll))) if whole => {
+                            more.push(Need::High)
+                        }
+                        (Gate::Control, Some(Src::Query)) if whole => more.push(Need::Control),
+                        (Gate::Lookups, _) => more.push(Need::Lookups),
                         (Gate::Lengths, _) => more.push(Need::Lengths),
                         (Gate::Braces, _) => more.push(Need::Braces),
                         (Gate::Bytes(n), _) => more.push(Need::Bytes(n)),
@@ -538,6 +560,10 @@ impl Cond {
                 }
                 _ => {}
             }
+        }
+        // every rule on it is one on a request that has one
+        if *target == Target::Body && self.ops.iter().any(|o| !o.negate) {
+            more.push(Need::Long(Src::Body, 1));
         }
         out.extend(more);
         out
@@ -877,6 +903,7 @@ fn target(v: &Value, env: &Env) -> R<Target> {
         "cookie" => Ok(Target::Cookie),
         "method" => Ok(Target::Method),
         "content_type" => Ok(Target::ContentType),
+        "body" => Ok(Target::Body),
         "request" => Ok(Target::Request),
         t if Text::lookup(t).is_some() => Ok(Target::Text(Text::lookup(t).expect("just seen"))),
         "header" => {
@@ -2520,13 +2547,15 @@ impl<'r, 'a> Run<'r, 'a> {
                 },
                 Target::Request => self.request(c),
                 Target::Text(x) => self.text(c, t, *x),
-                Target::Uri | Target::RawUri | Target::Query | Target::Host | Target::Cookie => {
+                Target::Uri | Target::RawUri | Target::Query | Target::Host | Target::Cookie | Target::Body => {
                     let v = self.asked.and_then(|q| match t {
                         Target::Uri => q.uri,
                         Target::RawUri => q.raw_uri,
                         Target::Query => q.query,
                         Target::Host => q.host,
-                        _ => q.cookie,
+                        Target::Cookie => q.cookie,
+                        // as CFM's: an empty one is none
+                        _ => q.body.filter(|b| !b.is_empty()),
                     });
                     // what the caller did not give matches nothing, a negated
                     // operator included
@@ -2546,9 +2575,7 @@ impl<'r, 'a> Run<'r, 'a> {
         let (Some(q), Some(texts)) = (self.asked, self.texts) else {
             return Ans::Unread;
         };
-        // twice decoded, once lowercased
-        let make = if texts.made(x) { 0 } else { 3 * x.reads(q) };
-        if !self.pay(STEP + make) {
+        if !self.pay(STEP + x.work(q, texts)) {
             return Ans::Unread;
         }
         let val = texts.get(x, q);
