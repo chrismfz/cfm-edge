@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::OnceLock;
 
 use aho_corasick::AhoCorasick;
@@ -81,7 +82,7 @@ fn counted(tag: &'static str, n: usize) -> Option<Said> {
 }
 
 /// A name between two `/` of at least as many bytes is a hit of rule 102's.
-const LONG_SEGMENT: usize = 800;
+pub(crate) const LONG_SEGMENT: usize = 800;
 
 /// `detect_long_path_segment`, of a path up to its `?` or `#`: how long the longest
 /// name between two `/` is. A path that holds a `data:` URI is a template's mistake.
@@ -268,32 +269,58 @@ fn php2shell(v: &[u8]) -> bool {
     last.is_some_and(|n| n <= 80)
 }
 
+/// A header's name, whatever the case of its letters: the key of a map that a
+/// thousand of them go through without a copy.
+#[derive(Eq)]
+struct Name<'a>(&'a [u8]);
+
+impl PartialEq for Name<'_> {
+    fn eq(&self, o: &Name) -> bool {
+        self.0.eq_ignore_ascii_case(o.0)
+    }
+}
+
+impl Hash for Name<'_> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let mut low = [0; 32];
+        for c in self.0.chunks(32) {
+            let low = &mut low[..c.len()];
+            low.copy_from_slice(c);
+            low.make_ascii_lowercase();
+            h.write(low);
+        }
+    }
+}
+
+/// Whether a value may hold what [`shellshock`] looks for.
+pub(crate) fn shell_near(v: &[u8]) -> bool {
+    // no early end: it reads many bytes at a time
+    let (brace, percent) = v.iter().fold((false, false), |(b, p), c| (b | (*c == b'{'), p | (*c == b'%')));
+    brace && has(v, b"() {") || percent && has(v, b"%28%29")
+}
+
 /// `detect_shellshock`: a header whose value, decoded once, holds a function as bash
 /// wrote one into its environment. One that is repeated is not read, as there.
 pub fn shellshock(q: &Asked) -> Option<Said> {
-    let near = |v: &[u8]| {
-        v.contains(&b'{') && has(v, b"() {") || v.contains(&b'%') && has(v, b"%28%29")
-    };
-    let mut lines: Option<HashMap<Vec<u8>, usize>> = None;
-    for (name, v) in q.headers.iter().filter(|(_, v)| near(v)) {
+    let mut lines: Option<HashMap<Name, usize>> = None;
+    for (name, v) in q.headers.iter().filter(|(_, v)| shell_near(v)) {
         let mut v = v.to_vec();
         url_decode_once(&mut v);
         let opens = |s: &[u8]| skip(s).starts_with(b"{");
         if !behind(&v, b"()").any(opens) {
             continue;
         }
-        let name = name.to_ascii_lowercase();
         // counted once: every line of a thousand may come this far
         let lines = lines.get_or_insert_with(|| {
-            let mut n = HashMap::new();
+            let mut n = HashMap::with_capacity(q.headers.len());
             for (k, _) in q.headers {
-                *n.entry(k.to_ascii_lowercase()).or_insert(0) += 1;
+                *n.entry(Name(k)).or_insert(0) += 1;
             }
             n
         });
-        if lines[&name] == 1 {
+        if lines[&Name(name)] == 1 {
             return Some(Said {
-                value: Some(name[..name.len().min(MAX_VALUE)].to_vec()),
+                value: Some(name[..name.len().min(MAX_VALUE)].to_ascii_lowercase()),
                 ..Said::tag("SHELLSHOCK_HDR")
             });
         }
@@ -329,7 +356,28 @@ pub fn smuggling(q: &Asked) -> Option<Said> {
 }
 
 /// So many bytes of headers are a flood.
-const FLOOD: usize = 16 << 10;
+pub(crate) const FLOOD: usize = 16 << 10;
+
+/// A number for a header's name, whatever the case of its letters: for the thousand of one
+/// request, where the map of the standard library takes most of the time all the rules
+/// do. What it is made with is another in each worker. Its last step spreads every bit of
+/// it: names that differ in their last bytes alone would share a place otherwise.
+fn quick(name: &[u8]) -> u64 {
+    static SEED: OnceLock<u64> = OnceLock::new();
+    let mut h = *SEED.get_or_init(|| RandomState::new().hash_one(0)) ^ name.len() as u64;
+    for c in name.chunks(8) {
+        let mut w = [0; 8];
+        w[..c.len()].copy_from_slice(c);
+        // letters in lower case; what else that makes alike is told apart by the name
+        h = (h ^ (u64::from_le_bytes(w) | 0x2020_2020_2020_2020)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        h ^= h >> 32;
+    }
+    for by in [0xff51_afd7_ed55_8ccd, 0xc4ce_b9fe_1a85_ec53] {
+        h = h.wrapping_mul(by);
+        h ^= h >> 33;
+    }
+    h
+}
 
 /// `detect_header_flood`: the bytes of every header but Cookie and Authorization, a
 /// repeated one with its first value.
@@ -342,16 +390,36 @@ pub fn flood(q: &Asked) -> Option<Said> {
     if most < FLOOD {
         return None;
     }
-    let mut first: HashMap<Vec<u8>, usize> = HashMap::new();
+    // where the length of each name's value stands in `lens`, by the name; a slot is one
+    // more than that
+    let mut slots = vec![0u32; (q.headers.len() * 2).next_power_of_two()];
+    let mut lens: Vec<(u64, &[u8], usize)> = Vec::with_capacity(q.headers.len());
     for (k, v) in q.headers.iter().filter(|(k, _)| counts(k)) {
         let as_sent = k.eq_ignore_ascii_case(b"content-length") || k.eq_ignore_ascii_case(b"transfer-encoding");
         let n = if as_sent { v.len() } else { trim_ows(v).len() };
-        let at = first.entry(k.to_ascii_lowercase()).or_insert(0);
-        if *at == 0 {
-            *at = n;
+        let h = quick(k);
+        let mut at = h as usize & (slots.len() - 1);
+        loop {
+            match slots[at] {
+                0 => {
+                    lens.push((h, k, n));
+                    slots[at] = lens.len() as u32;
+                    break;
+                }
+                i => {
+                    let of = &mut lens[i as usize - 1];
+                    if of.0 == h && of.1.eq_ignore_ascii_case(k) {
+                        if of.2 == 0 {
+                            of.2 = n;
+                        }
+                        break;
+                    }
+                }
+            }
+            at = (at + 1) & (slots.len() - 1);
         }
     }
-    let total = first.iter().map(|(k, n)| k.len() + n + 4).sum();
+    let total = lens.iter().map(|(_, k, n)| k.len() + n + 4).sum();
     if total < FLOOD {
         return None;
     }
@@ -510,4 +578,28 @@ fn json_to_a_name(q: &Asked, ct: &[u8]) -> bool {
     let h = h.strip_suffix(b".").unwrap_or(h);
     let v6 = |c: &u8| c.is_ascii_hexdigit() || matches!(c, b':' | b'.');
     json && !h.is_empty() && !is_v4(h) && !(h.contains(&b':') && h.iter().all(v6))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names that differ in two bytes, wherever those stand, get places of their own.
+    #[test]
+    fn no_shared_places() {
+        let of: Vec<u8> = (b'a'..=b'z').chain(b'0'..=b'9').chain([b'-']).collect();
+        for len in 2..=24 {
+            for at in 0..len - 1 {
+                let mut n = vec![0u32; 2048];
+                for (a, b) in of.iter().flat_map(|a| of.iter().map(move |b| (a, b))).take(1000) {
+                    let mut name = vec![b'x'; len];
+                    (name[at], name[at + 1]) = (*a, *b);
+                    n[quick(&name) as usize & 2047] += 1;
+                }
+                // thrown at random, 12 of the 1,000 never land in one
+                assert!(n.iter().max() < Some(&12), "{len} {at}: {:?}", n.iter().max());
+            }
+        }
+        assert_eq!(quick(b"X-Forwarded-For"), quick(b"x-forwarded-FOR"));
+    }
 }

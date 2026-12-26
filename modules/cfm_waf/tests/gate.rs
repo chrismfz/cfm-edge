@@ -1,0 +1,247 @@
+//! A rule on a request that is not asked, because the request lacks something the rule
+//! cannot match without, could have said nothing: random rules of every operator, transform
+//! and check, on random requests made of the bytes they look for, asked with and without
+//! that look (`src/gate.rs`).
+
+use cfm_waf::{request::BUDGET, Asked, RuleSet};
+
+const SMALL: [&str; 40] = [
+    "a", "B", "b", "A", "é", "É", "\0", "\x7f", "-", "=", ":", "[", "1", "0", "9", ".", "/", "\\", "~", "?",
+    "#", ",", " ", "\t", "\x0b", "\x0c", "\"", "'", "%", "&", "+", "(", ")", "{", "$", "<", ">", ";", "@", "_",
+];
+const WORDS: [&str; 68] = [
+    "%2e", "%2E", "%252e", "..", "/../", "/..", "/1.2.3.4", "1.2.3.4", "::1", "[::1]:80", "chrome/120", "Chrome/80",
+    "firefox/99", "boundary=", "boundary", "php2shell", "poc", "nphp618", "charset=", "charset=\"x\"", "charset", "utf-7",
+    "utf-8", "() {", "()", "%28%29", "<?php", "<?=", "<?", " echo ", "<script language=php>", "<title>c99", " include $x",
+    " require $y", "$_get", "eval(", "EVAL(", "system(", "base64_decode(", "gzinflate(", "str_rot13(", "chr(", "\\x41\\x41",
+    "new function(", "preg_replace", "a^b", "filename", "filename=\"a.php\"", "\r\n", "PK\x03\x04", "call_user_func(",
+    "$p[1].$p[2].$p[3]", "curl", "CURL/7", "sqlmap", "python", "1,2,3,4,5,6,7,8,9", "basic ", "GET", "post", "file.php",
+    ".php", ".htaccess", "application/json", "5", "chunked, x", "chunked", "/api",
+];
+const NAMES: [&str; 12] = [
+    "X-A", "x-b", "Host", "Content-Type", "User-Agent", "Range", "Content-Length", "Transfer-Encoding", "Authorization",
+    "Referer", "Cookie", "X_A",
+];
+const CUT: [&str; 5] = ["php", "lowercase", "cut_query", "basename", "trim_tilde"];
+const TFS: [&str; 11] = [
+    "lua_normalize", "lua_base64", "json_unescape_ascii", "json_doc_unescape_ascii", "plus_to_space", "remove_sql_comments",
+    "html_entity", "remove_nulls", "compress_ws", "cmdline", "escape_seq",
+];
+const CHECKS: [&str; 22] = [
+    "php_file_start", "php_short_echo", "php_opener_loose", "php_short_tag", "php_short_tag_code", "php_char_pool",
+    "php_eval_loader_b64", "php_concat_call", "php_decode_chain", "php_webshell_score", "obfuscation_score", "php_numeric_xor",
+    "upload_filename", "multipart_filenames", "zip_php_entry", "ip_host", "ua_fetch_metadata", "long_path_segment",
+    "raw_path_dotdot", "range_abuse", "content_type_anomaly", "php2shell_boundary",
+];
+const OF_ALL: [&str; 5] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth"];
+
+fn quoted(s: &str) -> String {
+    let one = |c: char| match c {
+        '"' | '\\' => format!("\\{c}"),
+        c if c < ' ' => format!("\\u{:04x}", c as u32),
+        c => c.into(),
+    };
+    format!("\"{}\"", s.chars().map(one).collect::<String>())
+}
+
+struct Made {
+    rng: u64,
+    /// the strings of the file at hand
+    of: Vec<String>,
+    /// more headers, methods and lists than the look has room for
+    many: bool,
+}
+
+impl Made {
+    fn below(&mut self, n: usize) -> usize {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 20) as usize % n
+    }
+    fn one<'a>(&mut self, l: &[&'a str]) -> &'a str {
+        l[self.below(l.len())]
+    }
+    fn part(&mut self) -> &'static str {
+        if self.below(4) == 0 { self.one(&WORDS) } else { self.one(&SMALL) }
+    }
+    fn strings(&mut self) -> String {
+        let n = if self.below(12) == 0 { 30 } else { 1 + self.below(4) };
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let s: String = (0..1 + self.below(3)).map(|_| self.part()).collect();
+            out.push(quoted(&s));
+            self.of.push(s);
+        }
+        format!("[{}]", out.join(","))
+    }
+    fn name(&mut self) -> String {
+        if self.many && self.below(2) == 0 {
+            return format!("H-{}", self.below(150));
+        }
+        let n = self.one(&NAMES);
+        [n.to_lowercase(), n.to_uppercase(), n.into()][self.below(3)].clone()
+    }
+    fn target(&mut self) -> String {
+        match self.below(12) {
+            0 | 1 => r#"{"t": "uri"}"#.into(),
+            n @ 2..=7 => format!(r#"{{"t": "{}"}}"#, ["raw_uri", "query", "host", "cookie", "method", "content_type"][n - 2]),
+            _ => format!(r#"{{"t": "header", "key": "{}"}}"#, self.name()),
+        }
+    }
+    fn check(&mut self, l: &[&str], not: &str) -> String {
+        let c = self.one(l);
+        let lists = match c {
+            "content_type_anomaly" => r#", "lists": {"charset": ["utf-8", "us-ascii"]}"#,
+            "bad_ua_score" => r#", "lists": {"library": {"CURL": ["curl", "python"], "SQ": ["sqlmap"]}, "machine": ["/api"], "secret": {"HT": [".htaccess"]}}"#,
+            _ => "",
+        };
+        format!(r#"{{"op": "check", "v": "{c}"{lists}{not}}}"#)
+    }
+    fn op(&mut self, header: bool, tags: bool) -> String {
+        let not = if self.below(6) == 0 { r#", "negate": true"# } else { "" };
+        let op = match self.below(if header { 13 } else { 12 }) {
+            0 if tags && not.is_empty() => format!(r#""pm", "v": {{"T_A": {}, "T_B": {}}}"#, self.strings(), self.strings()),
+            0 | 1 => format!(r#""pm", "v": {}"#, self.strings()),
+            n @ 2..=5 => format!(r#""{}", "v": {}"#, ["pm_all", "eq", "prefix", "suffix"][n - 2], self.strings()),
+            6 => r#""rx", "v": "(?i)a+[/.]|php""#.into(),
+            7 => format!(r#""{}""#, self.one(&["validate_utf8", "validate_urlenc"])),
+            8 => r#""byte_range", "v": "32-126""#.into(),
+            12 => format!(r#""lines", "v": {}"#, 1 + self.below(3)),
+            _ => return self.check(&CHECKS, not),
+        };
+        format!(r#"{{"op": {op}{not}}}"#)
+    }
+    fn cond(&mut self, tags: bool) -> String {
+        if self.below(8) == 0 {
+            let not = if self.below(5) == 0 { r#", "negate": true"# } else { "" };
+            return format!(r#""where": [{{"t": "request"}}], "match": [{}]"#, self.check(&OF_ALL, not));
+        }
+        let at: Vec<String> = (0..if self.below(5) == 0 { 2 } else { 1 }).map(|_| self.target()).collect();
+        let any = self.below(3) == 0;
+        let tf: Vec<String> = (0..self.below(4)).map(|_| {
+            let t = if any && self.below(2) == 0 { self.one(&TFS) } else { self.one(&CUT) };
+            quoted(t)
+        }).collect();
+        let header = at.iter().all(|t| t.contains("header"));
+        let ops: Vec<String> = (0..1 + usize::from(self.below(3) == 0)).map(|i| self.op(header, tags && i == 0)).collect();
+        let multi = if self.below(4) == 0 && !ops.concat().contains("negate") { r#""multi": true, "# } else { "" };
+        let head = if self.below(6) == 0 { format!(r#""head": {}, "#, 1 + self.below(20)) } else { String::new() };
+        format!(r#""where": [{}], "tf": [{}], {multi}{head}"match": [{}]"#, at.join(","), tf.join(","), ops.join(","))
+    }
+    fn when(&mut self) -> String {
+        let mut of = Vec::new();
+        for i in 0..4 {
+            if self.below(8) != 0 {
+                continue;
+            }
+            of.push(match i {
+                0 if self.many => format!(r#""method": ["M{}", "GET"]"#, self.below(120)),
+                0 => r#""method": ["GET", "post"]"#.into(),
+                1 => format!(r#""header_absent": ["{}"]"#, self.name()),
+                2 => format!(r#""header_present": ["{}"]"#, self.name()),
+                _ => r#""ct": ["", "php", "json"]"#.into(),
+            });
+        }
+        if of.is_empty() { String::new() } else { format!(r#""when": {{{}}}, "#, of.join(",")) }
+    }
+    fn rule(&mut self, id: usize) -> String {
+        let n = if self.below(10) == 0 { 16 } else { 1 + self.below(3) };
+        let legs: Vec<String> = (0..n).map(|_| format!("{{{}{}}}", self.when(), self.cond(true))).collect();
+        let all = if self.below(4) == 0 { format!(r#", "all_of": [{{{}}}]"#, self.cond(false)) } else { String::new() };
+        format!(r#"{{"id": {id}, "tag": "T", "phase": "request", {}"legs": [{}]{all}}}"#, self.when(), legs.join(","))
+    }
+    fn value(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for _ in 0..self.below(6) {
+            match self.below(12) {
+                0..=4 => {
+                    let i = self.below(self.of.len().max(1));
+                    let mut s = self.of.get(i).cloned().unwrap_or_default().into_bytes();
+                    if self.below(4) == 0 {
+                        s.make_ascii_uppercase();
+                    }
+                    if self.below(8) == 0 {
+                        s.pop();
+                    }
+                    out.extend(s);
+                }
+                5 | 6 => out.extend(self.one(&WORDS).bytes()),
+                7 => out.push(self.below(256) as u8),
+                8 if self.below(10) == 0 => out.extend(vec![b'a'; 100 + self.below(900)]),
+                _ => out.extend(self.one(&SMALL).bytes()),
+            }
+        }
+        out
+    }
+}
+
+fn same(s: &RuleSet, q: &Asked, file: &[String]) -> usize {
+    let (a, each) = (s.ask(q), s.ask_each(q, BUDGET));
+    assert!(a.unread.is_empty() && each.unread.is_empty() && a.faults.is_empty() && each.faults.is_empty(), "{q:?}");
+    for h in &each.hits {
+        assert!(a.hits.contains(h), "{}\n{q:?}\n{h:?}", file[h.id as usize - 1]);
+    }
+    assert_eq!(a.hits.len(), each.hits.len());
+    each.hits.len()
+}
+
+fn random(many: bool, files: usize) {
+    let mut m = Made { rng: 20261226, of: Vec::new(), many };
+    let (mut rules, mut hits, mut asked) = (0, 0, 0);
+    for _ in 0..files {
+        m.of.clear();
+        let file: Vec<String> = (1..=if many { 300 } else { 12 }).map(|id| m.rule(id)).collect();
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, file.join(",")).as_bytes());
+        assert!(s.error.is_none(), "{}", s.summary());
+        rules += s.request.len();
+        for _ in 0..40 {
+            let heads: Vec<(String, Vec<u8>)> = (0..m.below(8)).map(|_| (m.name(), m.value())).collect();
+            let headers: Vec<(&[u8], &[u8])> = heads.iter().map(|(k, v)| (k.as_bytes(), &v[..])).collect();
+            let v: Vec<Option<Vec<u8>>> = (0..5).map(|_| (m.below(6) != 0).then(|| m.value())).collect();
+            let method = if many { format!("M{}", m.below(120)) } else { m.one(&["GET", "post", "POST", "", "get"]).into() };
+            let q = Asked {
+                method: method.as_bytes(),
+                uri: v[0].as_deref(),
+                raw_uri: v[1].as_deref(),
+                query: v[2].as_deref(),
+                host: v[3].as_deref(),
+                cookie: v[4].as_deref(),
+                headers: &headers,
+            };
+            hits += same(&s, &q, &file);
+            asked += s.request.len();
+        }
+    }
+    eprintln!("many={many}: {rules} rules, {hits} hits of {asked}");
+    assert!(rules > 9_000 && hits > asked / 50 && hits < asked / 2, "{rules} rules, {hits} hits of {asked}");
+}
+
+#[test]
+fn what_is_not_asked_says_nothing() {
+    random(false, 3000);
+}
+
+#[test]
+fn nor_with_more_than_there_is_room_for() {
+    random(true, 60);
+}
+
+/// What a check reads is not always what stands in the request: the end of a path, or two
+/// lines as one.
+#[test]
+fn what_a_check_reads() {
+    let ask = |at: &str, tf: &str, check: &str, headers: &[(&str, &str)]| {
+        let rule = format!(r#"{{"id": 1, "tag": "T", "phase": "request", "where": [{at}], "tf": [{tf}], "match": [{{"op": "check", "v": "{check}"}}]}}"#);
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{rule}]}}"#).as_bytes());
+        assert_eq!(s.request.len(), 1, "{}", s.summary());
+        let headers: Vec<(&[u8], &[u8])> = headers.iter().map(|(k, v)| (k.as_bytes(), v.as_bytes())).collect();
+        same(&s, &Asked { uri: Some(b"/a/1.2.3.4"), headers: &headers, ..Asked::default() }, &[rule])
+    };
+    assert_eq!(ask(r#"{"t": "uri"}"#, r#""basename""#, "ip_host", &[]), 1);
+    assert_eq!(ask(r#"{"t": "uri"}"#, "", "ip_host", &[]), 0);
+    let half = "a".repeat(500);
+    let two = [("Content-Type", &half[..]), ("content-type", &half)];
+    assert_eq!(ask(r#"{"t": "content_type"}"#, "", "long_path_segment", &two), 1);
+    assert_eq!(ask(r#"{"t": "content_type"}"#, "", "long_path_segment", &two[..1]), 0);
+}

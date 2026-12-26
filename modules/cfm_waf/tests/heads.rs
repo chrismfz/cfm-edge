@@ -81,14 +81,18 @@ impl Req {
 
     fn ask(&self, s: &RuleSet) -> cfm_waf::Answer {
         let heads: Vec<(&[u8], &[u8])> = self.heads.iter().map(|(k, v)| (&k[..], &v[..])).collect();
-        s.ask(&Asked {
+        let q = Asked {
             method: &self.method,
             uri: Some(&self.uri),
             raw_uri: Some(&self.raw),
             query: Some(&self.query),
             headers: &heads,
             ..Asked::default()
-        })
+        };
+        // a rule that is not asked could have said nothing
+        let (a, each) = (s.ask(&q), s.ask_each(&q, cfm_waf::request::BUDGET));
+        assert_eq!(format!("{:?}", a.hits), format!("{:?}", each.hits));
+        a
     }
 
     /// What one rule says, as the Lua says it.
@@ -754,9 +758,9 @@ fn the_budget() {
     assert_eq!(s.request.len(), 23, "{}", s.summary());
     rules.reverse();
     let back = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
-    // the least that answers everything, to 64 K
+    // the least that answers everything, to 64 K, were no rule left out for what it needs
     let price = |q: &Asked| {
-        let all = |b: usize| [&s, &back].iter().all(|s| s.ask_within(q, b).unread.is_empty());
+        let all = |b: usize| [&s, &back].iter().all(|s| s.ask_within(q, b).unread.is_empty() && s.ask_each(q, b).unread.is_empty());
         let (mut no, mut yes) = (0, cfm_waf::request::BUDGET >> 16);
         while yes - no > 1 {
             let mid = (no + yes) / 2;

@@ -72,6 +72,8 @@
 //! - the checks of [`crate::heads`], and the `lists` of strings some take;
 //! - a hit's number, and a value a check makes ([`checks::Said`]).
 //!
+//! Which rules on a request are asked at all: [`crate::gate`].
+//!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `args args_get args_post json xml`, `not`, the transforms
 //! `base64 json_unescape`, the operators `sqli xss`, `phase:
@@ -80,11 +82,13 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
+use std::collections::HashMap;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 
-use crate::checks::{self, Check, Reads, Said};
+use crate::checks::{self, Check, Gate, Reads, Said};
 use crate::form;
+use crate::gate::{self, Gates, Need, Src};
 use crate::heads::List;
 use crate::json::{self, Value};
 use crate::present::{self, Strings};
@@ -459,7 +463,87 @@ struct When {
     header_present: Vec<Vec<u8>>,
 }
 
+impl Cond {
+    /// What it cannot match without ([`crate::gate`]): one operator is enough to say so.
+    fn needs(&self) -> Vec<Need> {
+        let [target] = &self.targets[..] else {
+            return Vec::new();
+        };
+        let src = match target {
+            Target::Uri => Some(Src::Uri),
+            Target::RawUri => Some(Src::RawUri),
+            Target::Query => Some(Src::Query),
+            Target::Host => Some(Src::Host),
+            Target::Cookie => Some(Src::Cookie),
+            Target::Method => Some(Src::Method),
+            Target::Header(n) => Some(Src::Header(n.clone())),
+            Target::ContentType => Some(Src::Header(b"content-type".to_vec())),
+            _ => None,
+        };
+        // what these leave stood in the value, in some case
+        let cut = |t: &Tf| matches!(t, Tf::Php | Tf::Lowercase | Tf::CutQuery | Tf::Basename | Tf::TrimTilde);
+        let whole = self.tf.iter().all(cut);
+        let mut out = Vec::new();
+        let mut words = |l: Vec<Vec<u8>>| {
+            // a string may stand across two lines of a Content-Type
+            let across = |s: &Vec<u8>| *target == Target::ContentType && s.iter().any(|c| b", ".contains(c));
+            if let (Some(src), true) = (&src, whole && !l.is_empty() && !l.iter().any(|s| s.is_empty() || across(s))) {
+                out.push(Need::Words(src.clone(), l));
+            }
+        };
+        let strings = |l: &[&str]| l.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>();
+        let mut more = Vec::new();
+        for o in self.ops.iter().filter(|o| !o.negate) {
+            match &o.kind {
+                OpKind::Pm(_) => words(o.strings.clone()),
+                OpKind::PmAll(..) => o.strings.iter().for_each(|s| words(vec![s.clone()])),
+                OpKind::Eq(l) | OpKind::Prefix(l) | OpKind::Suffix(l) => words(l.clone()),
+                OpKind::Lines(n) => {
+                    if let Target::Header(h) = target {
+                        more.push(if *n > 1 { Need::Twice(h.clone()) } else { Need::Header(h.clone()) });
+                    }
+                }
+                OpKind::Check(c, lists) => {
+                    if !c.needs.is_empty() {
+                        words(strings(c.needs));
+                    }
+                    match (c.gate, &src) {
+                        (Gate::Words(ls), _) => ls.iter().for_each(|l| words(strings(l))),
+                        (Gate::Value, Some(s)) if whole => more.push(Need::Long(s.clone(), 1)),
+                        // several lines of a Content-Type are read as one
+                        (Gate::Long(n), Some(s)) if whole && *target != Target::ContentType => more.push(Need::Long(s.clone(), n)),
+                        // what an address opens with is looked for where the value opens
+                        (Gate::Address, Some(s)) if whole && !self.tf.contains(&Tf::Basename) => more.push(Need::Address(s.clone())),
+                        (Gate::Header(h), _) => more.push(Need::Header(h.into())),
+                        (Gate::BlankOr(h, n), _) => {
+                            let l = lists[n].strings.clone();
+                            if !l.iter().any(Vec::is_empty) {
+                                more.push(Need::BlankOr(h.into(), l));
+                            }
+                        }
+                        (Gate::Lengths, _) => more.push(Need::Lengths),
+                        (Gate::Braces, _) => more.push(Need::Braces),
+                        (Gate::Bytes(n), _) => more.push(Need::Bytes(n)),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.extend(more);
+        out
+    }
+}
+
 impl When {
+    /// What it cannot hold without.
+    fn needs(&self) -> Vec<Need> {
+        let methods = self.methods.iter().map(|l| Need::Method(l.clone()));
+        let absent = self.header_absent.iter().map(|n| Need::NoHeader(n.clone()));
+        let present = self.header_present.iter().map(|n| Need::Header(n.clone()));
+        methods.chain(absent).chain(present).collect()
+    }
+
     fn is(&self, seen: &Seen) -> bool {
         let any = |l: &[Media]| l.iter().any(|m| m.is(&seen.ct[..seen.media]));
         let ct = |l: &[Vec<u8>]| {
@@ -520,6 +604,8 @@ struct Op {
     negate: bool,
     /// The tag of each of its strings, in their order; none: they name nothing.
     tags: Vec<String>,
+    /// what `pm` and `pm_all` look for
+    strings: Vec<Vec<u8>>,
 }
 
 struct Cond {
@@ -594,6 +680,8 @@ pub struct RuleSet {
     pub(crate) dropped: Dropped,
     /// how many places [`Run::made`] has
     made: usize,
+    /// What the rules on a request cannot match without ([`crate::gate`]).
+    pub(crate) gates: Gates,
     /// How many headers the rules on a request name.
     names: usize,
     cts: Option<Cts>,
@@ -1007,7 +1095,8 @@ fn op(v: &Value, env: &Env) -> R<(Op, Vec<Vec<Vec<u8>>>)> {
             _ => OpKind::Urlenc,
         };
         let tags = Vec::new();
-        return Ok((Op { kind, negate, tags }, Vec::new()));
+        let strings = Vec::new();
+        return Ok((Op { kind, negate, tags, strings }, Vec::new()));
     }
     let (mut ns, mut tags) = (Vec::new(), Vec::new());
     let val = v.ok_or("match: no v")?;
@@ -1050,8 +1139,14 @@ fn op(v: &Value, env: &Env) -> R<(Op, Vec<Vec<Vec<u8>>>)> {
     if negate && !tags.is_empty() {
         return Err(format!("{name}: a string that is not there names no tag"));
     }
-    let o = Op { kind, negate, tags };
+    let mut o = Op {
+        kind,
+        negate,
+        tags,
+        strings: Vec::new(),
+    };
     let musts = musts(&o, &ns);
+    o.strings = ns;
     Ok((o, musts))
 }
 
@@ -1541,6 +1636,7 @@ impl RuleSet {
             dropped: Dropped::default(),
             made: 0,
             names: 0,
+            gates: Gates::new(&[]),
             cts: None,
             strings: None,
             search: None,
@@ -1612,6 +1708,7 @@ impl RuleSet {
             dropped: Dropped::default(),
             made: 0,
             names: 0,
+            gates: Gates::new(&[]),
             cts: None,
             strings: None,
             search: None,
@@ -1670,6 +1767,7 @@ impl RuleSet {
         (set.request, set.rules) = set.rules.into_iter().partition(|r| r.request);
         set.dropped = Dropped::new(set.request.len());
         set.index_made();
+        set.gates = Gates::new(&set.request.iter().map(Rule::needs).collect::<Vec<_>>());
         match Search::new(&set) {
             Ok(s) => set.search = s,
             Err(e) => return RuleSet::empty(sha, e),
@@ -1681,19 +1779,15 @@ impl RuleSet {
     /// Which conditions on a request ask for the same: the header; the target and the
     /// transforms.
     fn index_made(&mut self) {
-        let mut names: Vec<Vec<u8>> = Vec::new();
+        let mut names: HashMap<Vec<u8>, usize> = HashMap::new();
         for r in &mut self.request {
             for c in r.legs.iter_mut().map(|l| &mut l.cond).chain(&mut r.all_of) {
                 let of = |t: &Target| {
                     let Target::Header(n) = t else {
                         return None;
                     };
-                    let n = AsRef::<[u8]>::as_ref(n).to_ascii_lowercase();
-                    let at = names.iter().position(|x| *x == n);
-                    Some(at.unwrap_or_else(|| {
-                        names.push(n);
-                        names.len() - 1
-                    }))
+                    let new = names.len();
+                    Some(*names.entry(n.to_ascii_lowercase()).or_insert(new))
                 };
                 c.names = c.targets.iter().map(of).collect();
             }
@@ -2026,6 +2120,7 @@ impl RuleSet {
         &self,
         seen: &Seen,
         run: &Run,
+        gate: Option<&gate::Seen>,
         from: &Cell<usize>,
         mut each: impl FnMut(&Rule, Ans<Hit>),
     ) {
@@ -2034,7 +2129,9 @@ impl RuleSet {
             if self.dropped.is(i) {
                 each(r, Ans::Unread);
             } else {
-                let on = r.legs_on(seen);
+                // most requests are none of most rules' business
+                let may = gate.map_or(LegsOn::MAX, |g| self.gates.legs(i, g));
+                let on = if may == 0 { 0 } else { may & r.legs_on(seen) };
                 if on != 0 {
                     let a = match run.spent.get() {
                         true => Ans::Unread,
@@ -2052,6 +2149,20 @@ impl RuleSet {
 }
 
 impl Rule {
+    /// What it cannot match without, and each of its legs.
+    fn needs(&self) -> gate::Needs {
+        let mut all = self.when.needs();
+        all.extend(self.all_of.iter().flat_map(Cond::needs));
+        let leg = |l: &Leg| {
+            let when = l.when.as_ref().map(When::needs);
+            when.into_iter().flatten().chain(l.cond.needs()).collect()
+        };
+        gate::Needs {
+            all,
+            legs: self.legs.iter().map(leg).collect(),
+        }
+    }
+
     /// Forget what its patterns computed: a fault may have left it half done.
     pub(crate) fn forget(&self) {
         let legs = self.legs.iter().map(|l| &l.cond);

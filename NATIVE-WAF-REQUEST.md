@@ -375,12 +375,31 @@ or said otherwise:
   308's header) is the hit's value.
 - **103 reads 8 KB of the path**, `uri_scan_len` as CFM ships it. At another one the
   Lua does not ask it.
-- **What it costs.** One string is now searched for many bytes at a time (memchr, which
-  `cfm_body` already brought in); a set of them is not, because a text can be made
-  that slows that down fourfold. The 17 rules add about 2.6 µs to a GET with 13
-  headers, 1 µs of it rule 201, whose strings are looked for in five walks over the
-  User-Agent. Step B, where fifteen rules read one query, needs one walk for all
-  of them, as a body's rules have (`present.rs`).
+- **What a rule cannot do without is looked at first** (`gate.rs`). In a real edge the
+  engine is cold: between two requests the Lua and nginx fill the CPU's caches, and
+  only to reach a rule cost 1 to 2 µs, whether it had anything to match or not. The
+  17 rules added 15 µs to a GET, twice the limit of section 7, though a benchmark in
+  a loop had said 2.6. So one small table holds what each rule needs: a method, a
+  header that is there or is not, or is there twice, one of its strings in the value
+  it reads. For the strings each value is walked once for all rules, three bytes of
+  each string. A rule is asked only when the request has all it needs. It says only
+  that a rule **cannot** match, so no answer changes: `tests/gate.rs` asks random
+  rules with it and without, and so do the comparisons with the Lua and the fuzzer.
+- **What it costs**, in the real edge, `waf.check()` with all 23 rules in shadow
+  against none (2026-12-26):
+
+  | Request | grows by |
+  |---|---|
+  | GET, no query | 3 µs |
+  | GET, 190-byte query | 5 µs |
+  | login form, 100 bytes | 3 to 9 µs (2 to 5 %) |
+  | form 2 KB, 36 KB, JSON 38 KB, photo 200 KB | 1.4 % at most |
+  | 8 KB query, 1,000 fields | 1 % at most |
+  | 980 headers | 56 µs (130 to 186): **over the 10 % of section 7** |
+
+  The last is mostly the reading: 980 headers of one byte, with no rule run, take
+  about 20 µs. In shadow the Lua does the same work beside it. A request that costs an
+  attacker as much and the WAF more is an 8 KB query (6.5 ms).
 - **The longest request** CFM's edge takes (eight lines of 64 KB, or 1,000 headers),
   whatever it is made of, is answered by all 23 rules with a fifth of the budget left
   (`the_budget`). For that a header is looked up, trimmed and paid for once a request,

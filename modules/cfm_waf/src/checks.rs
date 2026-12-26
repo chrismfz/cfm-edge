@@ -70,6 +70,31 @@ pub struct Check {
     pub asked: bool,
     /// The lists its rule has to give it, and whether each is by tag.
     pub lists: &'static [(&'static str, bool)],
+    /// What it says nothing without ([`crate::gate`]).
+    pub(crate) gate: Gate,
+}
+
+/// What a check on a request cannot match without, beside [`Check::needs`].
+#[derive(Clone, Copy)]
+pub(crate) enum Gate {
+    /// nothing is known
+    Open,
+    /// a value that is there
+    Value,
+    /// one of so many bytes
+    Long(usize),
+    /// an address
+    Address,
+    /// of each list one
+    Words(&'static [&'static [&'static str]]),
+    /// a line of this header
+    Header(&'static str),
+    /// this header blank, or a string of the list with this number in it
+    BlankOr(&'static str, usize),
+    /// as [`crate::gate::Need`]'s
+    Lengths,
+    Braces,
+    Bytes(usize),
 }
 
 impl Check {
@@ -141,6 +166,11 @@ pub fn lookup(name: &str) -> Option<Check> {
         needs,
         asked: name == FAULT,
         lists: &[],
+        gate: match name {
+            "ip_host" => Gate::Address,
+            "ua_fetch_metadata" => Gate::Words(&[&["chrome/", "firefox/"]]),
+            _ => Gate::Open,
+        },
     })
 }
 
@@ -153,6 +183,19 @@ fn of_heads(name: &str) -> Option<Check> {
         let named = |k: &[u8]| k.eq_ignore_ascii_case(b"user-agent") || k.eq_ignore_ascii_case(b"content-type");
         let ua: usize = q.headers.iter().filter(|h| named(h.0)).map(|h| h.1.len()).sum();
         16 * q.headers.len() + 3 * of(q.uri) + of(q.query) + 2 * ua
+    };
+    let gate = match name {
+        "long_path_segment" => Gate::Long(heads::LONG_SEGMENT),
+        "raw_path_dotdot" => Gate::Words(&[&["..", "%2e", "%252e"]]),
+        "range_abuse" => Gate::Value,
+        "content_type_anomaly" => Gate::Words(&[&["charset", "boundary"]]),
+        "php2shell_boundary" => Gate::Words(&[&["poc", "php"], &["boundary"]]),
+        "bad_ua_score" => Gate::BlankOr("user-agent", 0),
+        "shellshock_header" => Gate::Braces,
+        "smuggling_lengths" => Gate::Lengths,
+        "header_flood" => Gate::Bytes(heads::FLOOD),
+        "oversized_auth" => Gate::Header("authorization"),
+        _ => Gate::Open,
     };
     let (reads, work, lists): (Reads, _, &'static [_]) = match name {
         "long_path_segment" => (Reads::Told(|v, _| heads::long_segment(v)), 1, &[]),
@@ -178,6 +221,7 @@ fn of_heads(name: &str) -> Option<Check> {
         needs: &[],
         asked: true,
         lists,
+        gate,
     })
 }
 

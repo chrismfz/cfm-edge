@@ -8,8 +8,10 @@
 //! costs the rule it happened in its answer and nothing more: that rule is not
 //! reported, the ones after it still are, and after [`FAULTS`] of them it is not
 //! run again in that worker. A panic in what the rules share, before the first of
-//! them, costs that request all of them, and counts the same way. (It needs a build that unwinds; ngx_cfm's does.) A
-//! stack that overflows or memory that runs out still ends the worker.
+//! them, costs that request all of them, and counts the same way; one while a value is
+//! looked through for several rules ([`crate::gate`]), each rule that needs that value.
+//! (It needs a build that unwinds; ngx_cfm's does.) A stack that overflows or memory
+//! that runs out still ends the worker.
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -83,6 +85,16 @@ impl RuleSet {
 
     /// [`Self::ask`] with a budget of the caller's.
     pub fn ask_within(&self, q: &Asked, budget: usize) -> Answer {
+        self.answer(q, budget, true)
+    }
+
+    /// [`Self::ask`] with every rule asked, whatever the request ([`crate::gate`]): the same
+    /// hits, and slower. For the tests.
+    pub fn ask_each(&self, q: &Asked, budget: usize) -> Answer {
+        self.answer(q, budget, false)
+    }
+
+    fn answer(&self, q: &Asked, budget: usize, gated: bool) -> Answer {
         let mut out = Answer::default();
         if self.request.is_empty() {
             return out; // a file that did not load has no counters either
@@ -100,14 +112,16 @@ impl RuleSet {
         let seen = match self.dropped.is(shared) {
             true => None,
             false => {
-                let seen = catch_unwind(AssertUnwindSafe(|| self.seen(q.method, q.headers)));
+                let seen = catch_unwind(AssertUnwindSafe(|| {
+                    (self.seen(q.method, q.headers), gated.then(|| self.gates.look(q)))
+                }));
                 if seen.is_err() {
                     out.faults.push((SHARED, self.dropped.fault(shared)));
                 }
                 seen.ok()
             }
         };
-        let Some(seen) = seen else {
+        let Some((seen, gate)) = seen else {
             out.unread.extend(self.request.iter().map(|r| r.id));
             return out;
         };
@@ -116,7 +130,7 @@ impl RuleSet {
         // once around, and once more for each rule that panics
         while at.get() < self.request.len() {
             let all = AssertUnwindSafe(|| {
-                self.ask_from(&seen, &run, &at, |r, a| match a {
+                self.ask_from(&seen, &run, gate.as_ref(), &at, |r, a| match a {
                     Ans::No => {}
                     Ans::Unread => out.unread.push(r.id),
                     Ans::Hit(h) => out.hits.push(h),

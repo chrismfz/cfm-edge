@@ -103,7 +103,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   not reported. "Every rule" is every one that loaded: the Lua asks
   `cfm_waf_loaded_v1(NULL, 0, id)` for each of its own, once per worker. It gives the path, query, host and cookie its twins read;
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
-  HTTP/3 the host comes from `:authority`). With a file of such rules only, the
+  HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
+  such header, method or string) is answered without being run. With a file of such rules only, the
   body filter is there and passes every body on.
 - **A rule that panics on a request** (a bug: none is known) costs its own answer
   for that request, not the worker: `[crit] ... rule N panicked`, and after three in

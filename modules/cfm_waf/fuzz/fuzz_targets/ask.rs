@@ -50,6 +50,9 @@ fuzz_target!(|data: &[u8]| {
     let q = cfm_waf::Asked { method, uri, raw_uri: uri, query, host, cookie, headers: &headers };
     let a = set().ask(&q);
     assert!(a.faults.is_empty() && (a.unread.is_empty() || data.len() > 512 << 10));
+    // the rules that were not asked could have said nothing
+    let each = set().ask_each(&q, cfm_waf::request::BUDGET);
+    assert!(!each.unread.is_empty() || format!("{:?}", a.hits) == format!("{:?}", each.hits));
     for h in &a.hits {
         assert!(h.value.len() <= 128 && !h.tag.is_empty());
     }
