@@ -481,7 +481,7 @@ or said otherwise:
   (a rule, its tag, of a header or not) came more than 1,000 times, and each rule had
   more than 4,000 near misses. 2,300 of them are recorded (`tests/fixtures/body.tsv`, also
   in CFM, whose own test runs its Lua and translators on them). The independent review
-  asked 250,000 more, built around odd bytes and the ends of each window, and found one
+  asked about 367,000 more, built around odd bytes and the ends of each window, and found one
   difference: 331 and an escaped quote on the last byte of a command's 4 KB. It is fixed,
   in the made requests now, and four cases by hand.
 - **What it costs**, as before, with all 61 rules in shadow against none (2026-12-26). The
@@ -499,6 +499,6 @@ or said otherwise:
   | 980 headers | 70 to 78 µs, about 50 %: over its limit, as before | |
 
   At 100 requests a second the whole phase is about 0.2 % of a core. In shadow the Lua
-  does the same work beside it. Of the engine's own time a plain GET takes 3 to 4 µs, the
+  does the same work beside it. Of the engine's own time a plain GET takes about 4 µs, the
   rest is the call. 304's base64 decoder went letter by letter at first and took a third
   of the time of a plain 2 KB form.
