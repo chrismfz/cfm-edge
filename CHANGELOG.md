@@ -995,9 +995,10 @@ Fixed / Hardened / Security / Removed**.
 ### Removed
 - **`lua-resty-maxminddb`, and with it the dependency on libmaxminddb.** CFM's Lua no
   longer looks up countries: `cfm_geo_table` answers them (NATIVE-GEO.md, G5). Meant for
-  nodes whose CFM is without `cfm_geo.lua` already. An older CFM keeps working: by
-  default it never loads the library, and where it would, the daemon looks the
-  country up instead.
+  nodes whose CFM is without `cfm_geo.lua` already: upgrade CFM first. An older CFM
+  under its default never loads the library. With `cfm edge geo off`, `native off` or
+  `alone off` its Lua no longer has it, and then WAF excludes by country stop matching
+  and a Deny on a country is the daemon's alone.
 - **`--with-threads`, `--with-file-aio` and `stub_status`.** CFM's config,
   Go, Lua and scripts use none of them (no `aio`, `thread_pool` or
   `stub_status`), and a module CFM does not use is attack surface. `make

@@ -203,7 +203,8 @@ EOF
         geo_table="$CFM/internal/edgegeo/testdata/both.bin"
         if [ -f "$geo_table" ]; then
             install -m 0644 "$geo_table" "$R/lib/edge-geo.bin"
-            echo "cfm_geo_table $R/lib/edge-geo.bin;" >"$R/conf/cfm-geo.conf"
+            # shellcheck disable=SC2016  # nginx's variable
+            printf 'cfm_geo_table %s;\nmap 1 $cfm_geo_native { default on; }\n' "$R/lib/edge-geo.bin" >"$R/conf/cfm-geo.conf"
             GEO=1
             ok "ngx_cfm: the country and ASN table's drop-in is in place (cfm-geo.con[f], a table of CFM's)"
         else
@@ -366,6 +367,8 @@ if [ -n "${GEO:-}" ]; then
     cut -c1-300 <<<"  geo   $geo_st"
     check "native geo: CFM's Lua reports the table loaded (native-stats)" \
         bash -c 'grep -q "\"state\":\"shadow\"" <<<"$1" && grep -q "\"gen\":[1-9]" <<<"$1" && grep -q "\"trouble\":null" <<<"$1"' _ "$geo_st"
+    check "native geo: the table decides (geo_decides)" \
+        bash -c 'grep -o "\"geo_decides\":{[^}]*}" <<<"$1" | grep -q "\"by\":\"native\""' _ "$geo_st"
     check "native geo: and not without the token" \
         test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/cfm-admin/native-stats || true)" = 403
     rm -f "$R/lib/lua/cfm_bridge_token.lua"   # the rest runs without a bridge, as before
