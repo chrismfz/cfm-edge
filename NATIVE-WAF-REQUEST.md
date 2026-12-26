@@ -188,8 +188,12 @@ requests in CI, and a random run by hand. The native reader:
 
 - **reads the buffer the call was given**, also when `cfm_body` is off: the twin
   sees 32 KB, the streaming scanner the whole body, and mixing them would make
-  every large upload a disagreement. Multipart goes through `cfm_body`'s scanner
-  code, which follows PHP's `rfc1867.c` and has its own PHP oracle;
+  every large upload a disagreement. Multipart has a reader of its own
+  (`cfm_waf/src/fields.rs`), not `cfm_body`'s scanner code as first planned: the
+  scanner reads a stream, looks at every byte of the content and, behind a
+  `MAX_FILE_SIZE` cut, follows one PHP, where the Lua gives several reads one
+  behind the other. A rule can only be compared with its twin on the same fields
+  in the same order. The two follow the same `rfc1867.c`, and a test compares them;
 - gives the fields by name **and the plain list of pairs in order**, which 329,
   333, 10011, 10029, 10030, 10038 and 10043 walk;
 - **registers at least every field PHP does, with PHP's value.** It may report

@@ -243,6 +243,47 @@ function checks.step_c(s)
     return table.concat(out, " ")
   end)(rest)
 end
+-- the fields as PHP registers them (tests/fields.rs): each_request_field and
+-- each_multipart_field, every pair, then every file with where its content stands
+local each_field = inner(det.php_request_fields, "each_request_field")
+local each_part = inner(each_field, "each_multipart_field")
+local content_type, media_type = inner(each_field, "php_content_type"), inner(each_field, "php_media_type")
+local function tohex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
+function checks.fields(s)
+  local all, at = {}, 1
+  while at <= #s do
+    local n, e = s:match("^(%d+):()", at)
+    all[#all + 1], at = s:sub(e, e + n - 1), e + n
+  end
+  local method, query, body = all[1]:lower(), all[2], all[3]
+  local ct = { unpack(all, 4) }
+  local h, out = { ["content-type"] = #ct > 1 and ct or ct[1] }, {}
+  each_field(method, query, body, h, function(k, v, src, enc)
+    if enc then v = u.url_decode_once((v:gsub("%+", " "))) end
+    out[#out + 1] = (src == "args" and "q" or "b") .. tohex(k) .. "=" .. tohex(v)
+  end)
+  local raw = content_type(h)
+  if method == "post" and body ~= "" and media_type(raw) == "multipart/form-data" then
+    out[#out + 1] = ""
+    local files = #out
+    local again, over = each_part(body, raw, nil, function(f, name, from, to)
+      out[#out + 1] = ("f%s=%s=%d=%d"):format(tohex(f), name and tohex(name) or "-", from - 1, to)
+    end)
+    out[files] = (again and "1" or "0") .. (over and "1" or "0")
+  end
+  return table.concat(out, " ")
+end
+-- the requests CFM keeps with what a real PHP registered of each: how many, and one
+local kept
+function checks.fields_kept(s)
+  kept = kept or dofile(arg[1] .. "/scripts/tests/fixtures/php_request_fields.lua")
+  if s == "0" then return tostring(#kept) end
+  local c = kept[tonumber(s)]
+  local out = { tohex(c.method), tohex(c.query), tohex(c.ct), tohex(c.body) }
+  for k, v in pairs(c.want) do out[#out + 1] = tohex(k) .. "=" .. (v == true and "*" or tohex(v)) end
+  for _, f in ipairs(c.files) do out[#out + 1] = "f=" .. tohex(f) end
+  return table.concat(out, "\t")
+end
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,

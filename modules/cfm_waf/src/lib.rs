@@ -19,6 +19,7 @@ mod body;
 pub mod checks;
 pub mod client;
 pub mod entities;
+pub mod fields;
 pub mod form;
 mod gate;
 mod heads;
