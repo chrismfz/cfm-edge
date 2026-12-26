@@ -416,7 +416,7 @@ fn what_a_rule_may_say() {
     }
     let fault = r#"{"op": "check", "v": "test_fault"}"#;
     assert_eq!(r("request", "uri", fault), "loaded");
-    assert_eq!(r("body", "raw_head", fault), "check test_fault: only in phase request");
+    assert_eq!(r("body", "raw_head", fault), "check: this one is only for phase request");
     let by_tag = |v: &str| r("request", "uri", &format!(r#"{{"op": "eq", "v": {v}}}"#));
     assert_eq!(by_tag(r#"{"A": ["x"], "B": "y"}"#), "loaded");
     for bad in [r#"{"a": ["x"]}"#, r#"{"": ["x"]}"#, r#"{"A": []}"#, "{}", r#"{"A": [1]}"#] {

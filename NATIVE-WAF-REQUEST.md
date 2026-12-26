@@ -1,9 +1,9 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
-(what that changed is in the text). Step A's first part is in cfm-edge (engine 7,
-"As built" at the end), and CFM asks it in shadow (its `docs/waf.md`, rules 104,
-336, 410, 413, 602 and 612).** The engine, the rules file and
+(what that changed is in the text). Step A is in cfm-edge (engines 7 and 8, "As
+built" at the end); which of its rules CFM asks in shadow is in its
+`docs/waf.md`.** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
 remaining rules need.
 
@@ -239,16 +239,17 @@ the nodes for a day without a crash or an unexplained difference.
 
 | Step | Rules | New in the engine |
 |---|---|---|
-| **A. URL and headers** (engine 7) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry with its body flags, the Lua's new way to ask, plain targets, headers |
-| **B. Query** (engine 8) | 101 302 306 310 311 312 313 314 315 316 317 320 332 335 801 | the query texts |
-| **C. Query and body** (engine 9) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
-| **D. PHP fields** (engine 10) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
-| **E. PHP's multipart, uploads, Magento** (engine 11) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
-| **F. Counters and the rest** (engine 12) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
+| **A. URL and headers** (engines 7 and 8) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry with its body flags, the Lua's new way to ask, plain targets, headers |
+| **B. Query** (engine 9) | 101 302 306 310 311 312 313 314 315 316 317 320 332 335 801 | the query texts |
+| **C. Query and body** (engine 10) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
+| **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
+| **E. PHP's multipart, uploads, Magento** (engine 12) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
+| **F. Counters and the rest** (engine 13) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
 
 - **Step A goes first with six rules:** 104, 336, 410, 413, 602 and 612. They are
   simple, and they had 416,000 hits in the week: if the entry is wrong anywhere,
-  they show it within hours. The other 17 follow in the same engine.
+  they show it within hours. The other 17 are engine 8: engine 7 went to the nodes
+  without them.
 - **Step C holds the riskiest rules** (301, 303, 305, 309, 319 block). They were
   tuned for months against false positives; each keeps its Lua fixtures word for
   word.
@@ -350,3 +351,35 @@ or said otherwise:
   rule. What the rules share (the Content-Type) is read before the walk, in a catch
   of its own: a fault there blames no rule. A test-only check, `test_fault`, panics on the value `fault`, and loads in
   no body rule, so the test runs on the binary that ships.
+
+## As built: engine 8, the other 17 rules of step A
+
+`cfm_waf/src/heads.rs`; compared with the Lua in `tests/heads.rs`.
+
+- **Data where it can be, a check where the Lua computes.** 202, 321, 411, 603, 607,
+  613 and 10012 are data alone, as are the names of 201 that decide by themselves,
+  and most of 610. For this there are the target `method`, the operator `lines` (a
+  header stands there, or stands there twice, whatever its value) and
+  `when.header_present`.
+- **A check may read the whole request** (the target `request`): 201's score, 308,
+  608, 609 and 10032 walk every line, or weigh one against another. Its price is what
+  it reads.
+- **The lists stay in the rules file** for the checks too: `"lists": {"machine":
+  ["/api", …]}`. Each check says which it reads, and a rule that gives it another, or
+  one too few, is not loaded.
+- **A hit has its number**: 102's and 10032's length, 201's score, 609's bytes, 610's
+  ranges. The threshold of 201 is the operator's (`bad_ua_min_score`), so the engine
+  tells every score and the Lua compares. No number in 201: a name that decides by itself (the
+  Lua's 99).
+- **A client's bytes stay out of the tag.** What the Lua writes into one (604's charset,
+  308's header) is the hit's value.
+- **103 reads 8 KB of the path**, `uri_scan_len` as CFM ships it. At another one the
+  Lua does not ask it.
+- **What it costs.** One string is now searched for many bytes at a time (memchr, which
+  `cfm_body` already brought in); a set of them is not, because a text can be made
+  that slows that down fourfold. The 17 rules add about 2.6 µs to a GET with 13
+  headers, 1 µs of it rule 201, whose strings are looked for in four walks over the
+  User-Agent. Step B, where fifteen rules read one query, needs one walk for all
+  of them, as a body's rules have (`present.rs`).
+- **The worst request** (eight lines of 64 KB, or 1,000 headers) is answered by all 23
+  rules in 2 ms and inside the budget.

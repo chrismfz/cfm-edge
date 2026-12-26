@@ -12,7 +12,8 @@
 //! typedef struct {
 //!     uint32_t id, number, flags, offset;
 //!     cfm_waf_str_t tag, value;
-//! } cfm_waf_hit_t;           /* number, flags: 0 in engine 7 */
+//! } cfm_waf_hit_t;           /* number: what a check counted (201: the score, 102:
+//!                               the length, …), else 0; flags: 0 in engine 8 */
 //! typedef struct {
 //!     uint32_t size;         /* sizeof of this struct */
 //!     uint32_t hits, unread;
@@ -180,7 +181,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             h.out.clear();
             h.out.extend(h.hits.iter().map(|x| HitOut {
                 id: x.id,
-                number: 0,
+                number: x.number,
                 flags: 0,
                 offset: u32::try_from(x.offset).unwrap_or(u32::MAX),
                 tag: Str::of(x.tag.as_bytes()),

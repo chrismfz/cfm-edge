@@ -9,10 +9,45 @@
 
 use std::borrow::Cow;
 
+use crate::heads::{self, List};
+use crate::request::Asked;
 use crate::{client, hidden, names, php, score};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
+
+/// What a check that matched says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// in place of the rule's tag; `""`: the tag stays
+    pub tag: Cow<'static, str>,
+    /// a score, a length, a count: what the check's text says
+    pub number: u32,
+    /// None: the value it read
+    pub value: Option<Vec<u8>>,
+}
+
+impl Said {
+    pub(crate) fn tag(tag: &'static str) -> Said {
+        Said {
+            tag: Cow::Borrowed(tag),
+            number: 0,
+            value: None,
+        }
+    }
+}
+
+/// What a check reads.
+#[derive(Clone, Copy)]
+pub enum Reads {
+    /// a value, and it says a tag at most
+    Value(Run),
+    /// a value
+    Told(fn(&[u8], &[List]) -> Option<Said>),
+    /// The request's own lines, all of them: the target `request`, which no
+    /// other check reads. And what that costs, in the budget's units.
+    Request(fn(&Asked, &[List]) -> Option<Said>, fn(&Asked) -> usize),
+}
 
 /// A check that names nothing: the rule's tag stands.
 fn plain(hit: bool) -> Suffix {
@@ -21,7 +56,7 @@ fn plain(hit: bool) -> Suffix {
 
 #[derive(Clone, Copy)]
 pub struct Check {
-    pub run: Run,
+    pub reads: Reads,
     /// what a byte costs the request's budget (a hostile one 28 ns, 2026-12-24)
     pub work: usize,
     /// what it finds in a value's first bytes it finds in the whole value too
@@ -29,9 +64,23 @@ pub struct Check {
     /// lowercase strings one of which stands in every value it matches; empty:
     /// not worth a look ([`crate::present`])
     pub needs: &'static [&'static str],
-    /// It panics: only for a rule of `phase: request`, where that costs an
-    /// answer. Elsewhere it would end the worker.
-    pub faults: bool,
+    /// Only for a rule of `phase: request`: what it counts is told there alone, and
+    /// a panic costs an answer there (that of [`FAULT`], on purpose), elsewhere
+    /// the worker.
+    pub asked: bool,
+    /// The lists its rule has to give it, and whether each is by tag.
+    pub lists: &'static [(&'static str, bool)],
+}
+
+impl Check {
+    /// What it says of a value; None too for one that reads a request.
+    pub fn of(&self, value: &[u8], lists: &[List]) -> Option<Said> {
+        match self.reads {
+            Reads::Value(run) => run(value).map(|tag| Said { tag, ..Said::tag("") }),
+            Reads::Told(run) => run(value, lists),
+            Reads::Request(..) => None,
+        }
+    }
 }
 
 /// The check that panics, for the tests.
@@ -39,6 +88,9 @@ pub(crate) const FAULT: &str = "test_fault";
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
+    if let Some(c) = of_heads(name) {
+        return Some(c);
+    }
     let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
         // reads 256 bytes, less than looking for its strings would
         "php_file_start" => (|b| php_file_start(b).map(Cow::Borrowed), 1, true, &[]),
@@ -83,11 +135,49 @@ pub fn lookup(name: &str) -> Option<Check> {
     names::ready();
     score::ready();
     Some(Check {
-        run,
+        reads: Reads::Value(run),
         work,
         settled,
         needs,
-        faults: name == FAULT,
+        asked: name == FAULT,
+        lists: &[],
+    })
+}
+
+/// Those of [`heads`]: of a request's line and headers, which are never cut short.
+fn of_heads(name: &str) -> Option<Check> {
+    let lines = |q: &Asked| 16 * q.headers.len();
+    let bytes = |q: &Asked| q.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
+    let ua = |q: &Asked| {
+        let of = |v: Option<&[u8]>| v.map_or(0, <[u8]>::len);
+        let named = |k: &[u8]| k.eq_ignore_ascii_case(b"user-agent") || k.eq_ignore_ascii_case(b"content-type");
+        let ua: usize = q.headers.iter().filter(|h| named(h.0)).map(|h| h.1.len()).sum();
+        16 * q.headers.len() + 3 * of(q.uri) + of(q.query) + 2 * ua
+    };
+    let (reads, work, lists): (Reads, _, &'static [_]) = match name {
+        "long_path_segment" => (Reads::Told(|v, _| heads::long_segment(v)), 1, &[]),
+        "raw_path_dotdot" => (Reads::Value(|v| plain(heads::dotdot(v))), 2, &[]),
+        "range_abuse" => (Reads::Told(|v, _| heads::range(v)), 1, &[]),
+        "content_type_anomaly" => (Reads::Told(heads::content_type), 2, &[("charset", false)]),
+        "php2shell_boundary" => (Reads::Value(|v| plain(heads::php2shell_boundary(v))), 2, &[]),
+        "bad_ua_score" => (
+            Reads::Request(heads::bad_ua, ua),
+            1,
+            &[("library", true), ("machine", false), ("secret", true)],
+        ),
+        "shellshock_header" => (Reads::Request(|q, _| heads::shellshock(q), bytes), 1, &[]),
+        "smuggling_lengths" => (Reads::Request(|q, _| heads::smuggling(q), lines), 1, &[]),
+        "header_flood" => (Reads::Request(|q, _| heads::flood(q), lines), 1, &[]),
+        "oversized_auth" => (Reads::Request(|q, _| heads::oversized_auth(q), lines), 1, &[]),
+        _ => return None,
+    };
+    Some(Check {
+        reads,
+        work,
+        settled: false,
+        needs: &[],
+        asked: true,
+        lists,
     })
 }
 

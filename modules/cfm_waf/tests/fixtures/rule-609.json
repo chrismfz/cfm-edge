@@ -1,0 +1,1 @@
+{"id": 609, "name": "rule_header_flood", "description": "16 KB of headers and more, cookies and credentials aside (the number is the bytes)", "rev": 1, "tag": "FLOOD", "tags": ["WAF_HEADER_FLOOD"], "engine_min": 8, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "header_flood"}]}

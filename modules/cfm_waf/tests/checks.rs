@@ -14,7 +14,7 @@ const R415: &str = include_str!("fixtures/rule-415.json");
 
 fn check(name: &str, value: &[u8]) -> &'static str {
     let c = checks::lookup(name).unwrap_or_else(|| panic!("no {name}"));
-    ["0", "1"][usize::from((c.run)(value).is_some())]
+    ["0", "1"][usize::from(c.of(value, &[]).is_some())]
 }
 
 /// `scripts/tests/cfm_waf_upload_hardening_test.lua`'s.

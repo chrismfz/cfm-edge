@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=7 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=8 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -92,7 +92,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   unsigned id)` is 1 only for this worker's own set (`set` NULL: whichever it
   has) and a loaded id. The Lua
   trusts a hit only then, and runs its twin otherwise.
-- **The rules on a request without its body** (`"phase": "request"`, engine 7,
+- **The rules on a request without its body** (`"phase": "request"`, since engine 7,
   [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.
   The Lua asks them all in one call at the start of its own rules:
   `int cfm_waf_request_v1(void *r, const cfm_waf_request_t *in,
@@ -135,11 +135,18 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=7`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
-`host`, `cookie` and `header`, `when.header_absent`, the transforms `cut_query`,
+`engine=8`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
+`header` and `request` (all of it, for a check that reads that), `when.header_absent`
+and `when.header_present`, the operator `lines` (so many lines of a header), the
+checks of `cfm_waf/src/heads.rs` (`long_path_segment`, `raw_path_dotdot`,
+`bad_ua_score`, `shellshock_header`, `content_type_anomaly`, `smuggling_lengths`,
+`header_flood`, `range_abuse`, `php2shell_boundary`, `oversized_auth`), which may take
+`lists` of strings from the rules file and give a hit its number, the transforms `cut_query`,
 `basename` and `trim_tilde`, the checks `ip_host` (rule 602) and
 `ua_fetch_metadata` (612); and `pm`, `eq`, `prefix` and `suffix` may list their
-strings by tag, in either phase. (Engine 6: none of these; engine 5: all of the
+strings by tag, in either phase. (Engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
+`lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
 others but the last three checks; engine 4: the three
 checks before those neither, nor the last two
 transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; engine 3: the checks of

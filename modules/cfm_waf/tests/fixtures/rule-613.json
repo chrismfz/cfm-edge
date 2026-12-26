@@ -1,0 +1,1 @@
+{"id": 613, "name": "rule_content_type_repeated", "description": "More than one Content-Type line", "rev": 1, "tag": "CT_REPEATED", "tags": ["WAF_CT_ANOMALY"], "engine_min": 8, "phase": "request", "where": [{"t": "header", "key": "content-type"}], "match": [{"op": "lines", "v": 2}]}

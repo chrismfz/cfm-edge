@@ -1,5 +1,5 @@
 -- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
--- tests/names.rs and tests/request.rs: CFM's own functions,
+-- tests/names.rs, tests/request.rs and tests/heads.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -129,14 +129,54 @@ checks.rule_413 = asked(function(_, uri)
 end)
 checks.rule_602 = asked(function(_, _, _, h) return det.detect_ip_host(u.header_string(h.host)) and "IP_HOST" end)
 checks.rule_612 = asked(function(m, uri, _, h) return det.detect_fetch_metadata_missing(h, m, uri) end)
+-- the rest of phase 3's step A (tests/heads.rs): method, path, the path as sent, query,
+-- then the headers, read as above
+local function headed(f)
+  return function(s)
+    local method, uri, raw, query, rest
+    local function next_one(at)
+      local n, e = s:match("^(%d+):()", at)
+      return s:sub(e, e + n - 1), e + n
+    end
+    local at = 1
+    method, at = next_one(at)
+    uri, at = next_one(at)
+    raw, at = next_one(at)
+    query, at = next_one(at)
+    rest = s:sub(at)
+    return asked(function(_, _, _, h) return f(h, method, uri, raw, query) end)("0:0:0:" .. rest)
+  end
+end
+checks.rule_102 = headed(function(_, _, uri) return det.detect_long_path_segment(uri) end)
+checks.rule_103 = headed(function(_, _, _, raw) return det.detect_raw_path_dotdot(raw) end)
+checks.rule_201 = headed(function(h, m, uri, _, query)
+  local score, tag = det.detect_bad_ua_scored(h, uri, m, query)
+  return score > 0 and tag .. ":score=" .. score
+end)
+checks.rule_202 = headed(det.detect_quoted_ua)
+checks.rule_308 = headed(function(h, _, uri) return det.detect_shellshock(h, uri) end)
+checks.rule_321 = headed(det.detect_proxy_header_sqli)
+checks.rule_411 = headed(function(h, m, uri) return det.detect_webshell_ping(m, h, uri) end)
+checks.rule_603 = headed(function(h, m, uri) return det.detect_header_vulns(h, uri, m) end)
+checks.rule_604 = headed(det.detect_content_type_anomaly)
+checks.rule_607 = headed(function(_, m) return (select(2, det.detect_exploit_method(m))) end)
+checks.rule_608 = headed(det.detect_smuggling_cl)
+checks.rule_609 = headed(det.detect_header_flood)
+checks.rule_610 = headed(det.detect_range_abuse)
+checks.rule_613 = headed(function(h) return det.detect_content_type_repeated(h) and "CT_REPEATED" end)
+checks.rule_10012 = headed(det.detect_cve_woocommerce_payments)
+checks.rule_10023 = headed(det.detect_cve_php2shell_tool)
+checks.rule_10032 = headed(det.detect_cve_php_oversized_auth)
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,
   remove_sql_comments = u.strip_sql_comments,
 }
+local byte = {}
+for c = 0, 255 do byte[("%02x"):format(c)] = string.char(c) end
 for l in io.lines() do
   local name, h = l:match("^(%S+)\t(%x*)$")
-  local s = h:gsub("%x%x", function(b) return string.char(tonumber(b, 16)) end)
+  local s = h:gsub("%x%x", byte)
   if checks[name] then
     io.write(checks[name](s), "\n")
   else

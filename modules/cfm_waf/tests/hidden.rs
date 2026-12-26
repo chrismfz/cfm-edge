@@ -25,7 +25,7 @@ fn check(name: &str, value: &[u8]) -> &'static str {
         "php_eval_loader_b64" | "php_decode_chain" => &low,
         _ => value,
     };
-    ["0", "1"][usize::from((c.run)(v).is_some())]
+    ["0", "1"][usize::from(c.of(v, &[]).is_some())]
 }
 
 fn cases(name: &str, code: &[String], none: &[String]) {

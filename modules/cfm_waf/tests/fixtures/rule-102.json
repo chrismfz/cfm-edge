@@ -1,0 +1,1 @@
+{"id": 102, "name": "rule_long_path_segment", "description": "A name of 800 bytes or more between two / of the path", "rev": 1, "tag": "SEG", "tags": ["WAF_LONG_PATH"], "engine_min": 8, "phase": "request", "where": [{"t": "uri"}], "tf": ["cut_query"], "match": [{"op": "check", "v": "long_path_segment"}]}

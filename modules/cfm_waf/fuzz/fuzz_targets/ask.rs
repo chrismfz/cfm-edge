@@ -1,7 +1,7 @@
 #![no_main]
-// The rules on a request without its body (rules 104, 336, 410, 413, 602 and 612
-// as CFM ships them) against any request. The input is split on 0xff: method,
-// path, query, host, cookie, then header name/value pairs. No rule may panic (a
+// The rules on a request without its body (as CFM ships them) against any request.
+// The input is split on 0xff: method, path as sent, query, host, cookie, then header
+// name/value pairs. No rule may panic (a
 // fuzz build aborts on one), every rule must answer within the budget for a
 // request as long as nginx takes, and a hit's value stays short.
 use libfuzzer_sys::fuzz_target;
@@ -17,6 +17,23 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-413.json"),
             include_str!("../../tests/fixtures/rule-602.json"),
             include_str!("../../tests/fixtures/rule-612.json"),
+            include_str!("../../tests/fixtures/rule-102.json"),
+            include_str!("../../tests/fixtures/rule-103.json"),
+            include_str!("../../tests/fixtures/rule-201.json"),
+            include_str!("../../tests/fixtures/rule-202.json"),
+            include_str!("../../tests/fixtures/rule-308.json"),
+            include_str!("../../tests/fixtures/rule-321.json"),
+            include_str!("../../tests/fixtures/rule-411.json"),
+            include_str!("../../tests/fixtures/rule-603.json"),
+            include_str!("../../tests/fixtures/rule-604.json"),
+            include_str!("../../tests/fixtures/rule-607.json"),
+            include_str!("../../tests/fixtures/rule-608.json"),
+            include_str!("../../tests/fixtures/rule-609.json"),
+            include_str!("../../tests/fixtures/rule-610.json"),
+            include_str!("../../tests/fixtures/rule-613.json"),
+            include_str!("../../tests/fixtures/rule-10012.json"),
+            include_str!("../../tests/fixtures/rule-10023.json"),
+            include_str!("../../tests/fixtures/rule-10032.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());

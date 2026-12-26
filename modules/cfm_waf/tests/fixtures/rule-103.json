@@ -1,0 +1,1 @@
+{"id": 103, "name": "rule_traversal_raw_path", "description": "A path sent with a name that is .., which nginx resolved before the other rules saw it", "rev": 1, "tag": "RAW_PATH", "tags": ["WAF_TRAVERSAL"], "engine_min": 8, "phase": "request", "where": [{"t": "raw_uri"}], "match": [{"op": "check", "v": "raw_path_dotdot"}]}

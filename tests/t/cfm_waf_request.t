@@ -11,7 +11,10 @@
 #   6     a rule that panics: not reported for that request, the rules around it
 #         are, the worker lives, and after the third time it is not run again;
 #   7     a call it does not know (-2) and more header lines than asked for (-3);
-#   8     a body's rules and a request's in one request, each in its own place.
+#   8     a body's rules and a request's in one request, each in its own place;
+#   9     the other 17 rules on the line and the headers as nginx hands them over: the
+#         tag, the number and the value of each;
+#   10    the same over HTTP/2, where a header's lines come in another way.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -26,6 +29,7 @@ sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]"
     <$h> }
 sub rules { ">>> rules.json\n" . '{"version": 1, "window": 32768, "rules": [' . join(",", @_) . ']}' }
 our $R416 = '{"id": 416, "tag": "BODY_IS_", "where": [{"t": "raw_head"}], "match": [{"op": "check", "v": "php_file_start"}]}';
+our @HEADS = map { join "", fixture("rule-$_.json") } 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 .. 610, 613, 10012, 10023, 10032;
 our @SIX = map { join "", fixture("rule-$_.json") } 104, 336, 410, 413, 602, 612;
 sub on { my ($id, $t, $m) = @_;
     qq({"id": $id, "tag": "T$id", "phase": "request", "where": [{"t": "$t"}], "match": [$m]}) }
@@ -68,7 +72,8 @@ our $HttpConfig = <<'_EOC_';
             if n > 0 then
                 for i = 0, a.hits - 1 do
                     local h = a.hit[i]
-                    s[#s + 1] = h.id .. ":" .. ffi.string(h.tag.data, h.tag.len) .. "="
+                    s[#s + 1] = h.id .. ":" .. ffi.string(h.tag.data, h.tag.len)
+                        .. (h.number > 0 and "#" .. h.number or "") .. "="
                         .. ffi.string(h.value.data, h.value.len) .. "@" .. h.offset
                 end
                 for i = 0, a.unread - 1 do s[#s + 1] = "nr:" .. a.unread_id[i] end
@@ -89,6 +94,15 @@ _EOC_
 our $Chrome = "Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36";
 sub get { my ($path, @h) = @_;
     join "\r\n", "GET $path HTTP/1.1", (grep { /^host:/i } @h) ? () : "Host: t", "Connection: close", @h, "", "" }
+
+our $All = <<'_EOC_';
+    access_by_lua_block {
+        local q = this()
+        q.raw_uri, q.query = ngx.var.request_uri, ngx.var.args
+        ngx.say(ask(q)) ngx.exit(200)
+    }
+_EOC_
+sub by { my ($line, @h) = @_; (my $r = get("/", @h)) =~ s/^GET \/ /$line /; $r }
 
 run_tests();
 
@@ -267,5 +281,59 @@ GET /t
 --- more_headers
 Content-Type: application/octet-stream
 --- response_body_like: ^1 413:PATH=wso\.php@0 done=1 416:\w+$
+--- no_error_log
+[error]
+
+
+
+=== TEST 9: the other 17 rules on a request's line and headers
+--- http_config eval: $::On . "    large_client_header_buffers 8 64k;\n"
+--- config eval: $::All
+--- user_files eval: ::rules(@::HEADS)
+--- raw_requests eval
+my @ua = ("User-Agent: x");
+[::get("/", @ua), ::get("/" . "a" x 900, @ua), ::get("/a/%2e%2e/b", @ua),
+ ::get("/.env"), ::get("/", "User-Agent: sqlmap/1"), ::get("/", 'User-Agent: "x"'),
+ ::get("/", @ua, "X-Odd: () { :; }"), ::get("/", @ua, "X-Real-IP: 1'"),
+ ::by("POST /a.php", "Content-Length: 0", "Accept: */*", "Referer: /"),
+ ::get("/", @ua, "Proxy:"), ::by("PUT /a/session", @ua, "Content-Range: bytes 0-1/2", "Content-Length: 0"),
+ ::get("/", @ua, "Content-Type: text/plain; charset=IBM037"),
+ ::get("/", @ua, "Content-Type: a/b", "Content-Type: a/b"),
+ ::get("/", @ua, "X-Long: " . "a" x 20_000),
+ ::get("/", @ua, "Range: bytes=1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16"),
+ ::get("/", @ua, "Range: bytes=1-2", "Range: bytes=3-4"),
+ ::get("/", @ua, "X-WCPAY-Platform-Checkout-User: 1"),
+ ::get("/", "User-Agent: PHP2Shell-1"), ::get("/", @ua, "Content-Type: multipart/form-data; boundary=UctxPoc2024"),
+ ::get("/", @ua, "Authorization: Basic " . "Q" x 9000)]
+--- response_body eval
+["0\n", "1 102:SEG#900=/" . "a" x 127 . "\@0\n", "1 103:RAW_PATH=/a/%2e%2e/b\@0\n",
+ "1 201:UA_EMPTY+NO_ACCEPT+NO_REFERER+URI_ENV#8=\@0\n", "1 201:UA_SQLMAP=sqlmap/1\@0\n", "1 202:QUOTED=\"x\"\@0\n",
+ "1 308:SHELLSHOCK_HDR=x-odd\@0\n", "1 321:PROXY_HDR_SQLI_X_REAL_IP=1'\@1\n",
+ "2 201:UA_EMPTY#2=\@0 411:PING=/a.php\@2\n",
+ "1 603:HEADER_HTTPOXY=\@0\n", "1 603:CVE_2025_24813=/a/session\@2\n",
+ "1 604:CT_CHARSET_BYPASS=ibm037\@0\n", "2 604:CT_NON_STRING=a/b\@0 613:CT_REPEATED=a/b\@0\n",
+ "1 609:FLOOD#20053=\@0\n", "1 610:MANY_RANGES#8=bytes=1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16\@0\n",
+ "1 610:MULTI_RANGE_HEADER=bytes=1-2\@0\n", "1 10012:PLATFORM_CHECKOUT_HDR=1\@0\n",
+ "1 10023:TOOL_UA=php2shell-1\@0\n", "1 10023:TOOL_BOUNDARY=multipart/form-data; boundary=uctxpoc2024\@0\n",
+ "1 10032:BASIC_OVERSIZE#9006=\@0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 10: over HTTP/2
+--- http2
+--- http_config eval: $::On
+--- config eval: $::All
+--- user_files eval: ::rules(@::HEADS)
+--- request
+GET /x
+--- more_headers
+User-Agent: x
+X-WCPAY-Platform-Checkout-User: 1
+Request-Range: bytes=1-2
+X-Client-IP: 1'
+--- response_body
+3 321:PROXY_HDR_SQLI_X_CLIENT_IP=1'@1 610:REQUEST_RANGE_HEADER=bytes=1-2@0 10012:PLATFORM_CHECKOUT_HDR=1@0
 --- no_error_log
 [error]
