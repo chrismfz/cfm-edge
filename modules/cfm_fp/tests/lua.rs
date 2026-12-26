@@ -1,7 +1,10 @@
-//! Hellos broken in every way, through CFM's cfm_ja4.lua and through this
-//! crate: one disagreement fails. Needs `CFM_FP_LUA=<a checkout of
-//! chrismfz/cfm>` (`make test-rust` sets it); set, a missing luajit or
-//! checkout FAILS. `CFM_FP_N` hellos (20000).
+//! Hellos broken in every way, through tests/cfm_ja4.lua and through this crate:
+//! one disagreement fails. That Lua is the one CFM ran until 2026-12-26 (its
+//! edge-native/0004-client-hello-fingerprints), frozen: the values must stay
+//! what they were, or a client's changes under everything that logged it. A
+//! change meant to be one changes both. Needs luajit, with `CFM_FP_LUA=1`
+//! (`make test-rust` sets it; a missing luajit then FAILS). `CFM_FP_N` hellos
+//! (20000).
 mod common;
 use cfm_fp::{compute, Hello};
 use common::*;
@@ -151,10 +154,10 @@ fn hex(b: &[u8]) -> String {
 
 #[test]
 fn the_same_as_cfms_lua() {
-    let Ok(cfm) = std::env::var("CFM_FP_LUA") else {
+    if std::env::var("CFM_FP_LUA").is_err() {
         eprintln!("not run: CFM_FP_LUA is unset (make test-rust sets it)");
         return;
-    };
+    }
     let n = std::env::var("CFM_FP_N").map_or(20_000, |n| n.parse().unwrap());
     let mut g = Gen(0x9e37_79b9_7f4a_7c15);
     let mut hellos: Vec<Case> = (0..n)
@@ -176,7 +179,7 @@ fn the_same_as_cfms_lua() {
 
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/twin.lua");
     let mut lua = Command::new("luajit")
-        .args([script, &cfm])
+        .args([script, concat!(env!("CARGO_MANIFEST_DIR"), "/tests")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

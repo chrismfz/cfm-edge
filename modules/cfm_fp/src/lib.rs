@@ -1,6 +1,6 @@
-//! cfm-fp: the fingerprints of a TLS ClientHello, as CFM's
-//! `configs/lua/cfm_ja4.lua` computes them (NATIVE-FP.md). [`compute`] is that
-//! file's `hello()` and `lookup()` for one connection:
+//! cfm-fp: the fingerprints of a TLS ClientHello, as CFM's `cfm_ja4.lua` computed
+//! them (NATIVE-FP.md; that file is now `tests/cfm_ja4.lua`). [`compute`] is its
+//! `hello()` and `lookup()` for one connection:
 //!
 //! - `ja4`: the standard JA4 (FoxIO, BSD 3-Clause);
 //! - `ja4n`: the same without pre_shared_key (41) and early_data (42), so a
@@ -8,8 +8,8 @@
 //!   JA4N (that one is of NTP);
 //! - `qtp`: CFM's own fingerprint of quic_transport_parameters (57).
 //!
-//! The two sides must agree byte for byte (`tests/lua.rs` runs the Lua): where
-//! the Lua reads odd bytes in an odd way, so does this.
+//! The values stay the Lua's byte for byte (`tests/lua.rs` runs it): where it
+//! read odd bytes in an odd way, so does this.
 //!
 //! The input is a client's, before any check. No dependency, no `unsafe`, no
 //! panic on any input; no hello past [`MAX_HELLO`] is read.
