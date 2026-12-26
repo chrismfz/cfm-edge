@@ -13,7 +13,7 @@
 //!     uint32_t id, number, flags, offset;
 //!     cfm_waf_str_t tag, value;
 //! } cfm_waf_hit_t;           /* number: what a check counted (201: the score, 102:
-//!                               the length, …), else 0; flags: 0 in engine 8 */
+//!                               the length, …), else 0; flags: 0 so far */
 //! typedef struct {
 //!     uint32_t size;         /* sizeof of this struct */
 //!     uint32_t hits, unread;
