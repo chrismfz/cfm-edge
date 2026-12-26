@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=8 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=9 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -75,7 +75,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   engine did not have what it reads: a file or a field with `cfm_body` off, a
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
-  (4 MB of matching, about 5 to 10 ms at worst; 8 MB for the rules on a request
+  (4 MB of matching, about 5 to 10 ms at worst; 10 MB for the rules on a request
   without its body, whose headers may be 512 KB). Its Lua twin decides. A rule is
   never in `nr=` and hit in the window; one with `"scope": "whole"` may also
   have a `past=1` hit, next to either.
@@ -137,7 +137,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=8`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=9`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the
@@ -147,7 +147,11 @@ checks of `cfm_waf/src/heads.rs` (`long_path_segment`, `raw_path_dotdot`,
 `lists` of strings from the rules file and give a hit its number, the transforms `cut_query`,
 `basename` and `trim_tilde`, the checks `ip_host` (rule 602) and
 `ua_fetch_metadata` (612); and `pm`, `eq`, `prefix` and `suffix` may list their
-strings by tag, in either phase. (Engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
+strings by tag, in either phase. On the texts made of a query (`scan_query`,
+`scan_query_nodata`, `scan_query_plus`, `scan_args`, `scan_args_wide`) it has the checks of
+`cfm_waf/src/query.rs` (`cmd_param`, `cmd_payload_*`, `path_no_data_uri`, `php_code_args`,
+`debug_toggles`, `oast_host`, `lfi_abs`). (Engine 8: no such text and none of those
+checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
 others but the last three checks; engine 4: the three
 checks before those neither, nor the last two

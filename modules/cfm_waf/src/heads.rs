@@ -4,7 +4,7 @@
 //! rules file, where its rule needs one ([`List`]).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::OnceLock;
 
@@ -20,6 +20,8 @@ use crate::tf::{lua_normalize, url_decode_once};
 pub struct List {
     pub ac: AhoCorasick,
     pub strings: Vec<Vec<u8>>,
+    /// The same, for whether a word is one: however many there are.
+    pub set: HashSet<Vec<u8>>,
     /// The tag of each, in a list that is by tag.
     pub tags: Vec<String>,
 }

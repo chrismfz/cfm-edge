@@ -572,7 +572,7 @@ fn the_budget() {
         assert!(s.ask(&q).unread.is_empty(), "{}", &path[..14]);
         eprintln!("{}: {:?}", &path[..14], from.elapsed());
     }
-    let long = vec![b'a'; 8192];
+    let long = [&[b'a'; 8192][..], b"/.git/x"].concat();
     let q = Asked { method: b"GET", uri: Some(&long), ..Asked::default() };
     let a = s.ask_each(&q, 1000);
     assert_eq!(a.unread, RULES.map(|r| r.0));

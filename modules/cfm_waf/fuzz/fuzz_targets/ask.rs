@@ -34,6 +34,20 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10012.json"),
             include_str!("../../tests/fixtures/rule-10023.json"),
             include_str!("../../tests/fixtures/rule-10032.json"),
+            include_str!("../../tests/fixtures/rule-101.json"),
+            include_str!("../../tests/fixtures/rule-302.json"),
+            include_str!("../../tests/fixtures/rule-306.json"),
+            include_str!("../../tests/fixtures/rule-310.json"),
+            include_str!("../../tests/fixtures/rule-312.json"),
+            include_str!("../../tests/fixtures/rule-313.json"),
+            include_str!("../../tests/fixtures/rule-314.json"),
+            include_str!("../../tests/fixtures/rule-315.json"),
+            include_str!("../../tests/fixtures/rule-316.json"),
+            include_str!("../../tests/fixtures/rule-317.json"),
+            include_str!("../../tests/fixtures/rule-320.json"),
+            include_str!("../../tests/fixtures/rule-332.json"),
+            include_str!("../../tests/fixtures/rule-335.json"),
+            include_str!("../../tests/fixtures/rule-801.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());

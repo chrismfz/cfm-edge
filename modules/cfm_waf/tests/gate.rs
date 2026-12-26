@@ -27,11 +27,28 @@ const TFS: [&str; 11] = [
     "lua_normalize", "lua_base64", "json_unescape_ascii", "json_doc_unescape_ascii", "plus_to_space", "remove_sql_comments",
     "html_entity", "remove_nulls", "compress_ws", "cmdline", "escape_seq",
 ];
+const RX: [&str; 14] = [
+    r"(?i)a+[/.]|php", r"^/api", r"(?:a|b)=1$", r"(?i)Sqlmap|curl", r"(?:^|[^a-z])on(?:load|error)\s*=", r"\.php$|\.\./",
+    r"^(?:file|a)\.(?:php|1)$", r"(?i)^basic +|boundary", r"[0-9]+\.[0-9]+", r"(?:php2shell|nphp[0-9]+)", r"\bphp\b",
+    r"^(?:(?:file|curl)\.php|chrome/[89])(?:\.[cm]?1)?$", r"(?:utf|UTF)-[78]", r"(?s:.)*\.htaccess",
+];
 const CHECKS: [&str; 22] = [
     "php_file_start", "php_short_echo", "php_opener_loose", "php_short_tag", "php_short_tag_code", "php_char_pool",
     "php_eval_loader_b64", "php_concat_call", "php_decode_chain", "php_webshell_score", "obfuscation_score", "php_numeric_xor",
     "upload_filename", "multipart_filenames", "zip_php_entry", "ip_host", "ua_fetch_metadata", "long_path_segment",
     "raw_path_dotdot", "range_abuse", "content_type_anomaly", "php2shell_boundary",
+];
+/// Those of a text made of the path and the query.
+const QUERY: [&str; 13] = [
+    "cmd_param", "path_no_data_uri", "cmd_payload_semi", "cmd_payload_pipe_wget", "cmd_payload_pipe_curl", "cmd_payload_pipe_bash",
+    "cmd_payload_pipe_sh", "cmd_payload_backtick", "debug_toggles", "php_code_args", "oast_host", "lfi_abs", "ip_host",
+];
+const TEXTS: [&str; 5] = ["scan_query", "scan_query_nodata", "scan_query_plus", "scan_args", "scan_args_wide"];
+/// What stands around their strings.
+const NEAR: [&str; 40] = [
+    "%25", "%2527", "%27", "%3b", "%253B", "%7c", "%60", "%", "+", "+", " ", "&", "=", "a=", "?", ";wget", ";sh ", "|sh+", "|curl", "`id`", "cmd=",
+    "exec=", "system=", ";ls", "debug=1", "trace=true", "xdebug_session_start=1", "=/etc/passwd", "\\windows\\win.ini", "bxss.me", "data:", "data:a/b,",
+    "fopen(", "<?php", "$_get", "$a=1", "var_dump(md5(31337", "'sys'.'tem'", "require 'a'", "${",
 ];
 const OF_ALL: [&str; 5] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth"];
 
@@ -89,6 +106,29 @@ impl Made {
             _ => format!(r#"{{"t": "header", "key": "{}"}}"#, self.name()),
         }
     }
+    /// A condition on a text of the query's, or on the query as it was sent.
+    fn text(&mut self) -> String {
+        let not = if self.below(6) == 0 { r#", "negate": true"# } else { "" };
+        let op = match self.below(10) {
+            0 | 1 => format!(r#""op": "pm", "v": {}"#, self.strings()),
+            n @ 2..=4 => format!(r#""op": "{}", "v": {}"#, ["pm_all", "prefix", "eq"][n - 2], self.strings()),
+            5 => format!(r#""op": "rx", "v": {}"#, quoted(self.one(&RX))),
+            _ => {
+                let c = self.one(&QUERY);
+                let lists = match c {
+                    "cmd_param" => r#", "lists": {"commands": ["rm", "ls"], "elfinder": ["rm"]}"#,
+                    "oast_host" => r#", "lists": {"hosts": ["bxss.me", "a"]}"#,
+                    _ => "",
+                };
+                format!(r#""op": "check", "v": "{c}"{lists}"#)
+            }
+        };
+        let (at, tf) = match self.below(4) {
+            0 => ("query", ["", r#""tf": ["lowercase"], "#, r#""tf": ["cut_query"], "#, r#""tf": ["lua_normalize"], "#][self.below(4)]),
+            _ => (self.one(&TEXTS), ""),
+        };
+        format!(r#""where": [{{"t": "{at}"}}], {tf}"match": [{{{op}{not}}}]"#)
+    }
     fn check(&mut self, l: &[&str], not: &str) -> String {
         let c = self.one(l);
         let lists = match c {
@@ -104,7 +144,7 @@ impl Made {
             0 if tags && not.is_empty() => format!(r#""pm", "v": {{"T_A": {}, "T_B": {}}}"#, self.strings(), self.strings()),
             0 | 1 => format!(r#""pm", "v": {}"#, self.strings()),
             n @ 2..=5 => format!(r#""{}", "v": {}"#, ["pm_all", "eq", "prefix", "suffix"][n - 2], self.strings()),
-            6 => r#""rx", "v": "(?i)a+[/.]|php""#.into(),
+            6 => format!(r#""rx", "v": {}"#, quoted(self.one(&RX))),
             7 => format!(r#""{}""#, self.one(&["validate_utf8", "validate_urlenc"])),
             8 => r#""byte_range", "v": "32-126""#.into(),
             12 => format!(r#""lines", "v": {}"#, 1 + self.below(3)),
@@ -113,6 +153,9 @@ impl Made {
         format!(r#"{{"op": {op}{not}}}"#)
     }
     fn cond(&mut self, tags: bool) -> String {
+        if self.below(4) == 0 {
+            return self.text();
+        }
         if self.below(8) == 0 {
             let not = if self.below(5) == 0 { r#", "negate": true"# } else { "" };
             return format!(r#""where": [{{"t": "request"}}], "match": [{}]"#, self.check(&OF_ALL, not));
@@ -153,6 +196,18 @@ impl Made {
     }
     fn value(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
+        if self.below(4) == 0 {
+            // near what the checks of a query look for, and past where they read now and then
+            for _ in 0..1 + self.below(5) {
+                out.extend(self.one(&NEAR).bytes());
+            }
+            if self.below(6) == 0 {
+                let n = [500, 2036, 8180][self.below(3)] + self.below(20);
+                let at = self.below(out.len() + 1);
+                out.splice(at..at, vec![b"yA&%"[self.below(4)]; n]);
+            }
+            return out;
+        }
         for _ in 0..self.below(6) {
             match self.below(12) {
                 0..=4 => {
@@ -244,4 +299,27 @@ fn what_a_check_reads() {
     let two = [("Content-Type", &half[..]), ("content-type", &half)];
     assert_eq!(ask(r#"{"t": "content_type"}"#, "", "long_path_segment", &two), 1);
     assert_eq!(ask(r#"{"t": "content_type"}"#, "", "long_path_segment", &two[..1]), 0);
+}
+
+/// Two of the texts of a query hold what the longest one does not: one that is cut in the
+/// middle of a `%XX`, and a path without its `data:` URI next to the query. And a query
+/// that a transform changed is not the one that was looked through.
+#[test]
+fn what_a_text_holds() {
+    let ask = |at: &str, tf: &str, op: &str, uri: &str, query: &str| {
+        let rule = format!(r#"{{"id": 1, "tag": "T", "phase": "request", "where": [{{"t": "{at}"}}], {tf}"match": [{{{op}}}]}}"#);
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{rule}]}}"#).as_bytes());
+        assert_eq!(s.request.len(), 1, "{}", s.summary());
+        same(&s, &Asked { uri: Some(uri.as_bytes()), query: Some(query.as_bytes()), ..Asked::default() }, &[rule])
+    };
+    let cut = "a".repeat(2046) + "%25";
+    assert_eq!(ask("scan_args", "", r#""op": "pm", "v": "a%2""#, "/", &cut), 1);
+    assert_eq!(ask("scan_args_wide", "", r#""op": "pm", "v": "a%2""#, "/", &cut), 0);
+    let joined = r#""op": "pm", "v": "q?z""#;
+    assert_eq!(ask("scan_query_nodata", "", joined, "/xqdata:a/b,c", "z"), 1);
+    assert_eq!(ask("scan_query", "", joined, "/xqdata:a/b,c", "z"), 0);
+    let php = r#""op": "check", "v": "php_code_args""#;
+    let code = r"a=<?php \u0066\u006f\u0070\u0065\u006e(1)";
+    assert_eq!(ask("query", r#""tf": ["json_unescape_ascii"], "#, php, "/", code), 1);
+    assert_eq!(ask("query", "", php, "/", code), 0);
 }

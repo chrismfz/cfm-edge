@@ -745,6 +745,54 @@ fn as_the_lua_says() {
     }
 }
 
+/// What a request costs is the rules that run on it. On a visitor's hardly any
+/// does: a rule that starts to run on all of them makes every
+/// request slower, and no other test would say so.
+#[test]
+fn what_runs_on_a_visitors_request() {
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let of = |n: &str| n.starts_with("rule-").then(|| std::fs::read_to_string(format!("{dir}/{n}")).unwrap());
+    let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
+    let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
+    let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
+    let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
+    assert_eq!(s.request.len(), 37, "{}", s.summary());
+    let uas = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+        "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.7390.122 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    ];
+    let paths = [
+        ("/", ""), ("/el/andrika-papoutsia/sneakers/", ""), ("/wp-content/uploads/2025/11/IMG_2041-1024x683.jpg", ""),
+        ("/wp-includes/js/dist/i18n.min.js", "ver=c26c3dc7bed366793375"), ("/products.php", "id=5521&cat=12&sort=price_asc"),
+        ("/blog/2024/03/how-to-choose-a-tent", "utm_source=facebook&utm_medium=cpc&utm_campaign=spring-sale&fbclid=IwZXh0bgNhZW0"),
+        ("/search", "q=red+running+shoes&page=3"), ("/_next/static/chunks/webpack-8fa1640cc84ba8fe.js", ""),
+        ("/component/virtuemart/", "keyword=&limitstart=40&option=com_virtuemart&view=category"),
+        ("/shop/", "s=%CF%80%CE%B1%CF%80%CE%BF%CF%8D%CF%84%CF%83%CE%B9%CE%B1&post_type=product"),
+        ("/wp-json/contact-form-7/v1/contact-forms/123/refill", "_locale=user"),
+    ];
+    let mut run = Vec::new();
+    for ua in uas {
+        let heads: Vec<(&[u8], &[u8])> = vec![
+            (b"Host", b"www.example.com"), (b"User-Agent", ua.as_bytes()), (b"Accept", b"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+            (b"Accept-Language", b"el-GR,el;q=0.8,en-US;q=0.5,en;q=0.3"), (b"Accept-Encoding", b"gzip, deflate, br, zstd"),
+            (b"Referer", b"https://www.example.com/el/"), (b"Cookie", b"PHPSESSID=0ab1c2d3e4f5; _ga=GA1.2.1234567890.1700000000"),
+            (b"Sec-Fetch-Mode", b"navigate"), (b"Sec-Fetch-Site", b"same-origin"), (b"Sec-Fetch-Dest", b"document"), (b"Connection", b"keep-alive"),
+        ];
+        for (path, query) in paths {
+            let raw = format!("{path}?{query}");
+            let q = Asked {
+                method: b"GET", uri: Some(path.as_bytes()), raw_uri: Some(raw.as_bytes()), query: Some(query.as_bytes()),
+                host: Some(b"www.example.com"), headers: &heads, ..Asked::default()
+            };
+            run.extend(s.runs(&q).into_iter().map(|id| (id, raw.clone(), ua)));
+        }
+    }
+    // a word of a list that stands in one by chance (`/wp-includes/`) is no harm
+    assert!(run.len() <= 4 * uas.len(), "{run:#?}");
+}
+
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
 /// the request's own and seven headers; or 1,000 headers), whatever it is made of, and
 /// with a fifth of the budget left.
@@ -753,9 +801,10 @@ fn the_budget() {
     let of = |id: &str| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let six = ["104", "336", "410", "413", "602", "612"].map(of);
     // as CFM's file has them, and the other way round
-    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).collect();
+    let query = ["101", "302", "306", "310", "312", "313", "314", "315", "316", "317", "320", "332", "335", "801"].map(of);
+    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).chain(query.iter().map(|r| &r[..])).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 23, "{}", s.summary());
+    assert_eq!(s.request.len(), 37, "{}", s.summary());
     rules.reverse();
     let back = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
     // the least that answers everything, to 64 K, were no rule left out for what it needs
@@ -780,6 +829,9 @@ fn the_budget() {
         "boundary", "boundary=", ";boundary=", ";boundary=php2shel", ";boundary=nphp61", ";boundary=---", "poc boundary = ", "msie ",
         "msie 9", "trident/", "/.git", "/.env/passwd/old/backup.zip", "/config.ph", "/api", "data:", "data:a/", "data:a/b", ";base64", ",",
         " ", "\t", "application/a.", "wc-api", "&", "&wc-api=", "rest_route=&", "5", "sqlmap", "python-requests",
+        "../", "o:1:\"", "%2541", "%25%32%35", "onload", "onload ", "<svg onload", "cmd=a&", "&system=", "a=1&", ";wget ", "|bash", "`id`", "`a",
+        "system(", "'sys'.'tem'", "('a'.", "$a=", "$_GET[", "${@", "<?php ", "\"", "+", "+;", "/etc/passwd", "file:///", "{{7*7", "${7*", "$((6*",
+        "bxss.me", "a.bxss.me", "debug=1&", "base64,eval(", "data:,", "=javascript:",
     ] {
         let v = long(w);
         let v = v.as_bytes();

@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use crate::heads::{self, List};
 use crate::request::Asked;
-use crate::{client, hidden, names, php, score};
+use crate::{client, hidden, names, php, query, score};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -44,6 +44,8 @@ pub enum Reads {
     Value(Run),
     /// a value
     Told(fn(&[u8], &[List]) -> Option<Said>),
+    /// a value, and what it is next to
+    With(fn(&[u8], &Asked, &[List]) -> Option<Said>),
     /// The request's own lines, all of them: the target `request`, which no
     /// other check reads. And what that costs, in the budget's units.
     Request(fn(&Asked, &[List]) -> Option<Said>, fn(&Asked) -> usize),
@@ -87,6 +89,8 @@ pub(crate) enum Gate {
     Address,
     /// of each list one
     Words(&'static [&'static [&'static str]]),
+    /// one of these in the query as [`Text::ArgsWide`](crate::texts::Text) has it
+    Line(&'static [&'static str]),
     /// a line of this header
     Header(&'static str),
     /// this header blank, or a string of the list with this number in it
@@ -100,9 +104,15 @@ pub(crate) enum Gate {
 impl Check {
     /// What it says of a value; None too for one that reads a request.
     pub fn of(&self, value: &[u8], lists: &[List]) -> Option<Said> {
+        self.of_asked(value, None, lists)
+    }
+
+    /// The same, next to the request it is from.
+    pub(crate) fn of_asked(&self, value: &[u8], q: Option<&Asked>, lists: &[List]) -> Option<Said> {
         match self.reads {
             Reads::Value(run) => run(value).map(|tag| Said { tag, ..Said::tag("") }),
             Reads::Told(run) => run(value, lists),
+            Reads::With(run) => run(value, q?, lists),
             Reads::Request(..) => None,
         }
     }
@@ -113,7 +123,7 @@ pub(crate) const FAULT: &str = "test_fault";
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
-    if let Some(c) = of_heads(name) {
+    if let Some(c) = of_heads(name).or_else(|| of_query(name)) {
         return Some(c);
     }
     let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
@@ -169,6 +179,63 @@ pub fn lookup(name: &str) -> Option<Check> {
         gate: match name {
             "ip_host" => Gate::Address,
             "ua_fetch_metadata" => Gate::Words(&[&["chrome/", "firefox/"]]),
+            _ => Gate::Open,
+        },
+    })
+}
+
+/// Those of [`query`]: of a text that is whole ([`crate::texts`]).
+fn of_query(name: &str) -> Option<Check> {
+    use query::Pay;
+    fn pay(v: &[u8], p: Pay) -> Suffix {
+        plain(query::payload(v) == Some(p))
+    }
+    type Rule = (Reads, usize, &'static [(&'static str, bool)], &'static [&'static str]);
+    let (reads, work, lists, needs): Rule = match name {
+        "cmd_param" => (
+            Reads::With(query::cmd_param),
+            8,
+            &[("commands", false), ("elfinder", false)],
+            &["exec=", "passthru=", "eval=", "assert=", "system=", "cmd=", "command="],
+        ),
+        "path_no_data_uri" => (
+            Reads::With(|_, q, _| (!query::data_uri_path(q)).then(|| Said::tag(""))),
+            1,
+            &[],
+            &[],
+        ),
+        "cmd_payload_semi" => (Reads::Value(|v| pay(v, Pay::Semi)), 8, &[], Pay::Semi.needs()),
+        "cmd_payload_pipe_wget" => (Reads::Value(|v| pay(v, Pay::PipeWget)), 8, &[], Pay::PipeWget.needs()),
+        "cmd_payload_pipe_curl" => (Reads::Value(|v| pay(v, Pay::PipeCurl)), 8, &[], Pay::PipeCurl.needs()),
+        "cmd_payload_pipe_bash" => (Reads::Value(|v| pay(v, Pay::PipeBash)), 8, &[], Pay::PipeBash.needs()),
+        "cmd_payload_pipe_sh" => (Reads::Value(|v| pay(v, Pay::PipeSh)), 8, &[], Pay::PipeSh.needs()),
+        "cmd_payload_backtick" => (Reads::Value(|v| pay(v, Pay::Backtick)), 8, &[], Pay::Backtick.needs()),
+        "debug_toggles" => (
+            Reads::Value(|v| query::debug_toggles(v).map(Cow::Borrowed)),
+            2,
+            &[],
+            &["debug=", "xdebug_session_start=", "trace="],
+        ),
+        "php_code_args" => (Reads::Value(|v| query::php_code_args(v).map(Cow::Borrowed)), 12, &[], &[]),
+        "oast_host" => (Reads::Told(|v, l| query::oast_host(v, l).then(|| Said::tag(""))), 4, &[("hosts", false)], &[]),
+        "lfi_abs" => (
+            Reads::Value(|v| plain(query::lfi_abs(v))),
+            2,
+            &[],
+            &["/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline", "win.ini"],
+        ),
+        _ => return None,
+    };
+    query::ready();
+    Some(Check {
+        reads,
+        work,
+        settled: false,
+        needs,
+        asked: true,
+        lists,
+        gate: match name {
+            "php_code_args" => Gate::Line(&query::CODE),
             _ => Gate::Open,
         },
     })
