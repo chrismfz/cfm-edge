@@ -76,8 +76,8 @@ fn not_loaded_per_rule() {
         ),
         // a later engine's rule says so, whatever else is new to this one
         (
-            r#"{"id": 9, "engine_min": 9, "zzz": 1, "where": [{"t": "nope"}]}"#,
-            "engine_min 9",
+            r#"{"id": 9, "engine_min": 99, "zzz": 1, "where": [{"t": "nope"}]}"#,
+            "engine_min 99",
         ),
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw"}], "rate": {}, "match": [{"op": "pm", "v": "a"}]}"#,
@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=8 sha256="));
+    assert!(set.summary().starts_with("engine=9 sha256="));
 }
 
 #[test]

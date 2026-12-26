@@ -1,0 +1,1 @@
+{"id": 332, "name": "rule_php_code_args", "description": "PHP's source in a parameter of the query", "rev": 1, "tag": "PHP", "tags": ["WAF_RCE"], "engine_min": 9, "phase": "request", "where": [{"t": "query"}], "match": [{"op": "check", "v": "php_code_args"}]}

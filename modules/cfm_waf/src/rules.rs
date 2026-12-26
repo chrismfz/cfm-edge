@@ -95,12 +95,13 @@ use crate::present::{self, Strings};
 use crate::request::{Asked, Dropped};
 use crate::rx::{self, Found, Rx};
 use crate::sha256;
+use crate::texts::{Text, Texts};
 use crate::tf::{self, Out, Tf};
 use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 8;
+pub const ENGINE: i64 = 9;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -312,6 +313,8 @@ pub(crate) enum Target {
     ContentType,
     /// Read by its own checks only ([`Reads::Request`]).
     Request,
+    /// The path and the query, or the query, decoded ([`crate::texts`]).
+    Text(Text),
 }
 
 impl Target {
@@ -334,6 +337,7 @@ impl Target {
             Target::Method => "method",
             Target::ContentType => "content_type",
             Target::Request => "request",
+            Target::Text(t) => t.name(),
         }
     }
 
@@ -342,7 +346,7 @@ impl Target {
         use Target::*;
         match self {
             Header(_) => true,
-            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Request => request,
+            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Request | Text(_) => request,
             _ => !request,
         }
     }
@@ -478,6 +482,7 @@ impl Cond {
             Target::Method => Some(Src::Method),
             Target::Header(n) => Some(Src::Header(n.clone())),
             Target::ContentType => Some(Src::Header(b"content-type".to_vec())),
+            Target::Text(t) => Some(Src::Text(*t)),
             _ => None,
         };
         // what these leave stood in the value, in some case
@@ -497,6 +502,7 @@ impl Cond {
             match &o.kind {
                 OpKind::Pm(_) => words(o.strings.clone()),
                 OpKind::PmAll(..) => o.strings.iter().for_each(|s| words(vec![s.clone()])),
+                OpKind::Rx(r) => words(r.strings.clone()),
                 OpKind::Eq(l) | OpKind::Prefix(l) | OpKind::Suffix(l) => words(l.clone()),
                 OpKind::Lines(n) => {
                     if let Target::Header(h) = target {
@@ -509,6 +515,7 @@ impl Cond {
                     }
                     match (c.gate, &src) {
                         (Gate::Words(ls), _) => ls.iter().for_each(|l| words(strings(l))),
+                        (Gate::Value | Gate::Long(_) | Gate::Address, Some(Src::Text(_))) => {}
                         (Gate::Value, Some(s)) if whole => more.push(Need::Long(s.clone(), 1)),
                         // several lines of a Content-Type are read as one
                         (Gate::Long(n), Some(s)) if whole && *target != Target::ContentType => more.push(Need::Long(s.clone(), n)),
@@ -521,6 +528,8 @@ impl Cond {
                                 more.push(Need::BlankOr(h.into(), l));
                             }
                         }
+                        // it decodes the value itself
+                        (Gate::Line(l), Some(Src::Query)) if whole => more.push(Need::Words(Src::Text(Text::ArgsWide), strings(l))),
                         (Gate::Lengths, _) => more.push(Need::Lengths),
                         (Gate::Braces, _) => more.push(Need::Braces),
                         (Gate::Bytes(n), _) => more.push(Need::Bytes(n)),
@@ -869,6 +878,7 @@ fn target(v: &Value, env: &Env) -> R<Target> {
         "method" => Ok(Target::Method),
         "content_type" => Ok(Target::ContentType),
         "request" => Ok(Target::Request),
+        t if Text::lookup(t).is_some() => Ok(Target::Text(Text::lookup(t).expect("just seen"))),
         "header" => {
             let k = key.ok_or("where: header needs a key")?;
             if k.len() > MAX_HEADER_NAME || !is_header(k.as_bytes()) {
@@ -1310,6 +1320,10 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
             return Err("check: this one reads the target request".into());
         }
         _ => {}
+    }
+    let texts = targets.iter().any(|t| matches!(t, Target::Text(_)));
+    if texts && (multi || head.is_some() || get(m, "tf").is_some()) {
+        return Err("where.t: a text is read as it is: no tf, multi or head".into());
     }
     let counts = |o: &Op| matches!(o.kind, OpKind::Lines(_));
     if ops.iter().any(counts) && !targets.iter().all(|t| matches!(t, Target::Header(_))) {
@@ -1802,7 +1816,7 @@ impl RuleSet {
                 }
                 for t in &c.targets {
                     // made of several lines, or no value at all
-                    if matches!(t, Target::ContentType | Target::Request) {
+                    if matches!(t, Target::ContentType | Target::Request | Target::Text(_)) {
                         c.made.push(None);
                         continue;
                     }
@@ -2267,6 +2281,7 @@ pub(crate) struct Run<'r, 'a> {
     /// [`Cond::made`]'s, and whether each is still the value's own bytes but for
     /// their case; None inside: a transform could not read it
     made: Vec<OnceCell<Option<(Cow<'a, [u8]>, bool)>>>,
+    texts: Option<&'r Texts>,
     /// [`Cond::names`]' values, each looked up and paid for once
     named: Vec<Cell<Option<&'a [u8]>>>,
 }
@@ -2285,19 +2300,22 @@ impl<'r, 'a> Run<'r, 'a> {
             rx: Cell::new(budget),
             spent: Cell::new(false),
             made: Vec::new(),
+            texts: None,
             named: Vec::new(),
         }
     }
 
     /// For the rules of `phase: request`; `req` holds the same headers.
     pub(crate) fn asked(
-        set: &RuleSet,
+        set: &'r RuleSet,
         q: &'a Asked<'a>,
         req: &'r Request<'a>,
+        texts: &'r Texts,
         budget: usize,
     ) -> Run<'r, 'a> {
         Run {
             asked: Some(q),
+            texts: Some(texts),
             made: (0..set.made).map(|_| OnceCell::new()).collect(),
             named: vec![Cell::new(None); set.names],
             // the patterns' own share stays a body's
@@ -2500,6 +2518,7 @@ impl<'r, 'a> Run<'r, 'a> {
                     }
                 },
                 Target::Request => self.request(c),
+                Target::Text(x) => self.text(c, t, *x),
                 Target::Uri | Target::RawUri | Target::Query | Target::Host | Target::Cookie => {
                     let v = self.asked.and_then(|q| match t {
                         Target::Uri => q.uri,
@@ -2519,6 +2538,27 @@ impl<'r, 'a> Run<'r, 'a> {
             }
         }
         Ans::No
+    }
+
+    /// The condition's operators on one of the request's texts.
+    fn text(&self, c: &Cond, t: &Target, x: Text) -> Ans<Match> {
+        let (Some(q), Some(texts)) = (self.asked, self.texts) else {
+            return Ans::Unread;
+        };
+        // twice decoded, once lowercased
+        let make = if texts.made(x) { 0 } else { 3 * x.reads(q) };
+        if !self.pay(STEP + make) {
+            return Ans::Unread;
+        }
+        let val = texts.get(x, q);
+        self.ops(c, t, val, false, false, true).map(|mut m| Match {
+            value: m.value(val),
+            suffix: m.suffix,
+            target: t.name(),
+            key: None,
+            offset: m.offset,
+            number: m.number,
+        })
     }
 
     /// The checks that read a request as it is.
@@ -2931,7 +2971,7 @@ impl<'r, 'a> Run<'r, 'a> {
                     if !self.pay((c.work - 1) * val.len()) {
                         return Ans::Unread;
                     }
-                    let said = c.of(val, lists);
+                    let said = c.of_asked(val, self.asked, lists);
                     let hit = said.is_some();
                     let tag = said.and_then(|s| {
                         // all of what the first says that says more than yes

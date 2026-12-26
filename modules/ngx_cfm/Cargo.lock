@@ -89,7 +89,9 @@ name = "cfm-waf"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "memchr",
  "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

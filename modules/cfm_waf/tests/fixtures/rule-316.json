@@ -1,0 +1,1 @@
+{"id": 316, "name": "rule_cmd_payload_pipe_sh", "description": "A pipe into sh in the query", "rev": 1, "tag": "PAY_PIPE_SH", "tags": ["WAF_CMD_PAYLOAD"], "engine_min": 9, "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "cmd_payload_pipe_sh"}]}

@@ -7,7 +7,7 @@
 //! value it reads) stands here, for all of them, in one small table that is read from its
 //! start to its end, and a rule is asked only when a request has it.
 //!
-//! It only ever says that a rule **cannot** match. A value is looked through for three
+//! It only ever says that a rule **cannot** match. A value is looked through for four
 //! bytes of each string, which other text may hold too; then the rule runs as if this did
 //! not exist. It changes what an answer costs, never the answer (`tests/gate.rs`,
 //! `fuzz_targets/ask.rs`). Like the look at a body ([`crate::present`]) it is not paid for
@@ -20,6 +20,7 @@ use std::collections::HashSet;
 
 use crate::heads::shell_near;
 use crate::request::Asked;
+use crate::texts::{Text, Texts, TEXTS};
 
 /// Where a value of the request's stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +31,8 @@ pub(crate) enum Src {
     Host,
     Cookie,
     Method,
+    /// what is made of the path and the query; only for [`Need::Words`]
+    Text(Text),
     /// every line of that name
     Header(Vec<u8>),
 }
@@ -90,13 +93,15 @@ struct Step {
     /// a source or a header, by its number
     at: u8,
     /// strings, a header or methods, a bit each; or a count
-    data: u64,
+    data: u128,
 }
 
-const FIXED: usize = 6;
+/// The sources that are no header: six, and the texts from [`TEXT`] on.
+const FIXED: usize = TEXT + TEXTS;
+const TEXT: usize = 6;
 const NAMES: usize = 64;
 /// The strings' groups, a bit each.
-const GROUPS: usize = 64;
+const GROUPS: usize = 128;
 /// What stands behind a value's last byte.
 const END: usize = 256;
 
@@ -158,38 +163,55 @@ impl Names {
     }
 }
 
-/// Which groups may have a string in a value: of each string three bytes in a row (or all
+/// Which groups may have a string in a value: of each string four bytes in a row (or all
 /// it has) are looked for, `[n]` which groups have that byte as their n-th.
 #[repr(align(64))]
-struct Words([[u64; 4]; END + 1]);
+struct Words([[u128; 4]; END + 1]);
+
+/// The groups whose first one, two and three bytes were the last ones read, and those
+/// that had all four.
+type Held = [u128; 4];
 
 impl Words {
-    fn look(&self, v: &[u8], seen: &mut (u64, u64, u64)) {
-        let (mut one, mut two, mut hit) = *seen;
+    fn new() -> Box<Words> {
+        Box::new(Words([[0; 4]; END + 1]))
+    }
+
+    fn look(&self, v: &[u8], held: &mut Held) {
+        let [mut one, mut two, mut three, mut hit] = *held;
         for &c in v {
             let of = &self.0[usize::from(c)];
-            hit |= two & of[2];
+            hit |= three & of[3];
+            three = two & of[2];
             two = one & of[1];
             one = of[0];
         }
-        *seen = (one, two, hit);
+        *held = [one, two, three, hit];
     }
 
-    fn within(&self, v: &[u8]) -> u64 {
-        let mut seen = (0, 0, 0);
-        self.look(v, &mut seen);
-        let (one, two, hit) = seen;
+    fn within(&self, v: &[u8]) -> u128 {
+        let mut held = Held::default();
+        self.look(v, &mut held);
+        self.end(held)
+    }
+
+    /// Behind the last byte: the strings of less than four.
+    fn end(&self, [one, two, three, hit]: Held) -> u128 {
         let end = &self.0[END];
-        hit | two & end[2] | one & end[1] & end[2]
+        hit | three & end[3] | two & end[2] & end[3] | one & end[1] & end[2] & end[3]
     }
 
-    /// `at`: the string's bytes to look for, three at most.
+    /// `at`: the string's bytes to look for, four at most. A space is a `+` too: one
+    /// text has it for the other.
     fn put(&mut self, group: usize, at: &[u8]) {
-        for n in 0..3 {
+        for n in 0..4 {
             match at.get(n) {
                 Some(&c) => {
                     self.0[usize::from(c.to_ascii_lowercase())][n] |= 1 << group;
                     self.0[usize::from(c.to_ascii_uppercase())][n] |= 1 << group;
+                    if c == b' ' {
+                        self.0[usize::from(b'+')][n] |= 1 << group;
+                    }
                 }
                 None => self.0.iter_mut().for_each(|of| of[n] |= 1 << group),
             }
@@ -197,21 +219,28 @@ impl Words {
     }
 }
 
-/// What requests are made of: three bytes that stand in it tell a string badly.
-const USUAL: &str = "/ /index.php /wp-content/themes/shop/assets/css/style.min.css?ver=6.4.2 /wp-login.php \
-    /wp-admin/admin-ajax.php /el/product-category/shoes/page/2/ /images/logo-300x200.jpg.webp /cart/checkout/ \
-    /wp-json/wc/store/v1/ /api/v2/users /favicon.ico /robots.txt /sitemap_index.xml /js/jquery.min.js \
-    Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 \
-    Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) Version/18.6 Mobile/15E148 Mozilla/5.0 (Linux; Android 10; K) \
-    Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:145.0) Gecko/20100101 Firefox/145.0 Edg/143.0 \
-    (compatible; Googlebot/2.1; +http://www.google.com/bot.html) bingbot facebookexternalhit/1.1 WordPress/6.8 \
-    text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8 gzip, deflate, br \
-    application/x-www-form-urlencoded; charset=UTF-8 application/json multipart/form-data; boundary=----WebKitFormBoundary \
-    https://www.example.gr/ GET POST HEAD";
+/// What requests are made of: four bytes that stand in it tell a string badly.
+const USUAL: &str = "/|/index.php|/wp-content/themes/shop/assets/css/style.min.css?ver=6.4.2|/wp-login.php|\
+    /wp-admin/admin-ajax.php|/el/product-category/shoes/page/2/|/images/logo-300x200.jpg.webp|/cart/checkout/|\
+    /wp-json/wc/store/v1/|/api/v2/users|/favicon.ico|/robots.txt|/sitemap_index.xml|/js/jquery.min.js|/2026/12/new-year/|\
+    Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0|\
+    Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1|\
+    Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36|\
+    Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:145.0) Gecko/20100101 Firefox/145.0|WordPress/6.8; https://www.example.gr|\
+    Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)|bingbot|facebookexternalhit/1.1|\
+    text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8|gzip, deflate, br|\
+    application/x-www-form-urlencoded; charset=UTF-8|application/json|multipart/form-data; boundary=----WebKitFormBoundary|\
+    /shop/?orderby=price&min_price=10&max_price=200&filter_color=black&per_page=24|\
+    /?utm_source=newsletter&utm_medium=email&utm_campaign=spring_2026&utm_content=button&fbclid=IwAR0|\
+    /product/leather-boots/?attribute_pa_size=42&add-to-cart=1234&quantity=1|/?s=mens+shoes&post_type=product|\
+    /index.php?option=com_content&view=article&id=12&Itemid=101&lang=el|/index.php?route=product/category&path=20_27|\
+    ?redirect_to=https://www.example.gr/my-account/&reauth=1|?action=heartbeat&_nonce=1a2b3c4d5e&_=1766700000000|\
+    ?items[]=1&items[]=2&date_from=2026-01-01&return=json&timestamp=1766700000&token=eyJhbGciOiJIUzI1NiJ9|\
+    https://www.example.gr/|GET|POST|HEAD";
 
-/// What of a string to look for: the three bytes of it that a usual request holds least.
+/// What of a string to look for: the four bytes of it that a usual request holds least.
 struct Usual {
-    threes: HashSet<Vec<u8>>,
+    fours: HashSet<Vec<u8>>,
     /// how often each byte stands in it
     bytes: [usize; 256],
 }
@@ -222,7 +251,7 @@ impl Usual {
         let mut bytes = [0; 256];
         all.iter().for_each(|c| bytes[usize::from(*c)] += 1);
         Usual {
-            threes: all.windows(3).map(<[u8]>::to_vec).collect(),
+            fours: all.windows(4).map(<[u8]>::to_vec).collect(),
             bytes,
         }
     }
@@ -231,9 +260,16 @@ impl Usual {
         let often = |w: &[u8]| {
             let w = w.to_ascii_lowercase();
             let each = w.iter().map(|c| self.bytes[usize::from(*c)]).sum::<usize>();
-            (self.threes.contains(&w), each)
+            (self.fours.contains(&w), each)
         };
-        s.windows(3).min_by_key(|w| often(w)).unwrap_or(s)
+        s.windows(4).min_by_key(|w| often(w)).unwrap_or(s)
+    }
+
+    /// In how many of its values one of these, looked for as one group, seems to stand.
+    fn mistaken(at: &[&[u8]]) -> usize {
+        let mut words = Words::new();
+        at.iter().for_each(|s| words.put(0, s));
+        USUAL.split('|').filter(|v| words.within(v.as_bytes()) != 0).count()
     }
 }
 
@@ -244,7 +280,7 @@ impl Gates {
             from: vec![0],
             names: Names::default(),
             methods: Vec::new(),
-            words: Box::new(Words([[0; 4]; END + 1])),
+            words: Words::new(),
         };
         let lists = Lists::new(rules);
         for (group, at) in lists.put.iter().enumerate() {
@@ -268,8 +304,8 @@ impl Gates {
 
     /// A need there is no room for is left out: the rule is asked more often.
     fn step(&mut self, n: &Need, lists: &Lists) {
-        let mut bit = |n: &[u8]| Some(1 << self.names.add(n)?);
-        let mut push = |kind, at: usize, data| {
+        let mut bit = |n: &[u8]| Some(1u64 << self.names.add(n)?);
+        let mut push = |kind, at: usize, data: u128| {
             self.steps.push(Step {
                 kind,
                 at: at as u8,
@@ -290,7 +326,7 @@ impl Gates {
             }
             Need::Long(src, n) => {
                 if let Some(at) = self.names.src(src) {
-                    push(Kind::Long, at, *n as u64);
+                    push(Kind::Long, at, *n as u128);
                 }
             }
             Need::Address(src) => {
@@ -298,13 +334,13 @@ impl Gates {
                     push(Kind::Address, at, 0);
                 }
             }
-            Need::Header(name) => bit(name).into_iter().for_each(|b| push(Kind::Header, 0, b)),
-            Need::NoHeader(name) => bit(name).into_iter().for_each(|b| push(Kind::NoHeader, 0, b)),
-            Need::Twice(name) => bit(name).into_iter().for_each(|b| push(Kind::Twice, 0, b)),
+            Need::Header(name) => bit(name).into_iter().for_each(|b| push(Kind::Header, 0, b.into())),
+            Need::NoHeader(name) => bit(name).into_iter().for_each(|b| push(Kind::NoHeader, 0, b.into())),
+            Need::Twice(name) => bit(name).into_iter().for_each(|b| push(Kind::Twice, 0, b.into())),
             Need::Lengths => {
                 if let (Some(cl), Some(te)) = (bit(b"content-length"), bit(b"transfer-encoding")) {
                     self.names.number |= cl;
-                    push(Kind::Lengths, cl.trailing_zeros() as usize, te);
+                    push(Kind::Lengths, cl.trailing_zeros() as usize, te.into());
                 }
             }
             Need::Method(l) => {
@@ -322,14 +358,15 @@ impl Gates {
                 push(Kind::Method, 0, bits);
             }
             Need::Braces => push(Kind::Braces, 0, 0),
-            Need::Bytes(n) => push(Kind::Bytes, 0, *n as u64),
+            Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
         }
     }
 
     /// What of a request every rule's needs are held against.
-    pub(crate) fn look<'a>(&'a self, q: &'a Asked<'a>) -> Seen<'a> {
+    pub(crate) fn look<'a>(&'a self, q: &'a Asked<'a>, texts: &'a Texts) -> Seen<'a> {
         let mut s = Seen {
             q,
+            texts,
             gates: self,
             there: 0,
             twice: 0,
@@ -397,6 +434,7 @@ impl Names {
             Src::Host => 3,
             Src::Cookie => 4,
             Src::Method => 5,
+            Src::Text(t) => TEXT + *t as usize,
             Src::Header(n) => FIXED + self.add(n)?,
         })
     }
@@ -409,7 +447,7 @@ fn space(c: &u8) -> bool {
 
 /// The rules' lists of strings, each with its groups.
 struct Lists<'a> {
-    all: Vec<(&'a Vec<Vec<u8>>, u64)>,
+    all: Vec<(&'a Vec<Vec<u8>>, u128)>,
     /// what each group looks for
     put: Vec<Vec<&'a [u8]>>,
 }
@@ -417,7 +455,7 @@ struct Lists<'a> {
 impl<'a> Lists<'a> {
     fn new(rules: &'a [Needs]) -> Lists<'a> {
         let needs = rules.iter().flat_map(|r| r.all.iter().chain(r.legs.iter().flatten()));
-        let mut all: Vec<(&Vec<Vec<u8>>, u64)> = Vec::new();
+        let mut all: Vec<(&Vec<Vec<u8>>, u128)> = Vec::new();
         for n in needs {
             if let Need::Words(_, l) | Need::BlankOr(_, l) = n {
                 if !all.iter().any(|a| a.0 == l) && all.len() < GROUPS {
@@ -425,37 +463,54 @@ impl<'a> Lists<'a> {
                 }
             }
         }
-        // the more strings share a group, the more other text looks like one of them
-        let mut parts = vec![1; all.len()];
-        let crowd = |i: usize, n: usize| all[i].0.len() / n;
-        for _ in all.len()..GROUPS {
-            let most = (0..all.len()).max_by_key(|&i| crowd(i, parts[i]));
-            match most.filter(|&i| crowd(i, parts[i]) > 1) {
-                Some(i) => parts[i] += 1,
-                None => break,
-            }
-        }
-        let mut put: Vec<Vec<&[u8]>> = Vec::new();
         let usual = Usual::new();
-        for ((l, groups), n) in all.iter_mut().zip(parts) {
-            let mut at: Vec<&[u8]> = l.iter().map(|s| usual.telling(s)).collect();
-            at.sort();
+        // The strings that share a group look like any mix of them, and one of a single
+        // byte lets the others in with their first: so none of less than four bytes
+        // shares one with a longer, while there is room for that.
+        let parts = |l: &'a [Vec<u8>], of: &dyn Fn(&'a [u8]) -> &'a [u8]| {
+            let mut at: Vec<&[u8]> = l.iter().map(|s| of(s)).collect();
+            at.sort_by_key(|s| (s.len(), *s));
             at.dedup();
-            for part in at.chunks(at.len().div_ceil(n).max(1)) {
-                *groups |= 1 << put.len();
-                put.push(part.to_vec());
+            at.chunk_by(|a, b| a.len() == b.len()).map(<[_]>::to_vec).collect::<Vec<_>>()
+        };
+        let mut put: Vec<(usize, usize, Vec<&[u8]>)> = Vec::new();
+        for (i, (l, _)) in all.iter().enumerate() {
+            // the bytes that tell most of each string, or, where all of them begin alike
+            // (`on…=`), its first: those of many strings together tell less than each
+            let ways = [parts(l, &|s| usual.telling(s)), parts(l, &|s| &s[..s.len().min(4)])];
+            let wrong = |p: &[Vec<&[u8]>]| p.iter().flat_map(|p| p.chunks(8)).map(Usual::mistaken).sum::<usize>();
+            let mut best = ways.into_iter().min_by_key(|p| wrong(p)).unwrap_or_default();
+            if put.len() + best.len() + (all.len() - i - 1) > GROUPS {
+                best = vec![best.concat()];
             }
+            put.extend(best.into_iter().map(|p| (i, Usual::mistaken(&p), p)));
         }
+        // what room is left: two of the one that misleads most
+        while put.len() < GROUPS {
+            let shared = put.iter_mut().filter(|p| p.2.len() > 1);
+            let Some(most) = shared.max_by_key(|p| (p.1, p.2.len())) else {
+                break;
+            };
+            let half = most.2.split_off(most.2.len() / 2);
+            let i = most.0;
+            most.1 = Usual::mistaken(&most.2);
+            put.push((i, Usual::mistaken(&half), half));
+        }
+        for (group, (i, ..)) in put.iter().enumerate() {
+            all[*i].1 |= 1 << group;
+        }
+        let put = put.into_iter().map(|p| p.2).collect();
         Lists { all, put }
     }
 
-    fn of(&self, l: &Vec<Vec<u8>>) -> Option<u64> {
+    fn of(&self, l: &Vec<Vec<u8>>) -> Option<u128> {
         self.all.iter().find(|a| a.0 == l).map(|a| a.1)
     }
 }
 
 pub(crate) struct Seen<'a> {
     q: &'a Asked<'a>,
+    texts: &'a Texts,
     gates: &'a Gates,
     there: u64,
     twice: u64,
@@ -468,7 +523,7 @@ pub(crate) struct Seen<'a> {
     method: u64,
     /// the first line of each header the rules name
     first: [u32; NAMES],
-    words: [Cell<Option<u64>>; FIXED + NAMES],
+    words: [Cell<Option<u128>>; FIXED + NAMES],
     braces: Cell<Option<bool>>,
     /// how long the longest value is, and whether one may be an address
     shape: [Cell<Option<(u32, bool)>>; FIXED + NAMES],
@@ -483,15 +538,15 @@ impl Seen<'_> {
                 let bit = 1 << (usize::from(s.at) - FIXED);
                 self.there & bit == 0 || self.blank & bit != 0 || self.within(usize::from(s.at)) & s.data != 0
             }
-            Kind::Long => u64::from(self.shape(usize::from(s.at)).0) >= s.data,
+            Kind::Long => u128::from(self.shape(usize::from(s.at)).0) >= s.data,
             Kind::Address => self.shape(usize::from(s.at)).1,
-            Kind::Header => self.there & s.data != 0,
-            Kind::NoHeader => self.there & s.data == 0,
-            Kind::Twice => self.twice & s.data != 0,
-            Kind::Method => self.method & s.data != 0,
-            Kind::Lengths => self.there & s.data != 0 || (self.twice | self.no_number) & 1 << s.at != 0,
+            Kind::Header => self.there & s.data as u64 != 0,
+            Kind::NoHeader => self.there & s.data as u64 == 0,
+            Kind::Twice => self.twice & s.data as u64 != 0,
+            Kind::Method => self.method & s.data as u64 != 0,
+            Kind::Lengths => self.there & s.data as u64 != 0 || (self.twice | self.no_number) & 1 << s.at != 0,
             Kind::Braces => self.braces(),
-            Kind::Bytes => self.bytes as u64 >= s.data,
+            Kind::Bytes => self.bytes as u128 >= s.data,
         }
     }
 
@@ -548,17 +603,40 @@ impl Seen<'_> {
     }
 
     /// The groups that may have a string in it.
-    fn within(&self, src: usize) -> u64 {
+    fn within(&self, src: usize) -> u128 {
         if let Some(w) = self.words[src].get() {
             return w;
         }
         let all = Cell::new(0);
-        self.any(src, |v| {
-            all.set(all.get() | self.gates.words.within(v));
-            false
-        });
+        if (TEXT..FIXED).contains(&src) {
+            all.set(self.within_text(Text::ALL[src - TEXT]));
+        } else {
+            self.any(src, |v| {
+                all.set(all.get() | self.gates.words.within(v));
+                false
+            });
+        }
         self.words[src].set(Some(all.get()));
         all.get()
+    }
+
+    /// The same of a text: of what it is made of, as it was sent, if nothing in that
+    /// is encoded.
+    fn within_text(&self, t: Text) -> u128 {
+        let q = self.q;
+        if matches!(t, Text::Args | Text::ArgsWide) && q.query.is_none_or(<[u8]>::is_empty) {
+            return self.gates.words.within(b"");
+        }
+        let holds = t.within(q);
+        if holds != t {
+            return self.within(TEXT + holds as usize);
+        }
+        let Some(of) = t.as_sent(q) else {
+            return self.gates.words.within(self.texts.get(t, q));
+        };
+        let mut held = Held::default();
+        of.iter().for_each(|v| self.gates.words.look(v, &mut held));
+        self.gates.words.end(held)
     }
 }
 
@@ -585,7 +663,7 @@ mod tests {
             headers: &headers,
             ..Asked::default()
         };
-        g.legs(0, &g.look(&q)) != 0
+        g.legs(0, &g.look(&q, &Texts::default())) != 0
     }
 
     #[test]
@@ -593,6 +671,7 @@ mod tests {
         for (s, yes, no) in [
             ("'", &["'", "a'", "'a", "a'b", "''"][..], &["", "a", "\""][..]),
             ("<?", &["<?", "a<?", "<?a", "<<?"], &["<", "?", "?<", "< ?"]),
+            ("..%", &["..%", "a..%2f", "...%"], &["..", ".%", "..a%"]),
             (".SH", &[".sh", "/a.sh", "a.Shx", "..sh"], &[".s", "sh", ". sh"]),
             ("/.git/", &["/a/.git/b", "/.GIT/"], &["/a/b/", "/index.php"]),
         ] {
@@ -652,7 +731,7 @@ mod tests {
         assert_eq!(["() {", "a%28%29%20{", "(){", "%28"].map(|v| ask(&shell, "/", &[("x", v)])), [true, true, false, false]);
     }
 
-    /// More headers, lists and methods than there is room for: the rules run.
+    /// More lists than there is room for (and headers and methods before them): the rules run.
     #[test]
     fn no_room() {
         let rule = |i: usize| Needs {
@@ -663,12 +742,12 @@ mod tests {
             ],
             legs: vec![vec![]],
         };
-        let g = Gates::new(&(0..100).map(rule).collect::<Vec<_>>());
+        let g = Gates::new(&(0..200).map(rule).collect::<Vec<_>>());
         let q = Asked {
             uri: Some(b"/"),
             ..Asked::default()
         };
-        let on: Vec<u16> = (0..100).map(|i| g.legs(i, &g.look(&q))).collect();
-        assert!(on[..64].iter().all(|n| *n == 0) && on[64..].iter().all(|n| *n == 1), "{on:?}");
+        let on: Vec<u16> = (0..200).map(|i| g.legs(i, &g.look(&q, &Texts::default()))).collect();
+        assert!(on[..GROUPS].iter().all(|n| *n == 0) && on[GROUPS..].iter().all(|n| *n == 1), "{on:?}");
     }
 }

@@ -63,6 +63,14 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 9: it has what 14 rules on a request's query
+  need** (101, 302, 306, 310, 312 to 317, 320, 332, 335, 801): paths that climb out of
+  their folder, script tags, serialized objects, commands and PHP code in a parameter,
+  scanners' markers, debug switches. The query is decoded once for all of them, and only
+  when one of them may match. The look that skips the rules a request has nothing
+  for now reads their regular expressions too: a visitor's page runs hardly any rule, so
+  37 of them take the time 23 did. The load line in the error log says `engine=9`. Nothing changes on a
+  node until CFM ships the rules.
 - **The native WAF engine is engine 8: it has what the other 17 rules on a
   request's line and headers need** (102, 103, 201, 202, 308, 321, 411, 603, 604, 607
   to 610, 613, 10012, 10023, 10032): scanners' and empty User-Agents, header floods,

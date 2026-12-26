@@ -240,7 +240,7 @@ the nodes for a day without a crash or an unexplained difference.
 | Step | Rules | New in the engine |
 |---|---|---|
 | **A. URL and headers** (engines 7 and 8) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry with its body flags, the Lua's new way to ask, plain targets, headers |
-| **B. Query** (engine 9) | 101 302 306 310 311 312 313 314 315 316 317 320 332 335 801 | the query texts |
+| **B. Query** (engine 9) | 101 302 306 310 312 313 314 315 316 317 320 332 335 801 | the query texts |
 | **C. Query and body** (engine 10) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
 | **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
 | **E. PHP's multipart, uploads, Magento** (engine 12) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
@@ -250,6 +250,8 @@ the nodes for a day without a crash or an unexplained difference.
   simple, and they had 416,000 hits in the week: if the entry is wrong anywhere,
   they show it within hours. The other 17 are engine 8: engine 7 went to the nodes
   without them.
+- **311 has nothing to move:** it is the id the Lua gives a tag of 312's function that
+  no rule has, and that function has no such tag.
 - **Step C holds the riskiest rules** (301, 303, 305, 309, 319 block). They were
   tuned for months against false positives; each keeps its Lua fixtures word for
   word.
@@ -339,7 +341,7 @@ or said otherwise:
   most 128 bytes: 410 and 413 give the file's name so.
 - **Left to the Lua's translator** for 104: the host that is cPanel's web disk
   (point 10). The path `/remote.php/` and cPanel's own `/cpsessN/` are in the rule.
-- **The budget is 4 MB of matching** a request, as a body's (8 since engine 8, below). CFM's edge takes
+- **The budget is 4 MB of matching** a request, as a body's (8 since engine 8, 10 since engine 9, below). CFM's edge takes
   header lines of 64 KB: a path, a User-Agent, an Accept and a Host of 64 KB each,
   beside 990 other headers or four lines of white space, are answered by all six in under 1 ms, whatever they
   are made of (`tests/request.rs`). What the transforms leave of a value is made
@@ -405,3 +407,40 @@ or said otherwise:
   (`the_budget`). For that a header is looked up, trimmed and paid for once a request,
   and the budget is 8 M units: at 4 M, 260 KB of padding in the headers silenced the
   last rules of the file.
+
+## As built: engine 9, the 14 rules of step B
+
+`cfm_waf/src/texts.rs` and `cfm_waf/src/query.rs`; compared with the Lua in
+`tests/query.rs`.
+
+- **A text is a target** (`scan_query`, `scan_query_nodata`, `scan_query_plus`,
+  `scan_args`, `scan_args_wide`), made once a request and only when a rule reads it. It
+  takes no transforms: what it is made of is the Lua's.
+- **`gate.rs` looks at the texts too**, so a rule on the query is asked only when one of
+  its strings may stand there. What a query without a `%` says is looked for in the
+  request line as it was sent, and no text is made. With 37 rules' strings in its table
+  it let five of them run on a plain GET that has nothing of theirs, so it looks for four
+  bytes of each string now, not three, in 128 groups, not 64, shared out by what common
+  requests are mistaken for; and it takes from a regular expression the strings every
+  match opens or ends with. On a plain GET no rule is asked now, 104 included, which had
+  run on every request since engine 7. (A second shared look, one automaton for all strings on a text, was built
+  and measured: behind the gate it gains nothing, and a hostile query pays for it.)
+- **Data where it can be:** 101, 302, 306, 320 and most of 335. The rest are checks: 310
+  (a parameter's name and value), 312 to 317 (one function in the Lua: each of the six
+  rules asks for its own answer of it), 332, 801, and 335's file paths and host names.
+- **`uri_scan_len` 8192 and `max_scan_len` 2048**, as CFM ships them. At another one the
+  Lua does not compare these rules.
+- **The budget is 10 M units** (8 before): the longest request, whatever it is made of,
+  leaves a third of it with all 37 rules (`the_budget`).
+- **What it costs**, as for engine 8, with all 37 rules in shadow against none
+  (2026-12-26; the quieter of several runs, the machine's own noise is 3 to 5 µs):
+
+  | Request | grows by |
+  |---|---|
+  | GET, no query | 5 to 7 µs (the 23 rules alone, on engine 8: 5 to 6) |
+  | GET, 190-byte query | 8 to 10 µs (6) |
+  | 8 KB query, encoded or made of the rules' words | 2 % at most, but for `sql` (4 %) |
+  | form 2 KB, 36 KB, JSON 38 KB, photo 200 KB | 1 % at most |
+
+  An 8 KB query of 1,150 parameters with a quote in each took 13 % more at first: 332
+  searched for two dozen names in each. It looks for all of them in one walk now.

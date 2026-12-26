@@ -1,0 +1,1 @@
+{"id": 801, "name": "rule_debug_toggles", "description": "A parameter that turns a debugger on", "rev": 1, "tag": "DBG_DEBUG", "tags": ["WAF_DEBUG_TOGGLE"], "engine_min": 9, "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "debug_toggles"}]}
