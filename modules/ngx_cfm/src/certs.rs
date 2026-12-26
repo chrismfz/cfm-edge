@@ -185,6 +185,8 @@ pub struct MainConf {
     pub waf: *mut cfm_waf::RuleSet,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
+    /// `cfm_fp on|off` (fp.rs), unset (on) when absent
+    pub fp: ngx::ffi::ngx_flag_t,
 }
 
 impl Default for MainConf {
@@ -210,6 +212,7 @@ impl Default for MainConf {
             own: false,
             waf: ptr::null_mut(),
             geo: Default::default(),
+            fp: -1,
         }
     }
 }

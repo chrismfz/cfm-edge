@@ -47,6 +47,8 @@ check "ngx_cfm compiled in" test "$NGX_CFM" = 1
 check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_lookup_v1"
 check "exports cfm_certs_serve_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_serve_v1"
 check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_native_status_v1"
+# CFM's downgrade guard looks for this name in the binary (patches/nginx/0008)
+check "has ngx_ssl_cfm_client_hello_hook (cfm_fp)" bash -c "nm -D --defined-only '$BIN' | grep -qw ngx_ssl_cfm_client_hello_hook"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
@@ -324,6 +326,7 @@ $RUSTCONF
         location = /hello { return 200 "hello\n"; }
         location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
         location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
+        location = /ja4 { return 200 "ja4=[\$cfm_ja4] ja4n=[\$cfm_ja4n] qtp=[\$cfm_qtp]\n"; }
         location = /hello_types { content_by_lua_block { ngx.say(ngx.shared.smoke:get("hello_types")) } }
         location = /e404  { return 404; }
         location = /tokens { server_tokens on; return 404; }
@@ -370,6 +373,7 @@ $RUSTCONF
         location = /tlsrtt { return 200 "rtt=[\$cfm_tls_rtt]\n"; }
         location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
         location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
+        location = /ja4 { return 200 "ja4=[\$cfm_ja4] ja4n=[\$cfm_ja4n] qtp=[\$cfm_qtp]\n"; }
         location / { return 200 "proto=\$server_protocol\n"; }
     }
 }
@@ -439,6 +443,12 @@ check "\$cfm_hdr_names on HTTP/1.1" bash -c \
     "curl -fsS http://127.0.0.1:9099/hdrnames -H 'X-Smoke-A: 1' -H 'X-SMOKE-B: 2' | grep -qx 'names=\\[host:user-agent:accept:x-smoke-a:x-smoke-b\\]'"
 check "\$cfm_hdr_names on HTTP/2" bash -c \
     "curl -fsSk --http2 https://127.0.0.1:9443/hdrnames -H 'X-Smoke-A: 1' | grep -qE '^names=\\[user-agent:accept:x-smoke-a:host\\]\$'"
+# \$cfm_ja4, \$cfm_ja4n, \$cfm_qtp (patches/nginx/0008, ngx_cfm's cfm_fp): on by
+# default over TLS, nothing on plain HTTP
+check "\$cfm_ja4 on HTTP/2" bash -c \
+    "curl -fsSk --http2 https://127.0.0.1:9443/ja4 | grep -qE '^ja4=\\[(t13i[0-9]{4}h2_[0-9a-f]{12}_[0-9a-f]{12})\\] ja4n=\\[\\1\\] qtp=\\[\\]\$'"
+check "no \$cfm_ja4 on plain HTTP" bash -c \
+    "curl -fsS http://127.0.0.1:9099/ja4 | grep -qxF 'ja4=[] ja4n=[] qtp=[]'"
 check "ssl_certificate_by_lua swaps the cert by SNI" bash -c \
     "curl -sSkv --resolve lua.test:9443:127.0.0.1 https://lua.test:9443/ 2>&1 | grep -q 'CN=lua.test'"
 check "default cert without that SNI" bash -c \
