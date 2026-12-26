@@ -1,7 +1,8 @@
 #![no_main]
-// The rules on a request without its body (as CFM ships them) against any request.
-// The input is split on 0xff: method, path as sent, query, host, cookie, then header
-// name/value pairs. No rule may panic (a
+// The rules on a request and the first of its body (as CFM ships them) against any
+// request. The input is split on 0xff: method, path as sent, query, host, cookie, then
+// header name/value pairs; behind an 0xfe the body, its first byte how much of it is
+// text. No rule may panic (a
 // fuzz build aborts on one), every rule must answer within the budget (the longest
 // request there is: tests/heads.rs, the_budget), and a hit's value stays short.
 use libfuzzer_sys::fuzz_target;
@@ -48,6 +49,30 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-332.json"),
             include_str!("../../tests/fixtures/rule-335.json"),
             include_str!("../../tests/fixtures/rule-801.json"),
+            include_str!("../../tests/fixtures/rule-301.json"),
+            include_str!("../../tests/fixtures/rule-303.json"),
+            include_str!("../../tests/fixtures/rule-304.json"),
+            include_str!("../../tests/fixtures/rule-305.json"),
+            include_str!("../../tests/fixtures/rule-307.json"),
+            include_str!("../../tests/fixtures/rule-309.json"),
+            include_str!("../../tests/fixtures/rule-318.json"),
+            include_str!("../../tests/fixtures/rule-319.json"),
+            include_str!("../../tests/fixtures/rule-322.json"),
+            include_str!("../../tests/fixtures/rule-323.json"),
+            include_str!("../../tests/fixtures/rule-324.json"),
+            include_str!("../../tests/fixtures/rule-325.json"),
+            include_str!("../../tests/fixtures/rule-326.json"),
+            include_str!("../../tests/fixtures/rule-327.json"),
+            include_str!("../../tests/fixtures/rule-328.json"),
+            include_str!("../../tests/fixtures/rule-330.json"),
+            include_str!("../../tests/fixtures/rule-331.json"),
+            include_str!("../../tests/fixtures/rule-334.json"),
+            include_str!("../../tests/fixtures/rule-601.json"),
+            include_str!("../../tests/fixtures/rule-605.json"),
+            include_str!("../../tests/fixtures/rule-606.json"),
+            include_str!("../../tests/fixtures/rule-611.json"),
+            include_str!("../../tests/fixtures/rule-701.json"),
+            include_str!("../../tests/fixtures/rule-702.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
@@ -56,12 +81,18 @@ fn set() -> &'static cfm_waf::RuleSet {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let mut it = data.split(|&b| b == 0xff);
+    let (head, body) = match data.iter().position(|&b| b == 0xfe) {
+        Some(n) => (&data[..n], &data[n + 1..]),
+        None => (data, &b""[..]),
+    };
+    let body_budget = [2048, 8192, 16384, 32768][usize::from(body.first().copied().unwrap_or(0) & 3)];
+    let body = body.get(1..);
+    let mut it = head.split(|&b| b == 0xff);
     let method = it.next().unwrap_or(b"");
     let (uri, query, host, cookie) = (it.next(), it.next(), it.next(), it.next());
     let rest: Vec<&[u8]> = it.collect();
     let headers: Vec<(&[u8], &[u8])> = rest.chunks(2).map(|c| (c[0], *c.get(1).unwrap_or(&&b""[..]))).collect();
-    let q = cfm_waf::Asked { method, uri, raw_uri: uri, query, host, cookie, headers: &headers };
+    let q = cfm_waf::Asked { method, uri, raw_uri: uri, query, host, cookie, body, body_budget, headers: &headers };
     let a = set().ask(&q);
     assert!(a.faults.is_empty() && (a.unread.is_empty() || data.len() > 512 << 10));
     // the rules that were not asked could have said nothing

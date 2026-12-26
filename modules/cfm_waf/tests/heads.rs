@@ -756,7 +756,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 37, "{}", s.summary());
+    assert_eq!(s.request.len(), 61, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -790,27 +790,81 @@ fn what_runs_on_a_visitors_request() {
         }
     }
     // a word of a list that stands in one by chance (`/wp-includes/`) is no harm
-    assert!(run.len() <= 4 * uas.len(), "{run:#?}");
+    assert!(run.len() <= uas.len() * paths.len(), "{run:#?}");
 }
 
+/// Those on the query and the body (tests/body.rs).
+const BODY: [&str; 24] = [
+    "301", "303", "304", "305", "307", "309", "318", "319", "322", "323", "324", "325", "326", "327", "328", "330", "331", "334",
+    "601", "605", "606", "611", "701", "702",
+];
+
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
-/// the request's own and seven headers; or 1,000 headers), whatever it is made of, and
-/// with a fifth of the budget left.
+/// the request's own and seven headers; or 1,000 headers) with the most of a body CFM reads
+/// (32 KB), whatever it is made of, and with a fifth of the budget left.
 #[test]
 fn the_budget() {
+    const WORDS: [&str; 112] = [
+        "a", "/", ".", "%", "%2", "%25", "%252", "(", "()", "() ", "() \t", "%28%29", "%28%29 ", "{", "charset", "charset=", "charset = \"",
+        "boundary", "boundary=", ";boundary=", ";boundary=php2shel", ";boundary=nphp61", ";boundary=---", "poc boundary = ", "msie ",
+        "msie 9", "trident/", "/.git", "/.env/passwd/old/backup.zip", "/config.ph", "/api", "data:", "data:a/", "data:a/b", ";base64", ",",
+        " ", "\t", "application/a.", "wc-api", "&", "&wc-api=", "rest_route=&", "5", "sqlmap", "python-requests",
+        "../", "o:1:\"", "%2541", "%25%32%35", "onload", "onload ", "<svg onload", "cmd=a&", "&system=", "a=1&", ";wget ", "|bash", "`id`", "`a",
+        "system(", "'sys'.'tem'", "('a'.", "$a=", "$_GET[", "${@", "<?php ", "\"", "+", "+;", "/etc/passwd", "file:///", "{{7*7", "${7*", "$((6*",
+        "bxss.me", "a.bxss.me", "debug=1&", "base64,eval(", "data:,", "=javascript:",
+        "/**/", "/*", "/*!50000a*/", "'a'='a' or ", " and 123=12", "union select null ", "union/**/select ", "order by 1 ", "chr(1)||", "sleep ( 5 ",
+        "://2130706433/", "://0x7f000001", "://0177.0.0.", "${jndi:", "${${env:a:-", "${lower:j}", "%24%7b", "touch ", ";tee a.php ", "wget a>",
+        "=PHNjcmlwdD5h&", "=%50%48", "<!entity ", "<!doctype a system ", "get / http/1.", "\r\nset-cookie", "{\"a\":\"\\u003c", "\\u0024", "&_get[", "\u{3c0}", "ngrok.io/",
+    ];
     let of = |id: &str| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let six = ["104", "336", "410", "413", "602", "612"].map(of);
     // as CFM's file has them, and the other way round
     let query = ["101", "302", "306", "310", "312", "313", "314", "315", "316", "317", "320", "332", "335", "801"].map(of);
-    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).chain(query.iter().map(|r| &r[..])).collect();
-    let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 37, "{}", s.summary());
+    let body = BODY.map(of);
+    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).chain(query.iter().chain(&body).map(|r| &r[..])).collect();
+    let on = |rules: &[&str]| RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+    let there = rules.clone();
     rules.reverse();
-    let back = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+    let worst = std::thread::scope(|t| {
+        let one = |n: usize| {
+            let (there, back) = (&there, &rules);
+            t.spawn(move || {
+                let (s, back) = (on(there), on(back));
+                assert_eq!(s.request.len(), 61, "{}", s.summary());
+                let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
+                all.fold(Worst::default(), Worst::max)
+            })
+        };
+        let each: Vec<_> = (0..4).map(one).collect();
+        each.into_iter().map(|t| t.join().unwrap()).fold(Worst::default(), Worst::max)
+    });
+    let Worst { slow, dear } = worst;
+    eprintln!("the slowest: {} us, {}; the dearest: {}, {}", slow.0, slow.1, dear.0, dear.1);
+    assert!(dear.0 <= cfm_waf::request::BUDGET / 5 * 4, "{} for {}", dear.0, dear.1);
+}
+
+#[derive(Default)]
+struct Worst {
+    slow: (usize, String),
+    dear: (usize, String),
+}
+
+impl Worst {
+    fn max(self, o: Worst) -> Worst {
+        Worst { slow: self.slow.max(o.slow), dear: self.dear.max(o.dear) }
+    }
+}
+
+/// Requests made of `w`: how long the slowest took, and what the dearest needs.
+fn dearest(w: &str, s: &RuleSet, back: &RuleSet) -> Worst {
     // the least that answers everything, to 64 K, were no rule left out for what it needs
-    let price = |q: &Asked| {
-        let all = |b: usize| [&s, &back].iter().all(|s| s.ask_within(q, b).unread.is_empty() && s.ask_each(q, b).unread.is_empty());
-        let (mut no, mut yes) = (0, cfm_waf::request::BUDGET >> 16);
+    let price = |q: &Asked, least: usize| {
+        let all = |b: usize| [s, back].iter().all(|s| s.ask_within(q, b).unread.is_empty() && s.ask_each(q, b).unread.is_empty());
+        let (mut no, mut yes) = (least >> 16, cfm_waf::request::BUDGET >> 16);
+        // most need no more than the dearest so far
+        if all(least) {
+            return least;
+        }
         while yes - no > 1 {
             let mid = (no + yes) / 2;
             if all(mid << 16) {
@@ -821,61 +875,51 @@ fn the_budget() {
         }
         yes << 16
     };
-    let mut dear = (0, String::new());
-    let long = |w: &str| w.repeat(65_536 / w.len());
-    let mut worst = (0, String::new());
-    for w in [
-        "a", "/", ".", "%", "%2", "%25", "%252", "(", "()", "() ", "() \t", "%28%29", "%28%29 ", "{", "charset", "charset=", "charset = \"",
-        "boundary", "boundary=", ";boundary=", ";boundary=php2shel", ";boundary=nphp61", ";boundary=---", "poc boundary = ", "msie ",
-        "msie 9", "trident/", "/.git", "/.env/passwd/old/backup.zip", "/config.ph", "/api", "data:", "data:a/", "data:a/b", ";base64", ",",
-        " ", "\t", "application/a.", "wc-api", "&", "&wc-api=", "rest_route=&", "5", "sqlmap", "python-requests",
-        "../", "o:1:\"", "%2541", "%25%32%35", "onload", "onload ", "<svg onload", "cmd=a&", "&system=", "a=1&", ";wget ", "|bash", "`id`", "`a",
-        "system(", "'sys'.'tem'", "('a'.", "$a=", "$_GET[", "${@", "<?php ", "\"", "+", "+;", "/etc/passwd", "file:///", "{{7*7", "${7*", "$((6*",
-        "bxss.me", "a.bxss.me", "debug=1&", "base64,eval(", "data:,", "=javascript:",
-    ] {
-        let v = long(w);
-        let v = v.as_bytes();
-        // seven lines of it where each rule looks, then the same in lines that are no rule's
-        for own in [
-            &[&b"User-Agent"[..], b"Content-Type", b"Referer", b"Authorization", b"Host", b"Range", b"Transfer-Encoding"][..],
-            &[&b"X-A"[..]; 7],
-            &[&b"Content-Type"[..]; 7],
-            &[&b"User-Agent"[..]; 7],
-            &[&b"Authorization"[..]; 7],
-        ] {
-            let lines: Vec<(&[u8], &[u8])> = own.iter().map(|k| (*k, v)).collect();
-            // with no User-Agent, rule 201 asks the rest
-            let few: Vec<(&[u8], &[u8])> = lines.iter().filter(|l| l.0 != b"User-Agent").copied().collect();
-            // the request's own line is a path, or half of it a query
-            for (heads, at) in [(&lines, v.len()), (&few, v.len()), (&lines, v.len() / 2), (&few, v.len() / 2)] {
-                let (path, query) = v.split_at(at);
-                let q = Asked { method: b"POST", uri: Some(path), raw_uri: Some(v), query: Some(query), headers: heads, ..Asked::default() };
-                let from = std::time::Instant::now();
-                let a = s.ask(&q);
-                let took = from.elapsed().as_micros();
-                assert!(a.unread.is_empty() && a.faults.is_empty(), "{w}: {:?}", a.unread);
-                let p = price(&q);
-                if p > dear.0 {
-                    dear = (p, format!("{w} in {} {} {at}", String::from_utf8_lossy(own[1]), heads.len()));
-                }
-                if took > worst.0 {
-                    worst = (took, format!("{w} in {}", String::from_utf8_lossy(own[1])));
-                }
-            }
-        }
-        // 1,000 short lines
-        let v = &v[..v.len().min(400)];
-        let names: Vec<Vec<u8>> = (0..1000).map(|i| format!("x-{}", i / 2).into_bytes()).collect();
-        let many: Vec<(&[u8], &[u8])> = names.iter().map(|k| (&k[..], v)).collect();
-        let q = Asked { method: b"POST", uri: Some(v), raw_uri: Some(v), headers: &many, ..Asked::default() };
+    let mut worst = Worst::default();
+    let mut see = |q: &Asked, what: &dyn Fn() -> String| {
         let from = std::time::Instant::now();
-        assert!(s.ask(&q).unread.is_empty(), "{w}");
-        let took = from.elapsed().as_micros();
-        dear = dear.clone().max((price(&q), format!("{w} in 1,000 lines")));
-        if took > worst.0 {
-            worst = (took, format!("{w} in 1,000 lines"));
+        let a = s.ask(q);
+        let took = from.elapsed().as_micros() as usize;
+        assert!(a.unread.is_empty() && a.faults.is_empty(), "{}: {:?}", what(), a.unread);
+        let p = price(q, worst.dear.0);
+        if p > worst.dear.0 {
+            worst.dear = (p, what());
+        }
+        if took > worst.slow.0 {
+            worst.slow = (took, what());
+        }
+    };
+    let v = w.repeat(65_536 / w.len());
+    let v = v.as_bytes();
+    let half = &v[..v.len() / 2];
+    // seven lines of it where each rule looks, then the same in lines that are no rule's
+    for own in [
+        &[&b"User-Agent"[..], b"Content-Type", b"Referer", b"Authorization", b"Host", b"Range", b"Transfer-Encoding"][..],
+        &[&b"X-A"[..]; 7],
+        &[&b"Content-Type"[..]; 7],
+        &[&b"User-Agent"[..]; 7],
+        &[&b"Authorization"[..]; 7],
+    ] {
+        let lines: Vec<(&[u8], &[u8])> = own.iter().map(|k| (*k, v)).collect();
+        // with no User-Agent, rule 201 asks the rest
+        let few: Vec<(&[u8], &[u8])> = lines.iter().filter(|l| l.0 != b"User-Agent").copied().collect();
+        // the request's own line is a path, or half of it a query
+        for (heads, at) in [(&lines, v.len()), (&few, v.len()), (&lines, v.len() / 2), (&few, v.len() / 2), (&lines, 0)] {
+            let (path, query) = v.split_at(at);
+            let q = Asked {
+                method: b"POST", uri: Some(path), raw_uri: Some(v), query: Some(query), headers: heads,
+                body: Some(half), body_budget: half.len(), ..Asked::default()
+            };
+            see(&q, &|| format!("{w} in {} {} {at}", String::from_utf8_lossy(own[1]), heads.len()));
         }
     }
-    eprintln!("the slowest: {} us, {}; the dearest: {}, {}", worst.0, worst.1, dear.0, dear.1);
-    assert!(dear.0 <= cfm_waf::request::BUDGET / 5 * 4, "{} for {}", dear.0, dear.1);
+    // 1,000 short lines
+    let short = &v[..v.len().min(400)];
+    let names: Vec<Vec<u8>> = (0..1000).map(|i| format!("x-{}", i / 2).into_bytes()).collect();
+    let many: Vec<(&[u8], &[u8])> = names.iter().map(|k| (&k[..], short)).collect();
+    let q = Asked {
+        method: b"POST", uri: Some(short), raw_uri: Some(short), headers: &many, body: Some(half), body_budget: half.len(), ..Asked::default()
+    };
+    see(&q, &|| format!("{w} in 1,000 lines"));
+    worst
 }

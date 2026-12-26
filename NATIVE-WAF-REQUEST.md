@@ -1,7 +1,7 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
-(what that changed is in the text). Steps A (engines 7 and 8) and B (engine 9) are in
+(what that changed is in the text). Steps A (engines 7 and 8), B (engine 9) and C (engine 10) are in
 cfm-edge ("As built" at the end); which of its rules CFM asks in shadow is in its
 `docs/waf.md`.** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
@@ -171,8 +171,8 @@ Most general rules read not the request but a text made from it once:
 | `scan_args` | `get_norm_args`, `_wide` | the query, 2 KB or 8 KB | 306, 310 to 317, 335, 801 |
 | `scan_all` | `get_norm_ab` | query `&` body, each to its own budget, JSON escapes undone | most of step C |
 | `scan_body` | `get_norm_body` | the body alone, the same way | 330 |
-| `body_lower` | `get_body_lc` | the first 2 KB of the body, lowercase, not decoded | 322 to 325, 327 |
-| SQL texts | `get_sqli_ua`, `_ab` | `scan_query` and `scan_all` without SQL comments, two forms each; the query is stripped by other rules than the body | 301, 309, 319, 334 |
+| `scan_marks` | `get_scan_ua`, `get_body_lc` | `scan_query`, and the first 2 KB of the body, lowercase, not decoded | 322 to 325, 327 |
+| `sql_query`, `sql_post`, each also `_ws` | `get_sqli_ua`, `_ab` | `scan_query` and `scan_all` without SQL comments, two forms each; the query is stripped by other rules than the body | 301, 309, 319, 334 |
 
 320 also reads the query with `+` as a space, 332 each parameter by itself,
 605 and 606 the raw bytes, 702 a longer query. Those are their checks' own.
@@ -328,7 +328,7 @@ or said otherwise:
   Such a rule reads only `uri`, `raw_uri`, `query`, `host`, `cookie` and `header`;
   a body's rule reads none of the first five. An engine 6 leaves it out by its
   `engine_min`, and everything else in the file runs.
-- **The call has no body fields yet.** Both structs start with their size, so they
+- **The call has no body fields yet** (they came with engine 10). Both structs start with their size, so they
   come with step C, behind the others, and an older caller stays understood. The
   same goes for a hit's number and flags: there, and 0.
 - **A value the caller does not give matches nothing**, a negated operator
@@ -341,7 +341,7 @@ or said otherwise:
   most 128 bytes: 410 and 413 give the file's name so.
 - **Left to the Lua's translator** for 104: the host that is cPanel's web disk
   (point 10). The path `/remote.php/` and cPanel's own `/cpsessN/` are in the rule.
-- **The budget is 4 MB of matching** a request, as a body's (8 since engine 8, 10 since engine 9, below). CFM's edge takes
+- **The budget is 4 MB of matching** a request, as a body's (8 since engine 8, 10 since engine 9, 18 since engine 10, below). CFM's edge takes
   header lines of 64 KB: a path, a User-Agent, an Accept and a Host of 64 KB each,
   beside 990 other headers or four lines of white space, are answered by all six in under 1 ms, whatever they
   are made of (`tests/request.rs`). What the transforms leave of a value is made
@@ -445,3 +445,60 @@ or said otherwise:
 
   An 8 KB query of 1,150 parameters with a quote in each took 13 % more at first: 332
   searched for two dozen names in each. It looks for all of them in one walk now.
+
+## As built: engine 10, the 24 rules of step C
+
+`cfm_waf/src/body.rs`, `cfm_waf/src/shell.rs` and the body's texts in
+`cfm_waf/src/texts.rs`; compared with CFM's whole `waf.check()`, these rules alone, in
+`tests/body.rs`.
+
+- **The call gives the body** behind the other fields: the bytes the Lua holds (32 KB at
+  most) and `body_budget`, how many of them CFM's shared text reads of that Content-Type
+  (`util.body_budget`). The Lua works the number out, so an operator's own limit for it is
+  the engine's too. An older caller's struct ends in front of them: it has no body.
+- **Nine texts more** (section 2). `scan_post` and the two `sql_post` are empty but for a
+  POST with a body, as the Lua's rules on them do not run otherwise. A text that would be
+  the same bytes as another is that one.
+- **Data where it can be:** 303, 305, 309, 319, 322 to 325, 327, most of 301 and 334. The
+  rest are checks, one for each of the Lua's functions, or for each of the texts such a
+  function reads.
+- **What stays in the Lua's translator:** 330 for someone logged in or on a CMS's admin
+  pages, 701's `ftp://` under `/wp-admin/`. 307 gives its hit the number 1 where the entity
+  is from elsewhere, which its block needs. 328 looks through the headers in the order they
+  were sent, the Lua in none: of two that hit either may name the other, so what is compared
+  is that both hit on a header, and that both say a kind that may challenge or both one
+  that never does.
+- **`gate.rs` has two tables of strings now**, one for a request's own values and one for
+  the texts, each with its own 128 groups: in one table the strings of 24 rules more let six
+  rules run on a plain GET. A pattern that no string starts (`union` and then `select`)
+  has its strings looked for in front of it. 601 waits for a raw control character. A
+  visitor's page runs one rule at most, mostly none.
+- **The budget is 18 M units** (10 before): the dearest request found, 512 KB of headers
+  and 32 KB of body of the rules' own words, takes 13 M of it with all 61 rules
+  (`the_budget`), 7 to 15 ms. Nothing a browser sends comes near.
+- **Evidence:** 3 million made requests, each asked of the engine and of the whole
+  `waf.check()`: no difference at the end. Each of the 197 answers the 24 rules can give
+  (a rule, its tag, of a header or not) came more than 1,000 times, and each rule had
+  more than 4,000 near misses. 2,300 of them are recorded (`tests/fixtures/body.tsv`, also
+  in CFM, whose own test runs its Lua and translators on them). The independent review
+  asked 250,000 more, built around odd bytes and the ends of each window, and found one
+  difference: 331 and an escaped quote on the last byte of a command's 4 KB. It is fixed,
+  in the made requests now, and four cases by hand.
+- **What it costs**, as before, with all 61 rules in shadow against none (2026-12-26). The
+  machine was slower than the day's earlier runs: the 37 rules of steps A and B, 5 to 7 µs
+  on a plain GET then, are 9 to 11 in this one, so what step C adds is told apart:
+
+  | Request | all 61 rules | of it step C |
+  |---|---|---|
+  | GET, no query | 11 to 12 µs: **over the 8 of section 7 on this run** | 1 to 2 µs |
+  | GET, 190-byte query | 16 to 24 µs (18 allowed) | 5 µs |
+  | login form, 100 bytes | 23 to 26 µs (10 %) | 7 to 9 µs |
+  | form 2 KB, 36 KB; JSON 38 KB; photo 200 KB | 4.5 %, 2.2 %; 3.1 %; 2.4 % | |
+  | 8 KB query | 0 to 3 %, 9 % for one of SQL | |
+  | 32 KB of JSON made of the rules' words, nine kinds | 1 to 6 %, 10 % for one of SQL | |
+  | 980 headers | 70 to 78 µs, about 50 %: over its limit, as before | |
+
+  At 100 requests a second the whole phase is about 0.2 % of a core. In shadow the Lua
+  does the same work beside it. Of the engine's own time a plain GET takes 3 to 4 µs, the
+  rest is the call. 304's base64 decoder went letter by letter at first and took a third
+  of the time of a plain 2 KB form.

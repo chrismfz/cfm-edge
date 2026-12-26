@@ -1,13 +1,36 @@
 -- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
--- tests/names.rs, tests/request.rs and tests/heads.rs: CFM's own functions,
+-- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs and tests/body.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
+-- what nginx's does: up to the first `=`, none of a byte that is no digit or of a digit
+-- left alone
+local digit = {}
+for i = 1, 64 do
+  digit[("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"):byte(i)] = i - 1
+end
+local function decode_base64(s)
+  s = s:match("^[^=]*")
+  if #s % 4 == 1 then return nil end
+  local out, bits, n = {}, 0, 0
+  for i = 1, #s do
+    local d = digit[s:byte(i)]
+    if not d then return nil end
+    bits, n = bits * 64 + d, n + 6
+    if n >= 8 then
+      n = n - 8
+      local low = 2 ^ n
+      out[#out + 1] = string.char(math.floor(bits / low))
+      bits = bits % low
+    end
+  end
+  return table.concat(out)
+end
 _G.ngx = {
   now = function() return 0 end,
   log = function() end,
-  decode_base64 = function() error("only the edge has it: tests/t/cfm_waf.t") end,
+  decode_base64 = function(s) return decode_base64(s) end,
   ERR = 0, WARN = 1, INFO = 2,
 }
 package.path = arg[1] .. "/configs/lua/?.lua"
@@ -187,6 +210,39 @@ end)
 checks.rule_332 = headed(function(_, _, _, _, q) return det.detect_php_code_args(u.cap(q, u.uri_scan_cap())) end)
 checks.rule_335 = headed(function(_, _, uri, _, q) return det.detect_probe_marker(uri, u.scan_str(uri, q), args2k(q)) end)
 checks.rule_801 = headed(function(_, _, _, _, q) return det.detect_debug_toggles(q, args2k(q)) end)
+-- step C (tests/body.rs): CFM's own check() with these rules alone, each hit behind its
+-- id. The query, the body, then the headers; every mode the one that ends nothing.
+local waf = require("cfm_waf")
+local bodied
+function checks.step_c(s)
+  if not bodied then
+    bodied = {}
+    for k in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "disabled") end end
+    for _, k in ipairs({ "sqli", "js_proto", "b64_injection", "php_wrappers", "xxe", "sqli_blind_lexical",
+                         "superglobal_override", "sqli_union_variant", "reverse_shell", "persistence", "rootkit_artifacts",
+                         "lolbin", "java_deserialize", "coinminer", "log4shell", "xss_body", "shell_write_exec",
+                         "sqli_shape", "ctrl_chars", "crlf_injection", "http_smuggling", "bad_utf8", "ssrf", "c2_tunnel" }) do
+      waf.set_rule("rule_" .. k, "challenge_v2")
+      bodied[assert(waf.rule_id_for("rule_" .. k), k)] = true
+    end
+  end
+  local n, e = s:match("^(%d+):()")
+  local body, rest = s:sub(e, e + n - 1), s:sub(e + n)
+  return headed(function(h, method, uri, raw, query)
+    local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
+                ip = "192.0.2.1", cookie = u.header_string(h.cookie) }
+    local _, _, _, _, hits = waf.check(c)
+    local out = {}
+    for _, x in ipairs(hits or {}) do
+      local id = x.waf_rule_id
+      assert(bodied[id], id)
+      if id == 307 and det.xxe_external_entity(body) then x.reason = x.reason .. "/1" end
+      out[#out + 1] = id .. "=" .. x.reason
+    end
+    table.sort(out)
+    return table.concat(out, " ")
+  end)(rest)
+end
 local fns = {
   lua_normalize = u.normalize,
   json_unescape_ascii = u.json_unescape_ascii,
