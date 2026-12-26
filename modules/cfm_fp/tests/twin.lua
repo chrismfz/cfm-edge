@@ -1,6 +1,6 @@
--- The other side of tests/lua.rs: CFM's cfm_ja4.lua, its hello() and then its
+-- The other side of tests/lua.rs: cfm_ja4.lua next to this file, its hello() and then its
 -- lookup(), as the edge runs them. Run with LuaJIT:
---   luajit twin.lua <a checkout of chrismfz/cfm>
+--   luajit twin.lua <this directory>
 -- A line in: the ciphers and the extensions in hex ("-": none), the legacy
 -- version, 1 for a QUIC connection. A line out: ja4, ja4n, qtp ("-": none).
 local bit = require "bit"
@@ -80,7 +80,7 @@ package.loaded["ngx.ssl"] = {
 }
 _G.ngx = { var = { binary_remote_addr = "\127\0\0\1", server_port = "443" } }
 
-package.path = arg[1] .. "/configs/lua/?.lua"
+package.path = arg[1] .. "/?.lua"
 local ja4 = require "cfm_ja4"
 local function unhex(s)
   return s == "-" and "" or (s:gsub("..", function(h) return string.char(tonumber(h, 16)) end))

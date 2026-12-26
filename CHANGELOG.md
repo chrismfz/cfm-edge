@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Security
+- **No Lua in the edge can read a site's private key from the certificate
+  store.** `cfm_certs_lookup_v1` copied the certificate and, asked for it, the
+  key. It now answers the version and the matched name only; anything else is a
+  bad argument. CFM asks for nothing else.
 - **The body facts mark an upload whose files hold the body's own multipart
   delimiter (`glued=1`).** PHP may read such a body differently from the
   scanner, whatever limits the host sets, so the parts listed cannot vouch for
@@ -21,13 +25,30 @@ Fixed / Hardened / Security / Removed**.
   default (no limit); set, it works as before. What a request can make the
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
+### Removed
+- **The switches and the code of the certificate store's earlier phases
+  (NATIVE-CERTS.md, step C).** `own=on`, which CFM's config ships, answers
+  every handshake as before. `serve=`, `parse=`, `callback=` and `alone=` are
+  still accepted, do nothing, and are named in one warn line. Gone with them:
+  the hook in lua-nginx-module, five exported names nothing asks for, and the
+  package's `certs-serve-guard`.
+  **At this upgrade the package being replaced prints three "cfm-edge certs serve
+  guard: WARNING: the cfm-edge now installed lacks ... (an older build)" lines on a
+  node that still has `/etc/cfm-edge/cfm-certs.conf`, the first ending "the
+  certificate store is back to shadow and serves nothing". It is not true:** that
+  guard edits the file, which no current config reads.
+  Going back to the Lua's store (CFM 2026.12.25-1.195219, then `cfm edge certs
+  own off`) still works. `own on` is then refused by that CFM, and its phases
+  before `own=on` need cfm-edge 1.31.11-20261226.195734 too: NATIVE-CERTS.md,
+  "The way back to the Lua", has the line to write by hand.
+
 ### Added
 - **`$cfm_ja4`, `$cfm_ja4n` and `$cfm_qtp`: the TLS fingerprints, computed by the
   edge itself** from each ClientHello, on every TLS port, the panel's and HTTP/3
   included (NATIVE-FP.md). On as soon as it is installed; it decides nothing, and
-  no handshake waits for it or fails by it. A CFM of the same day or later logs
-  these; its Lua still computes its own, as the fallback, and compares the two
-  (`edge_health`, `native-fp`). `cfm_fp off;` in the http block turns it off.
+  no handshake waits for it or fails by it. A CFM of the same day logs these and
+  compares them with its Lua's; a later one has no other source (`edge_health`,
+  `native-fp`, says how many connections have them). `cfm_fp off;` in the http block turns it off.
   `cfm_native_status_v1` says `"fp":{"state":"on"}`.
 - **`cfm_geo_table`: the table is there before the first request.** After a
   restart or a hot upgrade the workers served for a moment without it, and CFM's

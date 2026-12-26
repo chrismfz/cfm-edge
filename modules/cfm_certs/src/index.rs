@@ -131,7 +131,7 @@ impl Index {
     }
 
     /// As [`Index::build_owned_failed`], with a further check on every entry
-    /// that passes the shape check (the loader's OpenSSL parse, `parse=on`),
+    /// that passes the shape check (the loader's OpenSSL parse, `own=on`),
     /// in the dump's order, as the Lua's `store_pair` refuses entry by entry.
     /// The index returned is still the shape check's alone (what the daemon's
     /// blob must equal); [`Checked`] says how the check changes it: a name
@@ -183,7 +183,7 @@ impl Index {
 
     /// [`Index::keep_old`] from a blob (the loader's current half): only
     /// the kept pairs are copied, never the rest of the blob, and only those
-    /// `accept` takes (the loader's parse, `parse=on`: a pair loaded before it
+    /// `accept` takes (the loader's parse, `own=on`: a pair loaded before it
     /// is not kept if it does not parse).
     pub fn keep_old_from_blob(
         &mut self,

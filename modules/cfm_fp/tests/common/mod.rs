@@ -76,7 +76,7 @@ pub fn param(id: u64, value: &[u8]) -> Vec<u8> {
     [varint(id), varint(value.len() as u64), value.to_vec()].concat()
 }
 
-/// The hello of CFM's scripts/tests/cfm_ja4_test.lua ("V1"): Chrome's shape,
+/// The hello of CFM's cfm_ja4_test.lua ("V1"): Chrome's shape,
 /// GREASE included.
 pub fn chrome_ciphers() -> Vec<u8> {
     u16s(&[

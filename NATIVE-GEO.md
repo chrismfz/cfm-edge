@@ -416,7 +416,7 @@ back and why.
   lines of Lua serve it. Read-only, no lock a request waits on, no
   walk over a table.
 - **One answer for the node.** The counters `cfm_certs` has today
-  (`cfm_certs_callback_stats_v1`) are each worker's own, so an endpoint on top
+  (`cfm_certs_callback_stats_v1`, gone since) are each worker's own, so an endpoint on top
   of them would show another number at every refresh. The counters go to shared
   memory, and what is truly a worker's (its generation, its last error) is
   listed per worker.

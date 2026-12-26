@@ -1,8 +1,9 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-26: F1 to F3 are written, in no package yet.** The
-edge's values are the ones CFM reads; CFM's Lua still computes its own, as the
-fallback and to compare. It is CFM's
+**Status, 2026-12-26: F1 to F3 run on all 8 nodes since 22:16 (Athens); F4 is
+written, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the ones CFM
+reads, and with F4 the only ones: its Lua for them is gone from CFM
+(`edge-native/0004-client-hello-fingerprints` there). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -11,7 +12,7 @@ the fingerprints on the connection itself, and every request reads them as
 variables, instead of Lua computing some at the handshake and rebuilding the
 rest on every request.
 
-## Today
+## Before (the state F1 started from)
 
 | Value | Made by | When | Read by |
 |---|---|---|---|
@@ -36,7 +37,7 @@ So an error in the `tls_fp` or in the SYN changes who is challenged on every
 node, at once. The JA4, `ja4n` and `qtp` decide nothing, which makes them the
 safe piece to move first.
 
-`cfm_ja4.lua` hands its value from the handshake to the request through a
+`cfm_ja4.lua` handed its value from the handshake to the request through a
 per-worker LRU keyed on the address of OpenSSL's `SSL` object. Addresses are
 reused, so it also checks the port and the client address. It works (below),
 but it is the fragile part: state on the connection needs none of it.
@@ -121,7 +122,7 @@ whose first part is laid out as JA4T. Not legal advice.
 **Where it hooks.** nginx 1.31's `ngx_ssl_client_hello_callback()` runs on every
 TLS listener, QUIC included. Where the Lua block exists, lua-nginx-module calls
 that function itself before its Lua. A new patch, `0008`, calls a function
-pointer at its start when set, as `patches/lua-nginx-module/0002` does for
+pointer at its start when set, as `patches/lua-nginx-module/0002` (gone since) did for
 certificates. The hook returns nothing: it cannot fail or delay a handshake.
 
 **Where it is kept.** In the `SSL` object's ex_data, freed with it: one small
@@ -191,10 +192,19 @@ directive starts.
   logs and counts only: the `ua_stack` button wants a web solve. In one release
   with F1 and F2 (operator, 2026-12-26): nothing decides from the values, the
   Lua still computes its own, and the comparison goes on.
-  *Gate, before F4:* 24 hours on all 8 with 0 differ and nothing only the Lua
-  has.
+  *Gate, before F4* (operator, 2026-12-26; it was 24 hours): 1,000,000 new
+  connections and 500 over HTTP/3 on the fleet with 0 differ and nothing only the
+  Lua has, the workers' memory level, no crash. *Met* on 2026-12-27 at 00:50
+  (Athens), after two and a half hours on all 8: 1,043,456 connections and 770
+  over HTTP/3 the same, 0 differ, nothing only the Lua or only the edge; 2,963
+  panel connections, none without; workers at 39 to 96 MB, no crash. *Next to it:* 1,065,782 random,
+  broken and chosen hellos through both, 0 differ.
 - **F4, the JA4's Lua goes.** `cfm_ja4.lua` and the hello block, once every node
-  runs an edge that carries F2, with the `edge-native/` record.
+  runs an edge that carries F2, with the `edge-native/` record. `native-fp` then
+  counts the connections with and without a fingerprint. `cfm_fp off;` no longer
+  brings a Lua back: nothing is reported. *The way back* is the CFM package
+  before it, on any cfm-edge. The Lua stays here as the frozen twin of
+  `modules/cfm_fp/tests/lua.rs`.
 - **F5, the tuple.** Once per connection, compared byte for byte with the Lua's
   before it is used. *Gate:* 0 differ over every request of a day on all 8,
   because a different `tls_fp` moves the group challenge and the asks, not only

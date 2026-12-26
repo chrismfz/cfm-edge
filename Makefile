@@ -139,7 +139,7 @@ sources: ## Fetch + verify every pinned input into SOURCES/ (sha256, PGP, git pi
 stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	rm -rf $(TOPDIR) && mkdir -p $(TOPDIR)/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 	cp -p SOURCES/*.tar.gz $(TOPDIR)/SOURCES/
-	cp -p packaging/rpm/cfm-edge.service packaging/rpm/cfm-edge.logrotate packaging/rpm/nginx.conf packaging/rpm/cfm-edge-upgrade-restart.sh packaging/rpm/cfm-edge-certs-serve-guard.sh packaging/rpm/elf-hardening-check.sh packaging/rpm/cfm-edge.tmpfiles $(TOPDIR)/SOURCES/
+	cp -p packaging/rpm/cfm-edge.service packaging/rpm/cfm-edge.logrotate packaging/rpm/nginx.conf packaging/rpm/cfm-edge-upgrade-restart.sh packaging/rpm/elf-hardening-check.sh packaging/rpm/cfm-edge.tmpfiles $(TOPDIR)/SOURCES/
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
@@ -294,18 +294,17 @@ smoke-el8 smoke-el9 smoke-el10: ## Smoke the rpm built for that EL (dist/elN) in
 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10: ## CFM's real edge config + Lua on that EL's rpm (CFM_DIR=../cfm)
 	tools/container-build.sh $(subst cfm-conf-el,,$@) cfm-conf
 
-lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, certs-serve-guard, config-files, waf-tolerance and check-deps tests
+lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, waf-tolerance and check-deps tests
 	for f in tools/*.sh tests/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do bash -n "$$f"; done
 	shellcheck -S warning tools/*.sh tests/*.sh packaging/rpm/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
 	python3 -m py_compile tools/*.py
 	python3 tools/gen-html-entities.py --check
 	bash tests/upgrade-restart_test.sh
-	bash tests/certs-serve-guard_test.sh
 	bash tests/config-files_test.sh
 	bash tests/waf-tolerance_test.sh
 	python3 tests/check-deps_test.py
 
-test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cfm_waf and cfm_fp against CFM's Lua too), with the host's cargo, php and luajit (CFM_DIR=../cfm)
+test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cfm_waf against CFM's Lua too, cfm_fp against the Lua it replaced), with the host's cargo, php and luajit (CFM_DIR=../cfm)
 	command -v php >/dev/null || { echo "test-rust: needs php (the PHP the scanner is compared with)" >&2; exit 1; }
 	cd modules/cfm_body && CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
 	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && [ -f "$$cfm/configs/lua/cfm_waf_util.lua" ] && command -v luajit >/dev/null \
@@ -313,7 +312,7 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	  cd modules/cfm_waf && CFM_WAF_LUA="$$cfm" CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
 	cd modules/cfm_certs && cargo test --locked --release
 	cd modules/cfm_geo && cargo test --locked --release
-	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && cd modules/cfm_fp && CFM_FP_LUA="$$cfm" cargo test --locked --release
+	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh

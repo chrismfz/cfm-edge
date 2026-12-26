@@ -288,8 +288,8 @@ lookup (G5, first step). Left: the Lua is deleted.
 
 **Native client fingerprints** (JA4, its resumption-free form, the QUIC
 parameters, later the `tls_fp` tuple, kept on the connection instead of in a Lua
-LRU): plan in `NATIVE-FP.md` (2026-12-26); F1 to F3 are written: CFM
-reads the edge's, and its Lua is the fallback and the comparison. The
+LRU): plan in `NATIVE-FP.md` (2026-12-26); F1 to F3 run on all
+8 nodes, and F4 is written: CFM's Lua for them is gone. The
 cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 
@@ -962,7 +962,7 @@ Done (spec `--without-*`):
         disagree. Done 2026-12-18: CFM #2142 (`cfm edge certs serve
         on|off`, its guard before every edge start and on CFM's deploy,
         `edge_health` check K), and this package's own step on a
-        downgrade (`certs-serve-guard-<version>.sh`, a path per build so
+        downgrade (`certs-serve-guard-<version>.sh`, gone since step C, a path per build so
         the replaced package runs its own copy, from the rpm's preun and
         the .deb's postrm `upgrade`, which run after the older package's
         files are in place and before this one's are removed: measured

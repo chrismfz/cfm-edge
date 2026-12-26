@@ -1,7 +1,7 @@
 From: cfm-edge
 Subject: [PATCH] cfm_SSL_client_hello_get0_extensions_raw: the raw extensions block
 
-For CFM's JA4 (cfm_ja4.lua, read over LuaJIT FFI in ssl_client_hello_by_lua).
+For CFM's JA4 (ngx_cfm's cfm_fp; before it a Lua, over LuaJIT's FFI).
 OpenSSL's ClientHello accessors (SSL_client_hello_get1_extensions_present,
 SSL_client_hello_get0_ext) return only the extensions OpenSSL itself knows:
 tls_collect_extensions() records nothing for an unknown type. Real browsers

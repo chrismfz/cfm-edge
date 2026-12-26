@@ -180,159 +180,120 @@ transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; eng
 `header`, `body_status`, `php`, `lowercase`, `pm`, `pm_all`, `eq`,
 `php_file_start`). A change to `cfm_waf` runs `make fuzz-waf` before a canary.
 
-## The certificate store (`cfm_certs_shadow`, shadow)
+## The certificate store (`cfm_certs_shadow`)
 
-`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [serve=on|off] [blob=on|off] [shrink_hold=<time>] [parse=on|off] [callback=on|off] [alone=on|off] [own=on|off];` in
+`cfm_certs_shadow <path> [max=<size>] [interval=<time>] [owner=<uid>] [blob=on|off] [shrink_hold=<time>] [own=on|off];` in
 the http block (default `max=96m`, one half of the zone; `interval=10s`;
 `owner=0`: only a root-owned file, as the daemon writes it, in a directory
-only root or `owner=` can write) loads the cfm
-daemon's sslcollector snapshot into shared memory with the edge Lua's rules
-(`../cfm_certs`) and checks it from every worker. It serves nothing yet:
-the design, the safety terms and the phases are in ROADMAP.md §4. Without
-the directive nothing is set up and each process says so at info
+only root or `owner=` can write) loads the cfm daemon's sslcollector snapshot
+into shared memory (`../cfm_certs`) and checks it from every worker. With
+`own=on` it answers every TLS handshake; without it, it serves nothing (the
+directive's name is from that first phase). The design and its history:
+`NATIVE-CERTS.md`, ROADMAP.md §4. Without the directive nothing is set up and
+each process says so at info
 (`ngx_cfm: cfm_certs_shadow not set: no certificate store`).
 
-For phase 3a the binary exports `cfm_certs_lookup_v1` for LuaJIT's FFI (CFM's
-`sslcollector.lua` asks it next to its own store on a sample of handshakes
-and logs a disagreement; it still serves from its own store). The answer is
-copied into the caller's buffer with no lock (the half it reads is pinned
-in a slot of the worker's own, and the loader never writes or zeroes a
-pinned half: `cfm_certs::readers`); without the
-directive it answers "not configured" (`-1`), so removing the drop-in turns
-the comparison off. C declaration and results: `src/certs.rs`
-(`CfmCertsAnswerV1`, `LOOKUP_*`) and ROADMAP.md §4 3a; a change to the
-call or the struct is a new symbol (`_v2`). `smoke.sh` and the
-rpm's `%check` fail a binary that does not export it.
+`serve=`, `parse=`, `callback=` and `alone=` were the switches of the phases
+before `own=on`. They are taken and ignored, with one warn line: a node's old
+drop-in must not fail `-t`.
 
-For phase 3b (ROADMAP.md §4) the same lookup takes `opts` bit 2 (copy no PEM:
-the version and the matched name only, for the Lua's object cache), opens a
-generation its worker already found good without the full check
-(`BlobView::open_trusted`: the O(1) part of `open`, fuzzed for no panic on
-any bytes and for the index's answers), and the directive takes
-`serve=on` (off when absent): `cfm_certs_serve_v1()` answers 1 in each worker
-of a configuration that says so, 0 otherwise. The switch is read by CFM's Lua;
-an older cfm-edge refuses the parameter, so it goes off before a downgrade.
+**`own=on`** (off when absent). At postconfiguration the module puts its own
+certificate callback on every TLS server, in place of the Lua's where a
+server has an `ssl_certificate_by_lua` block, and says on how many at info.
+The Lua is never asked: what the store cannot answer gets the server's own
+certificate, and the handshake goes on. A server whose `ssl_certificate` has a
+variable keeps nginx's callback (a warn line).
+- What it cannot answer: a name it lacks, a client with no name, no reader
+  slot, an empty or damaged store, a pair OpenSSL refuses, a pair set aside,
+  and everything once the breaker is open. An expired certificate is served,
+  and a store behind its file goes on serving (a warn line after 30
+  intervals).
+- Every pair is parsed with OpenSSL at load. An entry whose certificate, chain
+  or key does not parse (an encrypted key too: there is no password), or
+  whose key is not its certificate's, is refused: a warn line names it, a name
+  keeps the dump's last good entry, and one with none keeps its current pair
+  (`keep_old`). The `loaded` line counts them in `fail=` and says `parse_ms=`.
+  Each process parses a pair once (by its content's SHA-256, the last two
+  loads' pairs kept). A daemon's blob with such a pair is not used: the file
+  is parsed.
+- The breaker opens when two workers die in the callback within 10 minutes:
+  the server's own certificate for every name, until `own=` is turned off and
+  on again, or a restart. If both died on the same pair, that pair is set aside
+  instead (8 at most): its names get the server's own certificate, with an
+  error line that names one, until the store no longer holds that pair (a
+  renewal) or `own=` goes off.
+- A worker that starts with an empty store loads it before it takes
+  connections (one loads, the others wait 3 s at most).
+- Each worker's summary every 10 minutes: `cfm_certs_callback: since start
+  set=… miss=… … us=<p50>/<p99> cache=<pairs>`, the counts since the worker
+  started, the times of the last 256 set, from the callback's first line.
 
-For phase 3c the CFM daemon writes `dump.blob` and `dump.manifest` next to
+What other code asks, by exported name (`-Wl,-E`; `smoke.sh` and the rpm's
+`%check` fail a binary without them):
+- `cfm_certs_own_v1()`, whether the store can serve the node: 0 `own=` is
+  off, 1 it can, 2 the breaker is open, 3 it is empty, 4 damaged (3 and 4
+  after 5 s, or at once when the load at the start failed). CFM's
+  `/__ssl_debug` answers 503 for 2, 3 and 4, and its failsafe takes the edge
+  out of the path. A worker whose store did not start says 4. A name the store
+  lacks, a store behind its file and a worker without a reader slot are none
+  of them.
+- `cfm_certs_callback_v1()`: 0 off, 1 on, 2 on with the breaker open.
+- `cfm_certs_aside_v1()`: how many pairs are set aside.
+- `cfm_certs_counts_v1(uint64_t *exact, uint64_t *wild)`: how many names and
+  wildcard zones the store holds.
+- `cfm_certs_blob_v1()`: whether `blob=on`.
+- `cfm_certs_lookup_v1`: the store's state and version, and whether it has a
+  certificate for a name and under which. It copies the version and the
+  matched name into the caller's buffer, never a certificate or a key (`opts`
+  is 2; anything else is a bad argument), with no lock: the half it reads is
+  pinned in a slot of the worker's own, and the loader never writes or zeroes
+  a pinned half (`cfm_certs::readers`). Without the directive it answers "not
+  configured" (`-1`). C declaration and results: `src/certs.rs`
+  (`CfmCertsAnswerV1`, `LOOKUP_*`); a change to the struct is a new symbol
+  (`_v2`).
+
+A generation its worker already found good is opened without the full check
+(`BlobView::open_trusted`: the O(1) part of `open`, fuzzed for no panic on any
+bytes and for the index's answers).
+
+**`blob=on`.** The CFM daemon writes `dump.blob` and `dump.manifest` next to
 `dump.json`. Each load reads the manifest through the directory its read of
 the file checked, and, when it is bound to the file just read (its size and
-sha256, OpenSSL's `SHA256`), the blob it names. Without `blob=on` the blob
-is only compared with the file's own encoding (`blob=same|differs|...` on
-the `loaded` line, step 2). With `blob=on` (step 3; `cfm_certs_blob_v1()`
-is the exported name that says a binary reads it) a bound blob that opens
-at the manifest's version and holds a name is published in place of the
-parse (`blob=used`), merged into what is loaded for an incomplete dump;
-anything else parses the file as before and compares. An older cfm-edge
-refuses the parameter: the package's downgrade guard and CFM's remove it.
+sha256, OpenSSL's `SHA256`), the blob it names. Without `blob=on` the blob is
+only compared with the file's own encoding (`blob=same|differs|...` on the
+`loaded` line). With it, a bound blob that opens at the manifest's version and
+holds a name is published in place of the parse (`blob=used`), merged into
+what is loaded for an incomplete dump; anything else parses the file and
+compares.
 
-The shrink guard (the Lua's `merge_shrink`, a phase 4 prerequisite,
-ROADMAP.md §4): a complete dump with under two thirds of the names of the
-last complete dump that replaced the store (at least 3 before) is merged
-into what is loaded instead of replacing it (`mode=merge_shrink` on the
-`loaded` line, a warn line saying both counts), so a scan that lost a mount
-cannot strip the edge. A shrink that lasts `shrink_hold=` (default `1h`,
-`1s` to `1d`) from when it was first seen is taken: the file is read again
-and replaces. The hold's state is kept with the zone, so a reload neither
-ends nor restarts it (a reload re-reads the merged store, `reason=reload`,
-and merges again, an incomplete file too). A dump back to its size ends
-the hold, and so does an incomplete dump that is not a shrink; an edge
-restart or hot upgrade (a new zone) starts with no baseline, as the Lua's
-new workers do. CFM's drop-in
-does not set `shrink_hold=` (the tests do); an older cfm-edge refuses it.
+**The shrink guard.** A complete dump with under two thirds of the names of the
+last complete dump that replaced the store (at least 3 before) is merged into
+what is loaded instead of replacing it (`mode=merge_shrink` on the `loaded`
+line, a warn line saying both counts), so a scan that lost a mount cannot
+strip the edge. A shrink that lasts `shrink_hold=` (default `1h`, `1s` to
+`1d`) from when it was first seen is taken: the file is read again and
+replaces. The hold's state is kept with the zone, so a reload neither ends
+nor restarts it (a reload re-reads the merged store, `reason=reload`, and
+merges again, an incomplete file too). A dump back to its size ends the hold,
+and so does an incomplete dump that is not a shrink; an edge restart or hot
+upgrade (a new zone) starts with no baseline.
+
+**`keep_old`.** A name whose entry the dump refuses keeps the pair the current
+store holds for it, rather than going to the server's own certificate, unless
+another entry of the same dump holds that name; a warn line names what was
+kept (`fail=N: K names keep their current pair (keep_old): ...`). A refusal
+for the PEM's shape (no PEM, or one without a certificate or private-key
+block) marks the generation PARTIAL. A generation that kept a pair is not the
+file's alone, so a reload re-reads the file and keeps the pair again. Only
+from a current half the loader wrote (its checksum), never after a failed
+check; a new zone (a restart, a hot upgrade) has nothing to keep. The daemon's
+blob does not say which names were refused, so under `blob=on` a complete
+dump with refused entries replacing a loaded store is parsed.
 
 A worker killed while it loads into an empty store (out of memory, a crash)
 does not leave it empty: the next one tries the same file again, three times in
 all (`died in it, and nothing is loaded: tried again`). A store that holds
 something keeps it and waits for new content.
-
-`keep_old` (the Lua's, a phase 4 prerequisite): a name whose entry the
-dump refuses (no PEM, or one without a certificate or private-key block)
-keeps the pair the current store holds for it, rather than going to nginx's
-default certificate, unless another entry of the same dump holds that name;
-a warn line names what was kept (`fail=N: K names keep their current pair
-(keep_old): ...`); the generation is PARTIAL as before, and MERGED (not
-the file's alone), so a reload re-reads the file and keeps the pair again
-(the Lua's new workers keep nothing). Only from a current half the loader
-wrote (its checksum), never after a failed check; a new zone (a restart, a
-hot upgrade) has nothing to keep.
-The daemon's blob does not say which names were refused, so under `blob=on`
-a complete dump with refused entries replacing a loaded store is parsed (the
-blob still compared); the fleet's dumps have none. What the native store
-refuses is a PEM's shape, where the Lua parses with OpenSSL: a pair of the
-right shape that does not parse is not kept yet unless `parse=on`.
-
-`parse=on` (off when absent; `cfm_certs_parse_v1()` is the exported name
-that says a binary reads it): every pair is parsed at load with the calls
-the Lua's `store_pair` makes through lua-nginx-module (`parse_pem_cert`: the
-whole chain, `PEM_read_bio_X509_AUX` then `PEM_read_bio_X509` to the end;
-`parse_pem_priv_key`: `PEM_read_bio_PrivateKey`, here with no password, so
-an encrypted key does not parse, as it does not for the Lua). Entry by
-entry, in the dump's order, as the Lua's `store_pair`: an entry whose pair
-does not parse is refused, a name keeps the dump's last entry that parsed,
-and a name with none is refused (a warn line names it) and keep_old keeps
-its current pair. No lookup flag says so (the Lua refuses the same pair,
-per name, so 3a and 3b go on for every other name); the `loaded` line counts
-a refused entry in `fail=`, as the Lua's ingest line does, and says
-`kept=` and `parse_ms=`: on the JSON path the index build with the check, on
-the blob path the check of the blob's pairs alone (`-` only with `parse=`
-off). Both go through each process's cache, so a load of known pairs costs
-little; the full cost is the reload's line (`reason=reload`, the JSON path,
-fresh workers). Each process parses a pair once (by its content's
-SHA-256, the last two loads' pairs kept). The mode is part of what was
-loaded: a reload that changes `parse=` re-reads the file. Under `blob=on` a
-daemon's blob with a pair that does not parse is not used: the file is
-parsed. Not whether the key matches the certificate (the Lua does not check
-that either). An older cfm-edge refuses the parameter: the package's
-downgrade guard removes it. The zone's header is `CFMCERTA`.
-
-`callback=on` (off when absent; `cfm_certs_callback_v1()`: 0 off, 1 on, 2 on
-with the breaker open): phase 4a, `NATIVE-CERTS.md`. The native store answers
-a handshake before `ssl_certificate_by_lua` (a hook our patch adds to
-lua-nginx-module), on the servers that have that block, and passes to the
-Lua: 1 in 64 on purpose, a name it lacks, a client with no name, no reader
-slot, an empty or damaged store, a pair that does not parse or that OpenSSL
-refuses, an expired certificate, a store that has not taken its file for 30
-intervals or has been at another version than the daemon's current one for as
-long (`cfm_certs_callback_current_v1(const char *ver, size_t n)`, which CFM's
-Lua is to call at every poll that finds it at the daemon's version), and everything once the breaker is open (two workers dead in the callback within
-10 minutes; a reload with `callback=off`, then one with `callback=on`, closes
-it). It implies `parse=on`, and a pair whose key
-is not its certificate's is refused at load like one that does not parse.
-Each worker's summary every 10 minutes: `cfm_certs_callback: since start
-set=… sample=… miss=… … us=<p50>/<p99> cache=<pairs>`, the counts since the
-worker started, the times of the last 256 set, from the hook's first line.
-`cfm_certs_callback_stats_v1(uint64_t *out, size_t n)` gives the same counts.
-
-`alone=on` (off when absent; nothing without `callback=on`): phase 4b. CFM's Lua
-store sleeps, and `cfm_certs_alone_v1()`, asked from a timer in each worker,
-says when it has to wake: 0 not alone, 1 sleep, 2 the breaker is open, 3 the
-store is empty or holds no name, 4 it is damaged, 5 this worker has no reader slot. (3 and 4
-after 3 intervals, 30 s at most; 3 at once when the load at the start failed,
-or when the store held no name as the worker started.)
-Nothing is passed on purpose any more, a store behind its file goes on serving
-and says so in the log, and an expired certificate is served, as the Lua does.
-A worker that starts with an empty store loads it before it takes connections
-(one loads, the others wait 3 s at most). `cfm_certs_counts_v1(uint64_t *exact,
-uint64_t *wild)` gives how many names and wildcard zones the store holds.
-
-`own=on` (off when absent; implies `callback=on alone=on`): phase 4c. At
-postconfiguration the module puts its own certificate callback on every TLS
-server, in place of the Lua's where a server has the block, and says on how
-many at info. The Lua is never asked: what the store cannot answer gets the
-server's own certificate, and the handshake goes on. A server whose
-`ssl_certificate` has a variable keeps nginx's callback (a warn line).
-- A pair two workers died on within 10 minutes is set aside (8 at most): its
-  names get the server's own certificate, with an error line that names one,
-  until the store no longer holds that pair (a renewal) or `own=` goes off. The breaker opens when the deaths
-  are not one pair's.
-- `cfm_certs_own_v1()` says whether the store can serve the node: 0 `own=` is
-  off, 1 it can, 2 the breaker is open, 3 it is empty, 4 damaged (3 and 4
-  after 5 s, or at once when the load at the start failed). CFM's
-  `/__ssl_debug` answers 503 for 2, 3 and 4, and its failsafe takes the edge
-  out of the path. A worker whose store did not start says 4. A name the store lacks, a store behind its file and a
-  worker without a reader slot are none of them.
-- `cfm_certs_aside_v1()` gives how many pairs are set aside;
-  `cfm_certs_alone_v1()` always says 1.
 
 ## The country and ASN table (`cfm_geo_table`)
 
@@ -385,9 +346,8 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 
 `$cfm_ja4`, `$cfm_ja4n` (the JA4 without the two extensions of a resumed
 connection) and `$cfm_qtp` (HTTP/3's transport parameters), as CFM's
-`cfm_ja4.lua` computes them (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
-http block says `cfm_fp off;`. CFM logs them (its Lua's where they are not
-found); nothing decides from them.
+Lua computed them before (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
+http block says `cfm_fp off;`. CFM logs them; nothing decides from them.
 
 nginx's ClientHello callback calls the module first (`patches/nginx/0008`), on
 every TLS and QUIC listener, with an `ssl_client_hello_by_lua` block or
