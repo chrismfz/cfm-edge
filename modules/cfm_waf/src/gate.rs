@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use crate::body::control;
+use crate::fields::{content_type, media};
 use crate::heads::near;
 use crate::request::Asked;
 use crate::texts::{Look, Text, Texts, TEXTS};
@@ -77,6 +78,24 @@ pub(crate) enum Need {
     Control,
     /// so many bytes of headers
     Bytes(usize),
+    /// a query or a body that [`Text::All`] has not all of
+    NotWhole,
+    /// a POST with a multipart body
+    Multipart,
+    /// all of one of these
+    Any(Vec<Vec<Need>>),
+}
+
+impl Need {
+    /// The strings it looks for, in the texts or in everything else.
+    fn lists<'a>(&'a self, text: bool, put: &mut dyn FnMut(&'a Vec<Vec<u8>>)) {
+        match self {
+            Need::Words(src, l) if src.text() == text => put(l),
+            Need::BlankOr(_, l) if !text => put(l),
+            Need::Any(all) => all.iter().flatten().for_each(|n| n.lists(text, put)),
+            _ => {}
+        }
+    }
 }
 
 /// What a rule needs, and each of its legs.
@@ -89,6 +108,12 @@ pub(crate) struct Needs {
 enum Kind {
     /// The needs of leg `at` follow.
     Leg,
+    /// The next `data` steps are lists of needs with an `Or` between them, and one list is
+    /// enough.
+    Any,
+    Or,
+    NotWhole,
+    Multipart,
     Words,
     BlankOr,
     Long,
@@ -326,6 +351,25 @@ impl Gates {
 
     /// A need there is no room for is left out: the rule is asked more often.
     fn step(&mut self, n: &Need, lists: &[Lists; 2]) {
+        if let Need::Any(all) = n {
+            let first = self.steps.len();
+            for (i, needs) in all.iter().enumerate() {
+                let kind = if i == 0 { Kind::Any } else { Kind::Or };
+                self.steps.push(Step { kind, at: 0, data: 0 });
+                let from = self.steps.len();
+                needs.iter().for_each(|n| self.step(n, lists));
+                if self.steps.len() == from {
+                    // nothing is known of this one, so nothing of them all
+                    self.steps.truncate(first);
+                    return;
+                }
+            }
+            let n = self.steps.len() - first;
+            if let Some(s) = self.steps.get_mut(first) {
+                s.data = n as u128 - 1;
+            }
+            return;
+        }
         let mut bit = |n: &[u8]| Some(1u64 << self.names.add(n)?);
         let mut push = |kind, at: usize, data: u128| {
             self.steps.push(Step {
@@ -386,6 +430,9 @@ impl Gates {
             Need::High => push(Kind::High, 0, 0),
             Need::Control => push(Kind::Control, 0, 0),
             Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
+            Need::NotWhole => push(Kind::NotWhole, 0, 0),
+            Need::Multipart => push(Kind::Multipart, 0, 0),
+            Need::Any(_) => {} // above
         }
     }
 
@@ -406,6 +453,7 @@ impl Gates {
             near: Cell::new(None),
             high: Cell::new(None),
             control: Cell::new(None),
+            multipart: Cell::new(None),
             shape: [const { Cell::new(None) }; FIXED + NAMES],
         };
         for (n, (k, v)) in q.headers.iter().enumerate() {
@@ -434,8 +482,14 @@ impl Gates {
     /// Which legs of rule `i` may match, a bit each; 0: it cannot.
     pub(crate) fn legs(&self, i: usize, s: &Seen) -> u16 {
         let (mut on, mut leg, mut holds) = (0, None, true);
-        for step in &self.steps[self.from[i] as usize..self.from[i + 1] as usize] {
-            if step.kind == Kind::Leg {
+        let mut steps = &self.steps[self.from[i] as usize..self.from[i + 1] as usize];
+        while let [step, rest @ ..] = steps {
+            steps = rest;
+            if step.kind == Kind::Any {
+                let (any, rest) = rest.split_at(step.data as usize);
+                holds = holds && any.split(|s| s.kind == Kind::Or).any(|all| all.iter().all(|step| s.holds(step)));
+                steps = rest;
+            } else if step.kind == Kind::Leg {
                 match leg {
                     None if !holds => return 0,
                     Some(n) if holds => on |= 1u16 << n,
@@ -488,16 +542,11 @@ impl<'a> Lists<'a> {
         let needs = rules.iter().flat_map(|r| r.all.iter().chain(r.legs.iter().flatten()));
         let mut all: Vec<(&Vec<Vec<u8>>, u128)> = Vec::new();
         for n in needs {
-            let of = match n {
-                Need::Words(src, l) if src.text() == text => Some(l),
-                Need::BlankOr(_, l) if !text => Some(l),
-                _ => None,
-            };
-            if let Some(l) = of {
+            n.lists(text, &mut |l| {
                 if !all.iter().any(|a| a.0 == l) && all.len() < GROUPS {
                     all.push((l, 0));
                 }
-            }
+            });
         }
         let usual = Usual::new();
         // The strings that share a group look like any mix of them, and one of a single
@@ -564,6 +613,7 @@ pub(crate) struct Seen<'a> {
     near: Cell<Option<(bool, bool)>>,
     high: Cell<Option<bool>>,
     control: Cell<Option<bool>>,
+    multipart: Cell<Option<bool>>,
     /// how long the longest value is, and whether one may be an address
     shape: [Cell<Option<(u32, bool)>>; FIXED + NAMES],
 }
@@ -571,7 +621,18 @@ pub(crate) struct Seen<'a> {
 impl Seen<'_> {
     fn holds(&self, s: &Step) -> bool {
         match s.kind {
-            Kind::Leg => true,
+            Kind::Leg | Kind::Any | Kind::Or => true,
+            Kind::NotWhole => {
+                let len = |v: Option<&[u8]>| v.map_or(0, <[u8]>::len);
+                len(self.q.query).max(len(self.q.body)) > self.q.body_budget
+            }
+            Kind::Multipart => self.multipart.get().unwrap_or_else(|| {
+                let ct = || media(&content_type(self.q.headers)) == b"multipart/form-data";
+                let sent = self.q.body.is_some_and(|b| !b.is_empty());
+                let m = sent && self.q.method.eq_ignore_ascii_case(b"post") && ct();
+                self.multipart.set(Some(m));
+                m
+            }),
             Kind::Words => self.within(usize::from(s.at)) & s.data != 0,
             Kind::BlankOr => {
                 let bit = 1 << (usize::from(s.at) - FIXED);

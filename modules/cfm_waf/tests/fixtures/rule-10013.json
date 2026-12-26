@@ -1,0 +1,1 @@
+{"id": 10013, "name": "rule_cve_gravity_smtp", "description": "Gravity SMTP: its settings without a login (CVE-2026-4020)", "rev": 1, "tag": "GRAVITY_SMTP", "tags": ["WAF_CVE", "CVE-2026-4020"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "gravity_smtp"}]}

@@ -1,0 +1,1 @@
+{"id": 10017, "name": "rule_cve_wp_pagename_traversal", "description": "WordPress: a pagename that climbs out of its folder (CVE-2026-87902)", "rev": 1, "tag": "PAGENAME", "tags": ["WAF_CVE", "CVE-2026-87902"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "pagename_traversal"}]}

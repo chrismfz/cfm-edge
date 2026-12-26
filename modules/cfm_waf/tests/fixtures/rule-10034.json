@@ -1,0 +1,1 @@
+{"id": 10034, "name": "rule_cve_wp_rocket_beacon", "description": "WP Rocket: a beacon with an entry no browser reports (CVE-2026-125812; the value is the entry)", "rev": 1, "tag": "WP_ROCKET", "tags": ["WAF_CVE", "CVE-2026-125812"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "rocket_beacon"}]}

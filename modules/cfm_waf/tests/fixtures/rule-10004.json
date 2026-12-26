@@ -1,0 +1,1 @@
+{"id": 10004, "name": "rule_cve_litespeed_hash_privesc", "description": "LiteSpeed Cache: its role simulation cookies (CVE-2024-28000)", "rev": 1, "tag": "LITESPEED_CACHE", "tags": ["WAF_CVE", "CVE-2024-28000"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "litespeed_cookie"}]}

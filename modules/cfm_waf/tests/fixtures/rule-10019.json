@@ -1,0 +1,1 @@
+{"id": 10019, "name": "rule_cve_translatepress_id_lookup", "description": "TranslatePress: strings read by their number without a login (CVE-2026-19632)", "rev": 1, "tag": "TRANSLATEPRESS", "tags": ["WAF_CVE", "CVE-2026-19632"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "translation_ids"}]}

@@ -1,0 +1,1 @@
+{"id": 10030, "name": "rule_cve_drupal_render_callback", "description": "Drupal: a render array's callback in a request (CVE-2018-7600, CVE-2026-108097)", "rev": 1, "tag": "DRUPAL", "tags": ["WAF_CVE", "CVE-2018-7600", "CVE-2026-108097"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "drupal_render"}]}

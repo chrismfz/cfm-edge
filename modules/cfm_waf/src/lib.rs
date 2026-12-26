@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod batch;
 mod body;
 pub mod checks;
 pub mod client;
@@ -26,9 +27,14 @@ mod heads;
 pub mod hidden;
 pub mod json;
 pub mod names;
+mod objects;
+mod origin;
 pub mod php;
+mod plugins;
+mod posted;
 mod present;
 mod query;
+mod req;
 pub mod request;
 pub mod rules;
 pub mod rx;

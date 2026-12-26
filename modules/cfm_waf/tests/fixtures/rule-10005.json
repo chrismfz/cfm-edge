@@ -1,0 +1,1 @@
+{"id": 10005, "name": "rule_cve_revslider", "description": "Slider Revolution: a file read (CVE-2015-1579) or its plugin upload", "rev": 1, "tag": "REVSLIDER", "tags": ["WAF_CVE", "CVE-2015-1579"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "revslider"}]}

@@ -13,7 +13,8 @@ use crate::heads::{self, List};
 use crate::request::Asked;
 use crate::texts::Text;
 use crate::tf::lua_space;
-use crate::{body, client, hidden, names, php, query, score, shell};
+use crate::req::Req;
+use crate::{batch, body, client, hidden, names, objects, origin, php, plugins, posted, query, score, shell};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -51,7 +52,12 @@ pub enum Reads {
     /// The request's own lines, all of them: the target `request`, which no
     /// other check reads. And what that costs, in the budget's units.
     Request(fn(&Asked, &[List]) -> Option<Said>, fn(&Asked) -> usize),
+    /// The same target, with what is made of a request for all of them; it pays as it
+    /// goes ([`Req::pay`]).
+    Whole(WholeRun),
 }
+
+type WholeRun = fn(&Req, &[List]) -> Option<Said>;
 
 /// A check that names nothing: the rule's tag stands.
 fn plain(hit: bool) -> Suffix {
@@ -110,6 +116,27 @@ pub(crate) enum Gate {
     Braces,
     Lookups,
     Bytes(usize),
+    /// one of these in that value of the request's
+    At(Place, &'static [&'static str]),
+    /// so many bytes of it
+    LongAt(Place, usize),
+    /// one of these methods, in capitals
+    Methods(&'static [&'static str]),
+    /// `field_gate_open` of one of these ([`Req::may_have`]); whether it is of a value
+    Field(&'static [&'static str], bool),
+    /// each of them
+    All(&'static [Gate]),
+    /// one of these at least
+    Any(&'static [Gate]),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    Uri,
+    RawUri,
+    Query,
+    Cookie,
+    Header(&'static str),
 }
 
 impl Check {
@@ -124,7 +151,7 @@ impl Check {
             Reads::Value(run) => run(value).map(|tag| Said { tag, ..Said::tag("") }),
             Reads::Told(run) => run(value, lists),
             Reads::With(run) => run(value, q?, lists),
-            Reads::Request(..) => None,
+            Reads::Request(..) | Reads::Whole(_) => None,
         }
     }
 }
@@ -134,7 +161,7 @@ pub(crate) const FAULT: &str = "test_fault";
 
 /// The checks this engine knows, by name.
 pub fn lookup(name: &str) -> Option<Check> {
-    if let Some(c) = of_heads(name).or_else(|| of_query(name)).or_else(|| of_body(name)) {
+    if let Some(c) = of_heads(name).or_else(|| of_query(name)).or_else(|| of_body(name)).or_else(|| of_whole(name)) {
         return Some(c);
     }
     let (run, work, settled, needs): (Run, _, _, &'static [_]) = match name {
@@ -303,6 +330,144 @@ fn of_body(name: &str) -> Option<Check> {
             "xss_body" => Gate::List(0, &["<script"]),
             _ => Gate::Open,
         },
+    })
+}
+
+/// Those of a whole request ([`Req`]).
+fn of_whole(name: &str) -> Option<Check> {
+    use Gate::{All, Any, At, Field, In, LongAt, Methods};
+    use Place::{Cookie, Header, Query, RawUri, Uri};
+    const POST: Gate = Methods(&["POST"]);
+    // the texts of a line end there ([`crate::texts`])
+    const LONG_URI: Gate = LongAt(Uri, crate::texts::LINE_READ + 1);
+    const LONG_QUERY: Gate = LongAt(Query, crate::texts::LINE_READ + 1);
+    const BATCH: Gate = Any(&[
+        In(Text::Query, &["batch/v1"]),
+        LONG_URI,
+        LONG_QUERY,
+        All(&[POST, Field(&["route"], false)]),
+    ]);
+    const OBJECT: Gate = Field(&[":\"", "%3a%22", "tzo", "qzo"], true);
+    const PREVIEW: Gate = All(&[POST, Field(&["trp-edit-translation"], false)]);
+    const BEACON: Gate = All(&[POST, Field(&["rocket_beacon"], true)]);
+    type Rule = (WholeRun, Gate, &'static [(&'static str, bool)]);
+    let (run, gate, lists): Rule = match name {
+        "php_object" => (|r, _| objects::injected(r, false), OBJECT, &[]),
+        "php_object_login" => (|r, _| objects::injected(r, true), OBJECT, &[]),
+        "plugin_dropper" => (
+            |r, _| plugins::dropper(r),
+            All(&[
+                At(Uri, &["/wp-content/plugins/", "/wp-content/mu-plugins/"]),
+                At(Uri, &[".php"]),
+                Field(&["task"], false),
+            ]),
+            &[],
+        ),
+        "admin_action" => (
+            |r, _| origin::admin_action(r),
+            All(&[
+                At(Cookie, &["wordpress_logged_in_"]),
+                Any(&[At(Uri, &["/wp-admin/", "/wp-json/"]), In(Text::All, &["route"])]),
+            ]),
+            &[],
+        ),
+        "cart_crawl" => (
+            origin::cart_crawl,
+            All(&[Methods(&["GET", "HEAD"]), Field(&["add-to-cart"], true)]),
+            &[("crawler", false), ("in_app", false), ("apps", false)],
+        ),
+        "litespeed_cookie" => (|r, _| plugins::litespeed(r), At(Cookie, &["litespeed_hash=", "litespeed_role="]), &[]),
+        "revslider" => (|r, _| plugins::revslider(r), Field(&["revslider_"], true), &[]),
+        "w3tc_comment" => (
+            |r, _| plugins::w3tc(r),
+            All(&[
+                POST,
+                At(Uri, &["/wp-comments-post.php", "/wp-json/wp/v2/comments"]),
+                Field(&["mfunc", "mclude"], true),
+            ]),
+            &[],
+        ),
+        "post_smtp" => (
+            |r, _| plugins::post_smtp(r),
+            Any(&[At(Uri, &["/wp-json/post-smtp/"]), At(Query, &["postman"])]),
+            &[],
+        ),
+        "fusion_builder" => (
+            |r, _| plugins::fusion(r),
+            All(&[
+                POST,
+                At(Uri, &["admin-ajax.php"]),
+                Field(&["fusion_form_submit_ajax", "fusion_get_widget_markup"], true),
+            ]),
+            &[],
+        ),
+        "kirki_password" => (|r, _| plugins::kirki(r), At(Uri, &["kirki-forgot-password"]), &[]),
+        "gf_uploader" => (|r, _| plugins::gf_uploader(r), All(&[POST, Field(&["gform_unique_id"], true)]), &[]),
+        "batch_route" => (|r, _| batch::batch(r), BATCH, &[]),
+        "batch_oversize" => (|r, _| batch::batch_oversize(r), BATCH, &[]),
+        "gravity_smtp" => (
+            |r, _| plugins::gravity_smtp(r),
+            Any(&[At(Uri, &["gravitysmtp"]), At(Query, &["gravitysmtp"])]),
+            &[],
+        ),
+        "pys_cookie" => (
+            |r, _| plugins::pys_cookies(r),
+            Any(&[At(Cookie, &["pys"]), At(Header("cookie"), &["pys"])]),
+            &[],
+        ),
+        "pys_session" => (
+            |r, _| plugins::pys_session(r),
+            Any(&[
+                At(RawUri, &["<", "\""]),
+                At(Header("referer"), &["<"]),
+                All(&[In(Text::ArgsAll, &["<"]), In(Text::ArgsAll, &["utm"])]),
+                LONG_QUERY,
+            ]),
+            &[],
+        ),
+        "pagename_traversal" => (|r, _| posted::pagename(r), Field(&["pagename"], false), &[]),
+        "reset_preview" => (|r, _| posted::reset_preview(r, false), PREVIEW, &[]),
+        "reset_preview_login" => (|r, _| posted::reset_preview(r, true), PREVIEW, &[]),
+        "translation_ids" => (
+            |r, _| posted::string_ids(r),
+            Field(&["trp_get_translations_regular"], true),
+            &[],
+        ),
+        "fabrik_eval" => (|r, _| posted::fabrik(r), Field(&["eval"], true), &[]),
+        "drupal_render" => (
+            |r, _| posted::drupal_render(r),
+            Field(
+                &["region_callback", "post_render", "pre_render", "lazy_builder", "access_callback", "\\u00"],
+                true,
+            ),
+            &[],
+        ),
+        "rocket_beacon" => (|r, _| posted::beacon(r, true), BEACON, &[]),
+        "rocket_beacon_unseen" => (|r, _| posted::beacon(r, false), BEACON, &[]),
+        "sneeit_callback" => (posted::sneeit, Field(&["sneeit_"], true), &[("functions", false), ("hooks", false)]),
+        "joomla_public" => (
+            |r, _| posted::joomla_public(r),
+            All(&[
+                At(Uri, &["/api/index.php/", "/api/v1/config/", "/api/v1/users"]),
+                Any(&[In(Text::ArgsAll, &["public"]), LONG_QUERY]),
+            ]),
+            &[],
+        ),
+        "vb_runmaths" => (
+            posted::runmaths,
+            Any(&[At(Uri, &["ajax/render", "%"]), Field(&["ajax/render"], true)]),
+            &[("fields", false)],
+        ),
+        _ => return None,
+    };
+    Some(Check {
+        reads: Reads::Whole(run),
+        work: 1,
+        settled: false,
+        needs: &[],
+        asked: true,
+        lists,
+        gate,
     })
 }
 

@@ -25,7 +25,7 @@ use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
-pub const BUDGET: usize = 18 << 20;
+pub const BUDGET: usize = 20 << 20;
 /// How many times a rule may panic in one worker.
 pub const FAULTS: u8 = 3;
 
@@ -47,6 +47,13 @@ pub struct Asked<'a> {
     /// how much of it the rules on [`Text::Body`](crate::texts::Text) read: CFM's
     /// `body_budget` of its type
     pub body_budget: usize,
+    /// The caller asks about the body in a second call, and gives none in this one.
+    pub body_deferred: bool,
+    /// The caller read none of the body, and will not.
+    pub body_unread: bool,
+    /// how much of a body the caller reads at most: CFM's `waf_body_max_len`; 0: that as
+    /// it ships
+    pub body_read: usize,
     /// every request header line in order, names as sent
     pub headers: &'a [(&'a [u8], &'a [u8])],
 }

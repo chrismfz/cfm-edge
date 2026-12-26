@@ -1,0 +1,1 @@
+{"id": 10010, "name": "rule_cve_gf_multi_uploader", "description": "Multi Uploader for Gravity Forms: a file put anywhere (CVE-2025-23921)", "rev": 1, "tag": "GF_MULTI_UPLOADER", "tags": ["WAF_CVE", "CVE-2025-23921"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "gf_uploader"}]}

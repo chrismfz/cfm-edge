@@ -62,8 +62,12 @@ const NEAR: [&str; 72] = [
     "<script>", ";wget a.php", "touch -t 1", "|tee a.inc", "get / http/1.1", "=PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==", "<!ENTITY a SYSTEM 'x'", "rO0AB",
     "ACED0005", "\x01", "\x1e", "\u{c0}", "%c0%af", "%0d%0aset-cookie:", "\r\nlocation:", "/**/", "/*", "*/", "\\u003c", "{\"",
 ];
-const OF_ALL: [&str; 8] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
+const OF_ALL: [&str; 32] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
     "lookup_header_strong", "lookup_header_weak", "crlf",
+    "php_object", "php_object_login", "plugin_dropper", "admin_action", "litespeed_cookie", "revslider", "w3tc_comment", "post_smtp",
+    "fusion_builder", "kirki_password", "gf_uploader", "batch_route", "batch_oversize", "gravity_smtp", "pys_cookie", "pys_session",
+    "pagename_traversal", "reset_preview", "reset_preview_login", "translation_ids", "fabrik_eval", "drupal_render", "rocket_beacon",
+    "joomla_public",
 ];
 
 fn quoted(s: &str) -> String {
@@ -284,7 +288,10 @@ fn random(many: bool, files: usize) {
                 cookie: v[4].as_deref(),
                 body: v[5].as_deref(),
                 body_budget: [16, 2048, 8192][m.below(3)],
+                body_deferred: m.below(8) == 0,
+                body_unread: m.below(8) == 0,
                 headers: &headers,
+                ..Asked::default()
             };
             hits += same(&s, &q, &file);
             asked += s.request.len();

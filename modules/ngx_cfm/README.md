@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=10 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=11 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -75,7 +75,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   engine did not have what it reads: a file or a field with `cfm_body` off, a
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
-  (4 MB of matching, about 5 to 10 ms at worst; 18 MB for the rules the
+  (4 MB of matching, about 5 to 10 ms at worst; 20 MB for the rules the
   Lua asks, whose request may have 512 KB of headers and 32 KB of body). Its Lua twin decides. A rule is
   never in `nr=` and hit in the window; one with `"scope": "whole"` may also
   have a `past=1` hit, next to either.
@@ -103,7 +103,9 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   not reported. "Every rule" is every one that loaded: the Lua asks
   `cfm_waf_loaded_v1(NULL, 0, id)` for each of its own, once per worker. It gives the path, query, host and cookie its twins read, and since engine 10 the bytes
   of the body it holds, with how many of them its own text of that Content-Type reads (a
-  caller whose struct ends in front of these two has no body, and no rule on one hits);
+  caller whose struct ends in front of these two has no body, and no rule on one hits), and
+  since engine 11 what became of a body it does not give (`body_flags`: 1, it is asked about
+  in a second call; 2, it was not read) and how much of one it reads (`body_read`);
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
   such header, method or string) is answered without being run. With a file of such rules only, the
@@ -139,7 +141,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=10`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=11`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the
@@ -159,7 +161,15 @@ checks of `cfm_waf/src/body.rs` and `shell.rs` (`string_tautology`, `number_taut
 `union_operand`, `superglobal_key`, `b64_injection`, `xxe`, `java_text`, `java_body`,
 `lookup_strong`, `lookup_weak`, `lookup_header_strong`, `lookup_header_weak`,
 `control_query`, `control_body`, `crlf`, `request_line`, `utf8_query`, `utf8_body`,
-`dword_address`, `tunnel_host`, `xss_body`, `shell_write`). (Engine 9: none of these;
+`dword_address`, `tunnel_host`, `xss_body`, `shell_write`). Of the request as a whole, with
+its fields as PHP registers them (`cfm_waf/src/fields.rs`), it has a check for each of 28
+rules, on the target `request`: `php_object`, `php_object_login`, `plugin_dropper`,
+`admin_action`, `cart_crawl`, `litespeed_cookie`, `revslider`, `w3tc_comment`, `post_smtp`,
+`fusion_builder`, `kirki_password`, `gf_uploader`, `batch_route`, `batch_oversize`,
+`gravity_smtp`, `pys_cookie`, `pys_session`, `pagename_traversal`, `reset_preview`,
+`reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
+`rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`. (Engine 10:
+none of those 28; engine 9: none of the body's either;
 engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
 others but the last three checks; engine 4: the three

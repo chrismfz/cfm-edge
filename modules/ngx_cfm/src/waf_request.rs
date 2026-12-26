@@ -12,6 +12,11 @@
 //!     cfm_waf_str_t body;    /* what the caller holds of it */
 //!     size_t body_budget;    /* how much of it, and of the query next to it, its
 //!                               type has read as text */
+//!     /* since engine 11; a caller whose size ends in front of them says neither */
+//!     uint32_t body_flags;   /* 1: it asks about the body in a second call, and gives
+//!                               none in this one; 2: it read none, and will not */
+//!     uint32_t reserved;     /* 0 */
+//!     size_t body_read;      /* how much of a body it reads at most; 0: 32768 */
 //! } cfm_waf_request_t;       /* data NULL: the caller does not say */
 //! typedef struct {
 //!     uint32_t id, number, flags, offset;
@@ -86,10 +91,16 @@ pub struct In {
     cookie: Str,
     body: Str,
     body_budget: usize,
+    body_flags: u32,
+    reserved: u32,
+    body_read: usize,
 }
 
-/// Engine 9's struct ends here.
+/// Engine 9's struct ends here, and engine 10's there.
 const FIRST_IN: usize = core::mem::offset_of!(In, body);
+const SECOND_IN: usize = core::mem::offset_of!(In, body_flags);
+const BODY_LATER: u32 = 1;
+const BODY_UNREAD: u32 = 2;
 
 #[repr(C)]
 pub struct HitOut {
@@ -154,9 +165,14 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
         }
         // no reference: the caller's may be the shorter one
         let q = input;
-        let (body, body_budget) = match ((*q).size as usize) < size_of::<In>() {
+        let size = (*q).size as usize;
+        let (body, body_budget) = match size < SECOND_IN {
             true => (None, 0),
             false => ((*q).body.get(), (*q).body_budget),
+        };
+        let (flags, body_read) = match size < size_of::<In>() {
+            true => (0, 0),
+            false => ((*q).body_flags, (*q).body_read),
         };
         let hs = headers(r);
         if (*q).max_headers != 0 && hs.len() > (*q).max_headers as usize {
@@ -171,6 +187,9 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             cookie: (*q).cookie.get(),
             body,
             body_budget,
+            body_deferred: flags & BODY_LATER != 0,
+            body_unread: flags & BODY_UNREAD != 0,
+            body_read,
             headers: &hs,
         });
         // at most cfm_waf's FAULTS lines a rule and worker, and as many for what

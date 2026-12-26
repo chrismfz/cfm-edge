@@ -1,0 +1,1 @@
+{"id": 503, "name": "rule_wp_admin_cross_screen", "description": "A WordPress admin action that its own screen did not send (the value is the screen it came from)", "rev": 1, "tag": "ADMIN_XSCREEN", "tags": ["WAF_ADMIN_XSCREEN"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "admin_action"}]}

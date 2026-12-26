@@ -1,0 +1,1 @@
+{"id": 10018, "name": "rule_cve_translatepress_reset_preview", "description": "TranslatePress: a password reset mail seen in its preview (CVE-2026-19632)", "rev": 1, "tag": "TRANSLATEPRESS", "tags": ["WAF_CVE", "CVE-2026-19632"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "reset_preview"}]}

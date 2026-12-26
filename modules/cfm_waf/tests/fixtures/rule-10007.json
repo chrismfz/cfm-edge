@@ -1,0 +1,1 @@
+{"id": 10007, "name": "rule_cve_post_smtp", "description": "Post SMTP: its log without a login (CVE-2025-11833)", "rev": 1, "tag": "POST_SMTP", "tags": ["WAF_CVE", "CVE-2025-11833"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "post_smtp"}]}

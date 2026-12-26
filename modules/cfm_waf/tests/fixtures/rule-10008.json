@@ -1,0 +1,1 @@
+{"id": 10008, "name": "rule_cve_fusion_builder", "description": "Fusion Builder: code or a file delete through admin-ajax (CVE-2026-6279, CVE-2026-8713)", "rev": 1, "tag": "FUSION_BUILDER", "tags": ["WAF_CVE", "CVE-2026-6279", "CVE-2026-8713"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "fusion_builder"}]}

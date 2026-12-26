@@ -70,6 +70,13 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 11: it has what 28 rules on a request as a whole
+  need** (329, 333, 440, 503, 530, 10004 to 10011, 10013, 10017 to 10020, 10025, 10026,
+  10029, 10030, 10034 to 10037, 10042, 10043): PHP objects, admin actions sent from another
+  site, crawlers in a shop's cart and 23 CVE rules. It reads a request's fields as PHP
+  registers them, multipart forms too. None of the 28 runs on an ordinary visitor's
+  request. The load line in the error log says `engine=11`. Nothing changes on a node until
+  CFM ships the rules.
 - **The native WAF engine is engine 10: it has what 24 rules on a request's query and
   body need** (301, 303, 304, 305, 307, 309, 318, 319, 322 to 328, 330, 331, 334, 601, 605,
   606, 611, 701, 702): SQL injection, PHP wrappers, XML entities, Log4Shell, reverse
