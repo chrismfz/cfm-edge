@@ -33,7 +33,7 @@ impl List {
     }
 
     /// The tags of those in `v`, each once, in the file's order.
-    fn tags_in(&self, v: &[u8]) -> Vec<&str> {
+    pub(crate) fn tags_in(&self, v: &[u8]) -> Vec<&str> {
         if !self.within(v) {
             return Vec::new();
         }
@@ -274,7 +274,7 @@ fn php2shell(v: &[u8]) -> bool {
 /// A header's name, whatever the case of its letters: the key of a map that a
 /// thousand of them go through without a copy.
 #[derive(Eq)]
-struct Name<'a>(&'a [u8]);
+pub(crate) struct Name<'a>(pub(crate) &'a [u8]);
 
 impl PartialEq for Name<'_> {
     fn eq(&self, o: &Name) -> bool {
@@ -294,18 +294,20 @@ impl Hash for Name<'_> {
     }
 }
 
-/// Whether a value may hold what [`shellshock`] looks for.
-pub(crate) fn shell_near(v: &[u8]) -> bool {
+/// Whether a value may hold what [`shellshock`] looks for, and whether one of Log4j's
+/// lookups ([`crate::body::lookup_header`]).
+pub(crate) fn near(v: &[u8]) -> (bool, bool) {
     // no early end: it reads many bytes at a time
     let (brace, percent) = v.iter().fold((false, false), |(b, p), c| (b | (*c == b'{'), p | (*c == b'%')));
-    brace && has(v, b"() {") || percent && has(v, b"%28%29")
+    let encoded = || has(v, b"%24%7") || has(v, b"%24{") || has(v, b"$%7");
+    (brace && has(v, b"() {") || percent && has(v, b"%28%29"), brace && has(v, b"${") || percent && encoded())
 }
 
 /// `detect_shellshock`: a header whose value, decoded once, holds a function as bash
 /// wrote one into its environment. One that is repeated is not read, as there.
 pub fn shellshock(q: &Asked) -> Option<Said> {
     let mut lines: Option<HashMap<Name, usize>> = None;
-    for (name, v) in q.headers.iter().filter(|(_, v)| shell_near(v)) {
+    for (name, v) in q.headers.iter().filter(|(_, v)| near(v).0) {
         let mut v = v.to_vec();
         url_decode_once(&mut v);
         let opens = |s: &[u8]| skip(s).starts_with(b"{");

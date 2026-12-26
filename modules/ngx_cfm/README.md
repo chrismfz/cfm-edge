@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=9 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=10 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -75,8 +75,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   engine did not have what it reads: a file or a field with `cfm_body` off, a
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
-  (4 MB of matching, about 5 to 10 ms at worst; 10 MB for the rules on a request
-  without its body, whose headers may be 512 KB). Its Lua twin decides. A rule is
+  (4 MB of matching, about 5 to 10 ms at worst; 18 MB for the rules the
+  Lua asks, whose request may have 512 KB of headers and 32 KB of body). Its Lua twin decides. A rule is
   never in `nr=` and hit in the window; one with `"scope": "whole"` may also
   have a `past=1` hit, next to either.
 - **Per request** it keeps the body's first bytes, in the same body filter as
@@ -93,7 +93,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   unsigned id)` is 1 only for this worker's own set (`set` NULL: whichever it
   has) and a loaded id. The Lua
   trusts a hit only then, and runs its twin otherwise.
-- **The rules on a request without its body** (`"phase": "request"`, since engine 7,
+- **The rules the Lua asks** (`"phase": "request"`, since engine 7,
   [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.
   The Lua asks them all in one call at the start of its own rules:
   `int cfm_waf_request_v1(void *r, const cfm_waf_request_t *in,
@@ -101,7 +101,9 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   [`src/waf_request.rs`](src/waf_request.rs): 0 is "every rule asked, none hit",
   a positive number counts the hits and the rules not reported, a negative one is
   not reported. "Every rule" is every one that loaded: the Lua asks
-  `cfm_waf_loaded_v1(NULL, 0, id)` for each of its own, once per worker. It gives the path, query, host and cookie its twins read;
+  `cfm_waf_loaded_v1(NULL, 0, id)` for each of its own, once per worker. It gives the path, query, host and cookie its twins read, and since engine 10 the bytes
+  of the body it holds, with how many of them its own text of that Content-Type reads (a
+  caller whose struct ends in front of these two has no body, and no rule on one hits);
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
   such header, method or string) is answered without being run. With a file of such rules only, the
@@ -137,7 +139,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=9`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=10`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the
@@ -150,8 +152,15 @@ checks of `cfm_waf/src/heads.rs` (`long_path_segment`, `raw_path_dotdot`,
 strings by tag, in either phase. On the texts made of a query (`scan_query`,
 `scan_query_nodata`, `scan_query_plus`, `scan_args`, `scan_args_wide`) it has the checks of
 `cfm_waf/src/query.rs` (`cmd_param`, `cmd_payload_*`, `path_no_data_uri`, `php_code_args`,
-`debug_toggles`, `oast_host`, `lfi_abs`). (Engine 8: no such text and none of those
-checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
+`debug_toggles`, `oast_host`, `lfi_abs`). Of the body it has the target `body` (as it was
+sent), the texts `scan_args_all`, `scan_body`, `scan_all`, `scan_post`, `scan_marks` and,
+without SQL's comments, `sql_query`, `sql_query_ws`, `sql_post`, `sql_post_ws`, and the
+checks of `cfm_waf/src/body.rs` and `shell.rs` (`string_tautology`, `number_tautology`,
+`union_operand`, `superglobal_key`, `b64_injection`, `xxe`, `java_text`, `java_body`,
+`lookup_strong`, `lookup_weak`, `lookup_header_strong`, `lookup_header_weak`,
+`control_query`, `control_body`, `crlf`, `request_line`, `utf8_query`, `utf8_body`,
+`dword_address`, `tunnel_host`, `xss_body`, `shell_write`). (Engine 9: none of these;
+engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
 others but the last three checks; engine 4: the three
 checks before those neither, nor the last two

@@ -1,0 +1,1 @@
+{"id": 605, "name": "rule_crlf_injection", "description": "A line end and a response's header in the query or the body", "rev": 1, "tag": "CRLF", "tags": ["WAF_CRLF"], "engine_min": 10, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "crlf"}]}

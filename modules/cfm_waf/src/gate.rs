@@ -18,9 +18,10 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
-use crate::heads::shell_near;
+use crate::body::control;
+use crate::heads::near;
 use crate::request::Asked;
-use crate::texts::{Text, Texts, TEXTS};
+use crate::texts::{Look, Text, Texts, TEXTS};
 
 /// Where a value of the request's stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,10 +32,18 @@ pub(crate) enum Src {
     Host,
     Cookie,
     Method,
-    /// what is made of the path and the query; only for [`Need::Words`]
+    /// the body as it was sent; only for [`Need::Long`]
+    Body,
+    /// what is made of the path, the query and the body; only for [`Need::Words`]
     Text(Text),
     /// every line of that name
     Header(Vec<u8>),
+}
+
+impl Src {
+    fn text(&self) -> bool {
+        matches!(self, Src::Text(_))
+    }
 }
 
 /// Something a rule, or a leg of one, cannot match without.
@@ -60,6 +69,12 @@ pub(crate) enum Need {
     Lengths,
     /// `() {`, or `()` encoded, in the value of some header
     Braces,
+    /// `${`, encoded or not, in the value of some header
+    Lookups,
+    /// a byte of 0x80 or more in the query, encoded or not
+    High,
+    /// a control byte in the query as it was sent
+    Control,
     /// so many bytes of headers
     Bytes(usize),
 }
@@ -84,6 +99,9 @@ enum Kind {
     Method,
     Lengths,
     Braces,
+    Lookups,
+    High,
+    Control,
     Bytes,
 }
 
@@ -96,9 +114,9 @@ struct Step {
     data: u128,
 }
 
-/// The sources that are no header: six, and the texts from [`TEXT`] on.
+/// The sources that are no header: seven, and the texts from [`TEXT`] on.
 const FIXED: usize = TEXT + TEXTS;
-const TEXT: usize = 6;
+const TEXT: usize = 7;
 const NAMES: usize = 64;
 /// The strings' groups, a bit each.
 const GROUPS: usize = 128;
@@ -111,7 +129,9 @@ pub(crate) struct Gates {
     from: Vec<u32>,
     names: Names,
     methods: Vec<Vec<u8>>,
-    words: Box<Words>,
+    /// of the request's own values, and of the texts made of them: a value is walked
+    /// with one of the two, and each has all its groups for its own strings
+    words: [Box<Words>; 2],
 }
 
 /// The headers the rules name.
@@ -280,11 +300,13 @@ impl Gates {
             from: vec![0],
             names: Names::default(),
             methods: Vec::new(),
-            words: Words::new(),
+            words: [Words::new(), Words::new()],
         };
-        let lists = Lists::new(rules);
-        for (group, at) in lists.put.iter().enumerate() {
-            at.iter().for_each(|s| g.words.put(group, s));
+        let lists = [false, true].map(|text| Lists::new(rules, text));
+        for (words, lists) in g.words.iter_mut().zip(&lists) {
+            for (group, at) in lists.put.iter().enumerate() {
+                at.iter().for_each(|s| words.put(group, s));
+            }
         }
         for r in rules {
             r.all.iter().for_each(|n| g.step(n, &lists));
@@ -303,7 +325,7 @@ impl Gates {
     }
 
     /// A need there is no room for is left out: the rule is asked more often.
-    fn step(&mut self, n: &Need, lists: &Lists) {
+    fn step(&mut self, n: &Need, lists: &[Lists; 2]) {
         let mut bit = |n: &[u8]| Some(1u64 << self.names.add(n)?);
         let mut push = |kind, at: usize, data: u128| {
             self.steps.push(Step {
@@ -313,13 +335,15 @@ impl Gates {
             })
         };
         match n {
+            // no string is looked for across the two values of such a text
+            Need::Words(Src::Text(t), l) if t.joined() && l.iter().any(|s| s.contains(&b'&')) => {}
             Need::Words(src, l) => {
-                if let (Some(at), Some(groups)) = (self.names.src(src), lists.of(l)) {
+                if let (Some(at), Some(groups)) = (self.names.src(src), lists[usize::from(src.text())].of(l)) {
                     push(Kind::Words, at, groups);
                 }
             }
             Need::BlankOr(name, l) => {
-                if let (Some(b), Some(at), Some(groups)) = (bit(name), self.names.add(name), lists.of(l)) {
+                if let (Some(b), Some(at), Some(groups)) = (bit(name), self.names.add(name), lists[0].of(l)) {
                     self.names.blank |= b;
                     push(Kind::BlankOr, at + FIXED, groups);
                 }
@@ -358,6 +382,9 @@ impl Gates {
                 push(Kind::Method, 0, bits);
             }
             Need::Braces => push(Kind::Braces, 0, 0),
+            Need::Lookups => push(Kind::Lookups, 0, 0),
+            Need::High => push(Kind::High, 0, 0),
+            Need::Control => push(Kind::Control, 0, 0),
             Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
         }
     }
@@ -376,7 +403,9 @@ impl Gates {
             method: 0,
             first: [0; NAMES],
             words: [const { Cell::new(None) }; FIXED + NAMES],
-            braces: Cell::new(None),
+            near: Cell::new(None),
+            high: Cell::new(None),
+            control: Cell::new(None),
             shape: [const { Cell::new(None) }; FIXED + NAMES],
         };
         for (n, (k, v)) in q.headers.iter().enumerate() {
@@ -434,6 +463,7 @@ impl Names {
             Src::Host => 3,
             Src::Cookie => 4,
             Src::Method => 5,
+            Src::Body => 6,
             Src::Text(t) => TEXT + *t as usize,
             Src::Header(n) => FIXED + self.add(n)?,
         })
@@ -453,11 +483,17 @@ struct Lists<'a> {
 }
 
 impl<'a> Lists<'a> {
-    fn new(rules: &'a [Needs]) -> Lists<'a> {
+    /// Those looked for in the texts, or those in everything else.
+    fn new(rules: &'a [Needs], text: bool) -> Lists<'a> {
         let needs = rules.iter().flat_map(|r| r.all.iter().chain(r.legs.iter().flatten()));
         let mut all: Vec<(&Vec<Vec<u8>>, u128)> = Vec::new();
         for n in needs {
-            if let Need::Words(_, l) | Need::BlankOr(_, l) = n {
+            let of = match n {
+                Need::Words(src, l) if src.text() == text => Some(l),
+                Need::BlankOr(_, l) if !text => Some(l),
+                _ => None,
+            };
+            if let Some(l) = of {
                 if !all.iter().any(|a| a.0 == l) && all.len() < GROUPS {
                     all.push((l, 0));
                 }
@@ -524,7 +560,10 @@ pub(crate) struct Seen<'a> {
     /// the first line of each header the rules name
     first: [u32; NAMES],
     words: [Cell<Option<u128>>; FIXED + NAMES],
-    braces: Cell<Option<bool>>,
+    /// of all headers together, what [`near`] says
+    near: Cell<Option<(bool, bool)>>,
+    high: Cell<Option<bool>>,
+    control: Cell<Option<bool>>,
     /// how long the longest value is, and whether one may be an address
     shape: [Cell<Option<(u32, bool)>>; FIXED + NAMES],
 }
@@ -545,18 +584,47 @@ impl Seen<'_> {
             Kind::Twice => self.twice & s.data as u64 != 0,
             Kind::Method => self.method & s.data as u64 != 0,
             Kind::Lengths => self.there & s.data as u64 != 0 || (self.twice | self.no_number) & 1 << s.at != 0,
-            Kind::Braces => self.braces(),
+            Kind::Braces => self.near().0,
+            Kind::Lookups => self.near().1,
+            Kind::High => self.high(),
+            Kind::Control => {
+                self.control.get().unwrap_or_else(|| {
+                    let c = control(self.q.query.unwrap_or(b""), true);
+                    self.control.set(Some(c));
+                    c
+                })
+            }
             Kind::Bytes => self.bytes as u128 >= s.data,
         }
     }
 
-    fn braces(&self) -> bool {
-        if let Some(b) = self.braces.get() {
-            return b;
+    fn near(&self) -> (bool, bool) {
+        if let Some(n) = self.near.get() {
+            return n;
         }
-        let b = self.q.headers.iter().any(|(_, v)| shell_near(v));
-        self.braces.set(Some(b));
-        b
+        let all = self.q.headers.iter().map(|(_, v)| near(v));
+        let n = all.fold((false, false), |a, b| (a.0 | b.0, a.1 | b.1));
+        self.near.set(Some(n));
+        n
+    }
+
+    fn high(&self) -> bool {
+        if let Some(h) = self.high.get() {
+            return h;
+        }
+        let q = self.q.query.unwrap_or(b"");
+        let sent = !q.is_ascii();
+        // `%25` may be the `%` of one
+        let encoded = || {
+            memchr::memchr_iter(b'%', q).any(|i| match q[i + 1..] {
+                [b'2', b'5', ..] => true,
+                [c, ..] => !c.is_ascii_digit() || c > b'7',
+                [] => false,
+            })
+        };
+        let h = sent || encoded();
+        self.high.set(Some(h));
+        h
     }
 
     /// Whether `of` holds on a value of the source's.
@@ -569,6 +637,7 @@ impl Seen<'_> {
             3 => q.host,
             4 => q.cookie,
             5 => Some(q.method),
+            6 => q.body,
             _ => {
                 let i = src - FIXED;
                 if self.there >> i & 1 == 0 {
@@ -612,7 +681,7 @@ impl Seen<'_> {
             all.set(self.within_text(Text::ALL[src - TEXT]));
         } else {
             self.any(src, |v| {
-                all.set(all.get() | self.gates.words.within(v));
+                all.set(all.get() | self.gates.words[0].within(v));
                 false
             });
         }
@@ -623,20 +692,18 @@ impl Seen<'_> {
     /// The same of a text: of what it is made of, as it was sent, if nothing in that
     /// is encoded.
     fn within_text(&self, t: Text) -> u128 {
-        let q = self.q;
-        if matches!(t, Text::Args | Text::ArgsWide) && q.query.is_none_or(<[u8]>::is_empty) {
-            return self.gates.words.within(b"");
+        let words = &self.gates.words[1];
+        let of = |t: Text| self.within(TEXT + t as usize);
+        match t.look(self.q, self.texts) {
+            Look::In(t) => of(t),
+            Look::Both(a, b) => of(a) | of(b),
+            Look::Nowhere => words.within(b""),
+            Look::Of(all) => {
+                let mut held = Held::default();
+                all.iter().for_each(|v| words.look(v, &mut held));
+                words.end(held)
+            }
         }
-        let holds = t.within(q);
-        if holds != t {
-            return self.within(TEXT + holds as usize);
-        }
-        let Some(of) = t.as_sent(q) else {
-            return self.gates.words.within(self.texts.get(t, q));
-        };
-        let mut held = Held::default();
-        of.iter().for_each(|v| self.gates.words.look(v, &mut held));
-        self.gates.words.end(held)
     }
 }
 
