@@ -109,8 +109,7 @@ Checked against FoxIO's repository on 2026-12-26:
 - **CFM's `ja4n` is not FoxIO's JA4N.** Theirs fingerprints NTP. Ours is the JA4
   with two extensions left out: CFM's own variant of the BSD method, which only
   shares the name. CFM's roadmap listed it as covered by the FoxIO License;
-  that was a mistake (a comment in `hdrorder_readings.go` still says it; F2's
-  change to CFM fixes it).
+  that was a mistake.
 
 So there is nothing to replace in `ja4` and `ja4n`. What is left is `$cfm_tcpfp`,
 whose first part is laid out as JA4T. Not legal advice.
