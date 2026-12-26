@@ -339,7 +339,7 @@ or said otherwise:
   most 128 bytes: 410 and 413 give the file's name so.
 - **Left to the Lua's translator** for 104: the host that is cPanel's web disk
   (point 10). The path `/remote.php/` and cPanel's own `/cpsessN/` are in the rule.
-- **The budget is 4 MB of matching** a request, as a body's. CFM's edge takes
+- **The budget is 4 MB of matching** a request, as a body's (8 since engine 8, below). CFM's edge takes
   header lines of 64 KB: a path, a User-Agent, an Accept and a Host of 64 KB each,
   beside 990 other headers or four lines of white space, are answered by all six in under 1 ms, whatever they
   are made of (`tests/request.rs`). What the transforms leave of a value is made
@@ -378,8 +378,11 @@ or said otherwise:
 - **What it costs.** One string is now searched for many bytes at a time (memchr, which
   `cfm_body` already brought in); a set of them is not, because a text can be made
   that slows that down fourfold. The 17 rules add about 2.6 µs to a GET with 13
-  headers, 1 µs of it rule 201, whose strings are looked for in four walks over the
+  headers, 1 µs of it rule 201, whose strings are looked for in five walks over the
   User-Agent. Step B, where fifteen rules read one query, needs one walk for all
   of them, as a body's rules have (`present.rs`).
-- **The worst request** (eight lines of 64 KB, or 1,000 headers) is answered by all 23
-  rules in 2 ms and inside the budget.
+- **The longest request** CFM's edge takes (eight lines of 64 KB, or 1,000 headers),
+  whatever it is made of, is answered by all 23 rules with a fifth of the budget left
+  (`the_budget`). For that a header is looked up, trimmed and paid for once a request,
+  and the budget is 8 M units: at 4 M, 260 KB of padding in the headers silenced the
+  last rules of the file.

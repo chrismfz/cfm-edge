@@ -2,8 +2,8 @@
 // The rules on a request without its body (as CFM ships them) against any request.
 // The input is split on 0xff: method, path as sent, query, host, cookie, then header
 // name/value pairs. No rule may panic (a
-// fuzz build aborts on one), every rule must answer within the budget for a
-// request as long as nginx takes, and a hit's value stays short.
+// fuzz build aborts on one), every rule must answer within the budget (the longest
+// request there is: tests/heads.rs, the_budget), and a hit's value stays short.
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
 
@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
     let headers: Vec<(&[u8], &[u8])> = rest.chunks(2).map(|c| (c[0], *c.get(1).unwrap_or(&&b""[..]))).collect();
     let q = cfm_waf::Asked { method, uri, raw_uri: uri, query, host, cookie, headers: &headers };
     let a = set().ask(&q);
-    assert!(a.faults.is_empty() && (a.unread.is_empty() || data.len() > 64 << 10));
+    assert!(a.faults.is_empty() && (a.unread.is_empty() || data.len() > 512 << 10));
     for h in &a.hits {
         assert!(h.value.len() <= 128 && !h.tag.is_empty());
     }

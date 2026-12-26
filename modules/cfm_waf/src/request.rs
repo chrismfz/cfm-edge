@@ -19,8 +19,9 @@ use crate::rules::{Ans, Run};
 use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
-/// longest path and headers an edge accepts (64 KB each) fit.
-pub const BUDGET: usize = 4 << 20;
+/// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
+/// (`tests/heads.rs`, `the_budget`).
+pub const BUDGET: usize = 8 << 20;
 /// How many times a rule may panic in one worker.
 pub const FAULTS: u8 = 3;
 

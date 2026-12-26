@@ -167,8 +167,8 @@ fn of_heads(name: &str) -> Option<Check> {
         ),
         "shellshock_header" => (Reads::Request(|q, _| heads::shellshock(q), bytes), 1, &[]),
         "smuggling_lengths" => (Reads::Request(|q, _| heads::smuggling(q), lines), 1, &[]),
-        "header_flood" => (Reads::Request(|q, _| heads::flood(q), lines), 1, &[]),
-        "oversized_auth" => (Reads::Request(|q, _| heads::oversized_auth(q), lines), 1, &[]),
+        "header_flood" => (Reads::Request(|q, _| heads::flood(q), bytes), 1, &[]),
+        "oversized_auth" => (Reads::Request(|q, _| heads::oversized_auth(q), bytes), 1, &[]),
         _ => return None,
     };
     Some(Check {

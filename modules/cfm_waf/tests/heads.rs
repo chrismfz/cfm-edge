@@ -116,6 +116,13 @@ impl Req {
         }
     }
 
+    /// The hit as the edge hands it to the Lua: tag, value in hex, number.
+    fn raw(&self, s: &RuleSet, id: u32) -> String {
+        let a = self.ask(s);
+        let hit = a.hits.iter().find(|h| h.id == id);
+        hit.map_or("-".into(), |h| format!("{}:{}:{}", h.tag, lua::hex(&h.value), h.number))
+    }
+
     /// 308 and 321 walk the headers in no fixed order there: every name they could say.
     fn names(&self, s: &RuleSet, id: u32) -> Vec<String> {
         let one = |(k, _): &(Vec<u8>, Vec<u8>)| {
@@ -326,6 +333,7 @@ fn what_a_rule_may_say() {
     assert_eq!(ct(r#", "lists": {"charset": {"A": ["utf-8"]}}"#), "lists: charset is without tags");
     assert_eq!(ct(r#", "lists": {"charset": ["utf-8"], "x": ["y"]}"#), "lists: x is none of the check's");
     assert_ne!(ct(r#", "lists": {"charset": []}"#), "loaded");
+    assert_eq!(ct(r#", "lists": {"charset": ["UTF-8"]}"#), "lists: charset: UTF-8 is not in lower case");
     assert_eq!(r("request", head, "", &ck("range_abuse", r#", "lists": {"x": ["y"]}"#)), "lists: x is none of the check's");
     assert_eq!(r("request", head, "", r#"{"op": "eq", "v": "x", "lists": {"x": ["y"]}}"#), "lists: not for eq");
     let ua = |library: &str| {
@@ -365,6 +373,10 @@ fn what_a_hit_tells() {
     assert_eq!(ask(&not, &many), Some(("T".into(), "request", 0, String::new())));
     let long = req("GET", "/", &[("X", &"a".repeat(20_000))]);
     assert_eq!(ask(&not, &long), None);
+    // of two checks, all that the first one says
+    let two = rule(range, r#"{"op": "check", "v": "range_abuse"}, {"op": "check", "v": "php_opener_loose"}"#);
+    let php = "1,2,3,4,5,6,7,8<?php ";
+    assert_eq!(ask(&two, &req("GET", "/", &[("Range", php)])), Some(("MANY_RANGES".into(), "header", 8, php.trim_end().into())));
     // a header's name, not its value
     let shell = rule(r#"{"t": "request"}"#, r#"{"op": "check", "v": "shellshock_header"}"#);
     let name = "x-".to_string() + &"n".repeat(200);
@@ -635,7 +647,8 @@ fn recorded() {
     for l in include_str!("fixtures/heads.tsv").lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = l.split('\t').collect();
         let id = f[0].strip_prefix("rule_").unwrap().parse().unwrap();
-        assert_eq!(Req::from(&lua::unhex(f[1])).tag(&s, id), f[2], "{l}");
+        let r = Req::from(&lua::unhex(f[1]));
+        assert_eq!((&r.tag(&s, id)[..], &r.raw(&s, id)[..]), (f[2], f[3]), "{l}");
         *n.entry((id, kind(id, f[2]))).or_insert(0) += 1;
     }
     assert!(n.len() >= 60 && n.values().all(|&n| n >= 2), "{} {n:?}", n.len());
@@ -702,7 +715,8 @@ fn as_the_lua_says() {
     if std::env::var("CFM_WAF_LUA_RECORD").is_ok() {
         let mut f = String::from(
             "# A rule, a request in hex (its method, path, path as sent and query, then each\n\
-             # header's name and value, each behind its length and a `:`), what CFM's Lua says.\n\
+             # header's name and value, each behind its length and a `:`), what CFM's Lua says,\n\
+             # the engine's hit (its tag, value in hex and number; `-`: none).\n\
              # Written by tests/heads.rs (CFM_WAF_LUA_RECORD=1).\n",
         );
         let mut n: BTreeMap<(u32, String), usize> = BTreeMap::new();
@@ -719,7 +733,7 @@ fn as_the_lua_says() {
             // of two names the Lua may say either
             if *k < most && v.len() < long && tag == l {
                 *k += 1;
-                f.push_str(&format!("rule_{id}\t{}\t{l}\n", lua::hex(&v)));
+                f.push_str(&format!("rule_{id}\t{}\t{l}\t{}\n", lua::hex(&v), r.raw(&s, *id)));
             }
         }
         let to = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/heads.tsv");
@@ -727,16 +741,34 @@ fn as_the_lua_says() {
     }
 }
 
-/// Every rule on a request answers the longest one there is (CFM's edge takes lines of
-/// 64 KB, 8 of them, and 1,000 headers), whatever it is made of, and in no time that
-/// its price does not say.
+/// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
+/// the request's own and seven headers; or 1,000 headers), whatever it is made of, and
+/// with a fifth of the budget left.
 #[test]
 fn the_budget() {
     let of = |id: &str| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let six = ["104", "336", "410", "413", "602", "612"].map(of);
-    let rules: Vec<&str> = RULES.iter().map(|r| r.1).chain(six.iter().map(|r| &r[..])).collect();
+    // as CFM's file has them, and the other way round
+    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
     assert_eq!(s.request.len(), 23, "{}", s.summary());
+    rules.reverse();
+    let back = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+    // the least that answers everything, to 64 K
+    let price = |q: &Asked| {
+        let all = |b: usize| [&s, &back].iter().all(|s| s.ask_within(q, b).unread.is_empty());
+        let (mut no, mut yes) = (0, cfm_waf::request::BUDGET >> 16);
+        while yes - no > 1 {
+            let mid = (no + yes) / 2;
+            if all(mid << 16) {
+                yes = mid;
+            } else {
+                no = mid;
+            }
+        }
+        yes << 16
+    };
+    let mut dear = (0, String::new());
     let long = |w: &str| w.repeat(65_536 / w.len());
     let mut worst = (0, String::new());
     for w in [
@@ -747,19 +779,29 @@ fn the_budget() {
     ] {
         let v = long(w);
         let v = v.as_bytes();
-        // the path as it was sent, and its query, are one of the eight
-        let (path, query) = v.split_at(v.len() / 2);
-        // six lines of it where each rule looks, then the same in lines that are no rule's
-        for own in [&[&b"User-Agent"[..], b"Content-Type", b"Referer", b"Authorization", b"Host", b"Range"][..], &[&b"X-A"[..]; 6], &[&b"Content-Type"[..]; 6]] {
+        // seven lines of it where each rule looks, then the same in lines that are no rule's
+        for own in [
+            &[&b"User-Agent"[..], b"Content-Type", b"Referer", b"Authorization", b"Host", b"Range", b"Transfer-Encoding"][..],
+            &[&b"X-A"[..]; 7],
+            &[&b"Content-Type"[..]; 7],
+            &[&b"User-Agent"[..]; 7],
+            &[&b"Authorization"[..]; 7],
+        ] {
             let lines: Vec<(&[u8], &[u8])> = own.iter().map(|k| (*k, v)).collect();
             // with no User-Agent, rule 201 asks the rest
             let few: Vec<(&[u8], &[u8])> = lines.iter().filter(|l| l.0 != b"User-Agent").copied().collect();
-            for heads in [&lines, &few] {
+            // the request's own line is a path, or half of it a query
+            for (heads, at) in [(&lines, v.len()), (&few, v.len()), (&lines, v.len() / 2), (&few, v.len() / 2)] {
+                let (path, query) = v.split_at(at);
                 let q = Asked { method: b"POST", uri: Some(path), raw_uri: Some(v), query: Some(query), headers: heads, ..Asked::default() };
                 let from = std::time::Instant::now();
                 let a = s.ask(&q);
                 let took = from.elapsed().as_micros();
                 assert!(a.unread.is_empty() && a.faults.is_empty(), "{w}: {:?}", a.unread);
+                let p = price(&q);
+                if p > dear.0 {
+                    dear = (p, format!("{w} in {} {} {at}", String::from_utf8_lossy(own[1]), heads.len()));
+                }
                 if took > worst.0 {
                     worst = (took, format!("{w} in {}", String::from_utf8_lossy(own[1])));
                 }
@@ -773,9 +815,11 @@ fn the_budget() {
         let from = std::time::Instant::now();
         assert!(s.ask(&q).unread.is_empty(), "{w}");
         let took = from.elapsed().as_micros();
+        dear = dear.clone().max((price(&q), format!("{w} in 1,000 lines")));
         if took > worst.0 {
             worst = (took, format!("{w} in 1,000 lines"));
         }
     }
-    eprintln!("the slowest: {} us, {}", worst.0, worst.1);
+    eprintln!("the slowest: {} us, {}; the dearest: {}, {}", worst.0, worst.1, dear.0, dear.1);
+    assert!(dear.0 <= cfm_waf::request::BUDGET / 5 * 4, "{} for {}", dear.0, dear.1);
 }

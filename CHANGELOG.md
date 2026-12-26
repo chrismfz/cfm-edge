@@ -67,7 +67,8 @@ Fixed / Hardened / Security / Removed**.
   request's line and headers need** (102, 103, 201, 202, 308, 321, 411, 603, 604, 607
   to 610, 613, 10012, 10023, 10032): scanners' and empty User-Agents, header floods,
   odd Content-Types and ranges, requests two servers may read apart. A hit can now
-  carry a number (a score, a length). The load line in the error log says
+  carry a number (a score, a length). The longest request the edge takes (512 KB of
+  headers) is read by all of them. The load line in the error log says
   `engine=8`. Nothing changes on a node until CFM ships the rules.
 - **The native WAF engine is engine 7: it can answer for a request without a
   body** (phase 3, NATIVE-WAF-REQUEST.md). CFM's Lua will ask it once per request,

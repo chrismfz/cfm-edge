@@ -63,7 +63,8 @@
 //! - the transforms `cut_query`, `basename` and `trim_tilde`, the checks
 //!   `ip_host` and `ua_fetch_metadata` ([`crate::client`]).
 //!
-//! Since engine 8, all of `phase: request`:
+//! Since engine 8, of `phase: request` (`lines` and `when.header_present` of a body's
+//! rule too):
 //! - the targets `method`, `content_type` (every line of it, joined as PHP gets
 //!   them) and `request` (all of it, for a check that reads that);
 //! - `lines`: the request has at least `v` header lines of the target's name, empty
@@ -546,6 +547,8 @@ struct Cond {
     /// what the transforms leave of its value, made once for every condition
     /// that asks the same. None: made for this condition alone.
     made: Vec<Option<usize>>,
+    /// For a request's rules: which of the headers the rules name each target is.
+    names: Vec<Option<usize>>,
 }
 
 struct Leg {
@@ -591,6 +594,8 @@ pub struct RuleSet {
     pub(crate) dropped: Dropped,
     /// how many places [`Run::made`] has
     made: usize,
+    /// How many headers the rules on a request name.
+    names: usize,
     cts: Option<Cts>,
     /// The strings of every [`Cond::musts`]; None without any.
     pub(crate) strings: Option<Strings>,
@@ -969,6 +974,10 @@ fn lists(v: Option<&Value>, c: &Check, env: &Env) -> R<Vec<List>> {
             let how = if *by_tag { "by tag" } else { "without tags" };
             return Err(format!("lists: {name} is {how}"));
         }
+        // every check reads its value in lower case
+        if let Some(s) = strings.iter().find(|s| s.iter().any(u8::is_ascii_uppercase)) {
+            return Err(format!("lists: {name}: {} is not in lower case", escape(s)));
+        }
         let ac = automaton(&strings, env)?;
         Ok(List { ac, strings, tags })
     };
@@ -1234,6 +1243,7 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         musts,
         must: None,
         made: Vec::new(),
+        names: Vec::new(),
     })
 }
 
@@ -1530,6 +1540,7 @@ impl RuleSet {
             request: Vec::new(),
             dropped: Dropped::default(),
             made: 0,
+            names: 0,
             cts: None,
             strings: None,
             search: None,
@@ -1600,6 +1611,7 @@ impl RuleSet {
             request: Vec::new(),
             dropped: Dropped::default(),
             made: 0,
+            names: 0,
             cts: None,
             strings: None,
             search: None,
@@ -1666,8 +1678,27 @@ impl RuleSet {
         set
     }
 
-    /// Which conditions on a request ask for the same: the target, the transforms.
+    /// Which conditions on a request ask for the same: the header; the target and the
+    /// transforms.
     fn index_made(&mut self) {
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        for r in &mut self.request {
+            for c in r.legs.iter_mut().map(|l| &mut l.cond).chain(&mut r.all_of) {
+                let of = |t: &Target| {
+                    let Target::Header(n) = t else {
+                        return None;
+                    };
+                    let n = AsRef::<[u8]>::as_ref(n).to_ascii_lowercase();
+                    let at = names.iter().position(|x| *x == n);
+                    Some(at.unwrap_or_else(|| {
+                        names.push(n);
+                        names.len() - 1
+                    }))
+                };
+                c.names = c.targets.iter().map(of).collect();
+            }
+        }
+        self.names = names.len();
         let mut all: Vec<(&Target, &[Tf])> = Vec::new();
         for r in &mut self.request {
             for c in r.legs.iter_mut().map(|l| &mut l.cond).chain(&mut r.all_of) {
@@ -2125,6 +2156,8 @@ pub(crate) struct Run<'r, 'a> {
     /// [`Cond::made`]'s, and whether each is still the value's own bytes but for
     /// their case; None inside: a transform could not read it
     made: Vec<OnceCell<Option<(Cow<'a, [u8]>, bool)>>>,
+    /// [`Cond::names`]' values, each looked up and paid for once
+    named: Vec<Cell<Option<&'a [u8]>>>,
 }
 
 impl<'r, 'a> Run<'r, 'a> {
@@ -2141,6 +2174,7 @@ impl<'r, 'a> Run<'r, 'a> {
             rx: Cell::new(budget),
             spent: Cell::new(false),
             made: Vec::new(),
+            named: Vec::new(),
         }
     }
 
@@ -2154,6 +2188,9 @@ impl<'r, 'a> Run<'r, 'a> {
         Run {
             asked: Some(q),
             made: (0..set.made).map(|_| OnceCell::new()).collect(),
+            named: vec![Cell::new(None); set.names],
+            // the patterns' own share stays a body's
+            rx: Cell::new(budget.min(BUDGET)),
             ..Run::new(req, budget)
         }
     }
@@ -2201,6 +2238,23 @@ impl<'r, 'a> Run<'r, 'a> {
         let blank = |v: &[u8]| v.len() - trim_ows(v).len();
         let cost = |(k, v): &(&[u8], &[u8])| 2 + if k.eq_ignore_ascii_case(name) { blank(v) } else { 0 };
         self.pay(self.req.headers.iter().map(cost).sum())
+    }
+
+    /// A header's value ([`first_header`]); `at`: its place in `named`. None: the
+    /// budget does not pay for the look.
+    fn header(&self, name: &[u8], at: Option<usize>) -> Option<&'a [u8]> {
+        let kept = at.and_then(|i| self.named.get(i));
+        if let Some(v) = kept.and_then(Cell::get) {
+            return Some(v);
+        }
+        if !self.pay_header(name) {
+            return None;
+        }
+        let v = first_header(self.req.headers, name);
+        if let Some(k) = kept {
+            k.set(Some(v));
+        }
+        Some(v)
     }
 
     /// Whether the body's first `n` bytes are here, or the whole body.
@@ -2313,13 +2367,15 @@ impl<'r, 'a> Run<'r, 'a> {
                 Target::RawHead => one(&req.raw[..req.raw.len().min(RAW_HEAD)], Some(0)),
                 Target::Raw if !self.has(c.raw_upto) => Ans::Unread,
                 Target::Raw => one(&req.raw[..req.raw.len().min(c.raw_upto)], Some(0)),
-                Target::Header(n) if !self.pay_header(n.as_ref()) => Ans::Unread,
-                Target::Header(n) => match one(first_header(req.headers, n), None) {
-                    Ans::Hit(mut m) => {
-                        m.key = Some(n.clone());
-                        Ans::Hit(m)
-                    }
-                    a => a,
+                Target::Header(n) => match self.header(n.as_ref(), c.names.get(i).copied().flatten()) {
+                    None => Ans::Unread,
+                    Some(v) => match one(v, None) {
+                        Ans::Hit(mut m) => {
+                            m.key = Some(n.clone());
+                            Ans::Hit(m)
+                        }
+                        a => a,
+                    },
                 },
                 Target::BodyStatus if req.body_status == BodyStatus::Unread => Ans::Unread,
                 Target::BodyStatus => one(req.body_status.as_str().as_bytes(), None),
@@ -2767,9 +2823,9 @@ impl<'r, 'a> Run<'r, 'a> {
                     let said = c.of(val, lists);
                     let hit = said.is_some();
                     let tag = said.and_then(|s| {
-                        if !op.negate {
-                            held.number = s.number;
-                            held.value = held.value.take().or(s.value);
+                        // all of what the first says that says more than yes
+                        if !op.negate && held.suffix.is_none() && held.number == 0 && held.value.is_none() {
+                            (held.number, held.value) = (s.number, s.value);
                         }
                         Some(s.tag).filter(|t| !t.is_empty())
                     });

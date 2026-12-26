@@ -75,7 +75,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   engine did not have what it reads: a file or a field with `cfm_body` off, a
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
-  (4 MB of matching, about 5 to 10 ms at worst). Its Lua twin decides. A rule is
+  (4 MB of matching, about 5 to 10 ms at worst; 8 MB for the rules on a request
+  without its body, whose headers may be 512 KB). Its Lua twin decides. A rule is
   never in `nr=` and hit in the window; one with `"scope": "whole"` may also
   have a `past=1` hit, next to either.
 - **Per request** it keeps the body's first bytes, in the same body filter as
