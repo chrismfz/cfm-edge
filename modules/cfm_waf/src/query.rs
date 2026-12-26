@@ -44,7 +44,7 @@ fn word(c: u8) -> bool {
 }
 
 fn is_in(l: &List, v: &[u8]) -> bool {
-    l.strings.iter().any(|s| s == v)
+    l.set.contains(v)
 }
 
 /// `arg_value`: the query's first value, and where it opens with another of that name,

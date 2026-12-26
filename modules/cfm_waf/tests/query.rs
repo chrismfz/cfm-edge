@@ -146,6 +146,19 @@ fn by_hand() {
         (801, "/?debug=0&trace=true", "DBG_TRACE"),
         (801, "/?trace=1&xdebug_session_start=", "DBG_XDEBUG"),
         (801, "/?xdebug=0", "DBG_XDEBUG_KEY"),
+        // where the Lua stops looking, and a byte before that
+        (312, &format!("/?a=;wget&x=base64,{}", "y".repeat(255)), "PAY_SEMI_CMD"),
+        (312, &format!("/?a=;wget&x=base64,{}", "y".repeat(256)), "nil"),
+        (312, "/?z=;wget?=&&b=", "PAY_SEMI_CMD"),
+        (312, "/?q=;`wget`", "PAY_BACKTICK"),
+        (332, &format!("/?b=system{}/*x*/ (return 1;$a=$b(", " ".repeat(34)), "nil"),
+        (335, &format!("/?a={}b.oast.fun", "oast.funx ".repeat(15)), "OAST"),
+        (335, &format!("/?a={}b.oast.fun", "oast.funx ".repeat(16)), "nil"),
+        (335, "/?f=file:////////////etc/shadow", "LFI_ABS"),
+        (335, "/?f=file://///////////etc/shadow", "nil"),
+        (335, "/?c:\\windows\\win.ini", "LFI_ABS"),
+        (320, &format!("/?a=+{}%7Cbash", "x".repeat(8182)), "RCE"),
+        (320, &format!("/?a=+{}%7Cbash", "x".repeat(8183)), "nil"),
         // how far each reads
         (101, &format!("/?a={long}&f=../../a"), "TRAVERSAL"),
         (306, &format!("/?a={long}&f=o:1:\""), "SER_O_PLAIN"),
@@ -153,6 +166,24 @@ fn by_hand() {
     ] {
         assert_eq!(say(id, line), want, "{id} {line}");
     }
+}
+
+/// Making a text is paid for, once: a budget it does not fit in answers no rule on it.
+#[test]
+fn a_text_is_paid_for() {
+    let rule = |id: u32| {
+        let of = r#""tag": "T", "phase": "request", "where": [{"t": "scan_args"}], "match": [{"op": "pm", "v": "x'"}]"#;
+        format!(r#"{{"id": {id}, {of}}}"#)
+    };
+    let query = "x".repeat(2000) + "%27";
+    let q = Asked { method: b"GET", uri: Some(b"/"), query: Some(query.as_bytes()), ..Asked::default() };
+    let least = |rules: &[String]| {
+        let s = load(&rules.iter().map(|r| &r[..]).collect::<Vec<_>>());
+        (1..200).map(|k| k * 100).find(|b| s.ask_within(&q, *b).unread.is_empty()).unwrap()
+    };
+    let (one, two) = (least(&[rule(1)]), least(&[rule(1), rule(2)]));
+    // three times its length to make it, and to look through it each time
+    assert!(one > 6000 + 2000 && two < one + 6000, "{one} {two}");
 }
 
 /// Each string of a rule, and of its twin's source.

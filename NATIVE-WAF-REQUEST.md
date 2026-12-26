@@ -1,8 +1,8 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
-(what that changed is in the text). Step A is in cfm-edge (engines 7 and 8, "As
-built" at the end); which of its rules CFM asks in shadow is in its
+(what that changed is in the text). Steps A (engines 7 and 8) and B (engine 9) are in
+cfm-edge ("As built" at the end); which of its rules CFM asks in shadow is in its
 `docs/waf.md`.** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
 remaining rules need.
@@ -422,8 +422,8 @@ or said otherwise:
   it let five of them run on a plain GET that has nothing of theirs, so it looks for four
   bytes of each string now, not three, in 128 groups, not 64, shared out by what common
   requests are mistaken for; and it takes from a regular expression the strings every
-  match opens or ends with. On a plain GET no rule is asked now, 104 included, which had
-  run on every request since engine 7. (A second shared look, one automaton for all strings on a text, was built
+  match opens or ends with. On a plain GET hardly any rule is asked now, nor 104, which
+  had run on every request since engine 7. (A second shared look, one automaton for all strings on a text, was built
   and measured: behind the gate it gains nothing, and a hostile query pays for it.)
 - **Data where it can be:** 101, 302, 306, 320 and most of 335. The rest are checks: 310
   (a parameter's name and value), 312 to 317 (one function in the Lua: each of the six

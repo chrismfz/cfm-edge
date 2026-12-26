@@ -1077,7 +1077,8 @@ fn lists(v: Option<&Value>, c: &Check, env: &Env) -> R<Vec<List>> {
             return Err(format!("lists: {name}: {} is not in lower case", escape(s)));
         }
         let ac = automaton(&strings, env)?;
-        Ok(List { ac, strings, tags })
+        let set = strings.iter().cloned().collect();
+        Ok(List { ac, strings, set, tags })
     };
     c.lists.iter().map(of).collect()
 }
@@ -2968,7 +2969,9 @@ impl<'r, 'a> Run<'r, 'a> {
                 }),
                 OpKind::Urlenc => find(bad_escape(val, short)),
                 OpKind::Check(c, lists) => {
-                    if !self.pay((c.work - 1) * val.len()) {
+                    // some look for each of their strings by itself
+                    let strings: usize = lists.iter().map(|l| l.strings.len()).sum();
+                    if !self.pay((c.work - 1 + strings / 16) * val.len()) {
                         return Ans::Unread;
                     }
                     let said = c.of_asked(val, self.asked, lists);
