@@ -1,6 +1,6 @@
-# Native country and ASN at the edge: plan
+# Native country and ASN at the edge
 
-**Status, 2026-12-26:** G0 is merged. G1 is live on all 8 nodes and passed its
+**Status, 2026-12-26: done, G0 to G5 are live on all 8 nodes.** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table.
 G2 is live: `ngx_cfm` loads the table, has the variables
 (`cfm_geo_table`, off by default) and says what it does
@@ -14,8 +14,9 @@ enforce`, the default), the WAF excludes for some countries or ASNs, and the
 panel ports. Its readings are below. G5: `cfm edge geo alone on`, the edge without
 the Lua's lookup, is on at all 8 since 21:21 the same evening ("G5, first step"
 below), and all of it is the default since 2026-12-26 (`cfm edge geo default`).
-CFM without `cfm_geo.lua` is on all 8 since 2026-12-26 13:43; this package
-without `lua-resty-maxminddb` and libmaxminddb follows. It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
+CFM without `cfm_geo.lua` is on all 8 since 2026-12-26 13:43, and this package
+without `lua-resty-maxminddb` and libmaxminddb since 14:08 the same day
+(cfm-edge 1.31.11-20261226.115912). It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the challenge tiers of the client policies can follow. The proxied-client filter
 was measured on 2026-12-25 and stays in the daemon (CFM's
 `docs/proxied-ipfilter.md`).
@@ -344,7 +345,7 @@ no answer the daemon is what is left:
 
 `edge_health` (`native-geo`) counts the countries left to the daemon.
 
-**G5 then removes, in two releases:**
+**G5 then removed, in two releases, both live on 2026-12-26:**
 1. **CFM:** `cfm_geo.lua`; `cfm_geocache` with its uses in `cfm_purge.lua` and
    `cfm_stats.lua`; the comparison in `cfm_native.lua`; the switch itself (a
    drop-in with its line stays valid, nothing reads it); the file's places in the
@@ -542,6 +543,12 @@ country database, came on speedhost at 13:43 the same day, minutes after CFM
 without `cfm_geo.lua` was installed on all 8 (merged on the first change alone,
 the operator's decision): built in 0.7 s, loaded by the running edge, and `cfm
 edge geo check` compared 103.4 M addresses with the databases, 0 differ.
+
+Both removals on all 8, read at 15:36, an hour and a half after the second:
+685,360 countries from the table since the edges' upgrade at 14:08 and none left
+to the daemon; 800,751 ASNs agree since the daemons' restart at 13:43 and none
+differs; no crash. A worker holds 59 MB on average (PSS), 88 at most, still
+growing; the workers before them levelled at about 79 on average, 110 at most.
 
 ## Not measured yet
 
