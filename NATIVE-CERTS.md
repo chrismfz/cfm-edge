@@ -341,6 +341,83 @@ downgraded first. Without that the older binary refuses the configuration: a
 running edge goes on, a cold start fails, and the failsafe leaves the origin
 serving.
 
+### Step C, cfm-edge's half (plan, 2026-12-26; not approved, not started)
+
+CFM's half is on all 8 nodes since 2026-12-26: no Lua certificate code, no
+switches. What is left here is the code of the phases, in the callback every
+handshake runs through. It goes for less code there and for one more reason:
+`cfm_certs_lookup_v1` still hands any Lua in the worker the private key of any
+site. Nothing asks for one any more.
+
+**What a visitor gets does not change.** `own=on` answers as today: the store's
+pair, or the server's own certificate.
+
+**Goes**
+| What | Why it is safe |
+|---|---|
+| `patches/lua-nginx-module/0002` (the hook) and `install()` | only `callback=on` without `own=on` uses it; with `own=on` the callback is set on the SSL_CTX (`take_over`) |
+| in the callback: the 1 in 64 sample, "behind" and "expired" as reasons to pass, the wait for the Lua's store (`need`), the Lua's word on the version (`older`) | all behind `!alone`, or for a Lua store that sleeps; `own=on` never takes them |
+| `cfm_certs_serve_v1`, `_parse_v1`, `_alone_v1`, `_callback_current_v1`, `_callback_stats_v1` | no reader in CFM since its cleanup |
+| the certificate and the key in `cfm_certs_lookup_v1`'s answer (any `opts` but NO_PEM: BAD_ARGS) | CFM asks with an empty name and NO_PEM, for the version |
+| the package's `certs-serve-guard`, its scriptlets and its test | it edits the drop-in, which no current configuration reads; a cfm-edge before `own=` is refused by CFM's package (`Conflicts` / `Breaks`) |
+| the 3b to 4b blocks of `tests/cfm-conf.sh`, the tests of what goes | with their code |
+
+**Stays**
+- `own=on|off`, `blob=`, `max=`, `interval=`, `owner=`, `shrink_hold=`. `own=on`
+  goes on parsing every pair at load.
+- the breaker, the pairs set aside, the 503, the cold start's wait, the shrink
+  guard, the log's lines and counters (`behind` stays as a line: check L's
+  refusals are read next to it).
+- `cfm_certs_lookup_v1` (state and version), `_callback_v1`, `_own_v1`,
+  `_aside_v1`, `_counts_v1`, `_blob_v1`: CFM's Lua, its checks or its
+  installer read them.
+- `serve=`, `parse=`, `callback=` and `alone=` are **accepted and ignored**, with
+  one warn line. Refusing them would fail `-t`, and so a cold start, on a node
+  whose CFM was rolled back and whose drop-in has them.
+
+**The way back to the Lua still works, with fewer steps in between.** CFM
+2026.12.25-1.195219 on such a cfm-edge (read in its code; the container run
+below has to show it):
+- its drop-in says `own=on`: the native store answers, as today;
+- `cfm edge certs own off`: the Lua answers every handshake. It finds none of
+  the phases' symbols, so its store is loaded from the start (a cfm-edge
+  without `alone=` is a case it was written for). Phases 3b, 4a and 4b are not
+  to be had there; for those, cfm-edge goes back too (1.31.11-20261226.195734,
+  to be kept next to that CFM package).
+
+**Seen at the upgrade, and harmless.** The package being replaced runs ITS guard
+against the new binary, misses the symbols, and removes `serve=`, `parse=`,
+`callback=` and `alone=` from the unread drop-in where it is. It says so with
+"WARNING ... the Lua answers every handshake again", which is not true there.
+The changelog has to say it, before the operator reads it eight times.
+
+**Two PRs, one release**
+1. The callback, the hook, the parameters and the exported names, with
+   `%check`, `smoke.sh`, the tests and the docs.
+2. The key out of the lookup, the package's guard, `cfm-conf.sh`'s old blocks.
+
+**Tests**
+- `make lint package test-all`, the ASan build over the same, `make fuzz-certs`.
+- Every `own=on` case stays. A case of today that covers something `own=on`
+  still does and runs with `callback=on` only (a refused pair, a pair whose key is not
+  its certificate's, two default certificates, handshakes while the store
+  changes, a damaged pair) moves to `own=on` before its old form goes.
+- New: each ignored parameter passes `-t` with its warn line and changes nothing
+  of what is served; the lookup refuses to copy a certificate or a key.
+- The way back, in a container: CFM's `f994875` on the new binary, with the
+  drop-in of a node (every word in it): `own=on` serves, `own off` and a reload
+  gives the Lua's certificates, a cold start passes. And an upgrade and a
+  downgrade of the package itself between the last release and this one, on
+  EL and Debian.
+- Two reviews. The independent one is asked for one thing first: a handshake
+  that ends otherwise than today with `own=on`.
+
+**Rollout.** Written and reviewed now, merged once all 8 have run clean without the
+Lua for 3 days (from 2026-12-29). titan and virgo for 24 h, with a forced
+renewal, a reload and a hot upgrade on our own test domains; then the other
+six. The way back is the previous cfm-edge package: CFM needs no change either
+way.
+
 ### When
 The first text asked for two weeks of 4b before anything. Proposed instead,
 because step A keeps 4b one reload away:
@@ -429,7 +506,8 @@ Order: titan, virgo (slowest CPU), earth (most names), then the other five.
 | | | *canary 4b, all 8 nodes* |
 | 5 | both | 4c, step A: `own=`, the narrow breaker, the 503 |
 | 6 | cfm | 4c, step B: the store in the shipped configuration, no Lua block |
-| 7 | cfm, then cfm-edge | 4c, step C: the Lua out of the package and into its `edge-native/` entry, whole; patch `0002` |
+| 7 | cfm | 4c, step C: the Lua out of the package and into its `edge-native/` entry, whole (done, on all 8 nodes 2026-12-26) |
+| 8 | cfm-edge | 4c, step C, cfm-edge's half: the phases' code, patch `0002` (plan above) |
 
 Tests for 3: Test::Nginx for each row of 4b's table (no pass that ends on the
 default certificate while the store holds the name), the cold start with a
