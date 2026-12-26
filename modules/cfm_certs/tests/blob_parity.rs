@@ -88,7 +88,7 @@ fn clean_fixture_is_its_encoding() {
 
 // fixtures/blob_real.{json,blob}: one REAL pair (a self-signed test
 // certificate made for this fixture, P-256, valid to 2126; its key is a test
-// key and protects nothing), for the edge's parse=on cases on the blob path,
+// key and protects nothing), for the edge's own=on cases on the blob path,
 // which need a pair OpenSSL parses. Its own encoding, like blob_clean.
 #[test]
 fn real_fixture_is_its_encoding() {

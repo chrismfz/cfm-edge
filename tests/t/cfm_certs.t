@@ -1,6 +1,6 @@
 # ngx_cfm (modules/ngx_cfm/src/certs.rs): cfm_certs_shadow, the native
-# certificate store's phase 1. It serves nothing; these cases check what it
-# says it did, with two workers sharing the zone:
+# certificate store: its loader and what it says it did, with two workers
+# sharing the zone (the handshakes with own=on are cfm_certs_callback.t's):
 #   - not set: no zone, no timer, one info line per process;
 #   - a dump is loaded by ONE worker and checked by EVERY worker;
 #   - a refused file (bad JSON, too big for max=, unreadable) keeps what is
@@ -17,11 +17,11 @@
 #   - a reload keeps a blob loaded from a complete file without reading it
 #     again, and re-reads one that came from a merge (reason=reload);
 #   - the directive refuses what it cannot use;
-#   - cfm_certs_lookup_v1 (phase 3a, the LuaJIT FFI) answers as set_cert,
-#     copies into the caller's buffer, and says not configured or empty;
-#     without the PEMs (opts 2, 3b) it copies the version and name only;
+#   - cfm_certs_lookup_v1 (the LuaJIT FFI) answers as the callback does,
+#     copies the version and the name into the caller's buffer, never a
+#     certificate or a key, and says not configured or empty;
 #     a generation the process found good answers as the full check;
-#   - cfm_certs_serve_v1 says the 3b switch (serve=on in the drop-in).
+#   - the switches of the phases before own=on are taken and do nothing;
 #   - 3c step 3: blob=on loads the bound blob in place of the parse (a
 #     merge for an incomplete dump), and parses the file for anything else;
 #   - the shrink guard (the Lua's merge_shrink): a complete dump under two
@@ -60,7 +60,7 @@ our $KEEP = '{"version":"v10","complete":true,"exact":['
   . '{"host":"a.example","cert_pem":"' . (pem("Z"))[0] . '"},' . '{"host":"","cert_pem":"x","key_pem":"y"},'
   . entry("host", "WWW.a.example.", "A2") . "," . entry("host", "c.example", "C")
   . '],"wild":[' . entry("suffix", "b.example", "B") . ']}';
-# parse=on needs real pairs: test-nginx.sh makes them ($TEST_NGINX_CERT_DIR:
+# own=on needs real pairs: test-nginx.sh makes them ($TEST_NGINX_CERT_DIR:
 # a self-signed certificate, its key, and the key encrypted). JSON-escaped.
 sub jpem { my ($f) = @_; my $p = slurp("$ENV{TEST_NGINX_CERT_DIR}/$f"); $p =~ s/\n/\\n/g; $p }
 our ($RCERT, $RKEY, $RENC) = map { jpem($_) } qw(test.crt test.key test.enc.key);
@@ -150,7 +150,7 @@ our $PJSON2 = $PJSON =~ s/"v-blob-parity-1"/"v-blob-parity-2"/r;
 our $CJSON = slurp("$FIX/blob_clean.json");
 our $CBLOB = slurp("$FIX/blob_clean.blob");
 sub cmanifest { manifest(json => $CJSON, blob => $CBLOB, version => "v-blob-clean-1", ok => 14, fail => 0, @_) }
-# one real pair (OpenSSL parses it) and its blob: parse=on on the blob path
+# one real pair (OpenSSL parses it) and its blob: own=on on the blob path
 our $RJSON = slurp("$FIX/blob_real.json");
 our $RBLOB = slurp("$FIX/blob_real.blob");
 sub rmanifest { manifest(json => $RJSON, blob => $RBLOB, version => "v-blob-real-1", ok => 1, fail => 0, @_) }
@@ -788,7 +788,7 @@ has held the claim
 
 
 
-=== TEST 24: cfm_certs_lookup_v1 (phase 3a, LuaJIT FFI) answers as set_cert: exact, normalised, wildcard, miss, a short buffer, a long name; without the PEMs (opts 2, 3b: an 11-byte buffer is enough); opts 1|2 and an unknown bit are bad arguments
+=== TEST 24: cfm_certs_lookup_v1 (LuaJIT FFI) answers as the callback: exact, normalised, wildcard, miss, a short buffer, a long name; the version and the name only (opts 2: 11 bytes are enough). It copies no certificate and no key: any other opts is a bad argument, and nothing is written
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config
@@ -806,56 +806,51 @@ has held the claim
             local function ask(sni, opts, cap)
                 local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, cap or 4096, opts, out)
                 local v, n = tonumber(out.version_len), tonumber(out.name_len)
-                local c, k = tonumber(out.cert_len), tonumber(out.key_len)
+                local pem = tonumber(out.cert_len) + tonumber(out.key_len)
                 if rc < 0 then
-                    return string.format("rc=%d v=%d n=%d c=%d k=%d", rc, v, n, c, k)
+                    return string.format("rc=%d v=%d n=%d pem=%d", rc, v, n, pem)
                 end
-                local s = ffi.string(buf, v + n + c + k)
-                return string.format("rc=%d gen=%d ver=%s kind=%d name=%s cert=%s key=%s flags=%d", rc,
-                    tonumber(out.generation), s:sub(1, v), tonumber(out.kind),
-                    s:sub(v + 1, v + n),
-                    (s:sub(v + n + 1, v + n + c):match("\n(%w+)\n") or "-"),
-                    (s:sub(v + n + c + 1):match("\n(%w+)\n") or "-"),
-                    tonumber(out.flags))
+                local s = ffi.string(buf, v + n)
+                return string.format("rc=%d gen=%d ver=%s kind=%d name=%s pem=%d flags=%d", rc,
+                    tonumber(out.generation), s:sub(1, v), tonumber(out.kind), s:sub(v + 1), pem, tonumber(out.flags))
             end
-            ngx.say(ask("a.example", 0))
-            ngx.say(ask("a.example", 1))
-            ngx.say(ask(" WWW.A.example. ", 1))
-            ngx.say(ask("x.b.example", 1))
-            ngx.say(ask("b.example", 1))
-            ngx.say(ask("nope.example", 1))
-            ngx.say(ask("a.example", 1, 4))
-            ngx.say(ask(string.rep("a", 250) .. ".b.example", 1))
-            ngx.say(ask("", 1))
             ngx.say(ask("a.example", 2))
+            ngx.say(ask(" WWW.A.example. ", 2))
             ngx.say(ask("x.b.example", 2, 11))
-            ngx.say(ask("a.example", 3))
-            ngx.say(ask("a.example", 4))
+            ngx.say(ask("b.example", 2))
+            ngx.say(ask("nope.example", 2))
+            ngx.say(ask("a.example", 2, 10))
+            ngx.say(ask(string.rep("a", 250) .. ".b.example", 2))
+            ngx.say(ask("", 2))
+            ffi.fill(buf, 4096)
+            for _, opts in ipairs { 0, 1, 3, 4, -1 } do ngx.say(opts, ": ", ask("a.example", opts)) end
+            ngx.say("untouched=", ffi.string(buf, 4096) == string.rep("\0", 4096))
         }
     }
 --- user_files eval
 ">>> dump.json\n$::DUMP"
 --- response_body
-rc=1 gen=1 ver=v1 kind=1 name=a.example cert=A key=- flags=0
-rc=1 gen=1 ver=v1 kind=1 name=a.example cert=A key=A flags=0
-rc=1 gen=1 ver=v1 kind=1 name=www.a.example cert=A key=A flags=0
-rc=1 gen=1 ver=v1 kind=2 name=b.example cert=B key=B flags=0
-rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
-rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
-rc=-4 v=2 n=9 c=56 k=56
-rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
-rc=0 gen=1 ver=v1 kind=0 name= cert=- key=- flags=0
-rc=1 gen=1 ver=v1 kind=1 name=a.example cert=- key=- flags=0
-rc=1 gen=1 ver=v1 kind=2 name=b.example cert=- key=- flags=0
-rc=-6 v=0 n=0 c=0 k=0
-rc=-6 v=0 n=0 c=0 k=0
+rc=1 gen=1 ver=v1 kind=1 name=a.example pem=0 flags=0
+rc=1 gen=1 ver=v1 kind=1 name=www.a.example pem=0 flags=0
+rc=1 gen=1 ver=v1 kind=2 name=b.example pem=0 flags=0
+rc=0 gen=1 ver=v1 kind=0 name= pem=0 flags=0
+rc=0 gen=1 ver=v1 kind=0 name= pem=0 flags=0
+rc=-4 v=2 n=9 pem=0
+rc=0 gen=1 ver=v1 kind=0 name= pem=0 flags=0
+rc=0 gen=1 ver=v1 kind=0 name= pem=0 flags=0
+0: rc=-6 v=0 n=0 pem=0
+1: rc=-6 v=0 n=0 pem=0
+3: rc=-6 v=0 n=0 pem=0
+4: rc=-6 v=0 n=0 pem=0
+-1: rc=-6 v=0 n=0 pem=0
+untouched=true
 --- timeout: 10
 --- no_error_log
 [error]
 
 
 
-=== TEST 25: cfm_certs_lookup_v1 without the directive: not configured (the symbol is always there; the Lua then answers alone); bad arguments
+=== TEST 25: cfm_certs_lookup_v1 without the directive: not configured (the symbol is always there); bad arguments
 --- config
     location = /t {
         content_by_lua_block {
@@ -866,10 +861,10 @@ rc=-6 v=0 n=0 c=0 k=0
             ]])
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 64)
-            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, out))
-            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, nil))
-            ngx.say(ffi.C.cfm_certs_lookup_v1(nil, 9, buf, 64, 1, out))
-            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, nil, 64, 1, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 2, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 2, nil))
+            ngx.say(ffi.C.cfm_certs_lookup_v1(nil, 9, buf, 64, 2, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, nil, 64, 2, out))
         }
     }
 --- response_body
@@ -895,7 +890,7 @@ rc=-6 v=0 n=0 c=0 k=0
             ]])
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 64)
-            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 1, out))
+            ngx.say(ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 64, 2, out))
         }
     }
 --- response_body
@@ -905,7 +900,7 @@ rc=-6 v=0 n=0 c=0 k=0
 
 
 
-=== TEST 27: cfm_certs_lookup_v1 says a merged blob (an incomplete dump merged into what is loaded: MERGED|INCOMPLETE): the Lua's own store may differ then
+=== TEST 27: cfm_certs_lookup_v1 says a merged blob (an incomplete dump merged into what is loaded: MERGED|INCOMPLETE)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -932,7 +927,7 @@ rc=-6 v=0 n=0 c=0 k=0
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 4096)
             for _, sni in ipairs({"a.example", "c.example"}) do
-                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 2, out)
                 ngx.say(sni, " rc=", rc, " gen=", tonumber(out.generation), " flags=", tonumber(out.flags))
             end
         }
@@ -969,7 +964,7 @@ c.example rc=1 gen=2 flags=3
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 4096)
             local function ask(sni)
-                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 2, out)
                 ngx.say(sni, " rc=", rc, " flags=", tonumber(out.flags))
             end
             -- the first load, of an incomplete dump: it replaces (nothing to
@@ -1039,72 +1034,74 @@ ok
 
 
 
-=== TEST 30: the 3b switch: cfm_certs_serve_v1 says serve=on, 0 when off or absent; every worker logs it at start
+=== TEST 30: the switches of the phases before own=on (a node's old drop-in) are taken, said once and do nothing: the store serves nothing, every pair is checked for its shape only
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=on parse=on callback=on alone=on;
+--- user_files eval
+::files("dump.json" => $::DUMP)
 --- config
-    location = /t {
+location = /t {
         content_by_lua_block {
             local ffi = require "ffi"
-            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
-            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
+            pcall(ffi.cdef, "int cfm_certs_own_v1(void); int cfm_certs_callback_v1(void);")
+            ngx.say("own=", ffi.C.cfm_certs_own_v1(), " callback=", ffi.C.cfm_certs_callback_v1())
         }
     }
---- user_files eval
-">>> dump.json\n$::DUMP"
 --- response_body
-serve=1
---- error_log
-serve=on: the Lua may serve from it
+own=0 callback=0
+--- wait: 2
+--- error_log eval
+[qr/\[warn\] .*cfm_certs_shadow: ignored: serve parse callback alone \(gone: own=on is the only switch for serving\); without own=on the store answers no handshake/,
+ qr/watching \S+ every 1000ms \(shadow: serves nothing\)/,
+ qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1 .* parse_ms=-$/m]
 --- no_error_log
 [error]
 
 
 
-=== TEST 31: the 3b switch off (serve=off, as when absent): 0
+=== TEST 31: each of them alone, off too
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=off;
---- config
-    location = /t {
-        content_by_lua_block {
-            local ffi = require "ffi"
-            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
-            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
-        }
-    }
---- user_files eval
-">>> dump.json\n$::DUMP"
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s callback=off;
 --- response_body
-serve=0
+ok
 --- error_log
-(shadow: serves nothing)
---- no_error_log
-serve=on
-
-
-
-=== TEST 32: without the directive cfm_certs_serve_v1 answers 0 (the symbol is always there)
---- config
-    location = /t {
-        content_by_lua_block {
-            local ffi = require "ffi"
-            pcall(ffi.cdef, "int cfm_certs_serve_v1(void);")
-            ngx.say("serve=", ffi.C.cfm_certs_serve_v1())
-        }
-    }
---- response_body
-serve=0
+cfm_certs_shadow: ignored: callback (gone: own=on is the only switch for serving); without own=on
 --- no_error_log
 [error]
 
 
 
-=== TEST 33: the directive refuses another value of serve=
+=== TEST 32: with own=on they change nothing, and nothing is said of the store not answering
+--- http_config
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s serve=off own=on parse=off callback=off alone=off;
+--- user_files eval
+::files("dump.json" => '{"version":"v28","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
+--- config
+location = /t {
+        content_by_lua_block {
+            local ffi = require "ffi"
+            pcall(ffi.cdef, "int cfm_certs_own_v1(void); int cfm_certs_callback_v1(void);")
+            ngx.say("own=", ffi.C.cfm_certs_own_v1(), " callback=", ffi.C.cfm_certs_callback_v1())
+        }
+    }
+--- response_body
+own=1 callback=1
+--- error_log eval
+[qr/ignored: serve parse callback alone \(gone: own=on is the only switch for serving\)[^;]*$/m,
+ qr/watching \S+ every 1000ms \(own=on: it answers the handshakes; every pair is parsed \(OpenSSL\) at load\)/,
+ qr/loaded ver=v28 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 .* parse_ms=\d+$/m]
+--- no_error_log
+[error]
+without own=on
+
+
+
+=== TEST 33: the directive refuses another value of one of them
 --- http_config
     cfm_certs_shadow /x/dump.json serve=yes;
 --- must_die
 --- error_log
-has an unknown parameter
+"cfm_certs_shadow" directive has an unknown parameter
 
 
 
@@ -1134,9 +1131,9 @@ has an unknown parameter
                 local seen = {}
                 for i = 1, 200 do
                     for _, sni in ipairs(snis) do
-                        local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 1, out)
+                        local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 2, out)
                         local a = rc .. "/" .. tonumber(out.generation) .. "/" .. tonumber(out.kind)
-                            .. "/" .. ffi.string(buf, out.version_len + out.name_len + out.cert_len + out.key_len)
+                            .. "/" .. ffi.string(buf, out.version_len + out.name_len)
                         seen[sni] = seen[sni] or a
                         if seen[sni] ~= a then return "differs at " .. i .. " for " .. sni end
                     end
@@ -1838,7 +1835,7 @@ blob=differs
 
 
 
-=== TEST 69: the shrink guard: cfm_certs_lookup_v1 flags a merge_shrink generation MERGED, not INCOMPLETE (3b's Lua then serves its own store), and a name the dump dropped still answers
+=== TEST 69: the shrink guard: cfm_certs_lookup_v1 flags a merge_shrink generation MERGED, not INCOMPLETE, and a name the dump dropped still answers
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -1865,15 +1862,14 @@ blob=differs
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 4096)
             for _, sni in ipairs({"a.example", "c.example"}) do
-                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
-                ngx.say(sni, " rc=", rc, " gen=", tonumber(out.generation), " flags=", tonumber(out.flags),
-                    " cert=", ffi.string(buf + out.version_len + out.name_len, out.cert_len):match("\\n(%w+)\\n"))
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 2, out)
+                ngx.say(sni, " rc=", rc, " gen=", tonumber(out.generation), " flags=", tonumber(out.flags))
             end
         }
     }'
 --- response_body
-a.example rc=1 gen=2 flags=1 cert=A
-c.example rc=1 gen=2 flags=1 cert=C2
+a.example rc=1 gen=2 flags=1
+c.example rc=1 gen=2 flags=1
 --- timeout: 10
 --- no_error_log
 [error]
@@ -1971,7 +1967,7 @@ mode=replace exact=1
 
 
 
-=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (PARTIAL: a shape refusal), the dump's other names as it says
+=== TEST 73: keep_old (the Lua's): a name whose entry is refused keeps its current pair, the lookup answers it (PARTIAL: a shape refusal), the dump's other names too (which pair each serves: cfm_certs_callback.t)
 --- http_config
     cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s;
 --- config eval
@@ -1998,16 +1994,15 @@ mode=replace exact=1
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 4096)
             for _, sni in ipairs({"a.example", "www.a.example", "c.example"}) do
-                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 0, out)
-                ngx.say(sni, " rc=", rc, " flags=", tonumber(out.flags),
-                    " cert=", ffi.string(buf + out.version_len + out.name_len, out.cert_len):match("\n(%w+)\n"))
+                local rc = ffi.C.cfm_certs_lookup_v1(sni, #sni, buf, 4096, 2, out)
+                ngx.say(sni, " rc=", rc, " flags=", tonumber(out.flags))
             end
         }
     }'
 --- response_body
-a.example rc=1 flags=4 cert=A
-www.a.example rc=1 flags=4 cert=A2
-c.example rc=1 flags=4 cert=C
+a.example rc=1 flags=4
+www.a.example rc=1 flags=4
+c.example rc=1 flags=4
 --- timeout: 10
 --- error_log eval
 [qr/\[warn\] .*ver=v10 fail=2: 1 names keep their current pair \(keep_old\): a\.example$/m,
@@ -2102,9 +2097,9 @@ qr/\Anames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n
 
 
 
-=== TEST 77: parse=on: a pair OpenSSL does not parse is refused (as the Lua's store_pair), a real one loads
+=== TEST 77: own=on: a pair OpenSSL does not parse is refused, a real one loads
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v20","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
           . ::entry("host", "b.example", "B") . '],"wild":[]}')
@@ -2112,17 +2107,17 @@ qr/\Anames keep their current pair \(keep_old\): a\.example\nloaded ver=v10 [^\n
 ok
 --- wait: 2
 --- error_log eval
-[qr/watching \S+ every 1000ms \(shadow: serves nothing; parse=on: every pair is parsed \(OpenSSL\) at load\)/,
- qr/\[warn\] .*ver=v20 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: b\.example$/m,
+[qr/watching \S+ every 1000ms \(own=on: it answers the handshakes; every pair is parsed \(OpenSSL\) at load\)/,
+ qr/\[warn\] .*ver=v20 1 entries refused, their pair does not parse or the key is not the certificate's; 1 names have no other entry: b\.example$/m,
  qr/loaded ver=v20 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 .* kept=0 parse_ms=\d+$/m]
 --- no_error_log
 [error]
 
 
 
-=== TEST 78: parse=on: an encrypted key is refused and its name keeps its current pair (keep_old); the lookup answers the old, unencrypted key, with no flag (the Lua refuses that name itself)
+=== TEST 78: own=on: an encrypted key is refused and its name keeps its current pair (keep_old); the lookup answers it, with no flag
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v21","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
           . ::rentry("b.example", $::RKEY) . '],"wild":[]}',
@@ -2145,20 +2140,16 @@ location = /t {
             ngx.sleep(2.5)
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 16384)
-            -- opts 1: the key too
-            local rc = ffi.C.cfm_certs_lookup_v1("b.example", 9, buf, 16384, 1, out)
-            local v, n, c, k = tonumber(out.version_len), tonumber(out.name_len), tonumber(out.cert_len), tonumber(out.key_len)
-            local key = ffi.string(buf + v + n + c, k)
-            ngx.say("b.example rc=", rc, " flags=", tonumber(out.flags), " encrypted=", key:find("ENCRYPTED", 1, true) ~= nil,
-                " key=", key:find("BEGIN PRIVATE KEY", 1, true) ~= nil)
+            local rc = ffi.C.cfm_certs_lookup_v1("b.example", 9, buf, 16384, 2, out)
+            ngx.say("b.example rc=", rc, " flags=", tonumber(out.flags))
         }
     }
 --- response_body
-b.example rc=1 flags=0 encrypted=false key=true
+b.example rc=1 flags=0
 --- timeout: 10
 --- error_log eval
 [qr/loaded ver=v21 complete=1 mode=replace exact=2 wild=0 /,
- qr/ver=v22 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: b\.example$/m,
+ qr/ver=v22 1 entries refused, their pair does not parse or the key is not the certificate's; 1 names have no other entry: b\.example$/m,
  qr/ver=v22 fail=1: 1 names keep their current pair \(keep_old\): b\.example$/m,
  qr/loaded ver=v22 complete=1 mode=replace exact=2 wild=0 ok=1 fail=1 .* kept=1 parse_ms=\d+$/m]
 --- no_error_log
@@ -2166,9 +2157,9 @@ b.example rc=1 flags=0 encrypted=false key=true
 
 
 
-=== TEST 79: parse=on with blob=on: a daemon's blob whose pairs do not parse is not used; the parse refuses every pair, and what is loaded stays
+=== TEST 79: own=on with blob=on: a daemon's blob whose pairs do not parse is not used; the parse refuses every pair, and what is loaded stays
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v23","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}',
         "s.blob" => $::CBLOB, "s.manifest" => ::cmanifest(), "s.json" => $::CJSON)
@@ -2182,8 +2173,8 @@ put
 --- wait: 3
 --- error_log eval
 [qr/loaded ver=v23 complete=1 mode=replace exact=1 wild=0 /,
- qr/ver=v-blob-clean-1 blob=on: the daemon's blob not used \(parse=on: a pair does not parse\): the file is parsed/,
- qr/ver=v-blob-clean-1 parse=on: 14 entries refused/,
+ qr/ver=v-blob-clean-1 blob=on: the daemon's blob not used \(a pair does not parse, or its key is not its certificate's\): the file is parsed/,
+ qr/ver=v-blob-clean-1 14 entries refused/,
  qr/ver=v-blob-clean-1 holds no usable entry \(every pair refused\): kept what is loaded \(blob=same\)/]
 --- no_error_log
 [error]
@@ -2191,18 +2182,18 @@ loaded ver=v-blob-clean-1
 
 
 
-=== TEST 80: the directive refuses a parse= it does not know
+=== TEST 80: the directive refuses an own= it does not know
 --- http_config
-    cfm_certs_shadow /x/dump.json parse=yes;
+    cfm_certs_shadow /x/dump.json own=yes;
 --- must_die
 --- error_log
 "cfm_certs_shadow" directive has an unknown parameter
 
 
 
-=== TEST 81: parse=on: a name twice in a dump, a good pair then an encrypted key: the dump's good entry stays (as the Lua's: a later failure keeps nothing over it), nothing is kept from before
+=== TEST 81: own=on: a name twice in a dump, a good pair then an encrypted key: the dump's good entry stays, nothing is kept from before
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v24","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . ","
           . ::rentry("a.example", $::RENC) . '],"wild":[]}')
@@ -2217,17 +2208,15 @@ location = /t {
             ngx.sleep(2)
             local out = ffi.new("cfm_certs_answer_v1_t")
             local buf = ffi.new("unsigned char[?]", 16384)
-            local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 16384, 1, out)
-            local v, n, c, k = tonumber(out.version_len), tonumber(out.name_len), tonumber(out.cert_len), tonumber(out.key_len)
-            local key = ffi.string(buf + v + n + c, k)
-            ngx.say("a.example rc=", rc, " flags=", tonumber(out.flags), " encrypted=", key:find("ENCRYPTED", 1, true) ~= nil)
+            local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 16384, 2, out)
+            ngx.say("a.example rc=", rc, " flags=", tonumber(out.flags))
         }
     }
 --- response_body
-a.example rc=1 flags=0 encrypted=false
+a.example rc=1 flags=0
 --- timeout: 10
 --- error_log eval
-[qr/ver=v24 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 0 names have no other entry: $/m,
+[qr/ver=v24 1 entries refused, their pair does not parse or the key is not the certificate's; 0 names have no other entry: $/m,
  qr/loaded ver=v24 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
 --- no_error_log
 [error]
@@ -2235,9 +2224,9 @@ keep their current pair
 
 
 
-=== TEST 82: parse=on: a chain is read to its end: two good certificates pass, a good one followed by a block that does not decode is refused (as the Lua's parse_pem_cert)
+=== TEST 82: own=on: a chain is read to its end: two good certificates pass, a good one followed by a block that does not decode is refused
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s own=on;
 --- user_files eval
 my $bad = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
 ::files("dump.json" => '{"version":"v25","complete":true,"exact":['
@@ -2247,14 +2236,14 @@ my $bad = "-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n";
 ok
 --- wait: 2
 --- error_log eval
-[qr/ver=v25 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 1 names have no other entry: y\.example$/m,
+[qr/ver=v25 1 entries refused, their pair does not parse or the key is not the certificate's; 1 names have no other entry: y\.example$/m,
  qr/loaded ver=v25 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
 --- no_error_log
 [error]
 
 
 
-=== TEST 83: parse=on turned on by a reload re-reads what is loaded (the mode is part of the load): the fake pairs are refused, what is loaded stays
+=== TEST 83: own=on turned on by a reload re-reads what is loaded (the mode is part of the load): the fake pairs are refused, what is loaded stays
 --- http_config
     include $TEST_NGINX_HTML_DIR/certs.conf;
 --- user_files eval
@@ -2267,7 +2256,7 @@ location = /t {
             local dir = ngx.config.prefix() .. "html/"
             ngx.sleep(2)
             local f = assert(io.open(dir .. "certs.conf", "w"))
-            f:write("cfm_certs_shadow " .. dir .. "dump.json interval=1s parse=on;\n")
+            f:write("cfm_certs_shadow " .. dir .. "dump.json interval=1s own=on;\n")
             f:close()
             fs.reload()
             ngx.sleep(3)
@@ -2281,16 +2270,16 @@ ok
 --- error_log eval
 [qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1 [^\n]* reason=file [^\n]* parse_ms=-$/m,
  qr/reconfiguring/,
- qr/ver=v1 parse=on: 3 entries refused/,
+ qr/ver=v1 3 entries refused/,
  qr/ver=v1 holds no usable entry \(every pair refused\): kept what is loaded/]
 --- no_error_log
 [error]
 
 
 
-=== TEST 84: parse=on: a refused entry a later good entry of the same name replaces is still counted (fail=, the warn line), as the Lua's ingest counts it
+=== TEST 84: own=on: a refused entry a later good entry of the same name replaces is still counted (fail=, the warn line)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v26","complete":true,"exact":[' . ::rentry("a.example", $::RENC) . ","
           . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
@@ -2298,23 +2287,23 @@ ok
 ok
 --- wait: 2
 --- error_log eval
-[qr/ver=v26 parse=on: 1 entries refused, their pair does not parse \(as the Lua's store_pair\); 0 names have no other entry: $/m,
+[qr/ver=v26 1 entries refused, their pair does not parse or the key is not the certificate's; 0 names have no other entry: $/m,
  qr/loaded ver=v26 complete=1 mode=replace exact=1 wild=0 ok=1 fail=1 /]
 --- no_error_log
 [error]
 
 
 
-=== TEST 85: the directive takes every parameter at once (the path and seven)
+=== TEST 85: the directive takes every parameter at once (the path and ten)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json max=8m interval=1s owner=0 serve=on blob=on shrink_hold=1h parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json max=8m interval=1s owner=0 serve=on blob=on shrink_hold=1h parse=on callback=on alone=on own=on;
 --- user_files eval
 ::files("dump.json" => '{"version":"v27","complete":true,"exact":[' . ::rentry("a.example", $::RKEY) . '],"wild":[]}')
 --- response_body
 ok
 --- wait: 2
 --- error_log eval
-[qr/watching \S+ every 1000ms \(serve=on: the Lua may serve from it; blob=on: loads take the daemon's bound blob; parse=on: every pair is parsed \(OpenSSL\) at load\)/,
+[qr/watching \S+ every 1000ms \(own=on: it answers the handshakes; every pair is parsed \(OpenSSL\) at load; blob=on: loads take the daemon's bound blob\)/,
  qr/loaded ver=v27 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 /]
 --- no_error_log
 [error]
@@ -2322,9 +2311,9 @@ ok
 
 
 
-=== TEST 86: parse=on with blob=on: a blob whose pairs all parse is used, and its loaded line says parse_ms=<ms> (the parse ran on the blob path too)
+=== TEST 86: own=on with blob=on: a blob whose pairs all parse is used, and its loaded line says parse_ms=<ms> (the parse ran on the blob path too)
 --- http_config
-    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on parse=on;
+    cfm_certs_shadow $TEST_NGINX_HTML_DIR/dump.json interval=1s blob=on own=on;
 --- user_files eval
 ::files("dump.blob" => $::RBLOB, "dump.manifest" => ::rmanifest(), "dump.json" => $::RJSON)
 --- response_body
@@ -2376,19 +2365,16 @@ not used
             local turn = 1
             while ngx.now() - t0 < 5 do
                 for _ = 1, 200 do
-                    local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 4096, 1, out)
+                    local rc = ffi.C.cfm_certs_lookup_v1("a.example", 9, buf, 4096, 2, out)
                     n = n + 1
                     if rc == -2 then
                         busy = busy + 1
                     else
                         local v, nl = tonumber(out.version_len), tonumber(out.name_len)
-                        local c, k = tonumber(out.cert_len), tonumber(out.key_len)
-                        local s = ffi.string(buf, v + nl + c + k)
+                        local s = ffi.string(buf, v + nl)
                         local g = tonumber(out.generation)
                         if rc ~= 1 or (s:sub(1, v) ~= "v1" and s:sub(1, v) ~= "v2")
                             or s:sub(v + 1, v + nl) ~= "a.example"
-                            or s:sub(v + nl + 1, v + nl + c):match("\n(%w+)\n") ~= "A"
-                            or s:sub(v + nl + c + 1):match("\n(%w+)\n") ~= "A"
                             or g < last then
                             bad = bad + 1
                         end

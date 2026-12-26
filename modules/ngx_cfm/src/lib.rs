@@ -25,8 +25,9 @@
 //!   the files PHP reads with evidence last (`drop=<n> hidden=<n with
 //!   evidence not in the line>`; `cfm_body` `Part::rank`).
 //!
-//! `cfm_certs_shadow <path>;` (http block) is the native certificate store's
-//! phase 1: a loader and a check in a timer, serving nothing (`certs.rs`).
+//! `cfm_certs_shadow <path>;` (http block) is the native certificate store
+//! (`certs.rs`, NATIVE-CERTS.md): a loader and a check in a timer, and with
+//! `own=on` the certificate of every TLS handshake (`certs/callback.rs`).
 //!
 //! `cfm_waf_rules <path>;` (http block) is the native WAF engine's phase 1
 //! (`waf.rs`, NATIVE-WAF.md): CFM's rules, matched against each request
@@ -316,8 +317,7 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 7] = [
     ngx_command_t {
         name: ngx_string!("cfm_certs_shadow"),
         // the path and any number of parameters, each checked by the
-        // handler (TAKE1234 allowed three: path + interval= serve= blob=
-        // left no room for shrink_hold= or parse=)
+        // handler (TAKE1234 would allow three)
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(certs::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
