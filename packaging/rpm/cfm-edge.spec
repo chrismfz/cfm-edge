@@ -73,7 +73,6 @@ Source22:       nginx.conf
 Source23:       cfm-edge-upgrade-restart.sh
 Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
-Source26:       cfm-edge-certs-serve-guard.sh
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
 # cfm_certs, cfm_fp, cfm_geo, cfm_waf).
@@ -91,7 +90,6 @@ Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
 Patch7:         nginx-0007-header-names-variable.patch
 Patch8:         nginx-0008-client-hello-hook.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
-Patch51:        lua-nginx-module-0002-ssl-cert-hook-before-the-lua.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
 
@@ -177,7 +175,6 @@ popd
 
 pushd lua-nginx-module-%{lua_nginx_module_version}
 %patch -P 50 -p1
-%patch -P 51 -p1
 popd
 
 pushd openssl-%{openssl_version}
@@ -349,7 +346,6 @@ install -D -p -m 0644 %{SOURCE20} %{buildroot}%{_unitdir}/cfm-edge.service
 install -D -p -m 0644 %{SOURCE21} %{buildroot}%{_sysconfdir}/logrotate.d/cfm-edge
 install -D -p -m 0644 %{SOURCE25} %{buildroot}%{_tmpfilesdir}/cfm-edge.conf
 install -D -p -m 0755 %{SOURCE23} %{buildroot}%{edge_libdir}/upgrade-restart.sh
-install -D -p -m 0755 %{SOURCE26} %{buildroot}%{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh
 
 %check
 bin=%{buildroot}%{_sbindir}/cfm-edge
@@ -361,23 +357,11 @@ grep -q "OpenSSL %{openssl_version}" version.txt
 grep -q -- "--add-module=.*lua-nginx-module" version.txt
 grep -q -- "--add-module=.*modules/ngx_cfm" version.txt
 nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
-# the certificate store's lookup, resolved by name from LuaJIT's FFI
-nm -D --defined-only "$bin" | grep -qw cfm_certs_lookup_v1
-# and its switch for 3b (serve=on), asked by the same Lua
-nm -D --defined-only "$bin" | grep -qw cfm_certs_serve_v1
-# and the one that says it reads blob= (3c step 3), looked for by CFM's
-# guards and the package's own
-nm -D --defined-only "$bin" | grep -qw cfm_certs_blob_v1
-# and the one that says it reads parse= (every pair parsed at load)
-nm -D --defined-only "$bin" | grep -qw cfm_certs_parse_v1
-# and callback= (phase 4a, NATIVE-CERTS.md)
-nm -D --defined-only "$bin" | grep -qw cfm_certs_callback_v1
-# and alone= (phase 4b), which CFM's Lua also asks whether its store may sleep
-nm -D --defined-only "$bin" | grep -qw cfm_certs_alone_v1
-# and own= (phase 4c), which CFM's health endpoint also asks, with the count of
-# the pairs set aside
-nm -D --defined-only "$bin" | grep -qw cfm_certs_own_v1
-nm -D --defined-only "$bin" | grep -qw cfm_certs_aside_v1
+# the certificate store's exported names, which CFM's health endpoint and its
+# guards ask for (NATIVE-CERTS.md)
+for sym in lookup callback own aside counts blob; do
+    nm -D --defined-only "$bin" | grep -qw "cfm_certs_${sym}_v1"
+done
 # the native WAF engine (cfm_waf_rules): its version, read by CFM's guards,
 # and the loaded-rule question the Lua asks before it trusts a hit
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1
@@ -414,20 +398,6 @@ chmod o-rwx %{edge_logdir}/* 2>/dev/null || :
 
 %preun
 %systemd_preun cfm-edge.service
-# The certificate store's serve= (certs-serve-guard says why). Another
-# version replaces this one ($1 >= 1): on a downgrade the older package's
-# files are already in place here, this package's not yet removed (the
-# postun section runs too late: the script is gone), so a serve= the older
-# binary cannot read goes before its posttrans tests the config; a newer
-# binary changes nothing. A removal ($1 = 0): serve= goes, so a later older
-# install does not meet it. This build's own copy, by its versioned path.
-if [ -x %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh ]; then
-    if [ "$1" -ge 1 ]; then
-        %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh package || :
-    else
-        %{edge_libdir}/certs-serve-guard-%{version}-%{release}.sh remove || :
-    fi
-fi
 
 # No blind restart on upgrade: this is the in-path edge. A plain stop+start
 # refuses every new connection while it drains, and if the new binary's -t

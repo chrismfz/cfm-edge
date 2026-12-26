@@ -962,7 +962,7 @@ Done (spec `--without-*`):
         disagree. Done 2026-12-18: CFM #2142 (`cfm edge certs serve
         on|off`, its guard before every edge start and on CFM's deploy,
         `edge_health` check K), and this package's own step on a
-        downgrade (`certs-serve-guard-<version>.sh`, a path per build so
+        downgrade (`certs-serve-guard-<version>.sh`, gone since step C, a path per build so
         the replaced package runs its own copy, from the rpm's preun and
         the .deb's postrm `upgrade`, which run after the older package's
         files are in place and before this one's are removed: measured

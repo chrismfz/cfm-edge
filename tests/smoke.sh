@@ -42,10 +42,9 @@ check "http_v3 compiled in" grep -q -- '--with-http_v3_module' "$P/V"
 # ngx_cfm (modules/ngx_cfm, Rust) is in every build, off until `cfm_body on`.
 NGX_CFM=0; grep -q 'modules/ngx_cfm' "$P/V" && NGX_CFM=1
 check "ngx_cfm compiled in" test "$NGX_CFM" = 1
-# The certificate store's lookup for LuaJIT's FFI (phase 3a, ROADMAP §4):
-# CFM's sslcollector.lua resolves it by name, so the binary must export it.
+# The certificate store's names for LuaJIT's FFI and CFM's guards
+# (NATIVE-CERTS.md): resolved by name, so the binary must export them.
 check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_lookup_v1"
-check "exports cfm_certs_serve_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_serve_v1"
 check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_native_status_v1"
 # CFM's downgrade guard looks for this name in the binary (patches/nginx/0008)
 check "has ngx_ssl_cfm_client_hello_hook (cfm_fp)" bash -c "nm -D --defined-only '$BIN' | grep -qw ngx_ssl_cfm_client_hello_hook"
@@ -53,12 +52,15 @@ check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
-check "exports cfm_certs_parse_v1 (reads parse=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_parse_v1"
-check "exports cfm_certs_callback_v1 (reads callback=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_callback_v1"
-check "exports cfm_certs_alone_v1 (reads alone=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_alone_v1"
+check "exports cfm_certs_callback_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_callback_v1"
 check "exports cfm_certs_own_v1 (reads own=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_own_v1"
 check "exports cfm_certs_aside_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_aside_v1"
 check "exports cfm_certs_counts_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_counts_v1"
+# gone with the Lua store: a reader left behind must find nothing, and no hook
+# is left in the Lua's callback
+check "exports no other cfm_certs name" bash -c "[ \"\$(nm -D --defined-only '$BIN' | grep -o 'cfm_certs_[a-z_]*_v1' | sort -u | tr '\n' ' ')\" = 'cfm_certs_aside_v1 cfm_certs_blob_v1 cfm_certs_callback_v1 cfm_certs_counts_v1 cfm_certs_lookup_v1 cfm_certs_own_v1 ' ]"
+check "no hook in the Lua's certificate callback" bash -c "! nm -D --defined-only '$BIN' | grep -q ngx_http_lua_ssl_cert_hook"
+check "no certs-serve-guard left in the package" bash -c "! ls /usr/lib/cfm-edge/certs-serve-guard-*.sh 2>/dev/null | grep -q ."
 # -v keeps the stock "nginx/X" (CFM's edgeengine.ParseVersionToken reads it);
 # only what clients see says cfm-edge (patches/nginx/0001).
 check "-v still reports nginx/<version>" grep -qE '^nginx version: nginx/[0-9]' "$P/V"
@@ -128,14 +130,6 @@ echo "== post-upgrade restart"
 R=/usr/lib/cfm-edge/upgrade-restart.sh
 check "upgrade-restart.sh installed, executable" test -x "$R"
 check "upgrade-restart.sh parses as sh" sh -n "$R"
-# The certificate store's downgrade guard: one per build, at a path of its own.
-G=$(ls /usr/lib/cfm-edge/certs-serve-guard-*.sh 2>/dev/null)
-check "one certs-serve-guard-<version>.sh installed, executable" bash -c "[ \$(ls /usr/lib/cfm-edge/certs-serve-guard-*.sh | wc -l) = 1 ] && test -x '$G'"
-# With this package's own binary (it exports cfm_certs_serve_v1) the guard
-# keeps serve=; with a binary that lacks it, it removes it.
-check "certs-serve-guard.sh keeps serve= for this binary" bash -c "d=\$(mktemp); printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d sh '$G' package && grep -q 'serve=on' \$d; r=\$?; rm -f \$d; exit \$r"
-check "certs-serve-guard.sh removes serve= for a binary without the symbol" bash -c "d=\$(mktemp); b=\$(mktemp); printf 'nginx' >\$b; printf 'cfm_certs_shadow /x serve=on;\n' >\$d; CFM_CERTS_DROPIN=\$d CFM_EDGE_BIN=\$b sh '$G' package >/dev/null && ! grep -q 'serve=' \$d; r=\$?; rm -f \$d \$b; exit \$r"
-check "certs-serve-guard.sh keeps blob= for this binary" bash -c "d=\$(mktemp); printf 'cfm_certs_shadow /x blob=on;\n' >\$d; CFM_CERTS_DROPIN=\$d sh '$G' package && grep -q 'blob=on' \$d; r=\$?; rm -f \$d; exit \$r"
 # CFM_EDGE_PKG (rpm|deb, set by tools/container-build.sh) says which package
 # this run installed: its checks below must then run, or the smoke fails (a
 # test that cannot run must fail). Unset (a host run by hand), each branch
@@ -148,9 +142,6 @@ if command -v rpm >/dev/null 2>&1 && rpm -q cfm-edge >/dev/null 2>&1; then
     ran_pkg="$ran_pkg rpm"
     check "posttrans runs upgrade-restart.sh" bash -c "rpm -q --scripts cfm-edge | sed -n '/^posttrans/,/^[a-z]* scriptlet/p' | grep -q '$R'"
     check "no restart-on-upgrade in postun" bash -c "! rpm -q --scripts cfm-edge | sed -n '/^postun/,/^[a-z]* scriptlet/p' | grep -qE 'try-restart|restart |mark-restart'"
-    check "preun runs this build's certs-serve-guard (a downgrade's serve=)" bash -c "rpm -q --scripts cfm-edge | sed -n '/^preuninstall scriptlet/,/^[a-z]* scriptlet/p' | grep -q '$G package'"
-    check "preun runs it for a removal too, package before remove" bash -c "rpm -q --scripts cfm-edge | sed -n '/^preuninstall scriptlet/,/^[a-z]* scriptlet/p' | grep -oE '$G (package|remove)' | tr '\n' ' ' | grep -qx '$G package $G remove '"
-    check "preun's guard path is this rpm's version" bash -c "case '$G' in *-\$(rpm -q --qf '%{VERSION}-%{RELEASE}' cfm-edge).sh) ;; *) exit 1;; esac"
 fi
 # The .deb: the same restart from a dpkg trigger (after the whole dpkg run),
 # never from prerm / postrm, and NO dpkg conffile (CFM rewrites
@@ -160,8 +151,6 @@ if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' cfm-edg
     I=/var/lib/dpkg/info
     check "deb: interest-noawait cfm-edge-upgrade-restart" grep -qx 'interest-noawait cfm-edge-upgrade-restart' "$I/cfm-edge.triggers"
     check "deb: postinst triggered runs upgrade-restart.sh" bash -c "sed -n '/^triggered)/,/;;/p' '$I/cfm-edge.postinst' | grep -q 'upgrade-restart.sh'"
-    check "deb: postrm upgrade runs this build's certs-serve-guard (a downgrade's serve=)" bash -c "sed -n '/^upgrade)/,/;;/p' '$I/cfm-edge.postrm' | grep -q '$G package'"
-    check "deb: prerm remove runs it (serve= goes with the package)" bash -c "sed -n '/^remove)/,/;;/p' '$I/cfm-edge.prerm' | grep -q '$G remove'"
     check "deb: no restart in prerm / postrm" bash -c "! grep -hE 'try-restart|restart |deb-systemd-invoke' '$I/cfm-edge.prerm' '$I/cfm-edge.postrm'"
     check "deb: no dpkg conffile" bash -c "[ -z \"\$(dpkg-query -W -f='\${Conffiles}' cfm-edge)\" ]"
     check "deb: /etc seeded from the defaults (sums recorded)" bash -c "for f in /etc/cfm-edge/nginx.conf /etc/cfm-edge/mime.types /etc/logrotate.d/cfm-edge; do test -f \$f || exit 1; done; test -s /var/lib/cfm-edge/config-files.sha256"

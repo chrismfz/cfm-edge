@@ -341,7 +341,7 @@ downgraded first. Without that the older binary refuses the configuration: a
 running edge goes on, a cold start fails, and the failsafe leaves the origin
 serving.
 
-### Step C, cfm-edge's half (plan, 2026-12-26; not approved, not started)
+### Step C, cfm-edge's half (approved 2026-12-26; written, merged from 2026-12-29)
 
 CFM's half is on all 8 nodes since 2026-12-26: no Lua certificate code, no
 switches. What is left here is the code of the phases, in the callback every

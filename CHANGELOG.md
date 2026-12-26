@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Security
+- **No Lua in the edge can read a site's private key from the certificate
+  store.** `cfm_certs_lookup_v1` copied the certificate and, asked for it, the
+  key. It now answers the version and the matched name only; anything else is a
+  bad argument. CFM asks for nothing else.
 - **The body facts mark an upload whose files hold the body's own multipart
   delimiter (`glued=1`).** PHP may read such a body differently from the
   scanner, whatever limits the host sets, so the parts listed cannot vouch for
@@ -20,6 +24,20 @@ Fixed / Hardened / Security / Removed**.
   so no number covers every site. `cfm_body_max_uploads` is now unset by
   default (no limit); set, it works as before. What a request can make the
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
+
+### Removed
+- **The switches and the code of the certificate store's earlier phases
+  (NATIVE-CERTS.md, step C).** `own=on`, which CFM's config ships, answers
+  every handshake as before. `serve=`, `parse=`, `callback=` and `alone=` are
+  still accepted, do nothing, and are named in one warn line. Gone with them:
+  the hook in lua-nginx-module, five exported names nothing asks for, and the
+  package's `certs-serve-guard`.
+  **At this upgrade the package being replaced prints "WARNING ... the Lua answers
+  every handshake again" on a node that still has `/etc/cfm-edge/cfm-certs.conf`.
+  It is not true:** its guard edits that file, which no current config reads.
+  Going back to the Lua's store (CFM 2026.12.25-1.195219, then `cfm edge certs
+  own off`) still works; its phases before `own=on` need cfm-edge
+  1.31.11-20261226.195734 too.
 
 ### Added
 - **`$cfm_ja4`, `$cfm_ja4n` and `$cfm_qtp`: the TLS fingerprints, computed by the

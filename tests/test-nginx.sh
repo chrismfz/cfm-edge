@@ -50,8 +50,8 @@ export TEST_NGINX_CERT_DIR="$W/certs"
 mkdir -p "$TEST_NGINX_CERT_DIR"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test.local \
     -keyout "$TEST_NGINX_CERT_DIR/test.key" -out "$TEST_NGINX_CERT_DIR/test.crt" 2>/dev/null
-# the same key encrypted, for the certificate store's parse=on cases (the
-# Lua refuses it: no password)
+# the same key encrypted, for the certificate store's own=on cases
+# (refused: no password)
 openssl pkey -in "$TEST_NGINX_CERT_DIR/test.key" -aes256 -passout pass:x \
     -out "$TEST_NGINX_CERT_DIR/test.enc.key" 2>/dev/null
 

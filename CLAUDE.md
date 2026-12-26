@@ -44,9 +44,7 @@ a canary**.
   of them alone: lua-resty-core refuses a lua-nginx-module it was not
   released with, and OpenResty CI-tests only their combination. A bump
   re-applies `patches/lua-nginx-module/0001` (the shdict incr fix) unless
-  upstream has it; `tests/t/shdict_incr.t` fails if it is lost. It
-  re-applies `0002` too (the hook `callback=on` answers handshakes from):
-  without it `ngx_cfm` does not link.
+  upstream has it; `tests/t/shdict_incr.t` fails if it is lost.
 - **The OpenSSL pin follows chrismfz/php.** Same 3.5 LTS line, so bump both
   together. It is static, so an OpenSSL CVE means a cfm-edge rebuild:
   check-deps reports it. It carries `patches/openssl/0001` (the raw
@@ -99,12 +97,13 @@ a canary**.
   (`cfm_waf_request_v1`) that panics costs its own answer, not the worker.
   Everywhere else a panic still ends the worker, so nothing else may count on
   being caught, and a panic is a bug to fix wherever it is. `cfm_certs_shadow` (the certificate store,
-  ROADMAP.md §4) is off unless set, like `cfm_body`, and serves nothing
-  of its own accord: a wrong certificate breaks every site of a node at once,
-  so each step (`serve=`, `callback=`, `alone=`, `own=`; `NATIVE-CERTS.md`) is a switch, off by
-  default, with the Lua store and nginx's default certificate behind it
-  (`own=on`: that certificate only, and CFM's failsafe, which acts on
-  `cfm_certs_own_v1`; so that answer never says "cannot serve" for one name). `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
+  `NATIVE-CERTS.md`) is off unless set, like `cfm_body`, and answers handshakes
+  only with `own=on`, which CFM's config ships: a wrong certificate breaks every
+  site of a node at once. Behind it is the server's own certificate and CFM's
+  failsafe, which acts on `cfm_certs_own_v1`; so that answer never says "cannot
+  serve" for one name. The switches of the phases before it (`serve=`, `parse=`,
+  `callback=`, `alone=`) stay accepted and ignored: a node's old drop-in must
+  not fail `-t`. No exported name hands out a certificate or a key. `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
   unless set and decides nothing; "no record" and "not reported" stay two
   answers. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
