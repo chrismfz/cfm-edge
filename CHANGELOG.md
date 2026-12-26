@@ -32,12 +32,15 @@ Fixed / Hardened / Security / Removed**.
   still accepted, do nothing, and are named in one warn line. Gone with them:
   the hook in lua-nginx-module, five exported names nothing asks for, and the
   package's `certs-serve-guard`.
-  **At this upgrade the package being replaced prints "WARNING ... the Lua answers
-  every handshake again" on a node that still has `/etc/cfm-edge/cfm-certs.conf`.
-  It is not true:** its guard edits that file, which no current config reads.
+  **At this upgrade the package being replaced prints three "cfm-edge certs serve
+  guard: WARNING: the cfm-edge now installed lacks ... (an older build)" lines on a
+  node that still has `/etc/cfm-edge/cfm-certs.conf`, the first ending "the
+  certificate store is back to shadow and serves nothing". It is not true:** that
+  guard edits the file, which no current config reads.
   Going back to the Lua's store (CFM 2026.12.25-1.195219, then `cfm edge certs
-  own off`) still works; its phases before `own=on` need cfm-edge
-  1.31.11-20261226.195734 too.
+  own off`) still works. `own on` is then refused by that CFM, and its phases
+  before `own=on` need cfm-edge 1.31.11-20261226.195734 too: NATIVE-CERTS.md,
+  "The way back to the Lua", has the line to write by hand.
 
 ### Added
 - **`$cfm_ja4`, `$cfm_ja4n` and `$cfm_qtp`: the TLS fingerprints, computed by the

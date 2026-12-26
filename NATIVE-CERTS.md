@@ -1,10 +1,11 @@
 # Native certificates: phase 4
 
-**Status, 2026-12-24: 4a (`callback=on`) is on on all 8 nodes since
-2026-12-23 01:23 Athens; its first 24 h were clean (11.6 M of 12.5 M handshakes
-native, no disagreement, no failed set). 4b (`alone=on`) is on on titan since
-2026-12-24 01:22 Athens. 4c is approved (2026-12-24); its step A (`own=on`) is
-written, on no node yet.** The store itself (load, blob,
+**Status, 2026-12-26: 4c (`own=on`) answers every handshake on all 8 nodes,
+and CFM has no Lua certificate code since the same day. cfm-edge's half of step
+C is written ("Step C, cfm-edge's half", below), to be merged from 2026-12-29.
+The sections on 3b, 4a and 4b are history: what they describe (`serve=`,
+`parse=`, `callback=`, `alone=`, their symbols, the hook, the package's guard) is
+gone with it.** The store itself (load, blob,
 guards, lock-free lookup) is built and runs on all 8 nodes: ROADMAP.md §4.
 This file is only the last phase: the native store answers every handshake,
 and the Lua store goes.
@@ -376,25 +377,39 @@ pair, or the server's own certificate.
   whose CFM was rolled back and whose drop-in has them.
 
 **The way back to the Lua still works, with fewer steps in between.** CFM
-2026.12.25-1.195219 on such a cfm-edge (read in its code; the container run
-below has to show it):
-- its drop-in says `own=on`: the native store answers, as today;
-- `cfm edge certs own off`: the Lua answers every handshake. It finds none of
-  the phases' symbols, so its store is loaded from the start (a cfm-edge
-  without `alone=` is a case it was written for). Phases 3b, 4a and 4b are not
-  to be had there; for those, cfm-edge goes back too (1.31.11-20261226.195734,
-  to be kept next to that CFM package).
+2026.12.25-1.195219 on such a cfm-edge (run in a container, 2026-12-26: its
+own Lua and config, a node's full drop-in):
+- its drop-in says `own=on`: the native store answers, as today (the Lua ran
+  for 0 of 80 handshakes, after a cold start too);
+- `cfm edge certs own off`: the Lua answers every handshake (80 of 80, all
+  right, after the reload, a cold start and a renewal). It finds none of the
+  phases' symbols, so its store is loaded from the start (memory in every
+  worker, with `own=on` too). Phases 3b, 4a and 4b are not to be had there; for
+  those, cfm-edge goes back too (1.31.11-20261226.195734, to be kept next to
+  that CFM package).
+- **`cfm edge certs own on` is then refused** (that CFM asks for
+  `alone=on` and for the package's guard, both gone). To native again without a
+  package change: write in `/etc/cfm-edge/cfm-certs.conf` the one line
+  `cfm_certs_shadow /var/lib/cfm/sslcollector/dump.json blob=on own=on;`, then
+  `cfm-edge -t` and `systemctl reload cfm-edge`.
+- What that CFM says about the store is partly wrong there: `cfm edge certs`
+  and check K read `callback=on` in the drop-in as "native answers first" after
+  `own off`, check K warns that the package has no guard, and the Lua's
+  10-minute compare counts `bad` (it asks the lookup for the certificate). None
+  of it changes a certificate served.
+- With `own=` off the loads check a pair's shape only, so a pair OpenSSL refuses
+  can replace the good one `keep_old` held; after `own=on` that name gets
+  the server's own certificate until its next good pair.
 
 **Seen at the upgrade, and harmless.** The package being replaced runs ITS guard
-against the new binary, misses the symbols, and removes `serve=`, `parse=`,
-`callback=` and `alone=` from the unread drop-in where it is. It says so with
-"WARNING ... the Lua answers every handshake again", which is not true there.
-The changelog has to say it, before the operator reads it eight times.
+against the new binary, misses three symbols, and removes `serve=`, `parse=` and
+`alone=` from the drop-in, with three "WARNING ... an older build" lines. The
+first ends "the certificate store is back to shadow and serves nothing": not
+true. The changelog has to say it, before the operator reads it eight times.
 
-**Two PRs, one release**
-1. The callback, the hook, the parameters and the exported names, with
-   `%check`, `smoke.sh`, the tests and the docs.
-2. The key out of the lookup, the package's guard, `cfm-conf.sh`'s old blocks.
+**One PR** (the plan said two, for one release: the callback with its
+parameters and names, then the lookup, the guard and `cfm-conf.sh`'s old
+blocks; they touch the same files and the same tests).
 
 **Tests**
 - `make lint package test-all`, the ASan build over the same, `make fuzz-certs`.
@@ -411,6 +426,11 @@ The changelog has to say it, before the operator reads it eight times.
   EL and Debian.
 - Two reviews. The independent one is asked for one thing first: a handshake
   that ends otherwise than today with `own=on`.
+
+**Run so far** (2026-12-26): the way back as above; the package upgraded and
+downgraded between 1.31.11-20261226.195734 and this one, running, on EL10 and
+Debian 13, with CFM's line and with a drop-in: hot upgrade each way, the same
+certificates after it, after a reload and after a cold start.
 
 **Rollout.** Written and reviewed now, merged once all 8 have run clean without the
 Lua for 3 days (from 2026-12-29). titan and virgo for 24 h, with a forced
