@@ -1,6 +1,6 @@
 # Native country and ASN at the edge: plan
 
-**Status, 2026-12-25:** G0 is merged. G1 is live on all 8 nodes and passed its
+**Status, 2026-12-26:** G0 is merged. G1 is live on all 8 nodes and passed its
 gate (`internal/edgegeo` in CFM, `cfm edge geo`): the daemon makes the table.
 G2 is live: `ngx_cfm` loads the table, has the variables
 (`cfm_geo_table`, off by default) and says what it does
@@ -11,10 +11,11 @@ it with the Lua and the daemon (`cfm edge geo on`, on all 8 nodes since
 virgo 13:22). G4 is live on all 8 since the same evening: the cold start here,
 and in CFM the armed client Deny matched at the edge (`EDGE_CLIENT_DENY =
 enforce`, the default), the WAF excludes for some countries or ASNs, and the
-panel ports. Its readings are below. G5 has begun: `cfm edge geo alone on`, the
-edge without the Lua's lookup, is on at all 8 since 21:21 the same evening
-("G5, first step" below). Next: a change of database with it on, a second one,
-then the Lua is deleted. It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
+panel ports. Its readings are below. G5: `cfm edge geo alone on`, the edge without
+the Lua's lookup, is on at all 8 since 21:21 the same evening ("G5, first step"
+below), and all of it is the default since 2026-12-26 (`cfm edge geo default`).
+CFM without `cfm_geo.lua` is on all 8 since 2026-12-26 13:43; this package
+without `lua-resty-maxminddb` and libmaxminddb follows. It is CFM's `docs/ROADMAP.md` §9f "mechanism jobs" item 5, first part (country and ASN);
 the challenge tiers of the client policies can follow. The proxied-client filter
 was measured on 2026-12-25 and stays in the daemon (CFM's
 `docs/proxied-ipfilter.md`).
@@ -327,7 +328,8 @@ armed for one country and one ASN: in shadow the covered clients pass, with the
 switch on they get the 403, IPv4 and IPv6; restarted without a table, the Lua
 and the daemon answer.
 
-**G5's switch.** `cfm edge geo alone on` adds one more line to the drop-in, over
+**G5's switch** (until CFM's G5 release, which has no such switch: it says so and
+changes nothing). `cfm edge geo alone on` adds one more line to the drop-in, over
 G3's: `map 1 $cfm_geo_alone { default on; }`. Again only CFM's Lua reads it. A
 worker then never loads `cfm_geo.lua` or libmaxminddb, and where the table has
 no answer the daemon is what is left:
@@ -342,19 +344,29 @@ no answer the daemon is what is left:
 
 `edge_health` (`native-geo`) counts the countries left to the daemon.
 
-**G5 then removes:** `cfm_geo.lua`; `cfm_geocache` with its uses in `cfm_purge.lua`
-and `cfm_stats.lua`; the file's places in the installer's `CFM_LUA_MANIFEST` and
-in `edge_health`; `lua-resty-maxminddb` with its patch and smoke check; and
-libmaxminddb from both packages, cfm-edge's and CFM's own.
+**G5 then removes, in two releases:**
+1. **CFM:** `cfm_geo.lua`; `cfm_geocache` with its uses in `cfm_purge.lua` and
+   `cfm_stats.lua`; the comparison in `cfm_native.lua`; the switch itself (a
+   drop-in with its line stays valid, nothing reads it); the file's places in the
+   installer's `CFM_LUA_MANIFEST` and in `edge_health`; CFM's own dependency on
+   libmaxminddb. The record is CFM's `edge-native/0003-country-lookup`.
+2. **cfm-edge, once every node runs that CFM:** `lua-resty-maxminddb` with its
+   patch and smoke check, and libmaxminddb. An older CFM on it: under the
+   default nothing changes, its Lua never loads the library. With `off`, `native
+   off` or no drop-in (with `alone off`, only where the table has no answer) its
+   Lua finds no library: the daemon gives the country for the decisions, but a WAF
+   exclude by country does not match, a Deny on a country is the daemon's alone,
+   and with `ENRICH = 0` nobody knows it. Nothing but one WARN per worker says so.
 
 **At every stage**, CFM's rule for a piece that moves: the `NATIVE:` note at the
 Lua, the stage in the doc that defines the reading, the row in
 `edge-native/README.md`; at G5 the record in `edge-native/`.
 
-Rollback: G2, G3 and G5's switch are one drop-in and a reload: `cfm edge geo
-alone off` puts the Lua behind the table again, `native off` goes back to
-comparing, `off` to none. Once the Lua is deleted, the way back is the record in
-`edge-native/`.
+Rollback: G2 and G3 are one drop-in and a reload: `cfm edge geo native off` goes
+back to shadow (the daemon answers), `off` to none. The Lua's lookup comes back
+only through CFM's `edge-native/0003-country-lookup`. An older cfm-edge needs
+libmaxminddb again, which an autoremove may have taken: go back with `dnf
+downgrade` or `apt install ./<file>`, which fetch it, not a bare `rpm` / `dpkg`.
 
 ### G0: found while measuring
 
@@ -425,7 +437,7 @@ back and why.
 - **When:** the endpoint and `geo` come with G2. `certs`, `waf` and `body`
   follow, one PR each. In the same step `lua-stats` says which file
   `cfm_geo.lua` opened, its date and its last error, which nothing shows today
-  and G2's comparison needs anyway.
+  and G2's comparison needs anyway (gone with it, G5).
 
 ## G1 as measured, 2026-12-24
 
@@ -523,8 +535,13 @@ On the nodes, on at all 8 from 21:19 to 21:21 Athens time (titan first). At
   traffic with the Lua, so this is no measure of what the switch saves;
 - no crash, no refused table, no new error.
 
-Still to be seen with the switch on: a change of database, the next about 13:20
-on 2026-12-26.
+The gate's changes of database with the switch on: the ASN database changed on
+rigel (2026-12-25 23:23) and on earth, mars, qualityweb and virgo (with the
+restarts of 2026-12-26 02:11 to 02:21), and no ASN differed. The second, of the
+country database, came on speedhost at 13:43 the same day, minutes after CFM
+without `cfm_geo.lua` was installed on all 8 (merged on the first change alone,
+the operator's decision): built in 0.7 s, loaded by the running edge, and `cfm
+edge geo check` compared 103.4 M addresses with the databases, 0 differ.
 
 ## Not measured yet
 

@@ -7,8 +7,7 @@
 # the binary that passed the EL8 build's checks (ELF hardening, OpenSSL, the
 # exported symbols) is the one Debian runs. That works because the paths are
 # distro-neutral (/usr/lib/cfm-edge, /usr/sbin, /usr/lib/systemd/system) and
-# the binary needs only glibc >= 2.28, libpcre2-8, libz and (through the FFI)
-# libmaxminddb, which Debian 12+ and Ubuntu 22.04+ ship under the same sonames.
+# the binary needs only glibc >= 2.28, libpcre2-8 and libz, which Debian 12+ and Ubuntu 22.04+ ship under the same sonames.
 #
 # What changes from the rpm:
 #   - every file under /etc moves to /usr/share/cfm-edge/defaults/: no dpkg

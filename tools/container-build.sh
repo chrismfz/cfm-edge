@@ -96,7 +96,7 @@ if [ "$MODE" = build ]; then
             --define "openssl_version x" --define "luajit_version x" --define "ndk_version x" \
             --define "lua_nginx_module_version x" --define "lua_resty_core_version x" \
             --define "lua_resty_lrucache_version x" --define "lua_cjson_version x" \
-            --define "lua_resty_string_version x" --define "lua_resty_http_version x" --define "lua_resty_maxminddb_version x" \
+            --define "lua_resty_string_version x" --define "lua_resty_http_version x" \
             --define "rust_version x" "${bconds[@]}" \
             --define "edge_changelog_date $(LC_ALL=C date -u "+%a %b %d %Y")" packaging/rpm/cfm-edge.spec)
         # shellcheck disable=SC2086

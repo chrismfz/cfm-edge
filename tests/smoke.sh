@@ -7,7 +7,7 @@
 #
 # Covers the edge features CFM depends on (checked against cfm's configs/):
 #   - every non-CFM Lua module CFM requires: cjson(.safe), bit, ngx.ssl,
-#     ngx.balancer, resty.http, resty.maxminddb (+ resty.core/lrucache);
+#     ngx.balancer, resty.http (+ resty.core/lrucache);
 #   - TLS + HTTP/2, and the QUIC/HTTP/3 listener parses and binds; a QUIC
 #     handshake with ALPN h3 and the cert by SNI (where the system OpenSSL is
 #     3.2+, the first with a QUIC client: EL9, EL10, Debian 13);
@@ -307,16 +307,10 @@ $RUSTCONF
                 local cjson = require "cjson.safe"
                 local res = {}
                 for _, m in ipairs({"cjson", "cjson.safe", "bit", "ngx.ssl", "ngx.balancer",
-                                    "resty.core", "resty.lrucache", "resty.string", "resty.http", "resty.maxminddb"}) do
+                                    "resty.core", "resty.lrucache", "resty.string", "resty.http"}) do
                     local ok, err = pcall(require, m)
                     res[m] = ok and "ok" or tostring(err)
                 end
-                -- maxminddb: init() must get as far as MMDB_open (a missing file),
-                -- i.e. ffi.load found libmaxminddb by its runtime soname.
-                local mm = require "resty.maxminddb"
-                local ok, err = pcall(mm.init, "/nonexistent/GeoLite2-City.mmdb")
-                res.maxminddb_ffi = (not ok and tostring(err):find("load", 1, true))
-                                    and ("ffi: " .. tostring(err)) or "ok"
                 res.shdict = ngx.shared.smoke:set("k", 1) and "ok" or "set failed"
                 -- resty.sha256 over the FFI (cfm_clearance's HMAC-SHA256 backend here)
                 local sha = require("resty.sha256"):new()
@@ -389,7 +383,7 @@ check "started" test -s "$P/logs/nginx.pid"
 
 req="$(curl -fsS http://127.0.0.1:9099/requires || true)"
 echo "  requires: $req"
-for m in cjson cjson.safe bit ngx.ssl ngx.balancer resty.core resty.lrucache resty.string resty.http resty.maxminddb maxminddb_ffi shdict sha256; do
+for m in cjson cjson.safe bit ngx.ssl ngx.balancer resty.core resty.lrucache resty.string resty.http shdict sha256; do
     check "lua: $m" grep -q "\"$m\":\"ok\"" <<<"$req"
 done
 

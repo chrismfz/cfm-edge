@@ -27,19 +27,6 @@ step lands; delete a section once the code and README say the same thing.
   reading a request body over SSL) hits every TLS edge, h2 off or not. The
   CFM edge template uses no `resolver`, `try_files`/`alias` or
   `proxy_protocol`, so four other CVEs don't apply.
-- **lua-resty-maxminddb loads `libmaxminddb.so`**, which only `-devel`
-  ships. This is a known issue, fixed fleet-wide on 2026-04-15: geo failed at
-  the first lookup.
-  - cfm commit `44f45016` made `libmaxminddb-devel` (-dev on Debian) a
-    dependency of the cfm package, and `e673aedc` added it to
-    `install-openresty.sh`.
-  - virgo got a manual install the same hour. earth, mars and orion pulled
-    it in with the next `dnf update` of cfm. rigel, titan, speedhost and
-    qualityweb already had it through cPanel's installer.
-  - Checked 2026-11-19: all 8 edge nodes have the symlink.
-
-  cfm-edge still carries `patches/lua-resty-maxminddb/0001` (runtime soname
-  first), so it does not depend on a -devel package being present.
 - **Stock ngx_lua has no `ngx.hmac_sha256`.** On this edge `cfm_clearance`
   uses `resty.sha256`, which works only because nginx exports the static
   OpenSSL's symbols (`-Wl,-E`). The smoke test pins it.

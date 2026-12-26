@@ -66,7 +66,6 @@ Source5:        lua-resty-core-%{lua_resty_core_version}.tar.gz
 Source6:        lua-resty-lrucache-%{lua_resty_lrucache_version}.tar.gz
 Source7:        lua-cjson-%{lua_cjson_version}.tar.gz
 Source8:        lua-resty-http-%{lua_resty_http_version}.tar.gz
-Source9:        lua-resty-maxminddb-%{lua_resty_maxminddb_version}.tar.gz
 Source10:       lua-resty-string-%{lua_resty_string_version}.tar.gz
 Source20:       cfm-edge.service
 Source21:       cfm-edge.logrotate
@@ -92,7 +91,6 @@ Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
 Patch7:         nginx-0007-header-names-variable.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
 Patch51:        lua-nginx-module-0002-ssl-cert-hook-before-the-lua.patch
-Patch100:       lua-resty-maxminddb-0001-load-runtime-soname.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
 
@@ -123,9 +121,6 @@ BuildRequires:  gcc-toolset-13-libasan-devel
 BuildRequires:  gcc-toolset-13-annobin-plugin-gcc
 %endif
 
-# resty.maxminddb reaches libmaxminddb through the LuaJIT FFI (no ELF link,
-# so rpm's automatic requires cannot see it).
-Requires:       libmaxminddb
 Requires:       logrotate
 Requires(post):   systemd
 Requires(preun):  systemd
@@ -139,8 +134,7 @@ Requires(postun): systemd
 %description
 cfm-edge is the in-path edge proxy of CFM, built from the pristine nginx.org
 release: nginx with lua-nginx-module, ngx_devel_kit, OpenResty's LuaJIT2,
-lua-resty-core/lrucache/string, lua-cjson, lua-resty-http and
-lua-resty-maxminddb,
+lua-resty-core/lrucache/string, lua-cjson and lua-resty-http,
 statically linked against a private OpenSSL 3.5 LTS (QUIC/HTTP/3).
 
 It installs as /usr/sbin/cfm-edge with its own config (/etc/cfm-edge), logs,
@@ -148,7 +142,7 @@ state and systemd unit, and conflicts with nothing: it can sit next to an
 OpenResty or Angie edge, and the CFM install script switches between them.
 
 %prep
-%setup -q -c -n cfm-edge-%{version} -a 1 -a 2 -a 3 -a 4 -a 5 -a 6 -a 7 -a 8 -a 9 -a 10
+%setup -q -c -n cfm-edge-%{version} -a 1 -a 2 -a 3 -a 4 -a 5 -a 6 -a 7 -a 8 -a 10
 
 tar -xzf %{SOURCE31}
 tar -xzf %{SOURCE32}
@@ -182,10 +176,6 @@ popd
 pushd lua-nginx-module-%{lua_nginx_module_version}
 %patch -P 50 -p1
 %patch -P 51 -p1
-popd
-
-pushd lua-resty-maxminddb-%{lua_resty_maxminddb_version}
-%patch -P 100 -p1
 popd
 
 pushd openssl-%{openssl_version}
@@ -348,7 +338,6 @@ cp -a lua-resty-core-%{lua_resty_core_version}/lib/.           %{buildroot}%{lua
 cp -a lua-resty-lrucache-%{lua_resty_lrucache_version}/lib/.   %{buildroot}%{lualib_dir}/
 cp -a lua-resty-string-%{lua_resty_string_version}/lib/.       %{buildroot}%{lualib_dir}/
 cp -a lua-resty-http-%{lua_resty_http_version}/lib/.           %{buildroot}%{lualib_dir}/
-cp -a lua-resty-maxminddb-%{lua_resty_maxminddb_version}/lib/. %{buildroot}%{lualib_dir}/
 install -p -m 0755 lua-cjson-%{lua_cjson_version}/cjson.so %{buildroot}%{clualib_dir}/cjson.so
 # lua-cjson's pure-Lua helper (cjson.util) is not used by CFM; not shipped.
 
