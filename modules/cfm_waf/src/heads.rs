@@ -360,23 +360,27 @@ pub(crate) const FLOOD: usize = 16 << 10;
 
 /// A number for a header's name, whatever the case of its letters: for the thousand of one
 /// request, where the map of the standard library takes most of the time all the rules
-/// do. What it is made with is another in each worker. Its last step spreads every bit of
-/// it: names that differ in their last bytes alone would share a place otherwise.
+/// do. Each step multiplies by a number the client cannot know, another in each worker, and
+/// keeps both halves of the product: a client who could choose names that share a number
+/// would have each compared with all the others.
 fn quick(name: &[u8]) -> u64 {
-    static SEED: OnceLock<u64> = OnceLock::new();
-    let mut h = *SEED.get_or_init(|| RandomState::new().hash_one(0)) ^ name.len() as u64;
+    static SECRET: OnceLock<(u64, u64)> = OnceLock::new();
+    let (from, by) = *SECRET.get_or_init(|| {
+        let r = RandomState::new();
+        (r.hash_one(0), r.hash_one(1) | 1)
+    });
+    let step = |h: u64, w: u64| {
+        let x = u128::from(h ^ w) * u128::from(by);
+        x as u64 ^ (x >> 64) as u64
+    };
+    let mut h = step(from, name.len() as u64);
     for c in name.chunks(8) {
         let mut w = [0; 8];
         w[..c.len()].copy_from_slice(c);
         // letters in lower case; what else that makes alike is told apart by the name
-        h = (h ^ (u64::from_le_bytes(w) | 0x2020_2020_2020_2020)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        h ^= h >> 32;
+        h = step(h, u64::from_le_bytes(w) | 0x2020_2020_2020_2020);
     }
-    for by in [0xff51_afd7_ed55_8ccd, 0xc4ce_b9fe_1a85_ec53] {
-        h = h.wrapping_mul(by);
-        h ^= h >> 33;
-    }
-    h
+    step(h, from)
 }
 
 /// `detect_header_flood`: the bytes of every header but Cookie and Authorization, a
@@ -599,6 +603,15 @@ mod tests {
                 // thrown at random, 12 of the 1,000 never land in one
                 assert!(n.iter().max() < Some(&12), "{len} {at}: {:?}", n.iter().max());
             }
+        }
+        // the change in one block taken back in the next: these shared numbers once
+        for prefix in 0..200 {
+            let name = |i: usize| {
+                let two = |b: usize| if i >> b & 1 == 0 { "aaaaaaa0bbbpbbbp" } else { "aaaaaaapbbb0bbb0" };
+                format!("x-{prefix:06}{}", (0..10).map(two).collect::<String>())
+            };
+            let all: std::collections::HashSet<u64> = (0..1000).map(|i| quick(name(i).as_bytes())).collect();
+            assert_eq!(all.len(), 1000, "{prefix}");
         }
         assert_eq!(quick(b"X-Forwarded-For"), quick(b"x-forwarded-FOR"));
     }

@@ -11,8 +11,9 @@
 //! bytes of each string, which other text may hold too; then the rule runs as if this did
 //! not exist. It changes what an answer costs, never the answer (`tests/gate.rs`,
 //! `fuzz_targets/ask.rs`). Like the look at a body ([`crate::present`]) it is not paid for
-//! out of the budget: every value is walked once at most, however many rules read it, and a
-//! request that would run out of its budget gets no fewer rules answered.
+//! out of the budget: a value is walked once for each kind of look (three at most), however
+//! many rules read it, and a request that would run out of its budget gets no fewer rules
+//! answered.
 
 use std::cell::Cell;
 use std::collections::HashSet;
