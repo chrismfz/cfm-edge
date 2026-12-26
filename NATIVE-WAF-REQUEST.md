@@ -438,8 +438,9 @@ or said otherwise:
   | Request | grows by |
   |---|---|
   | GET, no query | 5 to 7 µs (the 23 rules alone, on engine 8: 5 to 6) |
-  | GET, 190-byte query | 8 to 10 µs (6) |
-  | 8 KB query, encoded or made of the rules' words | 2 % at most, but for `sql` (4 %) |
+  | GET, 190-byte query | 6 to 10 µs (6) |
+  | 8 KB query, encoded or made of the rules' words | about 2 %, 4 to 5 % for one of SQL |
+  | 980 headers | 80 to 100 µs, about 60 % (52 to 56 on engine 8): over its limit, as before |
   | form 2 KB, 36 KB, JSON 38 KB, photo 200 KB | 1 % at most |
 
   An 8 KB query of 1,150 parameters with a quote in each took 13 % more at first: 332
