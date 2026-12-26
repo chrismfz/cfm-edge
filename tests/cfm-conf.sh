@@ -425,6 +425,39 @@ shake() {  # $1 SNI, $2 count: the fingerprints served
 }
 # has a QUIC client (openssl 3.2 or later)
 has_quic() { [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; }
+# The ClientHello's fingerprints (cfm_fp, NATIVE-FP.md): CFM's Lua compares its
+# own with the edge's on each connection's first request and counts (by 16 per
+# worker), read as edge_health's native-fp does. A CFM checkout without the
+# comparison fails here: it is older than this edge.
+if [ "$NGX_CFM" = 1 ]; then
+    fp_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    printf 'return "%s"\n' "$fp_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_compared":{[^}]*}' || true)"; }
+    fp_h3=""; [[ "$(curl -V)" =~ HTTP3 ]] && fp_h3=1
+    fp_get3() { curl -sk --http3-only -o /dev/null --max-time 5 --resolve example.com:9043:127.0.0.1 "https://example.com:9043/${1:-}" || true; }
+    for _ in $(seq 1 12); do
+        for i in $(seq 1 24); do
+            case $((i % 4)) in 0) v=(--http1.1) ;; 1) v=(--tls-max 1.2) ;; *) v=(--http2) ;; esac
+            curl -sk -o /dev/null --max-time 5 "${v[@]}" --resolve example.com:9043:127.0.0.1 https://example.com:9043/ || true
+        done
+        [ -z "$fp_h3" ] || fp_get3
+        fp_ask
+        grep -q '"agree":[1-9]' <<<"$fp_st" && break
+    done
+    # a path past the 64k of the config: refused before the request has a protocol
+    [ -z "$fp_h3" ] || { fp_get3 "$(head -c 100000 /dev/zero | tr '\0' x)"; fp_ask; }
+    echo "  fp    ${fp_st:-no fp_compared}"
+    check "native fingerprints: the same as CFM's Lua" grep -q '"agree":[1-9]' <<<"$fp_st"
+    check "native fingerprints: none differs, none only the Lua's" \
+        bash -c 'for k in differ lua_only q_differ q_lua_only q_native_only q_neither; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_st"
+    if [ -n "$fp_h3" ]; then
+        check "native fingerprints: HTTP/3's qtp too, and a request cut off is not compared" \
+            bash -c 'grep -q "\"q_agree\":[1-9]" <<<"$1" && grep -q "\"unfinished\":[1-9]" <<<"$1"' _ "$fp_st"
+    else
+        echo "  skip  the qtp comparison (this curl has no HTTP/3)"
+    fi
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
 quic10() {  # $1 the fingerprint wanted: how many of 10 QUIC handshakes got it
     local f q=0
     for _ in $(seq 1 10); do

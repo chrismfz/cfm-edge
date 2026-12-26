@@ -1,6 +1,7 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-26: F1 is written (`modules/cfm_fp`), in no package yet.** It is CFM's
+**Status, 2026-12-26: F1 and F2 are written, in no package yet.** F2 is a
+shadow: CFM's Lua still gives every reader its values. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -122,7 +123,9 @@ that function itself before its Lua. A new patch, `0008`, calls a function
 pointer at its start when set, as `patches/lua-nginx-module/0002` does for
 certificates. The hook returns nothing: it cannot fail or delay a handshake.
 
-**Where it is kept.** In the `SSL` object's ex_data, freed with it.
+**Where it is kept.** In the `SSL` object's ex_data, freed with it: one small
+allocation a handshake, also for a hello without a fingerprint, so that a second
+hello is not taken for the first.
 
 **The first hello counts.** When the server asks for a second one
 (HelloRetryRequest), OpenSSL calls the callback again. lua-nginx-module does not
@@ -160,8 +163,13 @@ old log values can be converted. The readers to change together: `tcpShape`
 edge's `tcp_field()`, which feeds the verify header, the decision's `tcp=` and
 the log.
 
-**Off by default**: `cfm_fp on`, in a drop-in, like the others. Off, the hook is
-not set.
+**On by default, unlike the other parts** (operator, 2026-12-26). It decides
+nothing, and without a drop-in there is no step to forget and no order between
+the two packages: an older cfm-edge has no `$cfm_ja4`, which CFM reads as "not
+reported". `cfm_fp off;` (http block) is the way out; the hook is then not set.
+CFM's config includes `/etc/cfm-edge/cfm-fp.con[f]` for it and writes no such
+file; `cfm-edge-waf-guard.sh` moves one aside before a cfm-edge without the
+directive starts.
 
 ## Phases
 
@@ -174,7 +182,9 @@ not set.
   1.6 µs for a browser's hello.
 - **F2, shadow.** `patches/nginx/0008`, the module, the variables. CFM compares
   on a connection's first request and counts: agree, differ, only the Lua, only
-  the native. `edge_health` shows it. Titan and virgo first.
+  the native. `edge_health` shows it (`native-fp`), the panel ports apart: the
+  Lua has nothing there. All 8 nodes at once, in one package with F1
+  (operator, 2026-12-26).
   *Gate:* 24 hours on all 8 with 0 differ and nothing only the Lua has.
 - **F3, it decides.** CFM reads the native `ja4`, `ja4n` and `qtp`, the Lua
   behind them. The panel ports then have a JA4 for the first time. It reaches

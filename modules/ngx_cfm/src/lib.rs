@@ -39,6 +39,10 @@
 //! behind `$cfm_geo_cc` and `$cfm_asn`. It decides nothing; without the
 //! directive there is no zone and no timer, and both variables are not found.
 //!
+//! `cfm_fp off;` (http block) turns off the TLS ClientHello's fingerprints
+//! (`fp.rs`, NATIVE-FP.md): `$cfm_ja4`, `$cfm_ja4n`, `$cfm_qtp`, on by default.
+//! CFM's Lua compares them with its own; nothing decides from them.
+//!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
 //! never unwinds through nginx: every function it calls is `extern "C"`, which
@@ -48,6 +52,7 @@
 use core::ffi::{c_char, c_void};
 
 mod certs;
+mod fp;
 mod geo;
 mod shared;
 mod status;
@@ -200,11 +205,14 @@ impl HttpModule for Module {
         ) -> ngx_int_t;
         // they always exist, so a configuration that names them works
         // whether the module is on or not ("not found" when off)
-        let vars: [(ngx_str_t, Get, usize); 4] = [
+        let vars: [(ngx_str_t, Get, usize); 7] = [
             (ngx_string!("cfm_body_facts"), facts_variable, 0),
             (ngx_string!("cfm_waf_hits"), hits_variable, 0),
             (ngx_string!("cfm_geo_cc"), geo::variable, 0),
             (ngx_string!("cfm_asn"), geo::variable, 1),
+            (ngx_string!("cfm_ja4"), fp::variable, 0),
+            (ngx_string!("cfm_ja4n"), fp::variable, 1),
+            (ngx_string!("cfm_qtp"), fp::variable, 2),
         ];
         for (mut name, get, data) in vars {
             // SAFETY: cf is nginx's configuration being parsed
@@ -286,7 +294,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 6] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 7] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -330,6 +338,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 6] = [
         set: Some(geo::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_fp"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_FLAG) as ngx_uint_t,
+        set: Some(ngx_conf_set_flag_slot),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: core::mem::offset_of!(certs::MainConf, fp),
         post: ptr::null_mut(),
     },
     ngx_command_t::empty(),
@@ -478,6 +494,9 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
             );
         }
     }
+    // on unless the configuration says off; without an http block, nothing
+    // SAFETY: init_process, before any connection
+    unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };
     if worker {
         status::READY.store(true, Ordering::Relaxed);
     }

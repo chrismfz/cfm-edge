@@ -76,7 +76,7 @@ Source25:       cfm-edge.tmpfiles
 Source26:       cfm-edge-certs-serve-guard.sh
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
-# cfm_certs, cfm_geo, cfm_waf).
+# cfm_certs, cfm_fp, cfm_geo, cfm_waf).
 Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
 Source31:       ngx_cfm-vendor.tar.gz
 Source32:       cfm-edge-modules.tar.gz
@@ -89,6 +89,7 @@ Patch4:         nginx-0004-tcp-syn-fingerprint-variable.patch
 Patch5:         nginx-0005-no-pool.patch
 Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
 Patch7:         nginx-0007-header-names-variable.patch
+Patch8:         nginx-0008-client-hello-hook.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
 Patch51:        lua-nginx-module-0002-ssl-cert-hook-before-the-lua.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
@@ -154,6 +155,7 @@ pushd nginx-%{nginx_version}
 %patch -P 4 -p1
 %patch -P 6 -p1
 %patch -P 7 -p1
+%patch -P 8 -p1
 %if %{with asan}
 %patch -P 5 -p1
 %endif

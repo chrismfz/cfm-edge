@@ -358,6 +358,22 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 - A cfm-edge older than the directive refuses it at `-t`. `cfm edge geo on`
   writes it.
 
+## The ClientHello's fingerprints (`cfm_fp`)
+
+`$cfm_ja4`, `$cfm_ja4n` (the JA4 without the two extensions of a resumed
+connection) and `$cfm_qtp` (HTTP/3's transport parameters), as CFM's
+`cfm_ja4.lua` computes them (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
+http block says `cfm_fp off;`; nothing decides from them.
+
+nginx's ClientHello callback calls the module first (`patches/nginx/0008`), on
+every TLS and QUIC listener, with an `ssl_client_hello_by_lua` block or
+without. The answer hangs on the connection's `SSL` object and goes with it.
+After a HelloRetryRequest the first hello's stays. "Not found" means not
+reported: plain HTTP, off, or a hello without a fingerprint (past 8 KB, broken,
+SSLv2). The values are the connection's: behind a trusted proxy, the proxy's.
+
+Each process says at info whether it is on (`tests/t/cfm_fp.t`).
+
 ## The module's status (`cfm_native_status_v1`)
 
 `int cfm_native_status_v1(unsigned char *out, size_t cap)`, for LuaJIT's FFI:
@@ -365,8 +381,9 @@ one JSON object, its length returned. A length above `cap` means nothing was
 written; 0, that this process has nothing to report. CFM's Lua reads it, and
 CFM looks for the name in the binary to know that `cfm_geo_table` is there.
 
-`{"v":1,"geo":{...}}`. A part without a status yet (`certs`, `waf`, `body`) is
-absent, which means "not reported", never "off". `geo`:
+`{"v":1,"geo":{...},"fp":{"state":"on"}}`. A part without a status yet (`certs`, `waf`, `body`) is
+absent, which means "not reported", never "off". `fp` has a `state` alone: `on`,
+`off` or `failed`. `geo`:
 
 | | |
 |---|---|
@@ -461,6 +478,9 @@ the first six, HTTP/2, a value not given and an empty one, a rule that panics.
 wrote and compares with what CFM's own lookup says; the refusals, a swap and
 the reloads are there too. A stress run (45 s, two builds, a new table every
 second, reloads, workers killed at random): 1.85 M requests, no wrong answer.
+`tests/t/cfm_fp.t` makes real handshakes (TLS 1.2 and 1.3, resumed, early data,
+a HelloRetryRequest, HTTP/2, HTTP/3, broken hellos) and compares with a JA4
+written anew in the test; `tests/cfm-conf.sh` with CFM's own Lua.
 
 ## Turning it on
 
