@@ -1,7 +1,8 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-26: F1 and F2 are written, in no package yet.** F2 is a
-shadow: CFM's Lua still gives every reader its values. It is CFM's
+**Status, 2026-12-26: F1 to F3 are written, in no package yet.** The
+edge's values are the ones CFM reads; CFM's Lua still computes its own, as the
+fallback and to compare. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -185,10 +186,13 @@ directive starts.
   the native. `edge_health` shows it (`native-fp`), the panel ports apart: the
   Lua has nothing there. All 8 nodes at once, in one package with F1
   (operator, 2026-12-26).
-  *Gate:* 24 hours on all 8 with 0 differ and nothing only the Lua has.
 - **F3, it decides.** CFM reads the native `ja4`, `ja4n` and `qtp`, the Lua
   behind them. The panel ports then have a JA4 for the first time. It reaches
-  logs and counts only: the `ua_stack` button wants a web solve.
+  logs and counts only: the `ua_stack` button wants a web solve. In one release
+  with F1 and F2 (operator, 2026-12-26): nothing decides from the values, the
+  Lua still computes its own, and the comparison goes on.
+  *Gate, before F4:* 24 hours on all 8 with 0 differ and nothing only the Lua
+  has.
 - **F4, the JA4's Lua goes.** `cfm_ja4.lua` and the hello block, once every node
   runs an edge that carries F2, with the `edge-native/` record.
 - **F5, the tuple.** Once per connection, compared byte for byte with the Lua's

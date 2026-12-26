@@ -367,7 +367,8 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 `$cfm_ja4`, `$cfm_ja4n` (the JA4 without the two extensions of a resumed
 connection) and `$cfm_qtp` (HTTP/3's transport parameters), as CFM's
 `cfm_ja4.lua` computes them (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
-http block says `cfm_fp off;`; nothing decides from them.
+http block says `cfm_fp off;`. CFM logs them (its Lua's where they are not
+found); nothing decides from them.
 
 nginx's ClientHello callback calls the module first (`patches/nginx/0008`), on
 every TLS and QUIC listener, with an `ssl_client_hello_by_lua` block or

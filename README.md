@@ -74,7 +74,8 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   copied first. CFM's `cfm_shdict.incr` (no init) never took that path and
   stays, for nodes on an older build.
 - `patches/openssl/0001`: `cfm_SSL_client_hello_get0_extensions_raw`, the
-  ClientHello's extensions block as sent, for CFM's JA4 (`cfm_ja4.lua`).
+  ClientHello's extensions block as sent, for the JA4 (`ngx_cfm`'s `cfm_fp`, and CFM's
+  `cfm_ja4.lua`).
   OpenSSL's own accessors hide the extensions it does not know, which are the
   ones that tell browsers apart. On an OpenSSL bump, re-apply it (the
   smoke test's raw-hello check fails without it).
