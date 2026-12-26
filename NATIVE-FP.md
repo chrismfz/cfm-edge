@@ -121,7 +121,7 @@ whose first part is laid out as JA4T. Not legal advice.
 **Where it hooks.** nginx 1.31's `ngx_ssl_client_hello_callback()` runs on every
 TLS listener, QUIC included. Where the Lua block exists, lua-nginx-module calls
 that function itself before its Lua. A new patch, `0008`, calls a function
-pointer at its start when set, as `patches/lua-nginx-module/0002` does for
+pointer at its start when set, as `patches/lua-nginx-module/0002` (gone since) did for
 certificates. The hook returns nothing: it cannot fail or delay a handshake.
 
 **Where it is kept.** In the `SSL` object's ex_data, freed with it: one small

@@ -1,42 +1,28 @@
-//! `callback=on` (NATIVE-CERTS.md, phase 4a): the native store answers a
-//! handshake first, and passes it to `ssl_certificate_by_lua` whenever it
-//! cannot or should not.
-//!
-//! The hook is a function pointer our patch adds to lua-nginx-module
-//! (`patches/lua-nginx-module/0002`): its certificate callback calls it
-//! before it touches the Lua. So it runs on exactly the servers the Lua
-//! block covers, TCP and QUIC, and only where one is configured. 1: the
-//! certificate is set, the Lua does not run. 0: passed, the Lua runs as if
-//! nothing had happened (the connection's certificates are as they were).
+//! `own=on` (NATIVE-CERTS.md, phase 4c): the native store answers every
+//! handshake. The certificate callback is this module's own, set on every TLS
+//! server's SSL_CTX once the configuration is read (`take_over`), in place of
+//! the Lua's where a server has an `ssl_certificate_by_lua` block. TCP and QUIC.
+//! Nothing is behind it: what it cannot answer gets the server's own
+//! certificate, and the handshake never fails for it.
 //!
 //! It never waits and reads no file. The pair is parsed and set from the
 //! zone itself while this worker's slot pins the half (`cfm_certs::readers`),
 //! so no copy of a private key's PEM is made; the parsed objects are kept
-//! per worker (`Cache`).
+//! per worker (`Cache`). An expired certificate is served: no store has a
+//! newer one.
 //!
 //! The breaker: a bug here that crashes on one certificate would kill worker
 //! after worker, for every site of the node. The worker marks its slot while
 //! it is in here; a mark whose process is gone is a worker that died in
-//! here. The second one within CRASH_WINDOW_SECS turns the hook off in every
-//! worker (`fallen`), reloads included, until a reload without `callback=on` (or a
-//! new zone: a restart, a hot upgrade).
-//! It does not see a crash after the hook returned (signing, sending).
+//! here. Two within CRASH_WINDOW_SECS on the same pair set that pair aside
+//! (`fallen`), and only its names lose it. Two that are not one pair's open
+//! the breaker, which costs every site its certificate: no worker answers any
+//! more, reloads included, until a reload without `own=on` (or a new zone: a
+//! restart, a hot upgrade).
+//! It does not see a crash after the callback returned (signing, sending).
 //!
-//! `alone=on` (phase 4b): the Lua's store sleeps, so a handshake passed gets
-//! nginx's default certificate. None is passed on purpose, or because the
-//! store is behind its file, or for an expired certificate (the Lua serves
-//! one too), and `need` says when the Lua's store has to wake.
-//!
-//! `own=on` (phase 4c): no Lua at all. The callback is this module's own, set
-//! on every TLS server's SSL_CTX once the configuration is read (`take_over`),
-//! in place of the Lua's where a server has the block. What it cannot answer
-//! gets the server's own certificate; the handshake never fails for it. Two
-//! differences follow from having nothing behind it:
-//! - a pair two workers died on is set aside (`fallen`) and only its names
-//!   lose it; the breaker, which costs every site its certificate, opens
-//!   when the deaths are not one pair's;
-//! - `cfm_certs_own_v1` says whether the store can serve the node, for CFM's
-//!   health probe, which then takes the edge out of the path.
+//! `cfm_certs_own_v1` says whether the store can serve the node, for CFM's
+//! health probe, which then takes the edge out of the path.
 
 use super::*;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
@@ -44,61 +30,42 @@ use ngx::ffi::{ngx_http_core_srv_conf_t, ngx_http_ssl_module, ngx_http_ssl_srv_c
 use ngx::http::NgxHttpCoreModule;
 use ngx::http::HttpModuleMainConf;
 
-/// A pair the hook refused is tried again after this long: one that did not
+/// A pair the callback refused is tried again after this long: one that did not
 /// parse (it did at load), one OpenSSL would not set.
 const REPARSE_SECS: u64 = 60;
 const RESET_SECS: u64 = 600;
 
-/// One handshake in this many is passed to the Lua on purpose, so its path
-/// keeps running for real and keeps comparing the two stores (3a / 3b).
-const SAMPLE: u64 = 64;
-/// Parsed pairs kept per worker (3b's NATIVE_CACHE_MAX); over it a pair is
-/// parsed for each handshake.
+/// Parsed pairs kept per worker; over it a pair is parsed for each handshake.
 const CACHE_MAX: usize = 4096;
-/// Two workers dead in the hook within this long turn it off.
+/// Two workers dead in the callback within this long turn it off.
 const CRASH_WINDOW_SECS: u64 = 600;
 /// A file not taken for this many intervals: the store is behind (5 minutes
 /// at the default interval).
 const BEHIND_INTERVALS: u64 = 30;
-/// `alone=on`: a store empty or damaged for this many intervals, but no longer
-/// than BROKEN_MAX_SECS, needs the Lua's: a load at the next tick mends most.
-const BROKEN_INTERVALS: u64 = 3;
-const BROKEN_MAX_SECS: u64 = 30;
-/// What `cfm_certs_alone_v1` answers: not alone; the Lua's store may sleep;
-/// and why it is needed (any other value is a reason to start it too).
-const ALONE_OFF: c_int = 0;
-const ALONE_SLEEP: c_int = 1;
-const NEED_BREAKER: c_int = 2;
-const NEED_EMPTY: c_int = 3;
-const NEED_BAD: c_int = 4;
-const NEED_SLOT: c_int = 5;
-/// `own=on`: pairs set aside at once, at most; one more opens the breaker.
+/// What `cfm_certs_own_v1` answers: `own=` is off; the store can serve the
+/// node; and why it cannot.
+const OWN_OFF: c_int = 0;
+const OWN_SERVES: c_int = 1;
+const OWN_BREAKER: c_int = 2;
+const OWN_EMPTY: c_int = 3;
+const OWN_BAD: c_int = 4;
+/// Pairs set aside at once, at most; one more opens the breaker.
 pub(super) const ASIDE_MAX: usize = 8;
-/// `own=on`: a store empty or damaged this long cannot serve the node. A
+/// A store empty or damaged this long cannot serve the node. A
 /// damaged one is loaded again within a tick (10 s), and CFM's probe wants
 /// three answers in a row (6 s) before it acts, so that load comes first.
 const OWN_BROKEN_SECS: u64 = 5;
-/// The version of a dump in which the daemon holds names a scan lost
-/// (snapshot_hold.go in CFM): never the socket's, which the Lua has. It is
-/// no sign of an old file, however long it lasts: the Lua lacks the names it
-/// is there for. CFM's edge_health check L watches it.
-const HELD: &[u8] = b"held-";
-/// How long the Lua's word on the daemon's current version counts.
-const CURRENT_SECS: u64 = 60;
 /// The summary line, per worker.
 const SUMMARY_SECS: u64 = 600;
 /// Timings kept per summary.
 const TIMINGS: usize = 256;
 
-/// What became of a handshake; the counters' order in the summary line and
-/// in `cfm_certs_callback_stats_v1`. New ones go at the end.
+/// What became of a handshake; the counters' order in the summary line.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 enum Did {
     /// the native pair was set
     Set = 0,
-    /// passed on purpose, 1 in SAMPLE
-    Sample,
     /// no pair for the name
     Miss,
     /// the client sent no name
@@ -113,32 +80,19 @@ enum Did {
     Pair,
     /// OpenSSL refused the pair (its security level)
     SetFail,
-    /// the store is behind its file
-    Behind,
     /// the breaker is open
     Off,
-    /// the certificate's time is over: the Lua may have a newer one
-    Expired,
-    /// `own=on`: two workers died on this pair
+    /// two workers died on this pair
     Aside,
 }
-const N_DID: usize = 13;
-const DID_NAMES: [&str; N_DID] = [
-    "set", "sample", "miss", "nosni", "busy", "empty", "bad", "pair", "set_fail", "behind", "off", "expired",
-    "aside",
-];
+const N_DID: usize = 10;
+const DID_NAMES: [&str; N_DID] = ["set", "miss", "nosni", "busy", "empty", "bad", "pair", "set_fail", "off", "aside"];
 
 unsafe extern "C" {
-    /// lua-nginx-module's pointer (patches/lua-nginx-module/0002). A build
-    /// without the patch does not link.
-    static mut ngx_http_lua_ssl_cert_hook: Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
-
     fn SSL_get_servername(ssl: *const c_void, kind: c_int) -> *const c_char;
     fn SSL_CTX_set_cert_cb(ctx: *mut c_void, cb: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>, arg: *mut c_void);
     fn SSL_certs_clear(ssl: *mut c_void);
     fn SSL_use_cert_and_key(ssl: *mut c_void, x: *mut c_void, k: *mut c_void, chain: *mut c_void, over: c_int) -> c_int;
-    fn X509_get0_notAfter(x: *const c_void) -> *const c_void;
-    fn X509_cmp_current_time(t: *const c_void) -> c_int;
     fn X509_check_private_key(x: *const c_void, k: *const c_void) -> c_int;
     fn OPENSSL_sk_new_null() -> *mut c_void;
     fn OPENSSL_sk_push(st: *mut c_void, p: *const c_void) -> c_int;
@@ -166,8 +120,8 @@ impl Drop for PairObj {
     }
 }
 
-/// Parses a pair as lua-nginx-module's `parse_pem_cert` and
-/// `parse_pem_priv_key` do, and checks that the key is the certificate's.
+/// Parses a pair (the certificate with its whole chain, the key; an encrypted
+/// one does not parse) and checks that the key is the certificate's.
 /// Leaves nothing on OpenSSL's error queue.
 pub(super) fn load_pair(cert: &[u8], key: &[u8]) -> Option<PairObj> {
     let mut o = PairObj {
@@ -232,8 +186,8 @@ struct Cache {
     prev: HashMap<PairId, Option<PairObj>>,
     trash: Vec<HashMap<PairId, Option<PairObj>>>,
     /// when the refused pairs (None) are tried again (monotonic seconds): a
-    /// refusal may have been a moment's (memory), and with `alone=on` no
-    /// other store has the name
+    /// refusal may have been a moment's (memory), and no other store has the
+    /// name
     retry_at: Option<u64>,
     /// when a pair set aside was last asked for and said so
     aside_said: Option<u64>,
@@ -271,34 +225,23 @@ impl Cache {
 }
 
 pub(super) struct Callback {
-    n: u64,
     did: [u64; N_DID],
     cache: Cache,
     us: Vec<u32>,
     us_seen: u64,
     said_at: u64,
     said: u64,
-    /// since when the store has not taken its file (monotonic seconds)
+    /// since when the store has not taken its file (monotonic seconds), and
+    /// whether that has been said
     behind_since: Option<u64>,
-    /// the daemon's current version, when this worker's Lua last said so
-    /// (`cfm_certs_callback_current_v1`), and since when the store has been
-    /// at another one
-    current: Vec<u8>,
-    current_at: u64,
-    old_since: Option<u64>,
     behind: bool,
-    /// `alone=on`: since when the store has been empty or damaged, whether it
-    /// was empty at this worker's start, after the first load (no waiting
-    /// then), and the last answer of `need`
-    broken_since: Option<u64>,
-    pub(super) cold: bool,
-    needed: c_int,
+    /// the last answer of `serves`
+    answered: c_int,
 }
 
 impl Callback {
     pub(super) fn new() -> Self {
         Callback {
-            n: 0,
             did: [0; N_DID],
             cache: Cache::default(),
             us: Vec::with_capacity(TIMINGS),
@@ -306,22 +249,10 @@ impl Callback {
             said_at: mono_secs(),
             said: 0,
             behind_since: None,
-            current: Vec::new(),
-            current_at: 0,
-            old_since: None,
             behind: false,
-            broken_since: None,
-            cold: false,
-            needed: ALONE_SLEEP,
+            answered: OWN_SERVES,
         }
     }
-}
-
-/// Puts the hook in place (a worker with `callback=on`).
-pub(super) fn install() {
-    // SAFETY: lua-nginx-module reads the pointer in this process's only
-    // thread, from its certificate callback
-    unsafe { ngx_http_lua_ssl_cert_hook = Some(hook) };
 }
 
 /// The TLS servers `take_over` put the callback on, in the master; a worker
@@ -378,41 +309,34 @@ pub(crate) unsafe fn take_over(cf: *mut ngx_conf_t) {
     }
 }
 
-/// OpenSSL's certificate callback with `own=on`. 1: the handshake goes on,
-/// with the store's pair or the server's own certificate.
+/// OpenSSL's certificate callback with `own=on`. 1, always: the handshake goes
+/// on, with the store's pair or the server's own certificate.
 unsafe extern "C" fn own_callback(ssl: *mut c_void, _arg: *mut c_void) -> c_int {
-    // SAFETY: the connection whose certificate callback is running
-    unsafe { hook(ssl) };
-    1
-}
-
-unsafe extern "C" fn hook(ssl: *mut c_void) -> c_int {
     // SAFETY: this worker's own state, set once by init_worker in this thread
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     if w.is_null() || ssl.is_null() {
-        return 0;
+        return 1;
     }
     // SAFETY: the Worker lives for the worker's whole life; the timer's
     // `&mut` is never held while a handshake runs (one thread)
     let w = unsafe { &*w };
     let t = Instant::now();
     let Ok(mut cb) = w.cb.try_borrow_mut() else {
-        return 0;
+        return 1;
     };
     // SAFETY: the handshake's SSL
     let did = unsafe { answer(w, &mut cb, ssl) };
     cb.did[did as usize] += 1;
-    if did != Did::Set {
-        return 0;
-    }
-    // the last TIMINGS of the window
-    let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
-    let at = (cb.us_seen % TIMINGS as u64) as usize;
-    cb.us_seen += 1;
-    if at < cb.us.len() {
-        cb.us[at] = us;
-    } else {
-        cb.us.push(us);
+    if did == Did::Set {
+        // the last TIMINGS of the window
+        let us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
+        let at = (cb.us_seen % TIMINGS as u64) as usize;
+        cb.us_seen += 1;
+        if at < cb.us.len() {
+            cb.us[at] = us;
+        } else {
+            cb.us.push(us);
+        }
     }
     1
 }
@@ -434,15 +358,6 @@ unsafe fn answer(w: &Worker, cb: &mut Callback, ssl: *mut c_void) -> Did {
     let sni = unsafe { CStr::from_ptr(sni) }.to_bytes();
     if sni.is_empty() {
         return Did::NoSni;
-    }
-    if !w.alone {
-        if cb.behind {
-            return Did::Behind;
-        }
-        cb.n += 1;
-        if cb.n.is_multiple_of(SAMPLE) {
-            return Did::Sample;
-        }
     }
     let Some(slot) = w.slot else {
         return Did::Busy;
@@ -487,7 +402,7 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, slot: usize, cache: &mu
             (c, k)
         }
     };
-    // from here to the end of `hook` a crash is this pair's
+    // from here to the end of the callback a crash is this pair's
     let what = pair_word(&id);
     if is_aside(h, what) {
         let now = mono_secs();
@@ -505,7 +420,7 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, slot: usize, cache: &mu
             None => {
                 let o = load_pair(cert, key);
                 if o.is_none() {
-                    say(NGX_LOG_WARN, &format!("a pair does not parse, or its key is not its certificate's: {} (sni={})", instead(w), safe(sni)));
+                    say(NGX_LOG_WARN, &format!("a pair does not parse, or its key is not its certificate's: the server's own certificate answers (sni={})", safe(sni)));
                 }
                 o
             }
@@ -525,17 +440,13 @@ unsafe fn set_pinned(w: &Worker, h: &Header, state: u64, slot: usize, cache: &mu
     let Some(p) = spare.as_ref().or_else(|| cache.cur.get(&id).and_then(Option::as_ref)) else {
         return Did::Pair;
     };
-    // SAFETY: the object's certificate; the time is part of it
-    if !w.alone && unsafe { X509_cmp_current_time(X509_get0_notAfter(p.x509)) } < 0 {
-        return Did::Expired;
-    }
     // SAFETY: the handshake's SSL and a parsed pair
     let did = unsafe { put(ssl, p) };
     if did == Did::SetFail {
-        // it rarely changes its mind: this pair is the Lua's for a while (it
+        // it rarely changes its mind: not asked again for a while (a refusal
         // holds nothing, so the cap does not count)
         cache.refuse(id, RESET_SECS);
-        say(NGX_LOG_ERR, &format!("OpenSSL refuses a pair: {} (sni={})", instead(w), safe(sni)));
+        say(NGX_LOG_ERR, &format!("OpenSSL refuses a pair: the server's own certificate answers (sni={})", safe(sni)));
     }
     did
 }
@@ -550,7 +461,7 @@ unsafe fn put(ssl: *mut c_void, p: &PairObj) -> Did {
     unsafe {
         // Set twice, around the clear. The first is where OpenSSL refuses a
         // pair, and it checks before it changes anything: the defaults are
-        // whole for the Lua, which may have no pair for the name either.
+        // whole for the handshake that then gets them.
         // Then all of them go, not only the slot of this pair's key type: a
         // default RSA certificate left next to an ECDSA pair would be served
         // to a client that prefers it. The second can only run out of memory.
@@ -569,11 +480,6 @@ fn say(level: u32, msg: &str) {
     // SAFETY: the worker's cycle log
     let log = unsafe { (*ngx::ffi::ngx_cycle).log };
     ngx_log_error!(level, log, "ngx_cfm: cfm_certs_callback: {}", msg);
-}
-
-/// Who answers a name whose pair was not used, for a log line.
-fn instead(w: &Worker) -> &'static str {
-    if w.own { "the server's own certificate answers" } else { "passed to the Lua" }
 }
 
 /// A pair's name in a mark and in `Header::cb_aside`: never 0 or MARK_IN.
@@ -619,14 +525,14 @@ pub(super) fn let_go(h: &Header, blob: &[u8], log: *mut ngx_log_t) {
     }
 }
 
-/// Counts the workers that died in the hook, and opens the breaker at the
-/// second within CRASH_WINDOW_SECS. With `own`, two that died on the same
-/// pair set that pair aside instead. By every worker, at its start and at
+/// Counts the workers that died in the callback. The second within
+/// CRASH_WINDOW_SECS sets their pair aside if both died on the same one, and
+/// opens the breaker otherwise. By every worker, at its start and at
 /// every tick; each mark is counted once.
-pub(super) fn fallen(h: &Header, own: bool, log: *mut ngx_log_t) {
+pub(super) fn fallen(h: &Header, log: *mut ngx_log_t) {
     h.readers.fallen(owner_dead, |mark| {
         // one that went in before the pair was set aside: nothing new
-        if own && mark != rd::MARK_IN && is_aside(h, mark) {
+        if mark != rd::MARK_IN && is_aside(h, mark) {
             ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: cfm_certs_callback: another worker died on a pair already set aside");
             return;
         }
@@ -636,7 +542,7 @@ pub(super) fn fallen(h: &Header, own: bool, log: *mut ngx_log_t) {
         let was = h.cb_crash.swap(u64::from(short(mark)) << 32 | now, Ordering::AcqRel);
         let (before, last) = ((was >> 32) as u32, was & u64::from(u32::MAX));
         if last != 0 && now.saturating_sub(last) <= CRASH_WINDOW_SECS {
-            if own && mark != rd::MARK_IN && before == short(mark) && set_aside(h, mark) {
+            if mark != rd::MARK_IN && before == short(mark) && set_aside(h, mark) {
                 ngx_log_error!(
                     NGX_LOG_ERR,
                     log,
@@ -647,22 +553,16 @@ pub(super) fn fallen(h: &Header, own: bool, log: *mut ngx_log_t) {
                 ngx_log_error!(
                     NGX_LOG_ERR,
                     log,
-                    "ngx_cfm: cfm_certs_callback: OFF: two workers died in the native certificate callback within {}s; {} until callback= is turned off and on again",
-                    CRASH_WINDOW_SECS,
-                    if own {
-                        "own=on: every name gets its server's own certificate"
-                    } else {
-                        "the Lua serves every certificate"
-                    }
+                    "ngx_cfm: cfm_certs_callback: OFF: two workers died in the native certificate callback within {}s; own=on: every name gets its server's own certificate until own= is turned off and on again, or a restart",
+                    CRASH_WINDOW_SECS
                 );
             }
         } else {
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
-                "ngx_cfm: cfm_certs_callback: a worker died in the native certificate callback; another within {}s turns it off{}",
-                CRASH_WINDOW_SECS,
-                if own { ", or sets their pair aside if it is the same" } else { "" }
+                "ngx_cfm: cfm_certs_callback: a worker died in the native certificate callback; another within {}s turns it off, or sets their pair aside if it is the same",
+                CRASH_WINDOW_SECS
             );
         }
     });
@@ -677,60 +577,31 @@ fn lasted(bad: bool, since: &mut Option<u64>, now: u64, after: u64) -> bool {
     now.saturating_sub(*since.get_or_insert(now)) >= after
 }
 
-/// Whether the daemon's current version, which this worker's Lua holds, is
-/// another one than the store's: the file is old, though the store holds it
-/// (the daemon could not write it; its socket answers). With the daemon down
-/// nothing says what is current, and the store goes on.
-fn older(w: &Worker, h: &Header, cb: &Callback, now: u64) -> bool {
-    if cb.current.is_empty() || now.saturating_sub(cb.current_at) > CURRENT_SECS {
-        return false;
-    }
-    let Some(slot) = w.slot else {
-        return false;
-    };
-    let r = match h.readers.pin(slot, &h.state) {
-        None => false,
-        // SAFETY: pinned until `unpin`
-        Some(state) => match unsafe { open_pinned(w, h, state) } {
-            Ok(v) => v.version() != cb.current.as_slice() && !v.version().starts_with(HELD),
-            Err(_) => false,
-        },
-    };
-    h.readers.unpin(slot);
-    r
-}
-
 /// The timer's part. `taken`: the store holds the file as it is now.
 pub(super) fn tick(w: &Worker, h: &Header, taken: bool, now: u64, log: *mut ngx_log_t) {
     let mut cb = w.cb.borrow_mut();
-    let after = (w.interval as u64 / 1000).max(1) * BEHIND_INTERVALS;
-    let old = older(w, h, &cb, now);
     let cb = &mut *cb;
-    let not_taken = lasted(!taken, &mut cb.behind_since, now, after);
-    let old = lasted(old, &mut cb.old_since, now, after);
-    let behind = not_taken || old;
+    let after = (w.interval as u64 / 1000).max(1) * BEHIND_INTERVALS;
+    let behind = lasted(!taken, &mut cb.behind_since, now, after);
     if behind != cb.behind {
         cb.behind = behind;
         if behind {
             ngx_log_error!(
                 NGX_LOG_ERR,
                 log,
-                "ngx_cfm: cfm_certs_callback: the store {} {}: {}",
-                if not_taken { "has not taken" } else { "is not at the daemon's current version, which the Lua holds; no such dump came to" },
+                "ngx_cfm: cfm_certs_callback: the store has not taken {}: {}",
                 w.shown,
-                if w.alone && rd::half(h.state.load(Ordering::Acquire)) > 1 {
-                    "it holds nothing (alone=on)"
-                } else if w.alone {
-                    "it goes on serving what it holds (alone=on)"
-                } else { "the Lua serves until it does" }
+                if rd::half(h.state.load(Ordering::Acquire)) > 1 {
+                    "it holds nothing"
+                } else {
+                    "it goes on serving what it holds"
+                }
             );
         } else {
-            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: the store is up to date again: it answers first");
+            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: the store is up to date again");
         }
     }
-    if w.alone {
-        need(w, h, cb, now, log);
-    }
+    serves(w, h, cb, now, log);
     // here too, so a worker without handshakes lets go of old pairs: a
     // removed site's key is gone after two more versions
     if rd::half(h.state.load(Ordering::Acquire)) <= 1 {
@@ -765,7 +636,7 @@ pub(super) fn tick(w: &Worker, h: &Header, taken: bool, now: u64, log: *mut ngx_
 
 /// How many exact names and wildcard zones the store holds, or why it answers
 /// nothing (LOOKUP_EMPTY, LOOKUP_BAD_BLOB); None: cannot be told now. Never
-/// inside the hook (it pins this process's one slot).
+/// inside the callback (it pins this process's one slot).
 pub(super) fn names(w: &Worker, h: &Header) -> Option<Result<(usize, usize), c_int>> {
     let slot = w.slot?;
     // SAFETY: pinned until `unpin`
@@ -774,57 +645,19 @@ pub(super) fn names(w: &Worker, h: &Header) -> Option<Result<(usize, usize), c_i
     r
 }
 
-/// `alone=on`: whether the Lua's store may sleep (ALONE_SLEEP) or is needed,
-/// and why. A store that is only behind its file does not need it.
-fn need(w: &Worker, h: &Header, cb: &mut Callback, now: u64, log: *mut ngx_log_t) -> c_int {
-    if w.own {
-        return serves(w, h, cb, now, log);
-    }
-    let held = names(w, h);
-    let broken = match held {
-        // a store without one name answers nobody: as empty as no store
-        Some(Err(LOOKUP_EMPTY) | Ok((0, 0))) => NEED_EMPTY,
-        Some(Err(_)) => NEED_BAD,
-        // not known now (no slot: said below; the store changing): not broken
-        Some(Ok(_)) | None => 0,
-    };
-    let after = ((w.interval as u64 / 1000).max(1) * BROKEN_INTERVALS).min(BROKEN_MAX_SECS);
-    let long = lasted(broken != 0, &mut cb.broken_since, now, after);
-    // only a store seen to hold names ends it, not one that cannot be told now
-    cb.cold &= broken != 0 || held.is_none();
-    let (is, why) = if h.cb_off.load(Ordering::Acquire) != 0 {
-        (NEED_BREAKER, "the breaker is open")
-    } else if w.slot.is_none() {
-        (NEED_SLOT, "this worker has no reader slot")
-    } else if broken != 0 && (long || cb.cold) {
-        (broken, if broken == NEED_EMPTY { "the store is empty" } else { "the store is damaged" })
-    } else {
-        (ALONE_SLEEP, "")
-    };
-    if is != cb.needed {
-        cb.needed = is;
-        if is == ALONE_SLEEP {
-            ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: alone=on: the native store answers again (a Lua store that woke stays until a reload)");
-        } else {
-            ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: cfm_certs_callback: alone=on: the Lua's store is needed: {}", why);
-        }
-    }
-    is
-}
-
-/// `own=on`: whether the store can serve the node (ALONE_SLEEP) or not, and
-/// why (NEED_BREAKER, NEED_EMPTY, NEED_BAD). A worker without a reader slot is no reason: it
+/// Whether the store can serve the node (OWN_SERVES) or not, and why
+/// (OWN_BREAKER, OWN_EMPTY, OWN_BAD). A worker without a reader slot is no reason: it
 /// is one worker, and tries again for one. The clock is the zone's, so it
 /// does not start again with each worker asked.
 fn serves(w: &Worker, h: &Header, cb: &mut Callback, now: u64, log: *mut ngx_log_t) -> c_int {
     // a check that failed is the node's, not only of the worker that made
     // it: the load after it clears `reseed`
     let (known, broken) = if h.reseed.load(Ordering::Acquire) == RESEED_CHECK {
-        (true, Some(NEED_BAD))
+        (true, Some(OWN_BAD))
     } else {
         match names(w, h) {
-            Some(Err(LOOKUP_EMPTY) | Ok((0, 0))) => (true, Some(NEED_EMPTY)),
-            Some(Err(_)) => (true, Some(NEED_BAD)),
+            Some(Err(LOOKUP_EMPTY) | Ok((0, 0))) => (true, Some(OWN_EMPTY)),
+            Some(Err(_)) => (true, Some(OWN_BAD)),
             Some(Ok(_)) => (true, None),
             // not known now (no slot, the store changing): no reason, and
             // the clock of the others' goes on
@@ -844,17 +677,17 @@ fn serves(w: &Worker, h: &Header, cb: &mut Callback, now: u64, log: *mut ngx_log
         false
     };
     let (is, why) = if h.cb_off.load(Ordering::Acquire) != 0 {
-        (NEED_BREAKER, "the breaker is open")
+        (OWN_BREAKER, "the breaker is open")
     } else {
         match broken {
-            Some(NEED_EMPTY) if long => (NEED_EMPTY, "the store is empty"),
-            Some(_) if long => (NEED_BAD, "the store is damaged"),
-            _ => (ALONE_SLEEP, ""),
+            Some(OWN_EMPTY) if long => (OWN_EMPTY, "the store is empty"),
+            Some(_) if long => (OWN_BAD, "the store is damaged"),
+            _ => (OWN_SERVES, ""),
         }
     };
-    if is != cb.needed {
-        cb.needed = is;
-        if is == ALONE_SLEEP {
+    if is != cb.answered {
+        cb.answered = is;
+        if is == OWN_SERVES {
             ngx_log_error!(NGX_LOG_WARN, log, "ngx_cfm: cfm_certs_callback: own=on: the store serves again");
         } else {
             ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: cfm_certs_callback: own=on: the store cannot serve this node: {}", why);
@@ -868,9 +701,9 @@ pub(super) fn broken_from_the_start(h: &Header) {
     h.cb_broken_at.store(1, Ordering::Release);
 }
 
-/// Says that this binary reads `own=` (phase 4c, NATIVE-CERTS.md), looked for
-/// by the guards as the others; and, to CFM's health endpoint, whether the
-/// store can serve the node: 0 `own=` is off (or outside a worker), 1 it
+/// Says that this binary reads `own=` (phase 4c, NATIVE-CERTS.md): CFM looks
+/// for this exported name in the binary; and, to its health endpoint, whether
+/// the store can serve the node: 0 `own=` is off (or outside a worker), 1 it
 /// can, 2 the breaker is open, 3 it is empty, 4 damaged (3 and 4 once they
 /// have lasted OWN_BROKEN_SECS, or from the start). Any other value has to
 /// be read as 1: a health probe acts only on what it knows. A worker whose
@@ -881,21 +714,21 @@ pub(super) fn broken_from_the_start(h: &Header) {
 /// To be called in a worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_certs_own_v1() -> c_int {
-    // SAFETY: as in `hook`
+    // SAFETY: as in `own_callback`
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     // SAFETY: the Worker and the zone's header live for the worker's life
     unsafe {
         if w.is_null() {
-            return if NOT_STARTED.load(Ordering::Relaxed) { NEED_BAD } else { ALONE_OFF };
+            return if NOT_STARTED.load(Ordering::Relaxed) { OWN_BAD } else { OWN_OFF };
         }
         if !(*w).own {
-            return ALONE_OFF;
+            return OWN_OFF;
         }
         let w = &*w;
         let Ok(mut cb) = w.cb.try_borrow_mut() else {
-            return ALONE_SLEEP;
+            return OWN_SERVES;
         };
-        need(w, &*w.header, &mut cb, mono_secs(), (*ngx::ffi::ngx_cycle).log)
+        serves(w, &*w.header, &mut cb, mono_secs(), (*ngx::ffi::ngx_cycle).log)
     }
 }
 
@@ -905,7 +738,7 @@ pub unsafe extern "C" fn cfm_certs_own_v1() -> c_int {
 /// To be called in a worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_certs_aside_v1() -> c_int {
-    // SAFETY: as in `hook`
+    // SAFETY: as in `own_callback`
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     if w.is_null() {
         return 0;
@@ -915,45 +748,15 @@ pub unsafe extern "C" fn cfm_certs_aside_v1() -> c_int {
     h.cb_aside.iter().filter(|a| a.load(Ordering::Acquire) != 0).count() as c_int
 }
 
-/// Says that this binary reads `alone=` (phase 4b, NATIVE-CERTS.md), looked
-/// for by the guards as the others; and, to CFM's Lua, whether its store may
-/// sleep: 0 `alone=` is off (start as ever), 1 sleep and ask again, 2 or more
-/// needed: 2 the breaker is open, 3 the store is empty, 4 damaged, 5 this
-/// worker has no reader slot. With `own=on` always 1: a Lua store that woke
-/// would not be asked. To be asked from a timer, about once a second:
-/// before every module's init_process has run it says 0.
-///
-/// # Safety
-/// To be called in a worker's own thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_certs_alone_v1() -> c_int {
-    // SAFETY: as in `hook`
-    let w = unsafe { ptr::addr_of!(WORKER).read() };
-    // SAFETY: the Worker and the zone's header live for the worker's life
-    unsafe {
-        if w.is_null() || !(*w).alone {
-            return ALONE_OFF;
-        }
-        let w = &*w;
-        if w.own {
-            return ALONE_SLEEP;
-        }
-        let Ok(mut cb) = w.cb.try_borrow_mut() else {
-            return ALONE_SLEEP;
-        };
-        need(w, &*w.header, &mut cb, mono_secs(), (*ngx::ffi::ngx_cycle).log)
-    }
-}
-
 /// How many exact names and wildcard zones the store holds, for the counts
-/// cfm-admin shows while the Lua's store sleeps. 1: written, 0: nothing to
+/// cfm-admin shows. 1: written, 0: nothing to
 /// count (no store in this worker, empty, damaged, busy).
 ///
 /// # Safety
 /// `exact` and `wild` are writable. In a worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_certs_counts_v1(exact: *mut u64, wild: *mut u64) -> c_int {
-    // SAFETY: as in `hook`
+    // SAFETY: as in `own_callback`
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     if w.is_null() || exact.is_null() || wild.is_null() {
         return 0;
@@ -972,20 +775,18 @@ pub unsafe extern "C" fn cfm_certs_counts_v1(exact: *mut u64, wild: *mut u64) ->
     1
 }
 
-/// Says that this binary reads `callback=` (phase 4a, NATIVE-CERTS.md):
-/// looked for by CFM's guards and the package's downgrade guard, as
-/// `cfm_certs_blob_v1`. 0 off (or outside a worker), 1 on, 2 on with the
-/// breaker open: the Lua serves everything.
+/// Whether the store answers handshakes in this worker, for /__ssl_debug: 0
+/// `own=` is off (or outside a worker), 1 it does, 2 the breaker is open.
 ///
 /// # Safety
 /// To be called in a worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_certs_callback_v1() -> c_int {
-    // SAFETY: as in `hook`
+    // SAFETY: as in `own_callback`
     let w = unsafe { ptr::addr_of!(WORKER).read() };
     // SAFETY: the Worker and the zone's header live for the worker's life
     unsafe {
-        if w.is_null() || !(*w).callback {
+        if w.is_null() || !(*w).own {
             0
         } else if (*(*w).header).cb_off.load(Ordering::Acquire) != 0 {
             2
@@ -993,58 +794,4 @@ pub unsafe extern "C" fn cfm_certs_callback_v1() -> c_int {
             1
         }
     }
-}
-
-/// CFM's Lua says, at each poll of the daemon (every 10 s) that finds it so:
-/// this is the daemon's current version, and this worker holds it. The Lua
-/// gets the certificates from the daemon's socket, so it has a renewal the
-/// daemon could not write to the file (a full disk): a store at another
-/// version for BEHIND_INTERVALS passes everything to it. To be called at
-/// every such poll, not only for a new version: a report counts for
-/// CURRENT_SECS. 1: heard, 0: `callback=` is off.
-///
-/// # Safety
-/// `ver` points to `n` bytes. In a worker's own thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_certs_callback_current_v1(ver: *const u8, n: usize) -> c_int {
-    // SAFETY: as in `hook`
-    let w = unsafe { ptr::addr_of!(WORKER).read() };
-    // SAFETY: as above
-    if w.is_null() || ver.is_null() || n == 0 || n > 256 || !unsafe { (*w).callback } {
-        return 0;
-    }
-    // SAFETY: as above
-    let Ok(mut cb) = (unsafe { (*w).cb.try_borrow_mut() }) else {
-        return 0;
-    };
-    // SAFETY: the caller's n bytes
-    let ver = unsafe { core::slice::from_raw_parts(ver, n) };
-    cb.current.clear();
-    cb.current.extend_from_slice(ver);
-    cb.current_at = mono_secs();
-    1
-}
-
-/// Copies up to `n` of this worker's counters (`Did`'s order) to `out`, and
-/// returns how many this binary has; 0 without `callback=on`.
-///
-/// # Safety
-/// `out` points to `n` writable u64. In a worker's own thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_certs_callback_stats_v1(out: *mut u64, n: usize) -> c_int {
-    // SAFETY: as in `hook`
-    let w = unsafe { ptr::addr_of!(WORKER).read() };
-    // SAFETY: as above
-    if w.is_null() || out.is_null() || !unsafe { (*w).callback } {
-        return 0;
-    }
-    // SAFETY: as above
-    let Ok(cb) = (unsafe { (*w).cb.try_borrow() }) else {
-        return 0;
-    };
-    for (i, c) in cb.did.iter().enumerate().take(n) {
-        // SAFETY: i < n
-        unsafe { out.add(i).write(*c) };
-    }
-    N_DID as c_int
 }
