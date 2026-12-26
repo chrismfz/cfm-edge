@@ -218,7 +218,7 @@ own=on: this module's own callback on 1 TLS server(s)
 --- response_body
 lua.cn lua.cn callback=0 own=0
 --- error_log
-cfm_certs_shadow: ignored: serve parse callback alone (gone: own=on is the only switch); without own=on the store answers no handshake
+cfm_certs_shadow: ignored: serve parse callback alone (gone: own=on is the only switch for serving); without own=on the store answers no handshake
 --- no_error_log
 [error]
 cfm_certs_callback

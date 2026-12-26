@@ -1051,7 +1051,7 @@ location = /t {
 own=0 callback=0
 --- wait: 2
 --- error_log eval
-[qr/\[warn\] .*cfm_certs_shadow: ignored: serve parse callback alone \(gone: own=on is the only switch\); without own=on the store answers no handshake/,
+[qr/\[warn\] .*cfm_certs_shadow: ignored: serve parse callback alone \(gone: own=on is the only switch for serving\); without own=on the store answers no handshake/,
  qr/watching \S+ every 1000ms \(shadow: serves nothing\)/,
  qr/loaded ver=v1 complete=1 mode=replace exact=2 wild=1 .* parse_ms=-$/m]
 --- no_error_log
@@ -1065,7 +1065,7 @@ own=0 callback=0
 --- response_body
 ok
 --- error_log
-cfm_certs_shadow: ignored: callback (gone: own=on is the only switch); without own=on
+cfm_certs_shadow: ignored: callback (gone: own=on is the only switch for serving); without own=on
 --- no_error_log
 [error]
 
@@ -1087,7 +1087,7 @@ location = /t {
 --- response_body
 own=1 callback=1
 --- error_log eval
-[qr/ignored: serve parse callback alone \(gone: own=on is the only switch\)[^;]*$/m,
+[qr/ignored: serve parse callback alone \(gone: own=on is the only switch for serving\)[^;]*$/m,
  qr/watching \S+ every 1000ms \(own=on: it answers the handshakes; every pair is parsed \(OpenSSL\) at load\)/,
  qr/loaded ver=v28 complete=1 mode=replace exact=1 wild=0 ok=1 fail=0 .* parse_ms=\d+$/m]
 --- no_error_log

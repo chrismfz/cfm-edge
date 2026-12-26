@@ -538,7 +538,7 @@ pub unsafe extern "C" fn directive(
             ngx_log_error!(
                 NGX_LOG_WARN,
                 (*cf).log,
-                "ngx_cfm: cfm_certs_shadow: ignored: {} (gone: own=on is the only switch){}",
+                "ngx_cfm: cfm_certs_shadow: ignored: {} (gone: own=on is the only switch for serving){}",
                 gone.join(" "),
                 if own { "" } else { "; without own=on the store answers no handshake" }
             );
