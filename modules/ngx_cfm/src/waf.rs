@@ -19,8 +19,8 @@
 //! done=1 [nr=<id>,…] <id>:<tag>;t=…`. The whole body goes by the rules that
 //! search it (`"scope": "whole"`, [`Whole`]) and is not kept for them. `nr=` names the rules whose input it did
 //! not have (a part, with `cfm_body` off). A body not read, or cut short, gives
-//! no line ("not found"): not reported, never clean. The rules on a request
-//! without its body are asked by the Lua (`waf_request.rs`).
+//! no line ("not found"): not reported, never clean. The rules of
+//! `phase: request` are asked by the Lua (`waf_request.rs`).
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;

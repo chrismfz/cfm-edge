@@ -1,5 +1,6 @@
-//! The rules on a request without its body (`"phase": "request"`), asked by CFM's
-//! Lua where its own rules start (NATIVE-WAF-REQUEST.md).
+//! The rules on a request (`"phase": "request"`), asked by CFM's Lua where its own rules
+//! start (NATIVE-WAF-REQUEST.md): on its line and headers, and on as much of its body as
+//! the Lua read of it.
 //!
 //! The Lua gives what its twins read, so both sides read the same bytes; the
 //! headers are the request's own, read as the twins read them.
@@ -24,7 +25,7 @@ use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
-pub const BUDGET: usize = 10 << 20;
+pub const BUDGET: usize = 18 << 20;
 /// How many times a rule may panic in one worker.
 pub const FAULTS: u8 = 3;
 
@@ -32,6 +33,7 @@ pub const FAULTS: u8 = 3;
 /// one).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Asked<'a> {
+    /// in capitals, as nginx takes no other one (the Lua reads it in any case)
     pub method: &'a [u8],
     /// the decoded path
     pub uri: Option<&'a [u8]>,
@@ -40,6 +42,11 @@ pub struct Asked<'a> {
     pub query: Option<&'a [u8]>,
     pub host: Option<&'a [u8]>,
     pub cookie: Option<&'a [u8]>,
+    /// the body, as much of it as the Lua read (`None` or empty: the request has none)
+    pub body: Option<&'a [u8]>,
+    /// how much of it the rules on [`Text::Body`](crate::texts::Text) read: CFM's
+    /// `body_budget` of its type
+    pub body_budget: usize,
     /// every request header line in order, names as sent
     pub headers: &'a [(&'a [u8], &'a [u8])],
 }

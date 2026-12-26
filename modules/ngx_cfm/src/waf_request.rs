@@ -1,5 +1,5 @@
-//! `cfm_waf_request_v1`: the native WAF's rules on a request without its body
-//! (`"phase": "request"`), asked once by CFM's Lua where its own rules start
+//! `cfm_waf_request_v1`: the native WAF's rules on a request and the first of its
+//! body (`"phase": "request"`), asked once by CFM's Lua where its own rules start
 //! (NATIVE-WAF-REQUEST.md). It decides nothing.
 //!
 //! ```c
@@ -8,12 +8,17 @@
 //!     uint32_t size;         /* sizeof of this struct */
 //!     uint32_t max_headers;  /* the most header lines the caller reads; 0: any */
 //!     cfm_waf_str_t method, uri, raw_uri, query, host, cookie;
+//!     /* since engine 10; a caller whose size ends in front of them has no body */
+//!     cfm_waf_str_t body;    /* what the caller holds of it */
+//!     size_t body_budget;    /* how much of it, and of the query next to it, its
+//!                               type has read as text */
 //! } cfm_waf_request_t;       /* data NULL: the caller does not say */
 //! typedef struct {
 //!     uint32_t id, number, flags, offset;
 //!     cfm_waf_str_t tag, value;
 //! } cfm_waf_hit_t;           /* number: what a check counted (201: the score, 102:
-//!                               the length, …), else 0; flags: 0 so far */
+//!                               the length, 307: 1 for one from elsewhere, …), else 0;
+//!                               flags: 0 so far */
 //! typedef struct {
 //!     uint32_t size;         /* sizeof of this struct */
 //!     uint32_t hits, unread;
@@ -79,7 +84,12 @@ pub struct In {
     query: Str,
     host: Str,
     cookie: Str,
+    body: Str,
+    body_budget: usize,
 }
+
+/// Engine 9's struct ends here.
+const FIRST_IN: usize = core::mem::offset_of!(In, body);
 
 #[repr(C)]
 pub struct HitOut {
@@ -139,21 +149,28 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
         if set.request.is_empty() {
             return NO_RULES;
         }
-        if ((*input).size as usize) < size_of::<In>() || ((*out).size as usize) < size_of::<Out>() {
+        if ((*input).size as usize) < FIRST_IN || ((*out).size as usize) < size_of::<Out>() {
             return BAD_CALL;
         }
-        let q = &*input;
+        // no reference: the caller's may be the shorter one
+        let q = input;
+        let (body, body_budget) = match ((*q).size as usize) < size_of::<In>() {
+            true => (None, 0),
+            false => ((*q).body.get(), (*q).body_budget),
+        };
         let hs = headers(r);
-        if q.max_headers != 0 && hs.len() > q.max_headers as usize {
+        if (*q).max_headers != 0 && hs.len() > (*q).max_headers as usize {
             return MORE_HEADERS;
         }
         let a = set.ask(&Asked {
-            method: q.method.get().unwrap_or_default(),
-            uri: q.uri.get(),
-            raw_uri: q.raw_uri.get(),
-            query: q.query.get(),
-            host: q.host.get(),
-            cookie: q.cookie.get(),
+            method: (*q).method.get().unwrap_or_default(),
+            uri: (*q).uri.get(),
+            raw_uri: (*q).raw_uri.get(),
+            query: (*q).query.get(),
+            host: (*q).host.get(),
+            cookie: (*q).cookie.get(),
+            body,
+            body_budget,
             headers: &hs,
         });
         // at most cfm_waf's FAULTS lines a rule and worker, and as many for what

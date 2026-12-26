@@ -39,18 +39,32 @@ const CHECKS: [&str; 22] = [
     "raw_path_dotdot", "range_abuse", "content_type_anomaly", "php2shell_boundary",
 ];
 /// Those of a text made of the path and the query.
-const QUERY: [&str; 13] = [
+const QUERY: [&str; 24] = [
     "cmd_param", "path_no_data_uri", "cmd_payload_semi", "cmd_payload_pipe_wget", "cmd_payload_pipe_curl", "cmd_payload_pipe_bash",
     "cmd_payload_pipe_sh", "cmd_payload_backtick", "debug_toggles", "php_code_args", "oast_host", "lfi_abs", "ip_host",
+    "string_tautology", "number_tautology", "union_operand", "superglobal_key", "lookup_strong", "lookup_weak", "dword_address",
+    "tunnel_host", "xss_body", "shell_write", "request_line",
 ];
-const TEXTS: [&str; 5] = ["scan_query", "scan_query_nodata", "scan_query_plus", "scan_args", "scan_args_wide"];
+/// Those of the body, or of the query as it was sent.
+const BODY: [&str; 9] = [
+    "b64_injection", "xxe", "java_text", "java_body", "control_query", "control_body", "utf8_query", "utf8_body", "request_line",
+];
+const TEXTS: [&str; 14] = [
+    "scan_query", "scan_query_nodata", "scan_query_plus", "scan_args", "scan_args_wide", "scan_args_all", "scan_body", "scan_all",
+    "scan_post", "scan_marks", "sql_query", "sql_query_ws", "sql_post", "sql_post_ws",
+];
 /// What stands around their strings.
-const NEAR: [&str; 40] = [
+const NEAR: [&str; 72] = [
     "%25", "%2527", "%27", "%3b", "%253B", "%7c", "%60", "%", "+", "+", " ", "&", "=", "a=", "?", ";wget", ";sh ", "|sh+", "|curl", "`id`", "cmd=",
     "exec=", "system=", ";ls", "debug=1", "trace=true", "xdebug_session_start=1", "=/etc/passwd", "\\windows\\win.ini", "bxss.me", "data:", "data:a/b,",
     "fopen(", "<?php", "$_get", "$a=1", "var_dump(md5(31337", "'sys'.'tem'", "require 'a'", "${",
+    "' or 'a'='a", "and 123=123", "union select null", "_get[", "globals=", "${jndi:", "${env:", "%24%7bjndi:", "://2130706433", "bxss.me/", "<b onload=1", "\"onload=",
+    "<script>", ";wget a.php", "touch -t 1", "|tee a.inc", "get / http/1.1", "=PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==", "<!ENTITY a SYSTEM 'x'", "rO0AB",
+    "ACED0005", "\x01", "\x1e", "\u{c0}", "%c0%af", "%0d%0aset-cookie:", "\r\nlocation:", "/**/", "/*", "*/", "\\u003c", "{\"",
 ];
-const OF_ALL: [&str; 5] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth"];
+const OF_ALL: [&str; 8] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
+    "lookup_header_strong", "lookup_header_weak", "crlf",
+];
 
 fn quoted(s: &str) -> String {
     let one = |c: char| match c {
@@ -106,24 +120,29 @@ impl Made {
             _ => format!(r#"{{"t": "header", "key": "{}"}}"#, self.name()),
         }
     }
-    /// A condition on a text of the query's, or on the query as it was sent.
+    /// A condition on a text, or on the query or the body as it was sent.
     fn text(&mut self) -> String {
         let not = if self.below(6) == 0 { r#", "negate": true"# } else { "" };
+        let body = self.below(4) == 0;
         let op = match self.below(10) {
             0 | 1 => format!(r#""op": "pm", "v": {}"#, self.strings()),
             n @ 2..=4 => format!(r#""op": "{}", "v": {}"#, ["pm_all", "prefix", "eq"][n - 2], self.strings()),
             5 => format!(r#""op": "rx", "v": {}"#, quoted(self.one(&RX))),
             _ => {
-                let c = self.one(&QUERY);
+                let c = if body { self.one(&BODY) } else { self.one(&QUERY) };
                 let lists = match c {
                     "cmd_param" => r#", "lists": {"commands": ["rm", "ls"], "elfinder": ["rm"]}"#,
                     "oast_host" => r#", "lists": {"hosts": ["bxss.me", "a"]}"#,
+                    "tunnel_host" => r#", "lists": {"hosts": {"B_A": ["bxss.me/", "a"], "B_B": ["xss.me"]}}"#,
+                    "b64_injection" => r#", "lists": {"markers": {"M_A": ["<script"], "M_B": ["a", "eval("]}}"#,
+                    "xss_body" => r#", "lists": {"handlers": ["onload", "onerror"]}"#,
                     _ => "",
                 };
                 format!(r#""op": "check", "v": "{c}"{lists}"#)
             }
         };
         let (at, tf) = match self.below(4) {
+            _ if body => (["body", "query", "scan_args"][self.below(3)], ""),
             0 => ("query", ["", r#""tf": ["lowercase"], "#, r#""tf": ["cut_query"], "#, r#""tf": ["lua_normalize"], "#][self.below(4)]),
             _ => (self.one(&TEXTS), ""),
         };
@@ -169,7 +188,8 @@ impl Made {
         let header = at.iter().all(|t| t.contains("header"));
         let ops: Vec<String> = (0..1 + usize::from(self.below(3) == 0)).map(|i| self.op(header, tags && i == 0)).collect();
         let multi = if self.below(4) == 0 && !ops.concat().contains("negate") { r#""multi": true, "# } else { "" };
-        let head = if self.below(6) == 0 { format!(r#""head": {}, "#, 1 + self.below(20)) } else { String::new() };
+        // a `\b` where the head ends is not answered: the byte behind it would say
+        let head = if self.below(6) == 0 && !ops.concat().contains(r"\\b") { format!(r#""head": {}, "#, 1 + self.below(20)) } else { String::new() };
         format!(r#""where": [{}], "tf": [{}], {multi}{head}"match": [{}]"#, at.join(","), tf.join(","), ops.join(","))
     }
     fn when(&mut self) -> String {
@@ -233,7 +253,7 @@ impl Made {
 
 fn same(s: &RuleSet, q: &Asked, file: &[String]) -> usize {
     let (a, each) = (s.ask(q), s.ask_each(q, BUDGET));
-    assert!(a.unread.is_empty() && each.unread.is_empty() && a.faults.is_empty() && each.faults.is_empty(), "{q:?}");
+    assert!(a.unread.is_empty() && each.unread.is_empty() && a.faults.is_empty() && each.faults.is_empty(), "{:?} {:?} {q:?}", a.unread, each.unread);
     for h in &each.hits {
         assert!(a.hits.contains(h), "{}\n{q:?}\n{h:?}", file[h.id as usize - 1]);
     }
@@ -253,7 +273,7 @@ fn random(many: bool, files: usize) {
         for _ in 0..40 {
             let heads: Vec<(String, Vec<u8>)> = (0..m.below(8)).map(|_| (m.name(), m.value())).collect();
             let headers: Vec<(&[u8], &[u8])> = heads.iter().map(|(k, v)| (k.as_bytes(), &v[..])).collect();
-            let v: Vec<Option<Vec<u8>>> = (0..5).map(|_| (m.below(6) != 0).then(|| m.value())).collect();
+            let v: Vec<Option<Vec<u8>>> = (0..6).map(|_| (m.below(6) != 0).then(|| m.value())).collect();
             let method = if many { format!("M{}", m.below(120)) } else { m.one(&["GET", "post", "POST", "", "get"]).into() };
             let q = Asked {
                 method: method.as_bytes(),
@@ -262,6 +282,8 @@ fn random(many: bool, files: usize) {
                 query: v[2].as_deref(),
                 host: v[3].as_deref(),
                 cookie: v[4].as_deref(),
+                body: v[5].as_deref(),
+                body_budget: [16, 2048, 8192][m.below(3)],
                 headers: &headers,
             };
             hits += same(&s, &q, &file);

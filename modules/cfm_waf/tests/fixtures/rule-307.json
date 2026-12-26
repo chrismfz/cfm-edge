@@ -1,0 +1,1 @@
+{"id": 307, "name": "rule_xxe", "description": "A DTD or an entity from elsewhere in a body that may be XML", "rev": 1, "tag": "XXE", "tags": ["WAF_XXE"], "engine_min": 10, "phase": "request", "when": {"method": ["POST"]}, "where": [{"t": "body"}], "match": [{"op": "check", "v": "xxe"}]}
