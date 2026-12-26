@@ -73,7 +73,21 @@ sed -i "s#/var/lib/cfm/#$R/lib/#g" "$R"/lib/lua/*.lua
 printf 'return "%s"\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$R/lib/lua/cfm_token.lua"
 cp -p "$CFM"/configs/trusted_proxies.conf "$CFM"/configs/challenge_waf_bypass.conf "$R/conf/"
 cp -p /etc/cfm-edge/mime.types "$R/conf/"
-: >"$R/conf/cfm-panel-listeners.conf"     # rendered by the daemon (DNAT on); empty = panel ports off
+# Rendered by the daemon (DNAT on). Here one listener on a panel port, without
+# the Lua's ClientHello hook, as those are: it says whose fingerprint CFM's
+# readers get there (below, "the panel ports").
+cat >"$R/conf/cfm-panel-listeners.conf" <<EOF
+server {
+    listen 127.0.0.1:12083 ssl;
+    ssl_certificate $R/lib/certs/selfsigned/fullchain.pem;
+    ssl_certificate_key $R/lib/certs/selfsigned/privkey.pem;
+    access_log off;
+    location / { content_by_lua_block {
+        local m = require "cfm_ja4"
+        ngx.say(m.lookup() or "none", " ", m.lua_lookup() or "none", " ", ngx.var.cfm_ja4 or "none")
+    } }
+}
+EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cfm-edge-selftest" \
     -keyout "$R/lib/certs/selfsigned/privkey.pem" -out "$R/lib/certs/selfsigned/fullchain.pem" >/dev/null 2>&1
 chmod -R a+rX "$R/lib" "$R/conf"
@@ -433,6 +447,9 @@ if [ "$NGX_CFM" = 1 ]; then
     fp_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$fp_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_compared":{[^}]*}' || true)"; }
+    fp_pan="$(curl -sk --max-time 5 --http1.1 https://127.0.0.1:12083/ || true)"
+    check "native fingerprints: the panel ports have the edge's, which CFM's readers get (${fp_pan:-no answer})" \
+        grep -qE '^(t1[23]i[0-9]{4}h1_[0-9a-f]{12}_[0-9a-f]{12}) none \1$' <<<"$fp_pan"
     fp_h3=""; [[ "$(curl -V)" =~ HTTP3 ]] && fp_h3=1
     fp_get3() { curl -sk --http3-only -o /dev/null --max-time 5 --resolve example.com:9043:127.0.0.1 "https://example.com:9043/${1:-}" || true; }
     for _ in $(seq 1 12); do
@@ -448,6 +465,7 @@ if [ "$NGX_CFM" = 1 ]; then
     [ -z "$fp_h3" ] || { fp_get3 "$(head -c 100000 /dev/zero | tr '\0' x)"; fp_ask; }
     echo "  fp    ${fp_st:-no fp_compared}"
     check "native fingerprints: the same as CFM's Lua" grep -q '"agree":[1-9]' <<<"$fp_st"
+    check "native fingerprints: the panel ports counted" bash -c 'grep -q "\"panel\":1[,}]" <<<"$1" && grep -q "\"panel_none\":0[,}]" <<<"$1"' _ "$fp_st"
     check "native fingerprints: none differs, none only the Lua's" \
         bash -c 'for k in differ lua_only q_differ q_lua_only q_native_only q_neither; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_st"
     if [ -n "$fp_h3" ]; then
