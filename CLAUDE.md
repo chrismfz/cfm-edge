@@ -83,8 +83,8 @@ a canary**.
   are vendored (offline, `--locked`). A `cfm_body` change runs `make
   fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
-  fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, and a
-  `cfm_geo` change `make fuzz-geo`.
+  fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
+  `cfm_geo` change `make fuzz-geo`, and a `cfm_fp` change `make fuzz-fp`.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in

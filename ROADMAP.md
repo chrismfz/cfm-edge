@@ -286,6 +286,12 @@ daemon's half (G1), the shadow (G2) and letting it decide (G3) are live on all
 8 nodes, and so are the first consumers (G4) and the edge without the Lua's
 lookup (G5, first step). Left: the Lua is deleted.
 
+**Native client fingerprints** (JA4, its resumption-free form, the QUIC
+parameters, later the `tls_fp` tuple, kept on the connection instead of in a Lua
+LRU): plan in `NATIVE-FP.md` (2026-12-26); F1, the parser, is written. The
+cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
+handshake, not speed.
+
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
 cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`

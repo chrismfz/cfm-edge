@@ -33,6 +33,7 @@
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
 #   make fuzz-geo     the same on cfm_geo (the country and ASN table)
+#   make fuzz-fp      the same on cfm_fp (the ClientHello's fingerprints)
 #   make fuzz-waf     the same on cfm_waf (the native WAF's rules reader and matcher)
 #
 #   Every build has the Rust module ngx_cfm (modules/ngx_cfm, ROADMAP.md),
@@ -118,7 +119,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-waf test-rust
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-fp fuzz-waf test-rust
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -304,7 +305,7 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, certs-serve-gu
 	bash tests/waf-tolerance_test.sh
 	python3 tests/check-deps_test.py
 
-test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf against CFM's Lua too), with the host's cargo, php and luajit (CFM_DIR=../cfm)
+test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf and cfm_fp against CFM's Lua too), with the host's cargo, php and luajit (CFM_DIR=../cfm)
 	command -v php >/dev/null || { echo "test-rust: needs php (the PHP the scanner is compared with)" >&2; exit 1; }
 	cd modules/cfm_body && CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
 	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && [ -f "$$cfm/configs/lua/cfm_waf_util.lua" ] && command -v luajit >/dev/null \
@@ -312,6 +313,7 @@ test-rust: ## cargo test of the parsers (cfm_body against php -S, cfm_waf agains
 	  cd modules/cfm_waf && CFM_WAF_LUA="$$cfm" cargo test --locked --release
 	cd modules/cfm_certs && cargo test --locked --release
 	cd modules/cfm_geo && cargo test --locked --release
+	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")" && cd modules/cfm_fp && CFM_FP_LUA="$$cfm" cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
 	tools/fuzz-body.sh
@@ -321,6 +323,9 @@ fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump read
 
 fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's check and lookup; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
+
+fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello}" tools/fuzz-body.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask}" tools/fuzz-body.sh
