@@ -42,6 +42,8 @@ edge, it fails a large upload later.
 | Rust toolchain (builds `ngx_cfm`, never shipped) | rust.org standalone tarball | sha256 + PGP (`keys/rust/`) |
 | `ngx_cfm`'s crates (ngx-rust, `cfm_body`'s dependencies) | crates.io, vendored | `modules/ngx_cfm/Cargo.lock` checksums, offline `--locked` |
 
+What the native code costs against the Lua it replaces, measured: `BENCHMARKS.md`.
+
 All pins live in **`versions.env`**, and nothing else repeats a version.
 
 
