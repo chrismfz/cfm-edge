@@ -1,5 +1,5 @@
 //! The rules on a request's query (`src/query.rs`, `src/texts.rs`, and what of them is
-//! data): 101, 302, 306, 310, 312 to 317, 320, 332, 335 and 801, by hand, and with
+//! data): 101, 302, 306, 310, 312 to 317, 320, 332, 335, 339 and 801, by hand, and with
 //! `CFM_WAF_LUA` (`make test-rust`) against the Lua they are twins of, on made-up
 //! requests, and `fixtures/query.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1`
 //! writes it anew, CFM's tests hold copies).
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 #[allow(dead_code)]
 mod lua;
 
-const RULES: [(u32, &str); 14] = [
+const RULES: [(u32, &str); 15] = [
     (101, include_str!("fixtures/rule-101.json")),
     (302, include_str!("fixtures/rule-302.json")),
     (306, include_str!("fixtures/rule-306.json")),
@@ -24,10 +24,11 @@ const RULES: [(u32, &str); 14] = [
     (320, include_str!("fixtures/rule-320.json")),
     (332, include_str!("fixtures/rule-332.json")),
     (335, include_str!("fixtures/rule-335.json")),
+    (339, include_str!("fixtures/rule-339.json")),
     (801, include_str!("fixtures/rule-801.json")),
 ];
 /// The Lua has one function for 312 to 317: here they are asked as 312.
-const ASKED: [u32; 9] = [101, 302, 306, 310, 312, 320, 332, 335, 801];
+const ASKED: [u32; 10] = [101, 302, 306, 310, 312, 320, 332, 335, 801, 339];
 
 fn load(rules: &[&str]) -> RuleSet {
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
@@ -142,6 +143,14 @@ fn by_hand() {
         (335, "/?u=notbxss.me", "nil"),
         (335, "/?u={{7*'7'}}", "SSTI_ARITH"),
         (335, "/?u=$((6*7))", "SSTI_ARITH"),
+        (339, "/?c=id+2>%261", "PAY_REDIR_STDOUT"),
+        (339, "/?c=id 2>+%26 1;", "PAY_REDIR_STDOUT"),
+        (339, "/?c=id%202%253E/dev/null", "PAY_REDIR_NULL"),
+        (339, "/?c=ls+2>/dev/null+2>%261", "PAY_REDIR_STDOUT"),
+        (339, "/?c=12>%261", "nil"),
+        (339, "/?c=2>%2612", "nil"),
+        (339, "/?c=2>/dev/nullx", "nil"),
+        (339, "/2>&1?c=1", "nil"),
         (801, "/?debug=1", "DBG_DEBUG"),
         (801, "/?debug=0&trace=true", "DBG_TRACE"),
         (801, "/?trace=1&xdebug_session_start=", "DBG_XDEBUG"),
@@ -162,6 +171,7 @@ fn by_hand() {
         // how far each reads
         (101, &format!("/?a={long}&f=../../a"), "TRAVERSAL"),
         (306, &format!("/?a={long}&f=o:1:\""), "SER_O_PLAIN"),
+        (339, &format!("/?a={long}&c=2>/dev/null"), "PAY_REDIR_NULL"),
         (801, &format!("/?a={long}&debug=1"), "nil"),
     ] {
         assert_eq!(say(id, line), want, "{id} {line}");
@@ -235,6 +245,9 @@ fn glue(id: u32) -> &'static [&'static str] {
             "/", "\\", "/@", "/@fs", "/@id/__vite", ":", "c", "c:", "C:\\", "file:", "file://", "=", "&", ",", ";", " ", "+", "-", ".", "x", "{{", "}}", "${", "#{",
             "}", "$((", "))", "<%=", "%>", "%25>", "*", "7", "7.5", "'", "\"", "/x",
         ],
+        339 => &[
+            "2>", "2>", "&", "1", "%26", "%2526", "2%3e", "2%253e", "2%253E", "/dev/null", "%2fdev/null", "/DEV/null", " ", "+", "%2b", "\t", "x", "2", "_", ";", ">", "a=", "&1", "%261",
+        ],
         _ => &["debug", "xdebug", "trace", "stacktrace", "xdebug_session_start", "=", "=", "=1", "=true", "=0", "&", "&", "?", "x", "%26", "%253d", "1", "true"],
     }
 }
@@ -288,6 +301,10 @@ fn near(g: &mut Gen, id: u32, own: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>) {
             query = [&own[g.next(own.len())], &b"("[..], c.as_bytes(), &some(g, 2)].concat();
         }
         (332, 3) => query = [b"('sys'.'tem')", &b"("[g.next(2)..], &some(g, 2)[..]].concat(),
+        (339, 0..=2) => {
+            let of = ["2>%261", "2>+%26+1", "2>/dev/null", "2%3E+/dev/null", "2>&1", "2>%25261;", "2> %261x", "2>/dev/nulls"];
+            query.extend(of[g.next(8)].bytes().chain(some(g, 1)));
+        }
         (335, 0) => {
             let of = ["{{7*7}}", "${7 * 7}", "#{1.5*+2}", "<%=3*3%>", "$((6*7))", "{{7*'7\"}}", "{{7*x}}", "$(7*7)"];
             query.extend(of[g.next(8)].as_bytes());

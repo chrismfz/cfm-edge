@@ -1590,7 +1590,7 @@ nothing: the symbol is gone and the Lua reports `no_ffi`.
 
 ### After the week (a decision, not part of this plan)
 
-- **A rule:** id 338, `rule_sqli_token`, family `WAF_SQLI_TOKEN` of its own,
+- **A rule:** a free id (338 went to another rule), `rule_sqli_token`, family `WAF_SQLI_TOKEN` of its own,
   with no block rule in it, so `waf_security` arms nothing. At `logonly`
   first, then `challenge_v2` if the week's legitimate hits have excludes that
   hold. Any `block` is a separate decision with its ban held: the scanners
