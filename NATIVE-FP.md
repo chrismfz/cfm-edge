@@ -1,7 +1,7 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-27: F1 to F5 run on all 8 nodes since 06:18 (Athens); F6 is
-written, and waits for F5's gate.** The edge's `ja4`, `ja4n` and `qtp` are the
+**Status, 2026-12-27: F1 to F5 run on all 8 nodes since 06:18 (Athens); F5's
+gate is met, and F6 is in CFM's and this repo's `main`, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the
 only ones CFM reads (F4: `edge-native/0004-client-hello-fingerprints` there). The
 `tls_fp` tuple is compared live with the Lua's, which decides until F6. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
@@ -218,8 +218,14 @@ directive starts.
   *Gate* (operator, 2026-12-27; it was a day): 1,000,000 readings the same on the
   fleet and 20,000 on each node, 0 differ, the panel ports and HTTP/3 among them
   (requests that end before the policies' step read none, nor does most of a node
-  with `FP_POLICY = 0`). 0, because a different `tls_fp` moves the group challenge and the asks, not only
-  an armed policy.
+  with `FP_POLICY = 0`). 0, because a different `tls_fp` moves the group
+  challenge and the asks, not only an armed policy.
+  *Met 2026-12-27, 09:02 Athens, 2 h 44 min after the deploy:* 1,030,816 the same,
+  0 differ, 0 on one side only. By node: orion 272,608, titan 233,888, qualityweb
+  131,184, earth 110,720, mars 102,944, rigel 99,968, virgo 48,944, speedhost
+  30,560. Of them 2,288 on the panel ports. The count does not tell HTTP/3 apart:
+  393 HTTP/3 connections came in the same time. No worker crashed on orion, titan
+  and speedhost (looked at 07:53).
 - **F6, the tuple's Lua goes**, with the `edge-native/0005-tls-tuple` record.
   `cfm_tlsfp.lua` keeps the trusted-proxy check, fields 8 to 12 and the header;
   `cfm_fppolicy.lua` stays: asking the daemon what is armed is policy. **From here
