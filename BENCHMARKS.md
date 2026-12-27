@@ -119,6 +119,24 @@ The same 8 nodes and versions, from 18:31 to 21:51 Athens.
 | qualityweb | 144,496 | 98.9 % | 29.3 (2) → 17.8 (2) | | 17.3 |
 | speedhost | 41,890 | 83.3 % | 7.5 (4) → 8.9 (21) | 1.1 | 1.4 |
 
+## 2026-12-27: the WAF with 133 rules
+
+CFM removes twelve rules that only logged, and the engine the checks of five of them. The
+same `make bench-waf` on the same machine, before (145 rules, above) and after:
+
+| Request | lua | native | native against Lua |
+|---|---:|---:|---:|
+| GET, 190-byte query | 234 → 195 µs | 35 → 34 µs | −85 → −83 % |
+| form, 2 KB | 1.90 → 1.61 ms | 154 → 134 µs | −92 → −92 % |
+| form, 36 KB | 15.01 → 14.58 ms | 858 → 839 µs | −94 → −94 % |
+| JSON, 38 KB | 14.52 → 14.28 ms | 567 → 567 µs | −96 → −96 % |
+| upload, 9 parts | 2.33 → 2.04 ms | 168 → 159 µs | −93 → −92 % |
+| photo, 200 KB | 10.55 → 10.21 ms | 551 → 521 µs | −95 → −95 % |
+
+- Fewer rules make both sides a little cheaper on a body; the gap stays. The small requests
+  moved both ways with the machine (a plain GET took 64 µs in the Lua and 27 µs native).
+- **The same verdict:** 15,433 requests with all 133 rules at `native`: 0 differ, 0 errors.
+
 ## Earlier readings
 
 | Date | What | Result |
