@@ -7,6 +7,10 @@
 //! first of a window opens it, and it does not move. A bucket without room gives up an entry
 //! whose window is over, else the one with the lowest count: a flood of new keys pushes out
 //! its own, not the one about to reach its threshold.
+//!
+//! A count may be too low by one: workers read the clock once in a turn of their loop, so
+//! when two of them get a client's first requests at once, and a window of the bucket ends
+//! just between their clocks, each may open an entry, and only one of the two goes on.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -25,6 +29,8 @@ const END: u32 = 26;
 /// The rest tells the keys of a bucket apart: one new key in eight million is taken for
 /// another.
 const KEY: u32 = 64 - COUNT - END;
+/// How far apart two workers' clocks may be, in ticks: 10 s, for one that was held up.
+const APART: u64 = 160;
 
 const fn low(bits: u32) -> u64 {
     (1 << bits) - 1
@@ -58,12 +64,11 @@ impl Entry {
         self.0 & low(COUNT)
     }
 
-    /// The ticks until its window is over; 0: it is, or it never was.
-    fn left(self, now: u64) -> u64 {
-        // two workers' clocks may be a moment apart
-        const FAR: u64 = (WINDOW >> TICK) + 1024;
+    /// The ticks until its window, of `window` ticks at most, is over; 0: it is, or it never
+    /// was.
+    fn left(self, now: u64, window: u64) -> u64 {
         let left = (self.0 >> COUNT & low(END)).wrapping_sub(now) & low(END);
-        if self.count() == 0 || left > FAR { 0 } else { left }
+        if self.count() == 0 || left > window + APART { 0 } else { left }
     }
 }
 
@@ -92,7 +97,9 @@ impl Rates<'_> {
             let mut worst: Option<(&AtomicU64, Entry, (u64, u64))> = None;
             let mut same = None;
             for (at, e) in all {
-                let left = e.left(now);
+                // An entry nobody wrote over is open again when the clock has gone round: of this
+                // key the window says that it is not, of others it is one that goes early.
+                let left = e.left(now, if e.key() == key { window } else { WINDOW >> TICK });
                 if left > 0 && e.key() == key {
                     same = Some((at, e));
                     break;
@@ -109,7 +116,7 @@ impl Rates<'_> {
                 (None, None) => return None,
             };
             if at.compare_exchange(old.0, new.0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                if same.is_none() && old.left(now) > 0 {
+                if same.is_none() && old.key() != key && old.left(now, WINDOW >> TICK) > 0 {
                     self.lost.fetch_add(1, Ordering::Relaxed);
                 }
                 return Some(new.count() as u32);
@@ -176,6 +183,12 @@ mod tests {
         for window in [WINDOW, 40 * WINDOW] {
             let s = Store::new(WAYS);
             assert_eq!([s.count("a", 7, window), s.count("a", 7 + WINDOW - 100, window), s.count("a", 100 + WINDOW, window)], [1, 2, 1]);
+        }
+        // an old count is not found open again once the clock has gone round
+        let s = Store::new(WAYS);
+        (1..=7).for_each(|n| assert_eq!(s.count("a", 0, 20_000), n));
+        for h in 0..26 {
+            assert_eq!(s.count("a", turn - WINDOW - 3_600_000 + h * 3_600_000, 20_000), 1, "{h}");
         }
         // a worker whose clock is a moment behind
         let s = Store::new(WAYS);

@@ -114,6 +114,8 @@ pub struct In {
 const FIRST_IN: usize = core::mem::offset_of!(In, body);
 const SECOND_IN: usize = core::mem::offset_of!(In, body_flags);
 const THIRD_IN: usize = core::mem::offset_of!(In, client);
+/// and engine 14's (its last field is 4 bytes)
+const FOURTH_IN: usize = core::mem::offset_of!(In, reserved2) + 4;
 const BODY_LATER: u32 = 1;
 const BODY_UNREAD: u32 = 2;
 const BODY_UNMEASURED: u32 = 4;
@@ -191,7 +193,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             true => (0, 0),
             false => ((*q).body_flags, (*q).body_read),
         };
-        let (client, peer, facts, who) = match size < size_of::<In>() {
+        let (client, peer, facts, who) = match size < FOURTH_IN {
             true => (None, None, None, 0),
             false => ((*q).client.get(), (*q).peer.get(), (*q).facts.get(), (*q).client_flags),
         };

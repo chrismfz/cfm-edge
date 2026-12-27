@@ -14,8 +14,9 @@
 //! engine knows, -3 there was no room.
 //!
 //! The counts (`cfm_waf::rate`) are in shared memory that `cfm_waf_rules` creates, one for all
-//! workers: 512 KB, whatever is asked of it. A reload keeps them; a restart and a hot upgrade
-//! begin anew. Without the memory the configuration still loads, and nothing is counted.
+//! workers: 576 KB, 512 of them entries, whatever is asked of it. A reload keeps them; a
+//! restart and a hot upgrade begin anew. A store that cannot be made in it is none, and nothing
+//! is counted; only a machine without the memory itself fails the configuration, as for any zone.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
@@ -64,8 +65,7 @@ pub unsafe fn add(cf: *mut ngx_conf_t) -> *mut ngx_shm_zone_t {
     }
 }
 
-/// In the master; `data` is the store when a reload keeps the zone. It never fails: a
-/// configuration does not depend on what is counted here.
+/// In the master; `data` is the store when a reload keeps the zone. It never fails.
 unsafe extern "C" fn init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
     // SAFETY: nginx's zone, mapped; `data` is ours, from an earlier call of this
     unsafe {

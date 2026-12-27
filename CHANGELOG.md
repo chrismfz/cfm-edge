@@ -101,7 +101,7 @@ Fixed / Hardened / Security / Removed**.
 - **The native WAF engine is engine 14: it has what CFM's last ten rules need** (337, 418
   to 420, 501, 502, 510 to 512, 531): who the client is, the module's own body facts,
   logins and XML-RPC, a wishlist's link. The rules that count logins are told by a new
-  call, `cfm_waf_rate_v1`, which keeps its counts in 512 KB of shared memory; an IPv6 client is
+  call, `cfm_waf_rate_v1`, which keeps its counts in 576 KB of shared memory; an IPv6 client is
   its /64, as CFM's Lua gives it. The load line in the error log says `engine=14`, and
   `cfm_native_status_v1` how many counts were given up for want of room (`"rate_lost"`).
   Nothing changes on a node until CFM ships the rules, and then in shadow.

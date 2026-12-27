@@ -37,8 +37,15 @@ fn endpoint(path: &[u8]) -> Option<(&'static str, bool)> {
 /// A password's key in a JSON text, in lowercase.
 fn json_password(b: &[u8]) -> bool {
     ["\"pass\"", "\"password\"", "\"pwd\"", "\"passwd\""].iter().any(|k| {
-        let colon = |at: usize| b[at + k.len()..].iter().find(|&&c| !lua_space(c)) == Some(&b':');
-        memmem::find_iter(b, k).any(colon)
+        let mut from = 0;
+        while let Some(at) = memmem::find(&b[from..], k.as_bytes()) {
+            let after = from + at + k.len();
+            if b[after..].iter().find(|&&c| !lua_space(c)) == Some(&b':') {
+                return true;
+            }
+            from = after - 1; // the quote that ends one may begin the next
+        }
+        false
     })
 }
 
@@ -326,6 +333,16 @@ mod tests {
             ("<", &[]),
         ] {
             assert_eq!(read(body), want, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_password_key() {
+        for (b, want) in [
+            (r#"{"pwd" : 1}"#, true), (r#"{"pwd"pwd":1}"#, true), (r#"["pass","passwd":"#, true), (r#"["pwd","pwd"]"#, false),
+            (r#""pwd""#, false), (r#"{"apwd":1}"#, false),
+        ] {
+            assert_eq!(json_password(b.as_bytes()), want, "{b}");
         }
     }
 

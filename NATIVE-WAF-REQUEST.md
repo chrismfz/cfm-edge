@@ -653,8 +653,8 @@ twins like the others, in shadow first.
   is a browser inside an app. The Lua asks it only when 530 did not count.
 - **The counter** (`rate.rs`, `cfm_waf_rate_v1` in `ngx_cfm/src/waf_rate.rs`) is section 4's.
   The rule, the kind, the client and the window come with each call; -1, -2 and -3 are "not
-  counted", never 0. Its memory comes with `cfm_waf_rules` (512 KB, one for all workers) and
-  has no way to fail a configuration. `cfm_native_status_v1` says how many counts were given up
+  counted", never 0. Its memory comes with `cfm_waf_rules` (576 KB, one for all workers); only
+  a machine that has not that much left refuses the configuration for it. `cfm_native_status_v1` says how many counts were given up
   with their window open (`"waf":{"rate_lost":N}`).
 - **What stays in the Lua:** the modes, the windows and thresholds, the client's key,
   Jetpack's addresses, the cap on a visitor who comes without a proxy, `critical_only`, the

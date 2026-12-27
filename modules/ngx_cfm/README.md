@@ -118,7 +118,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   char *kind, size_t kind_len, const unsigned char *client, size_t client_len, uint32_t
   window_ms)` counts it and returns how many there were since the client's window opened
   ([`src/waf_rate.rs`](src/waf_rate.rs)); below 1 is "not counted" (-1: no `cfm_waf_rules`).
-  `cfm_waf_rules` brings the memory for it, 512 KB shared by the workers and kept by a reload.
+  `cfm_waf_rules` brings the memory for it, 576 KB shared by the workers and kept by a reload.
 - **A rule that panics on a request** (a bug: none is known) costs its own answer
   for that request, not the worker: `[crit] ... rule N panicked`, and after three in
   a worker that rule is not run there again. A panic in what they share, before
