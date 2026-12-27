@@ -1,7 +1,9 @@
 # The clearance cookie, checked and made by cfm-edge
 
-**Status, 2026-12-28: C1 (cfm-edge) and C2 (CFM) are written, in no package yet.** The
-Lua decides.
+**Status, 2026-12-28: C1 and C2 run on all 8 nodes since 01:23 (Athens), and the Lua
+decides.** C3 is written in CFM, behind a switch that is off. The panel ports' part of its
+gate was tried on every node with made cookies: 559 read alike, 229 new ones taken by both,
+no difference.
 
 **In one line:** `ngx_cfm` checks and makes `cfm_clearance`, the cookie that lets a visitor
 who solved the challenge pass, instead of CFM's Lua (`cfm_clearance.lua`).
@@ -43,7 +45,10 @@ move is good after it, and the other way round.
   the secret is given to them.
 - **C2, CFM, shadow:** the Lua decides, and each token it is asked about is read by both.
   Each side also reads the other's new token. Counts in `edge_health`'s `native-clearance`.
-- **C3, CFM: the native side decides**, the Lua behind it for a cfm-edge without it.
+- **C3, CFM: the native side decides** where `[webdetector] EDGE_CLEARANCE_NATIVE = 1`, off
+  by default. Both still read every token. It passes only when both take it, a new token is
+  the native one once the Lua has read it, and without a native answer (an older cfm-edge, a
+  fault) the Lua's stands.
 - **C4, CFM:** the Lua's check and mint go, with their HMAC (`edge-native/`).
 - **C5, cfm-edge and CFM:** the filter on the site's `Set-Cookie`.
 
@@ -78,4 +83,5 @@ what parts them in the signed text. No token either side makes is affected.
 ## Way back
 
 C1 and C2 change no answer. An older cfm-edge has no such functions and the Lua goes on
-alone. C3 will have a switch, off again with a reload.
+alone. C3: `EDGE_CLEARANCE_NATIVE = 0` in `detectors.conf`, about 15 seconds, no reload; the
+cookies made meanwhile stay good.

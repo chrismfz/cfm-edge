@@ -295,7 +295,7 @@ cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 
 **Native clearance** (the cookie of a visitor who solved the challenge, checked and
-made by `ngx_cfm`): plan in `NATIVE-CLEARANCE.md` (2026-12-28), C1 is written, shadow. The
+made by `ngx_cfm`): plan in `NATIVE-CLEARANCE.md` (2026-12-28), in shadow on all 8 nodes. The
 order of what is left of CFM's Lua, up to an edge without LuaJIT, is in CFM's
 `docs/ROADMAP.md` §9f.
 
