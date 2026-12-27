@@ -94,6 +94,31 @@ All 8 nodes, read in the first minutes after the deploy of 18:29 Athens (cfm-edg
 | 14:21, 115 rules | 10.1 | 12.3 | 10.6 | 5.8 | 12.4 | 15.8 | 1.1 |
 | after the deploy, 145 rules | 10.9 | 14.6 | 10.4 | 6.5 | 12.9 | 14.4 | 1.0 |
 
+## 2026-12-27, evening: the fleet in shadow, 145 rules
+
+The same 8 nodes and versions, from 18:31 to 21:51 Athens.
+
+- About 3.71 million body comparisons and 1.82 million requests: 0 disagreements, 0 errors,
+  0 crashes.
+- **Clean:** the share of requests where the engine finds nothing at all. Once a rule is at
+  native, these are the ones that spare its Lua.
+- **WAF on a large body:** the mean time of the whole check on a body past the 32 KB window,
+  Lua and engine together, that day before the deploy and after it, with how many were timed.
+  Few on most nodes: only earth and mars have enough to read.
+- CPU as above, the mean since the workers started, evening against afternoon traffic: again
+  "nothing broke", not a cost.
+
+| | requests | clean | WAF on a large body, ms | CPU at 14:21 | CPU at 21:51 |
+|---|---:|---:|---:|---:|---:|
+| virgo | 123,010 | 82.5 % | 58.8 (154) → 48.7 (33) | 10.1 | 11.9 |
+| earth | 281,586 | 90.0 % | 20.3 (1,735) → 21.7 (403) | 12.3 | 15.1 |
+| titan | 336,702 | 81.7 % | 11.2 (62) → 11.4 (15) | 10.6 | 12.1 |
+| rigel | 278,602 | 87.7 % | 9.6 (401) → 9.2 (94) | 5.8 | 7.6 |
+| mars | 273,600 | 82.0 % | 19.4 (1,240) → 21.2 (497) | 12.4 | 14.0 |
+| orion | 337,434 | 86.0 % | 16.9 (359) → 18.2 (13) | 15.8 | 15.1 |
+| qualityweb | 144,496 | 98.9 % | 29.3 (2) → 17.8 (2) | | 17.3 |
+| speedhost | 41,890 | 83.3 % | 7.5 (4) → 8.9 (21) | 1.1 | 1.4 |
+
 ## Earlier readings
 
 | Date | What | Result |

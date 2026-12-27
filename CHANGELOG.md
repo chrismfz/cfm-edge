@@ -37,8 +37,9 @@ Fixed / Hardened / Security / Removed**.
 - **The native WAF engine's checks for five rules CFM removed** (433, 435, 503, 610
   and 611; the other seven were data alone). None of them decided anything: they ran
   in shadow. An older CFM that still ships them works as before: the engine leaves
-  each one out, names it in `not_loaded=`, and the Lua answers it. So install the two
-  in either order.
+  each one out and the Lua answers it. Install CFM first all the same: until it is
+  there, `edge_health` warns that the engine left these rules out, and `cfm edge waf on`
+  refuses the file (a node where it is already on goes on running the others).
 - **The switches and the code of the certificate store's earlier phases
   (NATIVE-CERTS.md, step C).** `own=on`, which CFM's config ships, answers
   every handshake as before. `serve=`, `parse=`, `callback=` and `alone=` are
