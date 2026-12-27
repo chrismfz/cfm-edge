@@ -128,6 +128,11 @@ a canary**.
   same flags before it reaches a canary. An nginx bump takes
   openresty's no-pool patch of the new version; a security bump never waits
   for it (the ASan run follows once they publish it).
+- **A change to the WAF's speed is measured, and written down.** `make bench-waf` (after
+  `make package deb`; CFM's checkout) compares the Lua alone, shadow and native: the verdicts,
+  then the CPU of the whole check. Run it with each batch of rules and before a rule turns
+  native. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
+  old one. No CI job runs it: a shared runner's times say nothing.
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.
 - **FFI needs exported symbols.** OpenSSL is static, so `resty.sha256`
