@@ -14,7 +14,7 @@ use crate::request::Asked;
 use crate::texts::Text;
 use crate::tf::lua_space;
 use crate::req::Req;
-use crate::{batch, body, client, hidden, names, objects, origin, php, plugins, posted, query, score, shell};
+use crate::{batch, body, client, hidden, magento, names, objects, origin, php, plugins, posted, query, score, shell, upload};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -120,6 +120,8 @@ pub(crate) enum Gate {
     At(Place, &'static [&'static str]),
     /// so many bytes of it
     LongAt(Place, usize),
+    /// the multipart body of a POST
+    Multipart,
     /// one of these methods, in capitals
     Methods(&'static [&'static str]),
     /// `field_gate_open` of one of these ([`Req::may_have`]); whether it is of a value
@@ -335,9 +337,10 @@ fn of_body(name: &str) -> Option<Check> {
 
 /// Those of a whole request ([`Req`]).
 fn of_whole(name: &str) -> Option<Check> {
-    use Gate::{All, Any, At, Field, In, LongAt, Methods};
+    use Gate::{All, Any, At, Field, In, LongAt, Methods, Multipart};
     use Place::{Cookie, Header, Query, RawUri, Uri};
     const POST: Gate = Methods(&["POST"]);
+    const WRITE: Gate = Methods(&["POST", "PUT", "PATCH"]);
     // the texts of a line end there ([`crate::texts`])
     const LONG_URI: Gate = LongAt(Uri, crate::texts::LINE_READ + 1);
     const LONG_QUERY: Gate = LongAt(Query, crate::texts::LINE_READ + 1);
@@ -350,6 +353,10 @@ fn of_whole(name: &str) -> Option<Check> {
     const OBJECT: Gate = Field(&[":\"", "%3a%22", "tzo", "qzo"], true);
     const PREVIEW: Gate = All(&[POST, Field(&["trp-edit-translation"], false)]);
     const BEACON: Gate = All(&[POST, Field(&["rocket_beacon"], true)]);
+    // the first line of it: that is how CFM knows an upload
+    const UPLOAD: Gate = At(Header("content-type"), &["multipart/form-data"]);
+    const MAGENTO: Gate = Any(&[At(Uri, &["/rest/", "soap"]), At(RawUri, &["/rest/", "soap"])]);
+    const ADDRESS: Gate = All(&[POST, At(Uri, &["/customer/address_file/upload"])]);
     type Rule = (WholeRun, Gate, &'static [(&'static str, bool)]);
     let (run, gate, lists): Rule = match name {
         "php_object" => (|r, _| objects::injected(r, false), OBJECT, &[]),
@@ -458,6 +465,39 @@ fn of_whole(name: &str) -> Option<Check> {
             Any(&[At(Uri, &["ajax/render", "%"]), Field(&["ajax/render"], true)]),
             &[("fields", false)],
         ),
+        "simple_file_list" => (
+            |r, _| upload::file_list(r),
+            All(&[POST, At(Uri, &["/simple-file-list/ee-file-engine.php", "/simple-file-list/ee-upload-engine.php"])]),
+            &[],
+        ),
+        "jce_import" => (
+            |r, _| upload::jce_import(r),
+            All(&[POST, UPLOAD, Any(&[At(Uri, &["com_jce"]), At(Query, &["com_jce"])])]),
+            &[],
+        ),
+        "sppagebuilder_upload" => (
+            |r, _| upload::page_builder(r),
+            All(&[POST, UPLOAD, Any(&[At(Uri, &["com_sppagebuilder"]), At(Query, &["com_sppagebuilder"])])]),
+            &[],
+        ),
+        "ninja_forms_upload" => (|r, _| upload::ninja_forms(r), All(&[POST, At(Uri, &["admin-ajax.php"])]), &[]),
+        "elementor_upload" => (|r, _| upload::elementor(r), All(&[POST, UPLOAD, At(Uri, &["admin-ajax.php"])]), &[]),
+        "tatsu_font" => (
+            |r, _| upload::font_upload(r),
+            All(&[POST, At(Uri, &["admin-ajax.php"]), Any(&[UPLOAD, Field(&["add_custom_font"], true)])]),
+            &[],
+        ),
+        "multipart_costly" => (|r, _| upload::costly(r), Multipart, &[]),
+        "multipart_no_length" => (|r, _| upload::unmeasured(r), All(&[POST, UPLOAD]), &[]),
+        "upload_progress" => (|r, _| upload::upload_progress(r), Multipart, &[]),
+        "fpm_smuggled" => (|r, _| upload::smuggled(r), POST, &[]),
+        "multipart_unread" => (|r, _| upload::unread_rest(r), Multipart, &[]),
+        "magento_cart_file" => (|r, _| magento::cart_file(r), All(&[WRITE, MAGENTO]), &[]),
+        "magento_cart_unseen" => (|r, _| magento::cart_unseen(r), MAGENTO, &[]),
+        "magento_nested_xml" => (|r, _| magento::nested_xml(r), MAGENTO, &[]),
+        "magento_session_kept" => (|r, _| magento::session_kept(r), ADDRESS, &[]),
+        "magento_session_elsewhere" => (|r, _| magento::session_elsewhere(r), Multipart, &[]),
+        "magento_session_object" => (|r, _| magento::session_object(r), Any(&[ADDRESS, MAGENTO]), &[]),
         _ => return None,
     };
     Some(Check {

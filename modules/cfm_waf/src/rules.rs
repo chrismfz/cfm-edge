@@ -82,6 +82,9 @@
 //! PHP registers them ([`crate::req`], [`crate::fields`]): [`crate::batch`],
 //! [`crate::objects`], [`crate::origin`], [`crate::plugins`], [`crate::posted`].
 //!
+//! Since engine 12, of `phase: request`: the checks of uploads, of a multipart body as a
+//! whole and of Magento's web API ([`crate::upload`], [`crate::magento`]).
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -112,7 +115,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 11;
+pub const ENGINE: i64 = 12;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -600,6 +603,7 @@ fn ways(g: &Gate) -> Vec<Vec<Need>> {
         Gate::In(t, l) => vec![vec![Need::Words(Src::Text(t), strings(l))]],
         Gate::At(p, l) => vec![vec![Need::Words(src(p), strings(l))]],
         Gate::LongAt(p, n) => vec![vec![Need::Long(src(p), n)]],
+        Gate::Multipart => vec![vec![Need::Multipart]],
         Gate::Methods(l) => vec![vec![Need::Method(strings(l))]],
         Gate::Field(l, value) => {
             let mut all = vec![vec![Need::NotWhole]];

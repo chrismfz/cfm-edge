@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=11 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=12 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -105,7 +105,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   of the body it holds, with how many of them its own text of that Content-Type reads (a
   caller whose struct ends in front of these two has no body, and no rule on one hits), and
   since engine 11 what became of a body it does not give (`body_flags`: 1, it is asked about
-  in a second call; 2, it was not read) and how much of one it reads (`body_read`);
+  in a second call; 2, it was not read; since engine 12 also 4, the request says no length
+  of one and it was not read) and how much of one it reads (`body_read`);
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
   such header, method or string) is answered without being run. With a file of such rules only, the
@@ -141,7 +142,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=11`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=12`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the

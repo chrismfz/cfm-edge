@@ -9,6 +9,7 @@
 use std::cell::OnceCell;
 
 use crate::fields::Posted;
+use crate::magento::Call;
 use crate::req::Named;
 use crate::request::Asked;
 use crate::rules::first_header;
@@ -63,6 +64,8 @@ pub(crate) struct Texts {
     path: OnceCell<Vec<u8>>,
     posted: OnceCell<Posted>,
     named: OnceCell<Vec<Named>>,
+    call: OnceCell<Option<Call>>,
+    session: OnceCell<Option<&'static str>>,
 }
 
 enum Kept {
@@ -386,6 +389,16 @@ impl Texts {
     /// The fields several rules read.
     pub(crate) fn named(&self) -> Option<&[Named]> {
         self.named.get().map(|n| &n[..])
+    }
+
+    /// The call of Magento's web API it is ([`crate::magento`]).
+    pub(crate) fn call(&self, make: impl FnOnce() -> Option<Call>) -> Option<&Call> {
+        self.call.get_or_init(make).as_ref()
+    }
+
+    /// What the file it uploads is to rules 10039 to 10041.
+    pub(crate) fn session(&self, make: impl FnOnce() -> Option<&'static str>) -> Option<&'static str> {
+        *self.session.get_or_init(make)
     }
 
     pub(crate) fn keep_named(&self, named: Vec<Named>) -> &[Named] {

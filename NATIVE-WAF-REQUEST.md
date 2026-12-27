@@ -548,3 +548,47 @@ rules alone, in `tests/requests.rs`.
   end, and every answer the 28 rules can give came more than 1,000 times. 1,444 of the
   requests are recorded (`tests/fixtures/requests.tsv`, also in CFM, whose own test runs
   its Lua, its comparison and its translators on them).
+
+## As built: engine 12, the 17 rules of step E
+
+`upload.rs` (10001 to 10003, 10014, 10016, 10021, 10022, 10024, 10031, 10033, 10044) and
+`magento.rs` (10027, 10028, 10038 to 10041), on the target `request` as step D's, and compared
+with CFM's whole `waf.check()` in the same test.
+
+- **One read of a multipart body for all of them.** The reader of section 3 also says where
+  it stopped at a part it could not read and how much was left (10033), how many lines and
+  brackets a part costs PHP (10021), and the files of the body. Magento's names (a name
+  without its `_`, in any case, in JSON, XML, a form or the query) are read once too, for
+  10027, 10028, 10038 and 10041.
+- **`body_flags` 4:** the request says no length of a body, and the caller read none (there
+  may be none). 10022 turns on it. An engine before 12 ignores it.
+- **A rule with two answers for one request** (10028: a body it could not read, and a file's
+  data outside a cart) says the first; the Lua records both, in this order.
+- **10033's number is what was left of the body**; `GARBLED_STOP_TRUNC` is the Lua's
+  `GARBLED_STOP:rest=trunc`. The translator writes it as the Lua does.
+- **`gate.rs` knows "a multipart body"** (`Need::Multipart`). Only 10031 looks at every body
+  that is not empty: FastCGI records can stand in any.
+- **Evidence:** 1.8 million made requests, each asked of the engine and of the whole
+  `waf.check()`. They found one difference: the rules on uploads look into the parts of a
+  body whose type names multipart and is not one PHP reads (`multipart/form-data%`), and the
+  engine did not. Fixed, and none since. Every answer the 17 rules can give came more than
+  1,000 times.
+- **Not alike, on purpose:** with a boundary of 5118 bytes or more, which PHP refuses, the
+  Lua's reader of parts keeps a buffer of 5120 bytes and this one's grows as PHP's does. So
+  10021, 10024 and 10039 can differ there; 10033 says `BOUNDARY_TOO_LARGE` on both sides.
+- **Speed** (2026-12-27, `waf.check()` in the edge's own worker, in shadow; what the 17 rules
+  add beside what all the rules on a request do):
+
+  | Request | the 17 rules | all of them |
+  |---|---|---|
+  | GET, no query | 0 to 1 µs | 11 to 17 µs |
+  | GET, 190-byte query | about 0 | 23 to 28 µs |
+  | login form, 100 bytes | none measured | 33 to 35 µs |
+  | small upload | 14 µs (0.6 %) | 105 µs (4.7 %) |
+  | upload of a 200 KB photo | none measured | 0.3 ms (3 %) |
+  | 300 parts | 71 µs (0.8 %) | 0.5 ms (5.6 %) |
+  | 32 KB of JSON to Magento's REST | 0.16 ms (1 %) | 0.4 ms (2.8 %) |
+  | 32 KB of XML to its SOAP | 0.05 ms (0.3 %) | 0.2 ms (1 %) |
+
+  A plain GET and an ordinary query stay over section 7 in shadow, as at step D; these rules
+  do not add to it.

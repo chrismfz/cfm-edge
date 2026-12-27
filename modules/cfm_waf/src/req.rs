@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::fields::{self, php_name, Field, From, Posted, READS};
+use crate::fields::{self, php_name, Field, From, Part, Parts, Posted, READS};
 use crate::request::Asked;
 use crate::rules::{first_header, trim_ows};
 use crate::texts::{Text, Texts, ARGS_READ};
@@ -19,7 +19,7 @@ pub(crate) fn has(s: &[u8], n: &str) -> bool {
 
 /// The fields several rules read, by their lowercase names: CFM's `PHP_FIELDS_WANT`.
 /// (`ACTION` is another field to PHP. That reads more, not less.)
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 16] = [
     "pagename",
     "action",
     "string_ids",
@@ -35,6 +35,7 @@ const NAMES: [&str; 15] = [
     "tab",
     "results",
     "callback",
+    "services",
 ];
 
 /// One of them, where it stands.
@@ -150,6 +151,34 @@ impl<'r, 'a> Req<'r, 'a> {
     /// this in its value).
     pub fn may_have(&self, word: &str, value: bool) -> bool {
         !self.whole() || !value && self.multipart() || has(self.all(), word)
+    }
+
+    /// The body of an upload, as CFM's rules on uploaded files know one: by the first line
+    /// of the Content-Type.
+    pub fn upload(&self) -> Option<&'a [u8]> {
+        let of_parts = || has(&self.header("content-type").to_ascii_lowercase(), "multipart/form-data");
+        (self.posted_body() && of_parts()).then(|| self.body())
+    }
+
+    /// The parts of a multipart body.
+    pub fn parts(&self) -> Option<&'r Parts> {
+        match self.posted() {
+            Posted::Multipart(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The parts of an [`Self::upload`], where PHP reads a body of its type as none too.
+    pub fn sent_as_parts(&self) -> Cow<'r, [Part]> {
+        if let Some(p) = self.parts() {
+            return Cow::Borrowed(&p.parts);
+        }
+        match self.upload() {
+            Some(b) if !self.multipart() && self.pay(READS * b.len()) => {
+                Cow::Owned(fields::parts(b, &fields::content_type(self.q.headers)).parts)
+            }
+            _ => Cow::Borrowed(&[]),
+        }
     }
 
     pub fn posted(&self) -> &'r Posted {

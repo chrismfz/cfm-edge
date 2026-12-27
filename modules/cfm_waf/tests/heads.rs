@@ -756,7 +756,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 89, "{}", s.summary());
+    assert_eq!(s.request.len(), 106, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -802,9 +802,11 @@ const BODY: [&str; 24] = [
 ];
 
 /// Those on a request as a whole (tests/requests.rs, which has the requests that cost them most).
-const WHOLE: [&str; 28] = [
+const WHOLE: [&str; 45] = [
     "329", "333", "440", "503", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
     "10019", "10020", "10025", "10026", "10029", "10030", "10034", "10035", "10036", "10037", "10042", "10043",
+    "10001", "10002", "10003", "10014", "10016", "10021", "10022", "10024", "10027", "10028", "10031", "10033", "10038", "10039", "10040",
+    "10041", "10044",
 ];
 
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
@@ -838,7 +840,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 89, "{}", s.summary());
+                assert_eq!(s.request.len(), 106, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })

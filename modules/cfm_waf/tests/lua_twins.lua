@@ -244,9 +244,10 @@ function checks.step_c(s)
     return table.concat(out, " ")
   end)(rest)
 end
--- step D (tests/requests.rs): the same with these alone. Of each hit the detector's own
+-- tests/requests.rs: the same with these alone. Of each hit the detector's own
 -- tag, `/1` where it says one thing more of it, and in hex the value a rule reports.
 local whole, heard
+local ends = {}
 local function tohex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
 local function whole_rules()
   whole = {}
@@ -307,8 +308,20 @@ local function whole_rules()
   hear("detect_cve_sneeit_callback", function(tag, _, name) heard[10036] = tag .. "!" .. tohex(name:sub(1, 128)) end)
   plain(10037, "cve_joomla_api_public", "cve_joomla_api_public")
   plain(10043, "cve_vbulletin_runmaths", "cve_vbulletin_runmaths")
+  -- of these the tag is the end of the reason
+  for id, name in pairs({
+    [10001] = "simple_file_list_upload", [10002] = "joomla_jce_profile_import", [10003] = "ninja_forms_fu_upload",
+    [10014] = "sppagebuilder_upload", [10016] = "elementor_pro_form_upload", [10021] = "php_multipart_oom",
+    [10022] = "php_multipart_no_length", [10024] = "php_upload_progress", [10027] = "magento_polyshell",
+    [10028] = "magento_polyshell_unseen", [10031] = "php_fpm_smuggle", [10033] = "php_multipart_desync",
+    [10038] = "magento_cosmicsting", [10039] = "magento_sessionreaper", [10040] = "magento_sessionreaper_elsewhere",
+    [10041] = "magento_sessionreaper_held", [10044] = "tatsu_font_upload",
+  }) do
+    on("cve_" .. name, id)
+    ends[id] = true
+  end
 end
-function checks.step_d(s)
+function checks.requests(s)
   if not whole then whole_rules() end
   heard = {}
   local at, is, body = 1, nil, nil
@@ -319,14 +332,20 @@ function checks.step_d(s)
   end
   return headed(function(h, method, uri, raw, query)
     local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
-                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_deferred = is == "later", body_unread = is == "unread" }
+                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_deferred = is == "later", body_unread = is == "unread",
+                no_body_length = is == "unmeasured" }
     local _, _, _, _, hits = waf.check(c)
     local out = {}
     for _, x in ipairs(hits or {}) do
       local id = x.waf_rule_id
       assert(whole[id], id)
       if id == 10011 or id == 10042 then heard[id] = x.reason:match(":BATCH_(.*)$"):gsub(":", "_") end
-      out[#out + 1] = id .. "=" .. heard[id]
+      -- a rule asked in two ways (10028) can say two things: the first is its answer
+      local said = heard[id]
+      if ends[id] and not said then
+        heard[id] = x.reason:match("^WAF_CVE:CVE_[%d_]+:[%u_]+:(.*)$"):gsub(":rest=trunc$", "_TRUNC"):gsub(":rest=", "/")
+      end
+      if not (ends[id] and said) then out[#out + 1] = id .. "=" .. heard[id] end
     end
     table.sort(out)
     return table.concat(out, " ")

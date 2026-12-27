@@ -98,6 +98,12 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 12: it has what 17 rules on uploads and on how PHP
+  reads a body need** (10001 to 10003, 10014, 10016, 10021, 10022, 10024, 10027, 10028,
+  10031, 10033, 10038 to 10041, 10044): upload holes of WordPress and Joomla plugins,
+  PHP's own multipart bugs, FastCGI records in a body and three Magento CVEs. The load
+  line in the error log says `engine=12`. Nothing changes on a node until CFM ships the
+  rules.
 - **The native WAF engine is engine 11: it has what 28 rules on a request as a whole
   need** (329, 333, 440, 503, 530, 10004 to 10011, 10013, 10017 to 10020, 10025, 10026,
   10029, 10030, 10034 to 10037, 10042, 10043): PHP objects, admin actions sent from another

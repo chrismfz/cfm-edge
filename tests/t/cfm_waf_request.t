@@ -21,7 +21,9 @@
 #         the query answer, those on the body say nothing; and one of engine 10's;
 #   13    the 28 rules on a request as a whole: a tag of each;
 #   14    what the caller did with the body: read (all of it or not), none of it, or later;
-#         and one of engine 10's, who says nothing of that.
+#         and one of engine 10's, who says nothing of that;
+#   15    the 17 rules on uploads, multipart bodies and Magento: a tag of each, and a body
+#         that says no length.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -41,6 +43,8 @@ our @BODY = map { join "", fixture("rule-$_.json") } 301, 303, 304, 305, 307, 30
     611, 701, 702;
 our @WHOLE = map { join "", fixture("rule-$_.json") } 329, 333, 440, 503, 530, 10004 .. 10011, 10013, 10017 .. 10020, 10025, 10026,
     10029, 10030, 10034 .. 10037, 10042, 10043;
+our @PARTS = map { join "", fixture("rule-$_.json") } 10001 .. 10003, 10014, 10016, 10021, 10022, 10024, 10027, 10028, 10031, 10033,
+    10038 .. 10041, 10044;
 our @SIX = map { join "", fixture("rule-$_.json") } 104, 336, 410, 413, 602, 612;
 sub on { my ($id, $t, $m) = @_;
     qq({"id": $id, "tag": "T$id", "phase": "request", "where": [{"t": "$t"}], "match": [$m]}) }
@@ -134,6 +138,11 @@ _EOC_
 sub post { my ($path, $b, $ct, @h) = @_;
     join "\r\n", "POST $path HTTP/1.1", "Host: t", "Connection: close", "Content-Length: " . length $b,
         "Content-Type: " . ($ct // "application/x-www-form-urlencoded"), @h, "", $b }
+# of name, file's name (or undef), content
+sub parts { my ($path, $parts, @h) = @_;
+    my $b = join "", map { "--x\r\nContent-Disposition: form-data" . (defined $_->[0] ? "; name=\"$_->[0]\"" : "")
+        . (defined $_->[1] ? "; filename=\"$_->[1]\"" : "") . "\r\n\r\n$_->[2]\r\n" } @$parts;
+    post($path, "$b--x--\r\n", "multipart/form-data; boundary=x", @h) }
 sub by { my ($line, @h) = @_; (my $r = get("/", @h)) =~ s/^GET \/ /$line /; $r }
 
 run_tests();
@@ -462,5 +471,38 @@ X-Client-IP: 1'
 --- response_body eval
 ["0\n", "1 10042:OVERSIZE\n", "0\n", "0\n", "1 10042:OVERSIZE\n", "1 10042:OVERSIZE\n", "0\n", "1 10042:OVERSIZE\n",
  "0\n", "1 10042:OVERSIZE\n", "1 10042:OVERSIZE_WP_LOGGED_IN\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: the 17 rules on uploads, multipart bodies and Magento
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::PARTS)
+--- raw_requests eval
+my $ajax = "/wp-admin/admin-ajax.php";
+my $cart = '{"cartItem":{"product_option":{"custom_options":[{"file_info":{"base64_encoded_data":"R0"}}]}}}';
+my $zip = "PK\3\4" . "\0" x 22 . "\5\0\0\0" . "a.php";
+[::parts("/", [["a", undef, "1"]]), ::post("/wp-content/plugins/simple-file-list/ee-file-engine.php", "eeFileAction=Rename|a.php"),
+ ::parts("/index.php?option=com_jce", [["task", undef, "profiles.import"], ["f", "a.php", ""]]),
+ ::parts($ajax, [["action", undef, "nf_fu_upload"], ["image_jpg", undef, "../a"]]),
+ ::parts("/?option=com_sppagebuilder&task=asset.uploadFont", [["f", "a.zip", $zip]]),
+ ::parts($ajax, [["action", undef, "elementor_pro_forms_send_form"], ["f", "a.phtml", ""]]),
+ ::parts("/", [["a" . "[" x 33, undef, "1"]]),
+ ::parts("/", [], "X-Flags: 4"), ::parts("/", [], "X-Flags: 2"), ::post("/", "", "text/plain", "X-Flags: 4"),
+ ::parts("/", [["PHP_SESSION_UPLOAD_PROGRESS", undef, "1"]]),
+ ::post("/rest/V1/guest-carts/a/items", $cart, "application/json"), ::post("/rest/V1/orders", $cart, "application/json"),
+ ::post("/rest/V1/guest-carts/a/items", "<a>\0</a>", "text/xml"),
+ ::post("/", "aa\x0f\1SCRIPT_FILENAMEb", "text/plain"), ::parts("/", [[undef, undef, "y" x 10]]),
+ ::post("/rest/V1/guest-carts/a/estimate", '{"address":{"sourceData":1}}', "application/json"),
+ ::parts("/customer/address_file/upload", [["a", "sess_a", "x"]]), ::parts("/", [["a", "sess_a", 'x|O:3:"abc":0:{}']]),
+ ::parts("/customer/address_file/upload", [["a", "a.txt", 'x|O:3:"abc":0:{}']]),
+ ::parts($ajax, [["action", undef, "add_custom_font"], ["f", "a.zip", ""]])]
+--- response_body eval
+["0\n", "1 10001:RENAME_TO_PHP\n", "1 10002:PROFILE_IMPORT\n", "1 10003:TRAVERSAL\n", "1 10014:PHP_IN_ZIP\n", "1 10016:UPLOAD_PHP\n",
+ "1 10021:NESTING\n", "1 10022:NO_CL\n", "0\n", "0\n", "1 10024:NO_REFERER\n", "1 10027:FILE_INFO\n", "1 10028:FILE_INFO_ELSEWHERE\n", "1 10028:UNREADABLE\n",
+ "1 10031:FCGI_PARAMS\n", "1 10033:GARBLED_STOP_SMALL#10\n", "1 10038:SOURCE_DATA\n", "1 10039:SESSION_FILE\n",
+ "1 10040:OTHER_ROUTE\n", "1 10041:SESSION_OBJECT\n", "1 10044:ANON\n"]
 --- no_error_log
 [error]

@@ -1,0 +1,1 @@
+{"id": 10014, "name": "rule_cve_sppagebuilder_upload", "description": "SP Page Builder (Joomla): PHP in a file sent to its upload of assets (CVE-2026-48908)", "rev": 1, "tag": "SPPAGEBUILDER", "tags": ["WAF_CVE", "CVE-2026-48908"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "sppagebuilder_upload"}]}

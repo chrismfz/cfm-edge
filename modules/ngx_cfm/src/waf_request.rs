@@ -14,7 +14,9 @@
 //!                               type has read as text */
 //!     /* since engine 11; a caller whose size ends in front of them says neither */
 //!     uint32_t body_flags;   /* 1: it asks about the body in a second call, and gives
-//!                               none in this one; 2: it read none, and will not */
+//!                               none in this one; 2: it read none, and will not;
+//!                               since engine 12, 4: the request says no length of
+//!                               one, and it read none (there may be none) */
 //!     uint32_t reserved;     /* 0 */
 //!     size_t body_read;      /* how much of a body it reads at most; 0: 32768 */
 //! } cfm_waf_request_t;       /* data NULL: the caller does not say */
@@ -101,6 +103,7 @@ const FIRST_IN: usize = core::mem::offset_of!(In, body);
 const SECOND_IN: usize = core::mem::offset_of!(In, body_flags);
 const BODY_LATER: u32 = 1;
 const BODY_UNREAD: u32 = 2;
+const BODY_UNMEASURED: u32 = 4;
 
 #[repr(C)]
 pub struct HitOut {
@@ -189,6 +192,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             body_budget,
             body_deferred: flags & BODY_LATER != 0,
             body_unread: flags & BODY_UNREAD != 0,
+            body_unmeasured: flags & BODY_UNMEASURED != 0,
             body_read,
             headers: &hs,
         });
