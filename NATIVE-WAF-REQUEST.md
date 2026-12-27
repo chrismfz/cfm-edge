@@ -672,3 +672,19 @@ twins like the others, in shadow first.
 - **Speed** (2026-12-27): on 40 kinds of request the ten rules add nothing that can be told
   from the noise of the machine, but for a small XML-RPC call: up to 0.04 ms, once for the
   call and its count. All 119 in shadow add 10 to 15 us to a plain GET, as before.
+
+## As built: engine 15, rule 701 narrowed
+
+CFM took three things of ordinary content out of 701 (its docs/waf.md, FP case 15): a
+JavaScript stack frame, a post's link to a file on its author's own PC, a phone number
+behind `tel://`. A rule that changes in the Lua changes here the same way
+before the engine decides.
+
+- **One check for all of 701** (`ssrf.rs`, `ssrf_address` on `scan_all`; the schemes and their
+  tags are a list in the rules file). It was four legs of data and `dword_address`; what is let
+  go has to be taken out before the rest is read again, which legs cannot say. No path under
+  `/wp-admin/` lets an `ftp://` hide a number behind a `file://`, as there.
+- **Rev 1 still loads** and `dword_address` stays, for a CFM older than the edge. An older
+  engine leaves rev 2 out (`engine_min` 15).
+- **Its gate** is what the rule's was: a scheme of the list, or `://` and a digit from 0 to 4.
+

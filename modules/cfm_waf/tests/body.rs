@@ -191,7 +191,12 @@ fn seeds(id: u32) -> &'static [&'static str] {
         611 => &["\u{e9}", "\u{20ac}", "%c0%af", "%c1%81", "%e0%80%80", "%ed%a0%80", "%f4%90%80%80", "%f0%80%80%80", "%c3%a9", "%25c0%25af", "%ff", "%e2%82", "%c0a"],
         701 => &[
             "file://", "gopher://", "dict://", "ldap://", "ldaps://", "tftp://", "sftp://", "ftp://", "stratum+tcp://", "http://0177.0.0.1", "http://0177.00.00.01/", "http://0x7f000001/", "http://0x7f0000012", "http://2130706433/", "http://4294967296", "http://21307064331",
-            "http://4294967295", "file:%2f%2f",
+            "http://4294967295", "file:%2f%2f", "tel://2102345678", "tel://2102345678", "tel://0x7f000001", "hotel://2130706433", "-tel://2130706433", "ftps://2130706433", "x://0177.00.00.01", "xhttps://0x7f000001 ", "http:\\/\\/2130706433",
+            // ordinary content, and what it may not be
+            "(file:///a/b.js:1:2)", "(file:///srv/x-y_z.min.js:10:5)", "(file:///.js:1:2)", "(file:///a.js:1:2", "(file:///a.js:1:)", "(file:///a/b.php:1:2)", "(file:///a/b.js:1)",
+            "<a href=\"file:///c:/users/x/a.pdf\">x</a>", "<a class=\"b\" href=\\\"file:///D:/Users/x\\\">", "<a+href='file:///c:/users/", "<img src=\"file:///c:/users/x\">",
+            "file:///c:/users/", "<a href=", "<a ", "../", "..\\", "&#46;", "&amp;", "amp;", "&period;", "&lt;", "&gt;", "&lt;base", "<base ", "xml:base", "&nbsp;", "\\u002e", ".\\t.", ". ./", ".<b>./", "..<b>/",
+            ".é./", "...</p>", ".&zwnj;./", ".&lt;b&gt;./", "%252541", ".\\./", ".\u{e9}./",
         ],
         702 => &[
             "pastebin.com/raw/", "ix.io/", "matrix.io/", "http://ix.io/a", "raw.githubusercontent.com/", "gist.githubusercontent.com/", "webhook.site/", "a.ngrok.io/", "xngrok-free.app/", "0x0.st/", "api.telegram.org/bot", "cdn.discordapp.com/attachments/", "transfer.sh/", "serveo.net/",
@@ -264,6 +269,17 @@ fn one(g: &mut Gen, id: u32, of: &[Vec<u8>]) -> Vec<u8> {
             let name = String::from_utf8_lossy(&of[n]).into_owned();
             all[g.next(7)].replace("{}", &name).into()
         }
+        // a link or a frame that is let go, and what may stand between two dots behind it
+        (701, 0 | 1) => {
+            let mut v = ["<a href=\"file:///c:/users/", "<a x href='file:///D:/users/", "(file:///a.js:1:2)", ""][g.next(4)].to_string();
+            let of = [
+                ".", ".", ".", "/", "\\", "<b>", "<", ">", "&lt;", "&gt;", "&nbsp;", "&amp;", "amp;", "&", ";", "#46;", "\n", "\x7f", "\\t", "\\f", "\\r", "\\", "t", "n", "u002e", " ", "é", "-", "a", "%", "%25", "2e", "&sol", "&ta", "b;", "base", ":", "\">",
+                "&bsol;", "&tab;", "&newline;", "&period;", "&#", "&num;", "&percnt;", "\\b", "\\056", "tel://2102345678", "tel", "<base", ":base",
+                "ftp://a", " ftp://", "sftp://", "1.2.3", "http://", "0x7f000001", "2130706433", "://", "http://2130706433", "https://0x7f000001",
+            ];
+            (0..g.next(9)).for_each(|_| v.push_str(of[g.next(of.len())]));
+            v.into()
+        }
         (328, 0) if g.next(4) == 0 => ["${a".repeat(7 + g.next(5)), "}".repeat(9 + g.next(4))].concat().into(),
         _ => v(g),
     }
@@ -329,6 +345,7 @@ fn near(g: &mut Gen, id: u32) -> Req {
     }
     match g.next(24) {
         0 => r.uri = b"/a/wp-admin/async-upload.php".to_vec(),
+        5..=10 if id == 701 => r.uri = [&b"/wp-admin/admin.php"[..], b"/wp-admin/", b"/WP-admin/", b"/wp-admin"][g.next(4)].to_vec(),
         1 => r.uri = b"/wp-json/optimization-detective/v1/url-metrics:store".to_vec(),
         2 => r.query = b"rest_route=/optimization-detective/v1/url-metrics:store&".to_vec(),
         3 | 4 => r.uri.extend(some(g, id, 3)),
@@ -384,11 +401,13 @@ fn less(s: &str, r: &Req) -> String {
     s.split(' ').map(|w| if many && w.contains(":HDR:") { of(w) } else { w }).collect::<Vec<_>>().join(" ")
 }
 
-/// 330 on a request of an admin's is CFM's to drop (`xss_body_admin_request`).
+/// 330 on a request of an admin's is CFM's to drop (`xss_body_admin_request`), and so is
+/// 701's `ftp://` there.
 fn drops(s: &str, r: &Req) -> String {
     let auth = |h: &(&str, Vec<u8>)| h.0 == "Authorization";
     let ours = r.uri.to_ascii_lowercase().windows(10).any(|w| w == b"/wp-admin/") || r.headers.iter().any(auth);
-    s.split(' ').filter(|w| !(ours && w.starts_with("330="))).collect::<Vec<_>>().join(" ")
+    let ftp = r.uri.starts_with(b"/wp-admin/");
+    s.split(' ').filter(|w| !(ours && w.starts_with("330=") || ftp && w.ends_with(":SSRF_FTP"))).collect::<Vec<_>>().join(" ")
 }
 
 #[test]
@@ -414,6 +433,14 @@ fn by_hand() {
         ("", "a=x wget http://x/a.php", ""),
         ("a=%0d%0aset-cookie:b", "", "605=WAF_CRLF:CRLF_URL_ENCODED"),
         ("a=http://2130706433/", "", "701=WAF_SSRF:SSRF_DWORD_IP"),
+        ("a=tel://2102345678", "", ""),
+        ("a=ftps://2130706433", "", "701=WAF_SSRF:SSRF_DWORD_IP"),
+        ("a=tel://0x7f000001", "", "701=WAF_SSRF:SSRF_HEX_IP"),
+        ("", "a=(file:///a/b.js:1:2)&b=tel://2102345678", ""),
+        ("", "a=(file:///a/b.js:1:2)&b=http://2130706433", "701=WAF_SSRF:SSRF_DWORD_IP"),
+        ("a=../x", "a=(file:///a/b.js:1:2)", "701=WAF_SSRF:SSRF_FILE"),
+        ("", "a=<a href=\"file:///C:/Users/x/a.pdf\">x</a>", ""),
+        ("", "a=<a href=\"file:///C:/Users/x/a.pdf\">x</a>gopher://a", "701=WAF_SSRF:SSRF_GOPHER"),
         ("a=http://matrix.io/", "a=http://ix.io/", "702=WAF_C2:TUNNEL:IX_IO"),
         ("", "a=http://raw.githubusercontent.com/", ""),
         ("", &format!("a={long}php://a"), "305=WAF_PHP_WRAPPER:WRAP_PHP"),
@@ -425,6 +452,16 @@ fn by_hand() {
         ("", &format!("wget \\\"x -O {}.php\\\" ", &long[..4085]), "331=WAF_RCE:SHELL_FETCH_TO_EXEC"),
     ] {
         assert_eq!(told(&ask(&s, &form(query, body))), want, "{query} {}", &body[..body.len().min(80)]);
+    }
+}
+
+/// What 701 asked as CFM shipped it for engine 10 still answers: an edge may be the newer one.
+#[test]
+fn an_address_of_engine_10() {
+    let s = load(&[r#"{"id": 701, "name": "rule_ssrf", "description": "x", "rev": 1, "tag": "SSRF", "tags": ["WAF_SSRF"], "engine_min": 10, "phase": "request",
+        "where": [{"t": "scan_all"}], "match": [{"op": "check", "v": "dword_address"}]}"#]);
+    for (query, hit) in [("a=tel://2102345678", true), ("a=http://4294967296", false), ("a=http://21307064331", false)] {
+        assert_eq!(ask(&s, &form(query, "")).hits.len(), usize::from(hit), "{query}");
     }
 }
 
