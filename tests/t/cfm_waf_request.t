@@ -26,7 +26,7 @@
 #         that says no length;
 #   16    base64 inside base64, and a shell's redirection in the query;
 #   17    YOOtheme's customizer: a tag of each, and what is an administrator's;
-#   18    a login, XML-RPC and a wishlist: the tag, and what the number says;
+#   18, 21  a login, XML-RPC and a wishlist: the tag, and what the number says;
 #   19    a client that is a proxy; and a caller of engine 13's, who does not say;
 #   20    what cfm_body says of a body, as the variable has it.
 use Test::Nginx::Socket 'no_plan';
@@ -143,7 +143,9 @@ our $Body = <<'_EOC_';
         q.facts = ngx.var.cfm_body_facts
         local old = ({ ["/nine"] = "body", ["/ten"] = "body_flags", ["/thirteen"] = "client" })[q.uri]
         if old then q.size = require("ffi").offsetof("cfm_waf_request_t", old) end
-        ngx.say((ask(q):gsub("=[^@]*@%d+", ""))) ngx.exit(200)
+        local said = ask(q):gsub("=[^@]*@%d+", "")
+        ngx.header.x_said = q.method == "HEAD" and said or nil
+        ngx.say(said) ngx.exit(200)
     }
 _EOC_
 sub post { my ($path, $b, $ct, @h) = @_;
@@ -565,12 +567,12 @@ sub rpc { ::post($_[1] // "/xmlrpc.php", "<?xml version=\"1.0\"?><methodCall><me
 [::post("/wp-login.php", "log=a&pwd=b", undef, "User-Agent: x"), ::post("/wp-login.php", "a=1", undef, "User-Agent: x"),
  ::post("/admin/", "login[username]=a&login[password]=b"), ::post("/api/login", '{"password": 1}', "application/json"),
  ::post("/user/login", "y" x 32768), ::post("/user/login", "a=1", undef, "X-Flags: 2"),
- ::by("HEAD /wp-login.php"), ::by("HEAD /wp-login.php", "User-Agent: Mozilla/5.0", "Accept: */*"), ::post("/wp-login.php", "a=1"),
+ ::post("/wp-login.php", "a=1"),
  rpc("wp.getUsersBlogs"), rpc("system&#46;multicall"), rpc("pingback.ping"), rpc("pingback.ping", "/xmlrpc.php?for=jetpack"),
  ::get("/shop/?add_to_wishlist=9")]
 --- response_body eval
 ["1 501:AUTH_WP_LOGIN\n", "0\n", "1 501:AUTH_MAGENTO_ADMIN\n", "1 501:AUTH_LOGIN_POST\n", "1 501:AUTH_DRUPAL_LOGIN\n", "0\n",
- "", "", "1 502:AUTH_WP_LOGIN_NO_UA_REF#1\n",
+ "1 502:AUTH_WP_LOGIN_NO_UA_REF#1\n",
  "1 512:AUTH_WP_XMLRPC_POST_BURST\n", "2 510:AUTH_WP_XMLRPC_MULTICALL 512:AUTH_WP_XMLRPC_POST_BURST\n",
  "2 511:AUTH_WP_XMLRPC_PINGBACK#1 512:AUTH_WP_XMLRPC_POST_BURST\n", "2 511:AUTH_WP_XMLRPC_PINGBACK#3 512:AUTH_WP_XMLRPC_POST_BURST#2\n",
  "1 531:NO_REFERER\n"]
@@ -606,5 +608,18 @@ my $far = ("x" x 33000) . '<?php system($_GET[1]);';
  ::post("/wp-admin/admin-ajax.php", "newcontent=$far"), ::post("/", "a=$far"), ::post("/thirteen", "a=$far"), ::post("/", "a=1")]
 --- response_body eval
 ["1 418:PAST_PHP_TAG_FILE\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "1 419:DISGUISE\n", "0\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: wp-login.php asked for by a HEAD: a tool's, and one that only counts
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::CLIENT)
+--- raw_requests eval
+[::by("HEAD /wp-login.php"), ::by("HEAD /wp-login.php", "User-Agent: Mozilla/5.0", "Accept: */*"), ::by("HEAD /a.php")]
+--- response_headers eval
+["X-Said: 1 502:AUTH_WP_LOGIN_HEAD#1", "X-Said: 1 502:AUTH_WP_LOGIN_HEAD", "X-Said: 0"]
 --- no_error_log
 [error]
