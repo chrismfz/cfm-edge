@@ -85,8 +85,8 @@
 //! Since engine 12, of `phase: request`: the checks of uploads, of a multipart body as a
 //! whole and of Magento's web API ([`crate::upload`], [`crate::magento`]).
 //!
-//! Since engine 13, of `phase: request`: base64 inside base64 ([`crate::nested`]) and a
-//! shell's redirection in the query.
+//! Since engine 13, of `phase: request`: base64 inside base64 ([`crate::nested`]), a shell's
+//! redirection in the query and a change of YOOtheme's customizer ([`crate::customizer`]).
 //!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!

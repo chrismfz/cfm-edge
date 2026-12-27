@@ -24,7 +24,8 @@
 #         and one of engine 10's, who says nothing of that;
 #   15    the 17 rules on uploads, multipart bodies and Magento: a tag of each, and a body
 #         that says no length;
-#   16    base64 inside base64, and a shell's redirection in the query.
+#   16    base64 inside base64, and a shell's redirection in the query;
+#   17    YOOtheme's customizer: a tag of each, and what is an administrator's.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -522,5 +523,24 @@ my $twice = "eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ==";
 --- response_body eval
 ["1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_SHELL_FETCH_TO_EXEC\n", "0\n",
  "1 339:PAY_REDIR_STDOUT\n", "1 339:PAY_REDIR_NULL\n", "0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: YOOtheme's customizer
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(::fixture("rule-10045.json"))
+--- raw_requests eval
+use MIME::Base64;
+sub change { ::post("/", "customizer=" . encode_base64($_[0], "") . "&customizer_session=a_42_b") }
+[change('{"config":[{"path":["a"],"value":{"directives":[{"name":"call"}]}}]}'),
+ change('{"config":[{"path":["a.directives",0,"name"],"value":"\u0063all"}]}'),
+ change('{"config":[{"path":["menu"],"value":{"name":"call"}}]}'), change('{"a":"x PD9waHAg"'),
+ ::post("/", "customizer_session=a_0_b"), ::get("/?option=com_ajax&p=customizer"), ::get("/administrator/?p=customizer"),
+ ::get("/?p=custom")]
+--- response_body eval
+["1 10045:CALL\n", "1 10045:CALL\n", "0\n", "1 10045:PHP\n", "1 10045:GUEST_TOKEN\n", "1 10045:TOKEN\n", "1 10045:TOKEN\n", "0\n"]
 --- no_error_log
 [error]

@@ -320,6 +320,7 @@ local function whole_rules()
     [10028] = "magento_polyshell_unseen", [10031] = "php_fpm_smuggle", [10033] = "php_multipart_desync",
     [10038] = "magento_cosmicsting", [10039] = "magento_sessionreaper", [10040] = "magento_sessionreaper_elsewhere",
     [10041] = "magento_sessionreaper_held", [10044] = "tatsu_font_upload",
+    [10045] = "yootheme_customizer",
   }) do
     on("cve_" .. name, id)
     ends[id] = true

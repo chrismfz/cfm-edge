@@ -170,8 +170,8 @@ rules, on the target `request`: `php_object`, `php_object_login`, `plugin_droppe
 `gravity_smtp`, `pys_cookie`, `pys_session`, `pagename_traversal`, `reset_preview`,
 `reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
 `rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`; since engine 12 one for each of 17 more
-(`upload.rs`, `magento.rs`); since engine 13 `b64_nested` (`nested.rs`) and, on a text of the
-query, `query_shell_redirect`. (Engine 10:
+(`upload.rs`, `magento.rs`); since engine 13 `b64_nested` (`nested.rs`), `yootheme_customizer`
+(`customizer.rs`) and, on a text of the query, `query_shell_redirect`. (Engine 10:
 none of those 28; engine 9: none of the body's either;
 engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the

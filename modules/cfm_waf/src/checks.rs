@@ -14,7 +14,7 @@ use crate::request::Asked;
 use crate::texts::Text;
 use crate::tf::lua_space;
 use crate::req::Req;
-use crate::{batch, body, client, hidden, magento, names, nested, objects, origin, php, plugins, posted, query, score, shell, upload};
+use crate::{batch, body, client, customizer, hidden, magento, names, nested, objects, origin, php, plugins, posted, query, score, shell, upload};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -367,6 +367,15 @@ fn of_whole(name: &str) -> Option<Check> {
         "b64_nested" => (
             |r, _| nested::nested(r),
             Any(&[Gate::Pair(nested::MIN), LongAt(Place::Body, nested::MIN)]),
+            &[],
+        ),
+        "yootheme_customizer" => (
+            |r, _| customizer::customizer(r),
+            Any(&[
+                All(&[POST, Field(&["customizer"], false)]),
+                At(Query, &["p=", "%70"]),
+                All(&[POST, In(Text::All, &["p="])]),
+            ]),
             &[],
         ),
         "php_object" => (|r, _| objects::injected(r, false), OBJECT, &[]),

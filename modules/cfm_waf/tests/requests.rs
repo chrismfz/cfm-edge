@@ -1,5 +1,5 @@
 //! The rules on a request's fields and on a request as a whole (`src/batch.rs`,
-//! `src/magento.rs`, `src/nested.rs`, `src/objects.rs`, `src/origin.rs`, `src/plugins.rs`, `src/posted.rs`,
+//! `src/customizer.rs`, `src/magento.rs`, `src/nested.rs`, `src/objects.rs`, `src/origin.rs`, `src/plugins.rs`, `src/posted.rs`,
 //! `src/upload.rs`): by hand, and with
 //! `CFM_WAF_LUA` (`make test-rust`) against CFM's own `check()` with these rules alone, on
 //! made-up requests, and `fixtures/requests.tsv` (its answers, recorded;
@@ -23,9 +23,9 @@ impl Gen {
 macro_rules! rules {
     ($($id:literal)*) => { [$(($id, include_str!(concat!("fixtures/rule-", $id, ".json")))),*] };
 }
-const RULES: [(u32, &str); 46] = rules!(329 333 440 503 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
+const RULES: [(u32, &str); 47] = rules!(329 333 440 503 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
     10013 10014 10016 10017 10018 10019 10020 10021 10022 10024 10025 10026 10027 10028 10029 10030 10031 10033 10034 10035
-    10036 10037 10038 10039 10040 10041 10042 10043 10044 338);
+    10036 10037 10038 10039 10040 10041 10042 10043 10044 338 10045);
 
 fn load(rules: &[&str]) -> RuleSet {
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
@@ -1277,6 +1277,116 @@ fn nested(g: &Gen) -> Req {
     r
 }
 
+/// A string of JSON, its characters in the ways they may be written.
+fn quoted(g: &Gen, s: &str) -> String {
+    let way = g.next(6);
+    let one = |c: char| match c {
+        '"' | '\\' if g.next(4) > 0 => format!("\\{c}"),
+        _ if way == 0 && g.next(4) == 0 || c == '"' || c == '\\' => format!("\\u{:04x}", c as u32),
+        _ if way == 1 && g.next(8) == 0 => format!("\\u00{:02X}", c as u32),
+        '/' if way == 2 => "\\/".into(),
+        c => c.to_string(),
+    };
+    format!("\"{}\"", s.chars().map(one).collect::<String>())
+}
+
+const PARTS: [&str; 16] = ["x", "name", "directives", "0", "directives.0.name", "x.directives.0", "directives.0", "0.name", "directives..name", "directives", "name.", ".name", "directives.5e1.x.name", "", "config", "5.5"];
+
+/// A value of a layout; `d`: how many more may stand in it.
+fn layout(g: &Gen, d: usize) -> String {
+    let blank = pick(g, &["", "", "", " ", "\n", "\t ", "\u{b}"]);
+    let list = |of: Vec<String>, [a, b]: [&str; 2]| format!("{a}{blank}{}{b}", of.join(pick(g, &[",", ", ", ",,"])));
+    match g.next(if d == 0 { 4 } else { 12 }) {
+        0 => quoted(g, "call"),
+        1 => pick(g, &["1", "true", "null", "call", "-5.5", "\"\"", "\"slice\"", "\"PD9waHAg\"", "\"/PD9waHAg\""]).into(),
+        2 | 3 => quoted(g, pick(g, &PARTS)),
+        4 | 5 => {
+            let mut of = vec![format!("{}{blank}:{}", quoted(g, "name"), if g.next(4) > 0 { quoted(g, "call") } else { layout(g, d - 1) })];
+            let more = format!("\"arguments\":{}", layout(g, 0));
+            of.insert(g.next(2), more);
+            let of = list(of, ["{", "}"]);
+            format!("{{{}:[{of}]}}", quoted(g, pick(g, &["directives", "directives", "directives", "x"])))
+        }
+        // one given as a string
+        6 | 7 => quoted(g, &format!("{blank}{}", layout(g, d - 1))),
+        8 => list((0..g.next(4)).map(|_| layout(g, d - 1)).collect(), ["[", "]"]),
+        _ => {
+            let of = (0..g.next(4)).map(|_| format!("{}:{}", quoted(g, pick(g, &PARTS)), layout(g, d - 1)));
+            list(of.collect(), ["{", pick(g, &["}", "}", "}", "]", ""])])
+        }
+    }
+}
+
+fn change(g: &Gen) -> String {
+    let part = |_| match g.next(6) {
+        0 => pick(g, &["0", "5.5", "true", "[]", "{\"a\":1}"]).to_string(),
+        _ => quoted(g, pick(g, &PARTS)),
+    };
+    let one = |_| {
+        let parts = (0..g.next(5)).map(part).collect::<Vec<_>>().join(",");
+        let path = match g.next(10) {
+            0 => format!("{{\"a\":{}}}", quoted(g, pick(g, &PARTS))),
+            1 => quoted(g, pick(g, &PARTS)),
+            2 | 3 => format!("[\"a\",\"directives\",0,\"name\"{}]", pick(g, &["", ",1", ",\"\"", ",\"x\""])),
+            _ => format!("[{parts}]"),
+        };
+        let mut of = vec!["\"type\":\"SET\"".to_string(), format!("{}:{path}", quoted(g, "path")), format!("\"value\":{}", layout(g, 4))];
+        if g.next(8) == 0 { of.swap(1, 2) }
+        if g.next(8) == 0 { of.push(format!("{}:{}", quoted(g, pick(g, &["path", "name", "directives"])), layout(g, 2))) }
+        format!("{{{}}}", of.join(","))
+    };
+    match g.next(10) {
+        0 => layout(g, 4),
+        1 => format!("{{\"page\":{},\"name\":\"call\"}}", layout(g, 4)),
+        2 => format!("{{\"config\":{{\"a\":{},\"path\":{}}}}}", one(0), one(1)),
+        _ => format!("{{{}:[{}]}}", quoted(g, pick(g, &["config", "config", "config", "config", "x"])), (0..=g.next(3)).map(one).collect::<Vec<_>>().join(",")),
+    }
+}
+
+fn customizer(g: &Gen) -> Req {
+    let token = |g: &Gen| format!("{}_{}_{}", pick(g, &["a1", ".a", "..b", "", "a_b"]), pick(g, &["0", "00", "42", "*0", ""]), pick(g, &["0af", "0aF ", "x", "", "a_"]));
+    if g.next(3) > 0 {
+        let blank = pick(g, &["", "", "", " \n", "\u{b}", ",", "\r\t"]);
+        let mut json = [blank, &change(g)].concat();
+        match g.next(8) {
+            0 => json = json.replace("\"value\"", &format!("\"a\":\"{}{}\",\"value\"", pick(g, &["x ", "", "\\\\", "/", "\\/"]), "PD9waHAg")),
+            1 => json.truncate((0..=g.next(json.len() + 1)).rev().find(|&n| json.is_char_boundary(n)).unwrap()),
+            // one inside the other
+            2 => {
+                let mut v = "\"x\"".to_string();
+                (0..14 + g.next(5)).for_each(|_| v = format!("\"{}\"", v.replace('\\', "\\u005c").replace('"', "\\u0022")));
+                json = format!("{{\"a\\\\\":{v}}}");
+            }
+            _ => {}
+        }
+        let mut v = base64(json.as_bytes());
+        match g.next(8) {
+            0 => v.retain(|&c| c != b'='),
+            1 => (0..3).for_each(|_| v.insert(g.next(v.len() + 1), b"-!=\n_"[g.next(5)])),
+            2 => v.truncate(v.len() - g.next(5).min(v.len())),
+            _ => {}
+        }
+        let mut r = req(g, &["POST"], pick(g, &["/", "/index.php", "/el"]));
+        let mut all = vec![(pick(g, &["customizer", "customizer", "customizer", "Customizer", " customizer[a", "x"]).into(), v)];
+        if g.next(3) == 0 { all.insert(g.next(2), f(pick(g, &["customizer_session", "customizer.session"]), &token(g))) }
+        fill(g, &mut r, all);
+        cut(g, &mut r, 16);
+        return r;
+    }
+    let mut r = req(g, &["GET", "POST"], mostly(g, &["/", "/index.php"], &["/administrator/", "/a.php/administrator/", "/Administrator", "/wp-admin/x", "/x.php/wp-admin/", "/administratorx/"]));
+    let mut all = vec![f(pick(g, &["p", "p", "p", "P", "p[a]", "xp"]), mostly(g, &["customizer"], &["Customizer", ".cus*tomizer", "..customizer", "customizer.", "custom-izer", "customizerx"]))];
+    if g.next(2) == 0 { all.insert(g.next(2), f("option", pick(g, &["com_ajax", "COM_ajax ", ".com_ajax", "com_content"]))) }
+    if g.next(4) == 0 { all.push(f("customizer_session", &token(g))) }
+    fill(g, &mut r, all);
+    if g.next(3) > 0 { r.headers.push(("Accept", pick(g, &["text/html,*/*", "TEXT/HTML", "*/*", ""]).into())) }
+    if g.next(3) == 0 {
+        let hex = "0123456789abcdefABCDEF0123456789";
+        let c = pick(g, &["joomla_user_state=logged_in", "a=1; joomla_user_state=logged_in; b", "joomla_user_state=x", "{}=1", "a=1; {}=1", "a{}=1", "x{}=1", "{} =1", "g{}="]);
+        r.headers.push(("Cookie", c.replace("{}", hex).into()));
+    }
+    r
+}
+
 fn made(g: &Gen, id: u32) -> Req {
     match id {
         329 | 333 => {
@@ -1326,6 +1436,7 @@ fn made(g: &Gen, id: u32) -> Req {
         10039..=10041 => address(g, id),
         10043 => maths(g),
         10044 => font(g),
+        10045 => customizer(g),
         _ => unreachable!(),
     }
 }
@@ -1385,6 +1496,7 @@ fn by_hand() {
         headers: vec![("Content-Type", FORM.into()), ("Content-Length", body.len().to_string().into())],
         ..Req::default()
     };
+    let changed = |json: &str| post("/", "", &format!("customizer={}", String::from_utf8(base64(json.as_bytes())).unwrap()));
     for (r, want) in [
         (post("/", "", "a=O:8:\"stdClass\":0:{}"), "329=PLAIN"),
         (post("/", "a=Tzo4OiJzdGRDbGFzcyI6MDp7fQ==", ""), "329=BASE64"),
@@ -1400,6 +1512,21 @@ fn by_hand() {
         (post("/", &format!("{}={TWICE}", "%".repeat(30)), ""), "338=NESTED_PHP_OPENER"),
         (Req { headers: vec![("Content-Type", b"application/json".to_vec())], ..post("/", "", &format!("{{\"a\":\"{TWICE}\"}}")) }, "338=NESTED_PHP_OPENER"),
         (post("/", "", "a=d2dldCAtTyBhLnBocCBodHRwOi8vYS5nci94LnR4dA=="), "338=NESTED_SHELL_FETCH_TO_EXEC"),
+        // a change of YOOtheme's customizer, whole and by its path, and the page that gives the token
+        (changed(r#"{"x":{"directives":[{"name":"call"}]}}"#), "10045=CALL"),
+        (changed(r#"{"config":[{"path":["a.directives.0","name"],"value":"\u0063all"}]}"#), "10045=CALL"),
+        (changed(r#"{"config":[{"path":["a"],"value":"{\"directives\":[{\"name\":\"call\"}]}"}]}"#), "10045=CALL"),
+        (changed(r#"{"config":[{"path":["menu"],"value":{"name":"call"}}]}"#), ""),
+        (changed(r#"{"a":"x PD9waHAg"#), "10045=PHP"),
+        (changed(r#"["x PD9waHAg"]"#), ""),
+        (post("/", "", "customizer_session=a_0_b"), "10045=GUEST_TOKEN"),
+        (post("/", "", "customizer_session=a_42_b"), ""),
+        (post("/", "", "p=customizer"), "10045=TOKEN"),
+        (post("/", "option=com_ajax&p=.custo*mizer", ""), "10045=TOKEN"),
+        (Req { headers: vec![("Accept", b"text/html".to_vec())], ..post("/administrator/", "p=customizer", "") }, ""),
+        (Req { headers: vec![("Accept", b"*/*".to_vec())], ..post("/administrator/", "p=customizer", "") }, "10045=TOKEN"),
+        (Req { headers: vec![("Cookie", b"joomla_user_state=logged_in".to_vec())], ..post("/", "p=customizer", "") }, ""),
+        (post("/wp-admin/admin.php", "p=customizer", ""), ""),
         // JSON that is no list and no object
         (post("/", "", "action=rocket_beacon&results=%22preconnect%22"), "10035=UNPARSED!22707265636f6e6e65637422"),
         // the quote that closes a key opens the next
@@ -1536,6 +1663,41 @@ fn as_the_lua_says() {
     }
 }
 
+/// JSON in the customizer's field that costs the most to read: many small values, lists as
+/// deep as it follows them, and strings in strings, all with a fifth of the budget left.
+#[test]
+fn dear_json() {
+    let s = all_rules();
+    let mut slow = (0, "");
+    let deep = |mut v: String, levels: usize, lists: usize| {
+        for _ in 0..levels {
+            v = format!("{}\"{}\"{}", "[".repeat(lists), v.replace('\\', "\\u005c").replace('"', "\\u0022"), "]".repeat(lists));
+        }
+        format!("{{\"a\\\\\":{v}}}")
+    };
+    let of = |start: &str, word: &str| format!("{start}{}", word.repeat(24_000 / word.len()));
+    let texts = [
+        ("literals", of("{\"a\\\\\":[", "1,")), ("strings", of("{\"a\\\\\":[", "\"\"")), ("lists", of("{\"a\\\\\":[", "[]")), ("open", of("{\"a\\\\\":", "[")),
+        ("objects", of("{\"a\\\\\":[", "{\"name\":\"calx\"}")), ("escapes", of("{\"a\":\"", "\\n")), ("texts", of("{\"a\\\\\":[", "\"[\",")),
+        ("parts", of("{\"config\":[{\"path\":[\"\\\\", ".")), ("changes", of("{\"config\\\\\":[", "{\"path\":{},\"b\":\"[\"}")), ("names", of("{", "\"a\\\\\":1,")),
+        ("one in the other", deep("\"x\"".into(), 11, 0)), ("lists in them", deep("1".into(), 9, 500)), ("a list in each", deep(of("[", "\"[\","), 2, 0)),
+        ("blanks", of("{\"a\\\\\"", " ")), ("openers", of("{\"a\\\\\"", "PD9waHA")),
+    ];
+    for (what, json) in &texts {
+        let v = base64(&json.as_bytes()[..json.len().min(24_000)]);
+        let body = [b"p=customizer&customizer=", &v[..]].concat();
+        let headers: [(&[u8], &[u8]); 1] = [(b"Content-Type", FORM.as_bytes())];
+        let q = Asked { method: b"POST", uri: Some(b"/"), raw_uri: Some(b"/"), query: Some(b"p=customizer"), body: Some(&body), body_budget: 32_768, headers: &headers, ..Asked::default() };
+        let from = std::time::Instant::now();
+        let a = s.ask_within(&q, cfm_waf::request::BUDGET / 5 * 4);
+        slow = slow.max((from.elapsed().as_micros(), what));
+        assert!(a.unread.is_empty() && a.faults.is_empty(), "{what}: {a:?}");
+        assert!(a.hits.iter().any(|h| h.id == 10045), "{what}: {a:?}");
+    }
+    eprintln!("the slowest: {slow:?}");
+    assert!(slow.0 < 250_000, "{slow:?}");
+}
+
 /// What those that read a text more than once might stumble on.
 const WORDS: &[&str] = &[
     "a", "&", "=", "%", "%25", "&a=", "&a[", "[", "]", "&pagename=../", "&pagename", "name=", "name=pagename\n\n", "--x\r\n", "\n\n", "\r\n--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n",
@@ -1555,7 +1717,7 @@ fn all_rules() -> RuleSet {
     let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "json"));
     let files: Vec<String> = files.map(|f| std::fs::read_to_string(f).unwrap()).filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = load(&files.iter().map(|r| &r[..]).collect::<Vec<_>>());
-    assert!(s.request.len() >= 108, "{}", s.summary());
+    assert!(s.request.len() >= 109, "{}", s.summary());
     s
 }
 
