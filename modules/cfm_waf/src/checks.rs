@@ -120,7 +120,7 @@ pub(crate) enum Gate {
     At(Place, &'static [&'static str]),
     /// so many bytes of it
     LongAt(Place, usize),
-    /// a field of the query with so many bytes behind its name, none of them a `%`
+    /// a field of the query with so many bytes in its value, none of them a `%`
     Pair(usize),
     /// the multipart body of a POST
     Multipart,
