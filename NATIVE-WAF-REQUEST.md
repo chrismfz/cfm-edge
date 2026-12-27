@@ -250,7 +250,8 @@ the nodes for a day without a crash or an unexplained difference.
 | **C. Query and body** (engine 10) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
 | **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
 | **E. PHP's multipart, uploads, Magento** (engine 12) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
-| **F. Counters and the rest** (engine 13) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
+| **Between E and F** (engine 13) | 338 339 | base64 inside base64, for two rules CFM got on 2026-12-27 |
+| **F. Counters and the rest** (engine 14) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
 
 - **Step A goes first with six rules:** 104, 336, 410, 413, 602 and 612. They are
   simple, and they had 416,000 hits in the week: if the entry is wrong anywhere,
@@ -592,3 +593,19 @@ with CFM's whole `waf.check()` in the same test.
 
   A plain GET and an ordinary query stay over section 7 in shadow, as at step D; these rules
   do not add to it.
+
+## As built: engine 13, rules 338 and 339
+
+CFM's Lua got both on 2026-12-27 (`docs/waf.md`), after the plan. They are twins like the others.
+
+- **338** (`nested.rs`, the check `b64_nested` on the target `request`): each field as PHP
+  registers it, and each string of a JSON body, of 40 bytes or more that is base64. Its
+  decoded text is read for base64 `<?php` where a value may start, and with 331's reader of
+  commands (`shell.rs`).
+- **339** (`query_shell_redirect` on `scan_args_wide`): `2>&1` or `2>/dev/null` in the query.
+- **`gate.rs` knows a long field of the query** (`Need::Pair`): 338 is asked where one has
+  40 bytes, an escape counted as one, or the body has. An ordinary GET does not ask it; one
+  with a long click id (`fbclid`) does.
+- **Evidence:** 1,080,000 made requests for 338 and 180,000 for 339, each against the Lua (338
+  against the whole `waf.check()`). No difference, and every tag came more than 700 times a
+  run.

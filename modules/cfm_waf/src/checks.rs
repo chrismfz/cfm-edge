@@ -14,7 +14,7 @@ use crate::request::Asked;
 use crate::texts::Text;
 use crate::tf::lua_space;
 use crate::req::Req;
-use crate::{batch, body, client, hidden, magento, names, objects, origin, php, plugins, posted, query, score, shell, upload};
+use crate::{batch, body, client, hidden, magento, names, nested, objects, origin, php, plugins, posted, query, score, shell, upload};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -120,6 +120,8 @@ pub(crate) enum Gate {
     At(Place, &'static [&'static str]),
     /// so many bytes of it
     LongAt(Place, usize),
+    /// a field of the query with so many bytes behind its name, none of them a `%`
+    Pair(usize),
     /// the multipart body of a POST
     Multipart,
     /// one of these methods, in capitals
@@ -138,6 +140,8 @@ pub(crate) enum Place {
     RawUri,
     Query,
     Cookie,
+    /// only for [`Gate::LongAt`]
+    Body,
     Header(&'static str),
 }
 
@@ -258,6 +262,7 @@ fn of_query(name: &str) -> Option<Check> {
         ),
         "php_code_args" => (Reads::Value(|v| query::php_code_args(v).map(Cow::Borrowed)), 12, &[], &[]),
         "oast_host" => (Reads::Told(|v, l| query::oast_host(v, l).then(|| Said::tag(""))), 4, &[("hosts", false)], &[]),
+        "query_shell_redirect" => (Reads::Value(|v| query::shell_redirect(v).map(Cow::Borrowed)), 2, &[], &["2>"]),
         "lfi_abs" => (
             Reads::Value(|v| plain(query::lfi_abs(v))),
             2,
@@ -359,6 +364,11 @@ fn of_whole(name: &str) -> Option<Check> {
     const ADDRESS: Gate = All(&[POST, At(Uri, &["/customer/address_file/upload"])]);
     type Rule = (WholeRun, Gate, &'static [(&'static str, bool)]);
     let (run, gate, lists): Rule = match name {
+        "b64_nested" => (
+            |r, _| nested::nested(r),
+            Any(&[Gate::Pair(nested::MIN), LongAt(Place::Body, nested::MIN)]),
+            &[],
+        ),
         "php_object" => (|r, _| objects::injected(r, false), OBJECT, &[]),
         "php_object_login" => (|r, _| objects::injected(r, true), OBJECT, &[]),
         "plugin_dropper" => (

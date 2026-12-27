@@ -76,6 +76,9 @@ pub(crate) enum Need {
     High,
     /// a control byte in the query as it was sent
     Control,
+    /// a field of the query with so many bytes behind its name, each `%` with two more
+    /// taken for one: so not for what may hold a `%`
+    Pair(usize),
     /// so many bytes of headers
     Bytes(usize),
     /// a query or a body that [`Text::All`] has not all of
@@ -127,6 +130,7 @@ enum Kind {
     Lookups,
     High,
     Control,
+    Pair,
     Bytes,
 }
 
@@ -429,6 +433,7 @@ impl Gates {
             Need::Lookups => push(Kind::Lookups, 0, 0),
             Need::High => push(Kind::High, 0, 0),
             Need::Control => push(Kind::Control, 0, 0),
+            Need::Pair(n) => push(Kind::Pair, 0, *n as u128),
             Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
             Need::NotWhole => push(Kind::NotWhole, 0, 0),
             Need::Multipart => push(Kind::Multipart, 0, 0),
@@ -655,6 +660,11 @@ impl Seen<'_> {
                     c
                 })
             }
+            Kind::Pair => {
+                let q = self.q.query.unwrap_or(b"");
+                let len = |p: &[u8]| p.len().saturating_sub(2 * memchr::memchr_iter(b'%', p).count());
+                q.len() as u128 > s.data && q.split(|&c| c == b'&').any(|p| p.len() as u128 > s.data && len(p) as u128 > s.data)
+            }
             Kind::Bytes => self.bytes as u128 >= s.data,
         }
     }
@@ -855,6 +865,9 @@ mod tests {
         for h in [&[(name, "1,2")][..], &[(name, "1"), (name, "1")], &[(name, "1"), ("transfer-encoding", "")]] {
             assert!(ask(&len, "/", h), "{h:?}");
         }
+        let pair = one(vec![Need::Pair(4)]);
+        let query = |q: &[u8]| pair.legs(0, &pair.look(&Asked { query: Some(q), ..Asked::default() }, &Texts::default())) != 0;
+        assert_eq!([&b"=abc"[..], b"a&b&c&d", b"=ab%41", b"=abcd", b"a&=ab%41d&b"].map(query), [false, false, false, true, true]);
         let shell = one(vec![Need::Braces]);
         assert_eq!(["() {", "a%28%29%20{", "(){", "%28"].map(|v| ask(&shell, "/", &[("x", v)])), [true, true, false, false]);
     }

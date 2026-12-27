@@ -210,6 +210,9 @@ checks.rule_320 = headed(function(_, _, uri, _, q)
 end)
 checks.rule_332 = headed(function(_, _, _, _, q) return det.detect_php_code_args(u.cap(q, u.uri_scan_cap())) end)
 checks.rule_335 = headed(function(_, _, uri, _, q) return det.detect_probe_marker(uri, u.scan_str(uri, q), args2k(q)) end)
+checks.rule_339 = headed(function(_, _, _, _, q)
+  return det.detect_query_shell_redirect(u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
+end)
 checks.rule_801 = headed(function(_, _, _, _, q) return det.detect_debug_toggles(q, args2k(q)) end)
 -- step C (tests/body.rs): CFM's own check() with these rules alone, each hit behind its
 -- id. The query, the body, then the headers; every mode the one that ends nothing.
@@ -272,6 +275,7 @@ local function whole_rules()
   end
   on("php_object_injection", 329) on("php_object_injection_wp_cookie", 333)
   hear("detect_php_object_injection", function(tag) heard[329], heard[333] = tag, tag end)
+  plain(338, "b64_nested", "b64_nested")
   plain(440, "plugin_dropper_cmd", "plugin_dropper_cmd")
   on("wp_admin_cross_screen", 503)
   hear("detect_wp_admin_cross_screen", function(tag)

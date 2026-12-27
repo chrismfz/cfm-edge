@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=12 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=13 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -142,7 +142,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=12`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=13`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the
@@ -169,7 +169,9 @@ rules, on the target `request`: `php_object`, `php_object_login`, `plugin_droppe
 `fusion_builder`, `kirki_password`, `gf_uploader`, `batch_route`, `batch_oversize`,
 `gravity_smtp`, `pys_cookie`, `pys_session`, `pagename_traversal`, `reset_preview`,
 `reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
-`rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`. (Engine 10:
+`rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`; since engine 12 one for each of 17 more
+(`upload.rs`, `magento.rs`); since engine 13 `b64_nested` (`nested.rs`) and, on a text of the
+query, `query_shell_redirect`. (Engine 10:
 none of those 28; engine 9: none of the body's either;
 engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the

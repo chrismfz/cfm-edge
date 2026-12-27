@@ -118,6 +118,8 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10040.json"),
             include_str!("../../tests/fixtures/rule-10041.json"),
             include_str!("../../tests/fixtures/rule-10044.json"),
+            include_str!("../../tests/fixtures/rule-338.json"),
+            include_str!("../../tests/fixtures/rule-339.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());

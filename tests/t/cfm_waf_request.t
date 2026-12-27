@@ -23,7 +23,8 @@
 #   14    what the caller did with the body: read (all of it or not), none of it, or later;
 #         and one of engine 10's, who says nothing of that;
 #   15    the 17 rules on uploads, multipart bodies and Magento: a tag of each, and a body
-#         that says no length.
+#         that says no length;
+#   16    base64 inside base64, and a shell's redirection in the query.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -504,5 +505,22 @@ my $zip = "PK\3\4" . "\0" x 22 . "\5\0\0\0" . "a.php";
  "1 10021:NESTING\n", "1 10022:NO_CL\n", "0\n", "0\n", "1 10024:NO_REFERER\n", "1 10027:FILE_INFO\n", "1 10028:FILE_INFO_ELSEWHERE\n", "1 10028:UNREADABLE\n",
  "1 10031:FCGI_PARAMS\n", "1 10033:GARBLED_STOP_SMALL#10\n", "1 10038:SOURCE_DATA\n", "1 10039:SESSION_FILE\n",
  "1 10040:OTHER_ROUTE\n", "1 10041:SESSION_OBJECT\n", "1 10044:ANON\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: base64 inside base64, and a shell's redirection in the query
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(map { join "", ::fixture("rule-$_.json") } 338, 339)
+--- raw_requests eval
+my $twice = "eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ==";
+[::post("/", "a=$twice"), ::post("/", qq({"a":["$twice"]}), "application/json"), ::get("/?a=$twice"),
+ ::post("/", "a=d2dldCAtTyBhLnBocCBodHRwOi8vYS5nci94LnR4dA=="), ::post("/", "a=" . "QUFB" x 20),
+ ::get("/?c=id+2>%261"), ::get("/?c=ls%202%3E/dev/null"), ::get("/?c=2>%2612")]
+--- response_body eval
+["1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_PHP_OPENER\n", "1 338:NESTED_SHELL_FETCH_TO_EXEC\n", "0\n",
+ "1 339:PAY_REDIR_STDOUT\n", "1 339:PAY_REDIR_NULL\n", "0\n"]
 --- no_error_log
 [error]
