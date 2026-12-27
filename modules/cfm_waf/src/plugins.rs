@@ -33,13 +33,13 @@ fn behind<'a>(s: &'a [u8], n: &'a str) -> impl Iterator<Item = &'a [u8]> {
 }
 
 /// `../` in one of the ways it is sent, in a lowercase value that is not decoded.
-fn climbs(s: &[u8]) -> bool {
+pub(crate) fn climbs(s: &[u8]) -> bool {
     ["../", "..%2f", "..%5c", "%2e%2e"].iter().any(|n| has(s, n))
 }
 
 /// `_cve_sfl_has_exec_ext`: a lowercase value holds a name PHP is run by, `.php` with any
 /// number, `.pht`, `.phtm(l)`, `.phar`, and no letter or digit behind it.
-fn exec_ext(s: &[u8]) -> bool {
+pub(crate) fn exec_ext(s: &[u8]) -> bool {
     behind(s, ".ph").any(|r| {
         let digits = |r: &[u8]| 1 + r[1..].iter().take_while(|c| c.is_ascii_digit()).count();
         let n = match r {

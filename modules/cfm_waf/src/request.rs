@@ -51,6 +51,8 @@ pub struct Asked<'a> {
     pub body_deferred: bool,
     /// The caller read none of the body, and will not.
     pub body_unread: bool,
+    /// There is a body of a length the request did not say, and the caller read none of it.
+    pub body_unmeasured: bool,
     /// how much of a body the caller reads at most: CFM's `waf_body_max_len`; 0: that as
     /// it ships
     pub body_read: usize,

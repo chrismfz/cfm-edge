@@ -1,0 +1,1 @@
+{"id": 10022, "name": "rule_cve_php_multipart_no_length", "description": "PHP: a multipart body that says no length (CVE-2026-109618)", "rev": 1, "tag": "PHP_MULTIPART", "tags": ["WAF_CVE", "CVE-2026-109618"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "multipart_no_length"}]}

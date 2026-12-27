@@ -13,7 +13,7 @@ use crate::req::{has, Req};
 use crate::tf::lua_space;
 
 /// `url_host`: an absolute URL's host in lowercase.
-fn url_host(s: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn url_host(s: &[u8]) -> Option<Vec<u8>> {
     let rest = &s[behind_scheme(s)?..];
     let authority = &rest[..rest.iter().position(|c| b"/?#".contains(c)).unwrap_or(rest.len())];
     if authority.is_empty() {
@@ -36,14 +36,14 @@ fn bare(host: &[u8]) -> Vec<u8> {
 }
 
 /// `request_host`
-fn own_host(r: &Req) -> Vec<u8> {
+pub(crate) fn own_host(r: &Req) -> Vec<u8> {
     match r.header("host") {
         b"" => bare(r.q.host.unwrap_or(b"")),
         h => bare(h),
     }
 }
 
-fn low(r: &Req, name: &str) -> Vec<u8> {
+pub(crate) fn low(r: &Req, name: &str) -> Vec<u8> {
     r.header(name).to_ascii_lowercase()
 }
 

@@ -26,6 +26,7 @@ mod gate;
 mod heads;
 pub mod hidden;
 pub mod json;
+mod magento;
 pub mod names;
 mod objects;
 mod origin;
@@ -43,6 +44,7 @@ pub mod sha256;
 mod shell;
 mod texts;
 pub mod tf;
+mod upload;
 pub mod whole;
 
 pub use rules::{

@@ -1,0 +1,1 @@
+{"id": 10033, "name": "rule_cve_php_multipart_desync", "description": "PHP: a multipart body it stops reading before its end (CVE-2026-129289)", "rev": 1, "tag": "PHP_MULTIPART", "tags": ["WAF_CVE", "CVE-2026-129289"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "multipart_unread"}]}

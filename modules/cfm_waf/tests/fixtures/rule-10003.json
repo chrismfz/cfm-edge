@@ -1,0 +1,1 @@
+{"id": 10003, "name": "rule_cve_ninja_forms_fu_upload", "description": "Ninja Forms File Uploads (WordPress): a PHP file, or a name that climbs, sent to its upload (CVE-2026-0740)", "rev": 1, "tag": "NINJA_FORMS", "tags": ["WAF_CVE", "CVE-2026-0740"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "ninja_forms_upload"}]}

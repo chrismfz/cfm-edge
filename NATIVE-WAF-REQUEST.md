@@ -548,3 +548,28 @@ rules alone, in `tests/requests.rs`.
   end, and every answer the 28 rules can give came more than 1,000 times. 1,444 of the
   requests are recorded (`tests/fixtures/requests.tsv`, also in CFM, whose own test runs
   its Lua, its comparison and its translators on them).
+
+## As built: engine 12, the 17 rules of step E
+
+`upload.rs` (10001 to 10003, 10014, 10016, 10021, 10022, 10024, 10031, 10033, 10044) and
+`magento.rs` (10027, 10028, 10038 to 10041), on the target `request` as step D's, and compared
+with CFM's whole `waf.check()` in the same test.
+
+- **One read of a multipart body for all of them.** The reader of section 3 also says where
+  it stopped at a part it could not read and how much was left (10033), how many lines and
+  brackets a part costs PHP (10021), and the files of the body. Magento's names (a name
+  without its `_`, in any case, in JSON, XML, a form or the query) are read once too, for
+  10027, 10028, 10038 and 10041.
+- **`body_flags` 4:** there is a body of a length the request does not say, and the caller
+  read none of it. 10022 turns on it. An engine before 12 ignores it.
+- **A rule with two answers for one request** (10028: a body it could not read, and a file's
+  data outside a cart) says the first; the Lua records both, in this order.
+- **10033's number is what was left of the body**; `GARBLED_STOP_TRUNC` is the Lua's
+  `GARBLED_STOP:rest=trunc`. The translator writes it as the Lua does.
+- **`gate.rs` knows "a multipart body"** (`Need::Multipart`). Only 10031 looks at every body
+  that is not empty: FastCGI records can stand in any.
+- **Evidence:** 1.8 million made requests, each asked of the engine and of the whole
+  `waf.check()`. They found one difference: the rules on uploads look into the parts of a
+  body whose type names multipart and is not one PHP reads (`multipart/form-data%`), and the
+  engine did not. Fixed, and none since. Every answer the 17 rules can give came more than
+  1,000 times.

@@ -1,0 +1,1 @@
+{"id": 10038, "name": "rule_cve_magento_cosmicsting", "description": "Magento: XML with an entity or a document type from elsewhere in a call of its web API (CVE-2024-34102)", "rev": 1, "tag": "MAGENTO_COSMICSTING", "tags": ["WAF_CVE", "CVE-2024-34102"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "magento_nested_xml"}]}

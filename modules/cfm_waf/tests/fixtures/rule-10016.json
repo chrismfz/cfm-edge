@@ -1,0 +1,1 @@
+{"id": 10016, "name": "rule_cve_elementor_pro_form_upload", "description": "Elementor Pro (WordPress): a PHP file sent with a form (CVE-2026-32475)", "rev": 1, "tag": "ELEMENTOR_PRO", "tags": ["WAF_CVE", "CVE-2026-32475"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "elementor_upload"}]}

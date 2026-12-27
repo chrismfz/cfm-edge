@@ -101,6 +101,23 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10037.json"),
             include_str!("../../tests/fixtures/rule-10042.json"),
             include_str!("../../tests/fixtures/rule-10043.json"),
+            include_str!("../../tests/fixtures/rule-10001.json"),
+            include_str!("../../tests/fixtures/rule-10002.json"),
+            include_str!("../../tests/fixtures/rule-10003.json"),
+            include_str!("../../tests/fixtures/rule-10014.json"),
+            include_str!("../../tests/fixtures/rule-10016.json"),
+            include_str!("../../tests/fixtures/rule-10021.json"),
+            include_str!("../../tests/fixtures/rule-10022.json"),
+            include_str!("../../tests/fixtures/rule-10024.json"),
+            include_str!("../../tests/fixtures/rule-10027.json"),
+            include_str!("../../tests/fixtures/rule-10028.json"),
+            include_str!("../../tests/fixtures/rule-10031.json"),
+            include_str!("../../tests/fixtures/rule-10033.json"),
+            include_str!("../../tests/fixtures/rule-10038.json"),
+            include_str!("../../tests/fixtures/rule-10039.json"),
+            include_str!("../../tests/fixtures/rule-10040.json"),
+            include_str!("../../tests/fixtures/rule-10041.json"),
+            include_str!("../../tests/fixtures/rule-10044.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
@@ -132,6 +149,7 @@ fuzz_target!(|data: &[u8]| {
         body_budget,
         body_deferred: flags & 4 != 0,
         body_unread: flags & 8 != 0,
+        body_unmeasured: flags & 12 == 12,
         body_read: usize::from(flags >> 4) << 11,
         headers: &headers,
     };

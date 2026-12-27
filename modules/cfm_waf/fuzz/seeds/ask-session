@@ -1,0 +1,9 @@
+POSTÿ/customer/address_file/uploadÿÿexample.grÿÿContent-Typeÿmultipart/form-data; boundary=xÿOriginÿhttps://a.grÿRefererÿhttps://m.example.gr/þ--x
+Content-Disposition: form-data; name="a"; filename="sess_a"
+
+a|O:3:"abc":0:{}
+--x
+Content-Disposition: form-data; name="PHP_SESSION_UPLOAD_PROGRESS"
+
+1
+--x--

@@ -69,6 +69,10 @@ pub struct Parts {
     pub again: bool,
     /// The last of the reads stopped at its limit: parts inside one another.
     pub over: bool,
+    /// Where the first of the reads ended in front of the body's end: behind the headers of
+    /// a part with neither a name nor a file name ("Mime headers garbled"), after which PHP
+    /// reads no more of it.
+    pub garbled: Option<usize>,
 }
 
 /// How PHP reads the body of a request.
@@ -223,6 +227,8 @@ struct Head {
     disposed: bool,
     name: Option<Vec<u8>>,
     filename: Option<Vec<u8>>,
+    /// how many lines were read, but for the blank one behind them
+    lines: usize,
 }
 
 /// The parts PHP registers, file or field, in order.
@@ -240,25 +246,66 @@ pub fn parts(body: &[u8], ct: &[u8]) -> Parts {
     let Some(boundary) = boundary(ct) else {
         return Parts::default();
     };
-    let r = Reader {
-        b: body,
-        size: LINE.max(boundary.len() + 6),
-        line: [b"--", boundary].concat(),
-        next: Finder::new(&[b"\n--", boundary].concat()).into_owned(),
-        last_lf: memchr::memrchr(b'\n', body),
-    };
+    let r = Reader::new(body, boundary);
     let mut parts = Vec::new();
-    let (files, mut cut) = r.read(FILES, &mut parts);
+    let (files, mut cut, garbled) = r.read(FILES, &mut parts);
     let mut again = files > FILES;
     if again {
         cut |= r.read(usize::MAX, &mut parts).1;
     }
     again |= cut;
     let over = cut && r.rescue(&mut parts);
-    Parts { parts, again, over }
+    Parts { parts, again, over, garbled }
 }
 
+/// The parts of a body that cost PHP far more memory than they are long (rule 10021,
+/// CVE-2026-109618): more lines of headers than this, ...
+const MANY_LINES: usize = 16;
+/// ... so many files without a file name, ...
+const MANY_EMPTY: usize = 128;
+/// ... a file's name, or a field's, with more brackets than this.
+const DEEP_FILE: usize = 16;
+const DEEP_FIELD: usize = 32;
+
+/// `mp_oom_structure`: whether a body has such parts. Every line of it that is the boundary
+/// opens one here, wherever PHP goes on behind a part.
+pub fn costly(body: &[u8], ct: &[u8]) -> Option<&'static str> {
+    let r = Reader::new(body, boundary(ct)?);
+    let (mut left, mut empty) = (2 * body.len() as i64 + 8192, 0);
+    for at in r.openings() {
+        let (head, p) = r.head(at, MANY_LINES + 1);
+        left -= (p - at) as i64;
+        let depth = || head.name.iter().flatten().filter(|&&c| c == b'[').count();
+        let nameless = head.filename.as_ref().is_some_and(Vec::is_empty);
+        empty += usize::from(nameless);
+        match () {
+            _ if head.lines > MANY_LINES => return Some("PART_HEADERS"),
+            _ if left < 0 => return Some("OVERLAP"),
+            _ if depth() > if head.filename.is_some() { DEEP_FILE } else { DEEP_FIELD } => return Some("NESTING"),
+            _ if nameless && empty >= MANY_EMPTY => return Some("EMPTY_FILES"),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The longest boundary every reader of a multipart body reads alike: PHP refuses one of
+/// more than 5116 bytes, and reads the two below that unlike the rest.
+pub const BOUNDARY: usize = LINE - 6;
+/// How much more PHP may have read of a body than it needed.
+pub const AHEAD: usize = LINE;
+
 impl<'a> Reader<'a> {
+    fn new(b: &'a [u8], boundary: &[u8]) -> Reader<'a> {
+        Reader {
+            b,
+            size: LINE.max(boundary.len() + 6),
+            line: [b"--", boundary].concat(),
+            next: Finder::new(&[b"\n--", boundary].concat()).into_owned(),
+            last_lf: memchr::memrchr(b'\n', b),
+        }
+    }
+
     /// `next_line`: the line at `p` and where the one behind it starts. It ends at an LF,
     /// a CR in front of that dropped, or where the buffer does, and for PHP at a NUL. The
     /// last one, if it ends in neither, is none.
@@ -281,8 +328,11 @@ impl<'a> Reader<'a> {
         let (mut in_it, mut lines) = (false, 0);
         while let Some((line, next)) = self.line(p) {
             p = next;
+            if line.is_empty() {
+                break;
+            }
             lines += 1;
-            if line.is_empty() || lines > most {
+            if lines > most {
                 break;
             }
             match memchr::memchr(b':', line).filter(|_| !lua_space(line[0])) {
@@ -297,9 +347,9 @@ impl<'a> Reader<'a> {
             }
         }
         let Some(d) = disposition else {
-            return (Head::default(), p);
+            return (Head { lines, ..Head::default() }, p);
         };
-        let mut head = Head { disposed: true, ..Head::default() };
+        let mut head = Head { disposed: true, lines, ..Head::default() };
         let mut rest = skip(&d);
         while !rest.is_empty() {
             let (pair, behind) = word(rest, b';');
@@ -338,8 +388,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads the body as a PHP that takes `most` files does. How many files with a name
-    /// it has, and whether PHP may have cut one of them short.
-    fn read(&self, most: usize, parts: &mut Vec<Part>) -> (usize, bool) {
+    /// it has, whether PHP may have cut one of them short, and [`Parts::garbled`].
+    fn read(&self, most: usize, parts: &mut Vec<Part>) -> (usize, bool, Option<usize>) {
         let (mut p, mut files, mut max_size) = (0, 0, 0);
         let (mut cut, mut refused) = (false, false);
         // the next boundary, and from where on it is that: behind a file that is not read
@@ -356,7 +406,7 @@ impl<'a> Reader<'a> {
                 continue;
             }
             if head.name.is_none() && head.filename.is_none() {
-                break; // "Mime headers garbled"
+                return (files, cut, Some(p));
             }
             if p < from || bound.is_some_and(|b| b < p) {
                 (from, bound) = (p, self.next.find(&self.b[p..]).map(|i| p + i));
@@ -383,7 +433,7 @@ impl<'a> Reader<'a> {
                 p = end;
             }
         }
-        (files, cut)
+        (files, cut, None)
     }
 
     /// Where the line behind each one that is the boundary starts, whichever byte PHP

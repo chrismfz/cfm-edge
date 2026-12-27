@@ -1,0 +1,1 @@
+{"id": 10024, "name": "rule_cve_php_upload_progress", "description": "PHP: the field of its upload progress from anywhere but the site itself (CVE-2026-109619)", "rev": 1, "tag": "PHP_UPLOAD_PROGRESS", "tags": ["WAF_CVE", "CVE-2026-109619"], "engine_min": 12, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "upload_progress"}]}
