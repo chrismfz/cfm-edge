@@ -3,7 +3,7 @@
 //! address of its admin, and CFM looks for the name in the binary to know
 //! that `cfm_geo_table` and its status are there.
 //!
-//! `{"v":1,"geo":{...},"fp":{"state":"on"}}`. A part that has no status yet (`certs`, `waf`,
+//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true}}`. A part that has no status yet (`certs`, `waf`,
 //! `body`) is not in it: absent is "not reported", never "off". It holds
 //! counts, times, sizes, a path and reasons, nothing of any visitor. It reads
 //! the shared memory without a lock and walks over no table.

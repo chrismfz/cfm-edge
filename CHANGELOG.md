@@ -8,6 +8,13 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Added
+- **`$cfm_tls_tuple`: what CFM's `tls_fp` id is made of, built by the edge
+  (NATIVE-FP.md, F5).** Shadow: CFM's Lua still builds its own and uses it. A CFM
+  with the comparison counts whether the two are the same, byte for byte
+  (`edge_health`, `native-fp`); an older one ignores it. `cfm_fp off;` turns it off
+  too. `cfm_native_status_v1` says `"tuple":true`.
+
 ### Security
 - **No Lua in the edge can read a site's private key from the certificate
   store.** `cfm_certs_lookup_v1` copied the certificate and, asked for it, the

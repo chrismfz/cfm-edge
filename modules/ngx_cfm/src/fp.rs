@@ -11,24 +11,33 @@
 //! callback again, and the hook leaves what is there, also when the first had
 //! no fingerprint.
 //!
+//! `$cfm_tls_tuple` is the tuple whose hash is CFM's `tls_fp` id: what was
+//! negotiated and offered, from the same functions as nginx's `$ssl_*`, read
+//! at a connection's first request that asks and kept next to the rest, plus
+//! that request's HTTP version (`cfm_fp::tls`). A hello `compute` refuses has
+//! one all the same.
+//!
 //! The variables say what the CONNECTION's client sent: behind a trusted
-//! proxy, the proxy. "Not found" is "not reported": plain HTTP, off, or a
-//! hello `compute` refuses. Nothing decides from them here, and the hook has
+//! proxy, the proxy. "Not found" is "not reported": plain HTTP, off, or (the
+//! first three) a hello `compute` refuses. Nothing decides from them here, and the hook has
 //! no way to fail or hold up a handshake.
 
-use core::ffi::{c_int, c_long, c_uint, c_void};
+use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use cfm_fp::tls::Tls;
 use cfm_fp::{Fingerprint, Hello};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, ngx_connection_t, ngx_http_request_t, ngx_http_variable_value_t,
-    ngx_int_t, ngx_log_t, ngx_pnalloc,
+    ngx_int_t, ngx_log_t, ngx_pnalloc, ngx_pool_t, ngx_str_t,
 };
 use ngx::ngx_log_error;
 
 type Hook = unsafe extern "C" fn(*mut ngx_connection_t, *mut c_void);
+/// One of nginx's `$ssl_*`, as its own variables read them.
+type Get = unsafe extern "C" fn(*mut ngx_connection_t, *mut ngx_pool_t, *mut ngx_str_t) -> ngx_int_t;
 type ExFree =
     unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, c_int, c_long, *mut c_void);
 
@@ -37,6 +46,12 @@ unsafe extern "C" {
     /// ClientHello callback.
     static mut ngx_ssl_cfm_client_hello_hook: Option<Hook>;
 
+    fn ngx_ssl_get_ciphers(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
+    fn ngx_ssl_get_curves(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
+    fn ngx_ssl_get_alpn_protocol(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
+    fn ngx_ssl_get_session_reused(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
+
+    fn SSL_get_version(s: *const c_void) -> *const c_char;
     fn SSL_client_hello_isv2(s: *mut c_void) -> c_int;
     fn SSL_client_hello_get0_legacy_version(s: *mut c_void) -> c_uint;
     fn SSL_client_hello_get0_ciphers(s: *mut c_void, out: *mut *const u8) -> usize;
@@ -62,9 +77,14 @@ static INDEX: AtomicI32 = AtomicI32::new(OFF);
 const OFF: i32 = -1;
 const FAILED: i32 = -2;
 
-/// What hangs on the `SSL`: `None` for a hello without a fingerprint, so that
-/// a second hello does not take its place.
-type Kept = Option<Fingerprint>;
+/// What hangs on the `SSL`.
+struct Kept {
+    /// `None` for a hello without a fingerprint, so that a second hello does
+    /// not take its place
+    hello: Option<Fingerprint>,
+    /// `None` until a request asks
+    tls: Option<Tls>,
+}
 
 /// Before this process takes a connection.
 ///
@@ -110,12 +130,13 @@ pub unsafe fn init(on: bool, log: *mut ngx_log_t) {
     }
 }
 
-/// `{"state":"on"|"off"|"failed"}`, for `cfm_native_status_v1`.
+/// `{"state":"on","tuple":true}` (there is a `$cfm_tls_tuple`), or `"off"` or
+/// `"failed"` alone, for `cfm_native_status_v1`.
 pub fn status(o: &mut String) {
     o.push_str(match INDEX.load(Ordering::Relaxed) {
         OFF => r#"{"state":"off"}"#,
         FAILED => r#"{"state":"failed"}"#,
-        _ => r#"{"state":"on"}"#,
+        _ => r#"{"state":"on","tuple":true}"#,
     });
 }
 
@@ -141,7 +162,7 @@ unsafe extern "C" fn hook(c: *mut ngx_connection_t, ssl: *mut c_void) {
         if index <= 0 || !SSL_get_ex_data(ssl, index).is_null() {
             return;
         }
-        let kept = Box::into_raw(Box::new(read(c, ssl)));
+        let kept = Box::into_raw(Box::new(Kept { hello: read(c, ssl), tls: None }));
         if SSL_set_ex_data(ssl, index, kept as *mut c_void) != 1 {
             drop(Box::from_raw(kept));
         }
@@ -150,7 +171,7 @@ unsafe extern "C" fn hook(c: *mut ngx_connection_t, ssl: *mut c_void) {
 
 /// # Safety
 /// Inside the ClientHello callback of `ssl`, whose connection is `c`.
-unsafe fn read(c: *mut ngx_connection_t, ssl: *mut c_void) -> Kept {
+unsafe fn read(c: *mut ngx_connection_t, ssl: *mut c_void) -> Option<Fingerprint> {
     // SAFETY: OpenSSL's pointers into the hello are good until the callback
     // returns, and `compute` keeps none
     unsafe {
@@ -176,7 +197,47 @@ unsafe fn read(c: *mut ngx_connection_t, ssl: *mut c_void) -> Kept {
     }
 }
 
-/// `$cfm_ja4` (`data` 0), `$cfm_ja4n` (1) and `$cfm_qtp` (2).
+/// The handshake's part of the tuple. `Err`: no memory.
+///
+/// # Safety
+/// `r` is live, and its connection has an `SSL`.
+unsafe fn handshake(r: *mut ngx_http_request_t) -> Result<Option<Tls>, ()> {
+    // SAFETY: nginx's own getters, called as its variables call them: each
+    // gives bytes of the request's pool or of the connection, good until the
+    // copy `Tls::new` makes
+    unsafe {
+        let c = (*r).connection;
+        let get = |f: Get| {
+            let mut s = ngx_str_t { len: 0, data: ptr::null_mut() };
+            if f(c, (*r).pool, &mut s) != Status::NGX_OK.into() {
+                return Err(());
+            }
+            Ok(bytes(s))
+        };
+        let version = SSL_get_version((*(*c).ssl).connection as *const c_void);
+        let version = if version.is_null() { &[][..] } else { CStr::from_ptr(version).to_bytes() };
+        Ok(Tls::new(
+            version,
+            get(ngx_ssl_get_ciphers)?,
+            get(ngx_ssl_get_curves)?,
+            get(ngx_ssl_get_alpn_protocol)?,
+            get(ngx_ssl_get_session_reused)?,
+        ))
+    }
+}
+
+/// # Safety
+/// `s` holds its length of live bytes for as long as the answer is used.
+unsafe fn bytes<'a>(s: ngx_str_t) -> &'a [u8] {
+    if s.len == 0 || s.data.is_null() {
+        return &[];
+    }
+    // SAFETY: as above
+    unsafe { core::slice::from_raw_parts(s.data, s.len) }
+}
+
+/// `$cfm_ja4` (`data` 0), `$cfm_ja4n` (1), `$cfm_qtp` (2) and
+/// `$cfm_tls_tuple` (3).
 ///
 /// # Safety
 /// nginx asks for a variable of a live request.
@@ -195,15 +256,31 @@ pub unsafe extern "C" fn variable(
         if index <= 0 || ssl.is_null() || (*ssl).connection.is_null() {
             return Status::NGX_OK.into();
         }
-        let kept = SSL_get_ex_data((*ssl).connection as *const c_void, index) as *const Kept;
-        let Some(Some(f)) = kept.as_ref() else {
+        let kept = SSL_get_ex_data((*ssl).connection as *const c_void, index) as *mut Kept;
+        // the hook ran for every connection it could keep something for
+        let Some(kept) = kept.as_mut() else {
             return Status::NGX_OK.into();
         };
-        let text: &[u8] = match (data, &f.qtp) {
-            (0, _) => &f.ja4,
-            (1, _) => &f.ja4n,
-            (_, Some(q)) => q,
-            _ => return Status::NGX_OK.into(),
+        let tuple;
+        let text: &[u8] = if data == 3 {
+            if kept.tls.is_none() {
+                match handshake(r) {
+                    Ok(tls) => kept.tls = tls,
+                    Err(()) => return Status::NGX_ERROR.into(),
+                }
+            }
+            match kept.tls.as_ref().and_then(|t| t.tuple(bytes((*r).http_protocol))) {
+                Some(t) => tuple = t,
+                None => return Status::NGX_OK.into(),
+            }
+            &tuple
+        } else {
+            match (data, &kept.hello) {
+                (0, Some(f)) => &f.ja4,
+                (1, Some(f)) => &f.ja4n,
+                (_, Some(Fingerprint { qtp: Some(q), .. })) => q,
+                _ => return Status::NGX_OK.into(),
+            }
         };
         // a copy: the value is the request's
         let p = ngx_pnalloc((*r).pool, text.len()) as *mut u8;

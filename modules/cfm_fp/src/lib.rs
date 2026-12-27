@@ -17,6 +17,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod tls;
+
 /// SHA-256; `None` when it failed, and then the value that needed it is not
 /// reported (the qtp alone, or all of them).
 pub type Sha256<'a> = &'a dyn Fn(&[u8]) -> Option<[u8; 32]>;

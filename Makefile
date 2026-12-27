@@ -323,8 +323,8 @@ fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump read
 fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's check and lookup; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
 
-fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello}" tools/fuzz-body.sh
+fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints, the tls_fp tuple; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello tuple}" tools/fuzz-body.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields}" tools/fuzz-body.sh
