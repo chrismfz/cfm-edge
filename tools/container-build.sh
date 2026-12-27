@@ -120,8 +120,9 @@ for t in "$@"; do
     deb:test-nginx)
         # Test::Nginx's Perl dependencies from the image's own signed archive
         # (EL has no Test::Base without EPEL); the framework is the pinned
-        # tarball in SOURCES/, which tests/test-nginx.sh unpacks.
-        perl_mods="perl libtest-base-perl libtest-longstring-perl libipc-run-perl liblist-moreutils-perl libtext-diff-perl libwww-perl liburi-perl" ;;
+        # tarball in SOURCES/, which tests/test-nginx.sh unpacks. ngtcp2-client:
+        # an HTTP/3 client for two requests on one connection (cfm_tls_tuple.t).
+        perl_mods="perl libtest-base-perl libtest-longstring-perl libipc-run-perl liblist-moreutils-perl libtext-diff-perl libwww-perl liburi-perl ngtcp2-client" ;;
     *) echo "unknown test for $EL: $t" >&2; exit 2 ;;
     esac
 done

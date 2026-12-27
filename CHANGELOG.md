@@ -251,6 +251,10 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **A test no longer fails for a bug of its client.** `tests/t/cfm_tls_tuple.t` 3 sends
+  two HTTP/3 requests on one connection. Debian 13's curl at times never sends what
+  the second one refers to, and waits for ever, with nginx.org's own nginx too. The
+  case now uses Debian's `ngtcp2-client`. Nothing changes on a node.
 - **The certificate store loads again when a worker is killed while loading
   it.** With nothing loaded yet (a restart), a worker stopped in the middle, by
   the kernel's out-of-memory killer for one, left the store empty until the
