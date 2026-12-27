@@ -329,16 +329,15 @@ pub fn admin_action(r: &Req) -> Option<Said> {
 
 /// 530. Its lists: the words crawlers name themselves by; those of browsers inside apps;
 /// and those of the apps whose links open in one. Number 1: such a browser.
-pub fn cart_crawl(r: &Req, lists: &[List]) -> Option<Said> {
-    const FIELD: &str = "add-to-cart";
+pub fn cart_crawl(r: &Req, lists: &[List], field: &str) -> Option<Said> {
     let get = [&b"get"[..], b"head"].iter().any(|m| r.q.method.eq_ignore_ascii_case(m));
-    let seen = || r.query().len() > r.q.body_budget || has(r.all(), FIELD);
+    let seen = || r.query().len() > r.q.body_budget || has(r.all(), field);
     if !get || r.query().is_empty() || !seen() {
         return None;
     }
     let mut adds = false;
     r.each_of(From::Query, |f| {
-        adds = adds || &*php_name(&f.name) == FIELD.as_bytes() && f.value().iter().any(u8::is_ascii_digit);
+        adds = adds || &*php_name(&f.name) == field.as_bytes() && f.value().iter().any(u8::is_ascii_digit);
     });
     if !adds {
         return None;

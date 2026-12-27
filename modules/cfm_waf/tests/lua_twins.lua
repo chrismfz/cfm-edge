@@ -356,6 +356,50 @@ function checks.requests(s)
     return table.concat(out, " ")
   end)(s:sub(at))
 end
+-- tests/clients.rs: what a client does at a login and at XML-RPC, what cfm_body says, a proxy
+-- without a client. Five values (`unread` or nothing, the client, the connection, `1` where
+-- the client is a proxy, cfm_body's line), the body, then as `headed` has them. A counter is
+-- over its threshold at once: so what is said is what counts.
+local shd = inner(inner(det.detect_auth_burst, "window_count"), "shd")
+local counted = {}
+shd.incr = function(_, key) counted[#counted + 1] = key return 1e6 end
+local function clients(s)
+  local v, at = {}, 1
+  for i = 1, 6 do
+    local n, e = s:match("^(%d+):()", at)
+    v[i], at = s:sub(e, e + n - 1), e + n
+  end
+  local is, ip, peer, proxy, line, body = unpack(v)
+  return headed(function(h, method, uri, raw, query)
+    local out = {}
+    local function say(id, tag, n) if tag then out[#out + 1] = id .. "=" .. tag .. (n > 0 and "/" .. n or "") end end
+    local tag = det.detect_cf_noclient(ip, peer, "", h, function(a) return a:lower() == ip:lower() and proxy == "1" end)
+    if tag then say(337, tag:gsub(":CFW", ""), tag:find(":CFW") and 1 or 0) end
+    local facts = det.parse_body_facts(line)
+    if facts and method:lower() == "post" and body ~= "" then
+      say(418, det.detect_body_facts_past(facts, raw, query), 0)
+      say(419, det.detect_body_facts_disguise(facts), 0)
+      if facts.glued then say(420, "GLUED", 0) end
+    end
+    local jetpack = "192.0.64.1"
+    assert(det.is_jetpack_ip(jetpack) and not det.is_jetpack_ip("203.0.113.9"))
+    if is ~= "unread" then say(501, det.detect_auth_burst("203.0.113.9", nil, uri, method, {}, query, body, h), 0) end
+    counted = {}
+    tag = det.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, {})
+    say(502, tag, det.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, nil) and 1 or 0)
+    assert((#counted == 1) == (tag == "AUTH_WP_LOGIN_HEAD"))
+    local function legit(...) return det.is_known_legit_xmlrpc(uri, query, h, body, jetpack) and 2 or 0 end
+    local real
+    tag, real = det.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
+    say(tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510, tag, legit() + (real and 1 or 0))
+    say(512, det.detect_xmlrpc_post_burst("203.0.113.9", nil, uri, method, {}, query, h, body), legit())
+    local wish, app = det.detect_wc_cart_get_crawl(method:lower(), query, h, u.header_string(h.cookie), "example.gr",
+      function() return u.normalize(u.cap(query, u.body_budget(h)) .. "&") end, "add_to_wishlist")
+    say(531, wish, app and 1 or 0)
+    return table.concat(out, " ")
+  end)(s:sub(at))
+end
+checks.clients = clients
 -- the fields as PHP registers them (tests/fields.rs): each_request_field and
 -- each_multipart_field, every pair, then every file with where its content stands
 local each_field = inner(det.php_request_fields, "each_request_field")

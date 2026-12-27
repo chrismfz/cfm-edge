@@ -25,7 +25,10 @@
 #   15    the 17 rules on uploads, multipart bodies and Magento: a tag of each, and a body
 #         that says no length;
 #   16    base64 inside base64, and a shell's redirection in the query;
-#   17    YOOtheme's customizer: a tag of each, and what is an administrator's.
+#   17    YOOtheme's customizer: a tag of each, and what is an administrator's;
+#   18, 21  a login, XML-RPC and a wishlist: the tag, and what the number says;
+#   19    a client that is a proxy; and a caller of engine 13's, who does not say;
+#   20    what cfm_body says of a body, as the variable has it.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -47,6 +50,7 @@ our @WHOLE = map { join "", fixture("rule-$_.json") } 329, 333, 440, 503, 530, 1
     10029, 10030, 10034 .. 10037, 10042, 10043;
 our @PARTS = map { join "", fixture("rule-$_.json") } 10001 .. 10003, 10014, 10016, 10021, 10022, 10024, 10027, 10028, 10031, 10033,
     10038 .. 10041, 10044;
+our @CLIENT = map { join "", fixture("rule-$_.json") } 337, 418 .. 420, 501, 502, 510 .. 512, 531;
 our @SIX = map { join "", fixture("rule-$_.json") } 104, 336, 410, 413, 602, 612;
 sub on { my ($id, $t, $m) = @_;
     qq({"id": $id, "tag": "T$id", "phase": "request", "where": [{"t": "$t"}], "match": [$m]}) }
@@ -66,6 +70,8 @@ our $HttpConfig = <<'_EOC_';
                 size_t body_budget;
                 uint32_t body_flags, reserved;
                 size_t body_read;
+                cfm_waf_str_t client, peer, facts;
+                uint32_t client_flags, reserved2;
             } cfm_waf_request_t;
             typedef struct {
                 uint32_t id, number, flags, offset;
@@ -84,7 +90,8 @@ our $HttpConfig = <<'_EOC_';
             q.size, a.size = of.size or ffi.sizeof(q), of.out or ffi.sizeof(a)
             q.max_headers, q.body_budget = of.max or 0, of.budget or 0
             q.body_flags, q.body_read = of.flags or 0, of.read or 0
-            for _, k in ipairs{"method", "uri", "raw_uri", "query", "host", "cookie", "body"} do
+            q.client_flags = of.proxy or 0
+            for _, k in ipairs{"method", "uri", "raw_uri", "query", "host", "cookie", "body", "client", "peer", "facts"} do
                 local v = of[k]
                 if v then q[k].data, q[k].len = ffi.cast("const unsigned char *", v), #v end
             end
@@ -123,7 +130,7 @@ our $All = <<'_EOC_';
         ngx.say(ask(q)) ngx.exit(200)
     }
 _EOC_
-# with its body; /nine and /ten: as those engines' callers
+# with its body; /nine, /ten and /thirteen: as those engines' callers
 our $Body = <<'_EOC_';
     client_body_buffer_size 64k; # a body in a file is none to get_body_data()
     access_by_lua_block {
@@ -132,9 +139,13 @@ our $Body = <<'_EOC_';
         q.raw_uri, q.query, q.body, q.budget = ngx.var.request_uri, ngx.var.args, ngx.req.get_body_data(), 8192
         q.cookie, q.flags, q.read = ngx.var.http_cookie, tonumber(ngx.var.http_x_flags), tonumber(ngx.var.http_x_read)
         if q.flags then q.body = nil end
-        local old = ({ ["/nine"] = "body", ["/ten"] = "body_flags" })[q.uri]
+        q.client, q.peer, q.proxy = ngx.var.http_x_client, ngx.var.http_x_peer, tonumber(ngx.var.http_x_proxy)
+        q.facts = ngx.var.cfm_body_facts
+        local old = ({ ["/nine"] = "body", ["/ten"] = "body_flags", ["/thirteen"] = "client" })[q.uri]
         if old then q.size = require("ffi").offsetof("cfm_waf_request_t", old) end
-        ngx.say((ask(q):gsub("=[^@]*@%d+", ""))) ngx.exit(200)
+        local said = ask(q):gsub("=[^@]*@%d+", "")
+        ngx.header.x_said = q.method == "HEAD" and said or nil
+        ngx.say(said) ngx.exit(200)
     }
 _EOC_
 sub post { my ($path, $b, $ct, @h) = @_;
@@ -542,5 +553,73 @@ sub change { ::post("/", "customizer=" . encode_base64($_[0], "") . "&customizer
  ::get("/administrator/?p=customizer", "Accept: text/html"), ::get("/?p=custom")]
 --- response_body eval
 ["1 10045:CALL\n", "1 10045:CALL\n", "0\n", "1 10045:PHP\n", "1 10045:GUEST_TOKEN\n", "1 10045:TOKEN\n", "1 10045:TOKEN\n", "0\n", "0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 18: logins, XML-RPC and a wishlist
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::CLIENT)
+--- raw_requests eval
+sub rpc { ::post($_[1] // "/xmlrpc.php", "<?xml version=\"1.0\"?><methodCall><methodName>$_[0]</methodName></methodCall>", "text/xml") }
+[::post("/wp-login.php", "log=a&pwd=b", undef, "User-Agent: x"), ::post("/wp-login.php", "a=1", undef, "User-Agent: x"),
+ ::post("/admin/", "login[username]=a&login[password]=b"), ::post("/api/login", '{"password": 1}', "application/json"),
+ ::post("/user/login", "y" x 32768), ::post("/user/login", "a=1", undef, "X-Flags: 2"),
+ ::post("/wp-login.php", "a=1"),
+ rpc("wp.getUsersBlogs"), rpc("system&#46;multicall"), rpc("pingback.ping"), rpc("pingback.ping", "/xmlrpc.php?for=jetpack"),
+ ::get("/shop/?add_to_wishlist=9")]
+--- response_body eval
+["1 501:AUTH_WP_LOGIN\n", "0\n", "1 501:AUTH_MAGENTO_ADMIN\n", "1 501:AUTH_LOGIN_POST\n", "1 501:AUTH_DRUPAL_LOGIN\n", "0\n",
+ "1 502:AUTH_WP_LOGIN_NO_UA_REF#1\n",
+ "1 512:AUTH_WP_XMLRPC_POST_BURST\n", "2 510:AUTH_WP_XMLRPC_MULTICALL 512:AUTH_WP_XMLRPC_POST_BURST\n",
+ "2 511:AUTH_WP_XMLRPC_PINGBACK#1 512:AUTH_WP_XMLRPC_POST_BURST\n", "2 511:AUTH_WP_XMLRPC_PINGBACK#3 512:AUTH_WP_XMLRPC_POST_BURST#2\n",
+ "1 531:NO_REFERER\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 19: a client that is a proxy
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::CLIENT)
+--- raw_requests eval
+sub from { my ($path, $client, $peer, $proxy, @h) = @_; ::get($path, "X-Client: $client", "X-Peer: $peer", "X-Proxy: $proxy", @h) }
+[from("/", "172.70.1.1", "172.70.1.1", 1), from("/", "172.70.1.1", "172.70.1.1", 1, "CF-Worker: a.dev"), from("/", "192.0.2.1", "192.0.2.1", 0),
+ from("/", "192.0.2.1", "172.70.1.1", 0), from("/", "2a06:98c0:3600::103", "172.70.1.1", 1), from("/", "172.70.2.2", "172.70.1.1", 1),
+ from("/thirteen", "172.70.1.1", "172.70.1.1", 1), ::get("/")]
+--- response_body eval
+["1 337:NOCLIENT\n", "1 337:NOCLIENT#1\n", "0\n", "0\n", "1 337:WORKER\n", "1 337:CF_CLIENT\n", "0\n", "0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 20: what cfm_body says
+--- http_config eval: $::On . "    cfm_body on;\n"
+--- config eval: $::Body
+--- user_files eval: ::rules(@::CLIENT)
+--- raw_requests eval
+my $far = ("x" x 33000) . '<?php system($_GET[1]);';
+[::parts("/", [["a", "a.txt", $far]]), ::parts("/", [["a", undef, $far]]), ::parts("/", [["a", "a.txt", "<?php eval(1);"]]),
+ ::parts("/", [["a", "a.php", "\xff\xd8\xff\xe0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0"]]),
+ ::post("/wp-admin/admin-ajax.php", "newcontent=$far"), ::post("/", "a=$far"), ::post("/thirteen", "a=$far"), ::post("/", "a=1")]
+--- response_body eval
+["1 418:PAST_PHP_TAG_FILE\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "1 419:DISGUISE\n", "0\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "0\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: wp-login.php asked for by a HEAD: a tool's, and one that only counts
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::CLIENT)
+--- raw_requests eval
+[::by("HEAD /wp-login.php"), ::by("HEAD /wp-login.php", "User-Agent: Mozilla/5.0", "Accept: */*"), ::by("HEAD /a.php")]
+--- response_headers eval
+["X-Said: 1 502:AUTH_WP_LOGIN_HEAD#1", "X-Said: 1 502:AUTH_WP_LOGIN_HEAD", "X-Said: 0"]
 --- no_error_log
 [error]

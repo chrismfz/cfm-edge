@@ -19,12 +19,19 @@
 //!                               one, and it read none (there may be none) */
 //!     uint32_t reserved;     /* 0 */
 //!     size_t body_read;      /* how much of a body it reads at most; 0: 32768 */
+//!     /* since engine 14; a caller whose size ends in front of them says none of it */
+//!     cfm_waf_str_t client;  /* the client's address and ... */
+//!     cfm_waf_str_t peer;    /* ... the connection's, as text */
+//!     cfm_waf_str_t facts;   /* $cfm_body_facts as the caller read it */
+//!     uint32_t client_flags; /* 1: the client's address is a proxy the edge trusts */
+//!     uint32_t reserved2;    /* 0 */
 //! } cfm_waf_request_t;       /* data NULL: the caller does not say */
 //! typedef struct {
 //!     uint32_t id, number, flags, offset;
 //!     cfm_waf_str_t tag, value;
 //! } cfm_waf_hit_t;           /* number: what a check counted (201: the score, 102:
-//!                               the length, 307: 1 for one from elsewhere, …), else 0;
+//!                               the length, 307: 1 for one from elsewhere, …; what 337,
+//!                               502, 510 to 512 and 531 say with it: src/login.rs), else 0;
 //!                               flags: 0 so far */
 //! typedef struct {
 //!     uint32_t size;         /* sizeof of this struct */
@@ -96,14 +103,23 @@ pub struct In {
     body_flags: u32,
     reserved: u32,
     body_read: usize,
+    client: Str,
+    peer: Str,
+    facts: Str,
+    client_flags: u32,
+    reserved2: u32,
 }
 
-/// Engine 9's struct ends here, and engine 10's there.
+/// Engine 9's struct ends here, engine 10's and engine 11's there.
 const FIRST_IN: usize = core::mem::offset_of!(In, body);
 const SECOND_IN: usize = core::mem::offset_of!(In, body_flags);
+const THIRD_IN: usize = core::mem::offset_of!(In, client);
+/// and engine 14's (its last field is 4 bytes)
+const FOURTH_IN: usize = core::mem::offset_of!(In, reserved2) + 4;
 const BODY_LATER: u32 = 1;
 const BODY_UNREAD: u32 = 2;
 const BODY_UNMEASURED: u32 = 4;
+const CLIENT_PROXY: u32 = 1;
 
 #[repr(C)]
 pub struct HitOut {
@@ -173,9 +189,13 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             true => (None, 0),
             false => ((*q).body.get(), (*q).body_budget),
         };
-        let (flags, body_read) = match size < size_of::<In>() {
+        let (flags, body_read) = match size < THIRD_IN {
             true => (0, 0),
             false => ((*q).body_flags, (*q).body_read),
+        };
+        let (client, peer, facts, who) = match size < FOURTH_IN {
+            true => (None, None, None, 0),
+            false => ((*q).client.get(), (*q).peer.get(), (*q).facts.get(), (*q).client_flags),
         };
         let hs = headers(r);
         if (*q).max_headers != 0 && hs.len() > (*q).max_headers as usize {
@@ -194,6 +214,10 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             body_unread: flags & BODY_UNREAD != 0,
             body_unmeasured: flags & BODY_UNMEASURED != 0,
             body_read,
+            client,
+            peer,
+            proxy: who & CLIENT_PROXY != 0,
+            facts,
             headers: &hs,
         });
         // at most cfm_waf's FAULTS lines a rule and worker, and as many for what

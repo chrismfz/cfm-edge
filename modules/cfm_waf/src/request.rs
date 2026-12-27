@@ -56,6 +56,13 @@ pub struct Asked<'a> {
     /// how much of a body the caller reads at most: CFM's `waf_body_max_len`; 0: that as
     /// it ships
     pub body_read: usize,
+    /// the client's address and that of the connection, as the Lua has them
+    pub client: Option<&'a [u8]>,
+    pub peer: Option<&'a [u8]>,
+    /// The client's address is one of the proxies the edge trusts.
+    pub proxy: bool,
+    /// `$cfm_body_facts`, if the Lua got one
+    pub facts: Option<&'a [u8]>,
     /// every request header line in order, names as sent
     pub headers: &'a [(&'a [u8], &'a [u8])],
 }

@@ -1,0 +1,4 @@
+{"id": 510, "name": "rule_xmlrpc_multicall",
+ "description": "XML-RPC: many calls in one, or a method that cannot be seen (number 2: it says it is Jetpack)",
+ "rev": 1, "tag": "AUTH_WP_XMLRPC_MULTICALL", "tags": ["WAF_AUTH_BURST"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "xmlrpc_multicall"}]}

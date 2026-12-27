@@ -88,6 +88,10 @@
 //! Since engine 13, of `phase: request`: base64 inside base64 ([`crate::nested`]), a shell's
 //! redirection in the query and a change of YOOtheme's customizer ([`crate::customizer`]).
 //!
+//! Since engine 14, of `phase: request`: what a client does at a login and at XML-RPC
+//! ([`crate::login`]; [`crate::rate`] counts it), the body as cfm_body read it
+//! ([`crate::facts`]), a proxy that names no client.
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -118,7 +122,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 13;
+pub const ENGINE: i64 = 14;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -601,6 +605,7 @@ fn ways(g: &Gate) -> Vec<Vec<Need>> {
         Place::Query => Src::Query,
         Place::Cookie => Src::Cookie,
         Place::Body => Src::Body,
+        Place::Facts => Src::Facts,
         Place::Header(n) => Src::Header(n.into()),
     };
     match *g {
@@ -609,6 +614,7 @@ fn ways(g: &Gate) -> Vec<Vec<Need>> {
         Gate::LongAt(p, n) => vec![vec![Need::Long(src(p), n)]],
         Gate::Pair(n) => vec![vec![Need::Pair(n)]],
         Gate::Multipart => vec![vec![Need::Multipart]],
+        Gate::Proxy => vec![vec![Need::Proxy]],
         Gate::Methods(l) => vec![vec![Need::Method(strings(l))]],
         Gate::Field(l, value) => {
             let mut all = vec![vec![Need::NotWhole]];

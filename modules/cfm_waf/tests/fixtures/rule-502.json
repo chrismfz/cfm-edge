@@ -1,0 +1,4 @@
+{"id": 502, "name": "rule_auth_wp_checks",
+ "description": "WordPress's login asked for as no browser does (number 0: it only counts)",
+ "rev": 1, "tag": "AUTH_WP_LOGIN_HEAD", "tags": ["WAF_AUTH_BURST"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "wp_login_probe"}]}

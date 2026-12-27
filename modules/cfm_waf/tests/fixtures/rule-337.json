@@ -1,0 +1,4 @@
+{"id": 337, "name": "rule_cf_noclient",
+ "description": "A request from Cloudflare that names no client of its own: nobody, a Worker, or one of Cloudflare's addresses (number 1: it says a Worker sent it)",
+ "rev": 1, "tag": "CF_NOCLIENT", "tags": ["WAF_CF_NOCLIENT"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "proxy_no_client"}]}

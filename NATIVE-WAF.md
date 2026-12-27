@@ -775,8 +775,9 @@ become targets, or gates in the Lua until phase 4:
    the rules. They read no difficult bytes; what they need is a counter the
    module keeps in shared memory, by the same client key as today (an IPv6
    client is its /64), that a reload does not empty (a hot upgrade does, as it
-   does the Lua's: `NATIVE-WAF-REQUEST.md`, "Counters"). `rate` says the same
-   thing as data.
+   does the Lua's: `NATIVE-WAF-REQUEST.md`, "Counters"). Built in engine 14 as
+   `cfm_waf_rate_v1`, which the Lua calls with its own window; `rate` as data waits
+   for a rule that needs it.
 3. **A body that was not read, was cut, or is too big.** 10022, 10028, 10034,
    10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
    `body_len` and an `unread` status, read in the phase-3 variable after the

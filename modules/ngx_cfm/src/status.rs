@@ -3,8 +3,8 @@
 //! address of its admin, and CFM looks for the name in the binary to know
 //! that `cfm_geo_table` and its status are there.
 //!
-//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true}}`. A part that has no status yet (`certs`, `waf`,
-//! `body`) is not in it: absent is "not reported", never "off". It holds
+//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"waf":{"rate_lost":0}}`. A part that has no status
+//! (`certs`, `body`; `waf` without `cfm_waf_rules`) is not in it: absent is "not reported", never "off". It holds
 //! counts, times, sizes, a path and reasons, nothing of any visitor. It reads
 //! the shared memory without a lock and walks over no table.
 
@@ -51,6 +51,9 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     crate::geo::status(&mut o);
     o.push_str(r#","fp":"#);
     crate::fp::status(&mut o);
+    if let Some(n) = crate::waf_rate::lost() {
+        let _ = write!(o, r#","waf":{{"rate_lost":{n}}}"#);
+    }
     o.push('}');
     if !out.is_null() && o.len() <= cap {
         // SAFETY: the caller's buffer, large enough

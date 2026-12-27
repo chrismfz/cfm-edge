@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use crate::body::control;
+use crate::client::no_client;
 use crate::fields::{content_type, media};
 use crate::heads::near;
 use crate::request::Asked;
@@ -35,6 +36,8 @@ pub(crate) enum Src {
     Method,
     /// the body as it was sent; only for [`Need::Long`]
     Body,
+    /// what cfm_body says of it
+    Facts,
     /// what is made of the path, the query and the body; only for [`Need::Words`]
     Text(Text),
     /// every line of that name
@@ -85,6 +88,8 @@ pub(crate) enum Need {
     NotWhole,
     /// a POST with a multipart body
     Multipart,
+    /// a client that is a proxy
+    Proxy,
     /// all of one of these
     Any(Vec<Vec<Need>>),
 }
@@ -117,6 +122,7 @@ enum Kind {
     Or,
     NotWhole,
     Multipart,
+    Proxy,
     Words,
     BlankOr,
     Long,
@@ -143,9 +149,9 @@ struct Step {
     data: u128,
 }
 
-/// The sources that are no header: seven, and the texts from [`TEXT`] on.
+/// The sources that are no header: eight, and the texts from [`TEXT`] on.
 const FIXED: usize = TEXT + TEXTS;
-const TEXT: usize = 7;
+const TEXT: usize = 8;
 const NAMES: usize = 64;
 /// The strings' groups, a bit each.
 const GROUPS: usize = 128;
@@ -437,6 +443,7 @@ impl Gates {
             Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
             Need::NotWhole => push(Kind::NotWhole, 0, 0),
             Need::Multipart => push(Kind::Multipart, 0, 0),
+            Need::Proxy => push(Kind::Proxy, 0, 0),
             Need::Any(_) => {} // above
         }
     }
@@ -523,6 +530,7 @@ impl Names {
             Src::Cookie => 4,
             Src::Method => 5,
             Src::Body => 6,
+            Src::Facts => 7,
             Src::Text(t) => TEXT + *t as usize,
             Src::Header(n) => FIXED + self.add(n)?,
         })
@@ -638,6 +646,7 @@ impl Seen<'_> {
                 self.multipart.set(Some(m));
                 m
             }),
+            Kind::Proxy => no_client(self.q).is_some(),
             Kind::Words => self.within(usize::from(s.at)) & s.data != 0,
             Kind::BlankOr => {
                 let bit = 1 << (usize::from(s.at) - FIXED);
@@ -712,6 +721,7 @@ impl Seen<'_> {
             4 => q.cookie,
             5 => Some(q.method),
             6 => q.body,
+            7 => q.facts,
             _ => {
                 let i = src - FIXED;
                 if self.there >> i & 1 == 0 {

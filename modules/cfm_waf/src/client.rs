@@ -2,6 +2,27 @@
 //! and 612, twins of `detect_ip_host` and `detect_fetch_metadata_missing`
 //! (`cfm_waf_detectors.lua`). What is a list there stands in the rules file.
 
+use crate::checks::Said;
+use crate::request::Asked;
+use crate::rules::first_header;
+
+/// Rule 337, `detect_cf_noclient`: a request from Cloudflare that names no client of its own.
+/// The number: 1, it came from a Worker.
+pub(crate) fn no_client(q: &Asked) -> Option<Said> {
+    // the address of every Worker's own requests
+    const WORKER: &[u8] = b"2a06:98c0:3600::103";
+    let (client, peer) = (q.client?, q.peer?);
+    let tag = match client == peer {
+        _ if client.is_empty() || peer.is_empty() => return None,
+        true if q.proxy => "NOCLIENT",
+        false if client.eq_ignore_ascii_case(WORKER) => "WORKER",
+        false if q.proxy => "CF_CLIENT",
+        _ => return None,
+    };
+    let number = u32::from(!first_header(q.headers, b"cf-worker").is_empty());
+    Some(Said { number, ..Said::tag(tag) })
+}
+
 /// The digits `s` opens with, and what follows them.
 fn digits(s: &[u8]) -> (&[u8], &[u8]) {
     s.split_at(s.iter().take_while(|c| c.is_ascii_digit()).count())
