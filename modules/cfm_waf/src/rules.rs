@@ -39,7 +39,8 @@
 //! ([`crate::hidden`]).
 //!
 //! A check whose rule CFM removed leaves the engine without a new number: a file that
-//! still names it has that rule left out, and its Lua twin decides.
+//! still names it has that rule left out, and its Lua twin decides. CFM reports that as a
+//! fault, so its rule goes first (NATIVE-WAF.md, "Compatibility").
 //!
 //! Since engine 5:
 //! - the checks `php_webshell_score`, `obfuscation_score` and

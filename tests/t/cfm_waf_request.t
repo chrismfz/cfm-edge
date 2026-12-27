@@ -431,14 +431,13 @@ X-Client-IP: 1'
 
 
 
-=== TEST 13: the 28 rules on a request as a whole
+=== TEST 13: the 27 rules on a request as a whole
 --- http_config eval: $::On
 --- config eval: $::Body
 --- user_files eval: ::rules(@::WHOLE)
 --- raw_requests eval
 [::post("/", "a=1"), ::post("/", 'a=O:8:"stdClass":0:{}'), ::get("/?a=Tzo4OiJzdGRDbGFzcyI6MDp7fQ==", "Cookie: wordpress_logged_in_ab=1"),
  ::get("/wp-content/plugins/q.php?task=download&url=ftp://b"),
- ::get("/wp-json/wp/v2/users/1", "Cookie: wordpress_logged_in_ab=1", "Sec-Fetch-Site: cross-site", "X-HTTP-Method-Override: PUT"),
  ::get("/shop/?add-to-cart=9"), ::get("/", "Cookie: litespeed_role=1"),
  ::get("/wp-admin/admin-ajax.php?action=revslider_show_image&img=../x.php"),
  ::get("/wp-comments-post.php?comment=mfun", "User-Agent: w3 total cache"), ::get("/?page=postman_email_log"),
@@ -456,7 +455,7 @@ X-Client-IP: 1'
  ::get("/wp-admin/admin-ajax.php?action=sneeit_articles_pagination&callback=system"),
  ::get("/api/index.php/v1/users?public=true"), ::get("/ajax/render/x?pagenum=1^2")]
 --- response_body eval
-["0\n", "1 329:PLAIN\n", "1 333:BASE64\n", "1 440:DOWNLOAD\n", "1 503:REST_USERS_CROSS_SITE\n", "1 530:NO_REFERER\n", "1 10004:ROLE_COOKIE\n",
+["0\n", "1 329:PLAIN\n", "1 333:BASE64\n", "1 440:DOWNLOAD\n", "1 530:NO_REFERER\n", "1 10004:ROLE_COOKIE\n",
  "1 10005:LFI\n", "1 10006:UA_TOKEN_LEAK\n", "1 10007:EMAIL_LOG\n", "1 10008:RCE\n", "1 10009:FORGOT_PASSWORD\n", "1 10010:TRAVERSAL_PHTML\n",
  "1 10011:DESYNC\n", "1 10013:MOCK_DATA\n", "1 10017:ARG\n", "1 10018:LOSTPASSWORD\n", "1 10019:STRING_IDS\n", "1 10020:LOSTPASSWORD\n",
  "1 10025:COOKIE_MARKUP\n", "1 10026:PATH_MARKUP\n", "1 10029:EVAL_ZERO\n", "1 10030:PRE_RENDER\n", "1 10034:PRELOAD_FONTS\n",

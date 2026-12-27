@@ -1666,6 +1666,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 | older (no file) | with engine | no directive, nothing loaded, costs nothing |
 | with file | older (no `cfm_waf_v1`) | the deploy writes no directive; every rule stays Lua |
 | with file | with engine, older `engine_min` | the newer rules are not loaded; their Lua decides |
+| older, its file names a check the engine has dropped | with engine | that rule is not loaded, its Lua decides; `edge_health` warns and `cfm edge waf on` refuses until CFM is upgraded. So a rule goes from CFM first, and its check from the engine after that |
 | rolled back | with engine | the file and directive stay, and the old Lua ignores the variable: harmless |
 | any | **downgraded** below the engine | see below |
 | any | hot upgrade (USR2) | the new master loads the file at its own config load; old workers keep their set until they drain |
