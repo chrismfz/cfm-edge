@@ -68,6 +68,10 @@ fn it_makes_none() {
     assert!(mint(&Bound { secret: b"", ..B }, NOW, b"n", &digest).is_none());
     assert!(mint(&B, NOW, b"", &digest).is_none());
     assert!(mint(&B, 0, b"n", &digest).is_none());
+    assert!(mint(&B, NOW, b" ", &digest).is_none());
+    assert!(mint(&B, 1_000_000_000_000_000, b"n", &digest).is_none());
+    let last = mint(&B, 999_999_999_999_999, b"n", &digest).unwrap();
+    assert_eq!(check(&last, &B, NOW, &digest), Verdict::Ok);
     assert!(mint(&B, NOW, b"a|b", &digest).is_none());
     assert!(mint(&Bound { host: b"a|b", ..B }, NOW, b"n", &digest).is_none());
     assert!(mint(&Bound { host: &[b'a'; MAX_TOKEN], ..B }, NOW, b"n", &digest).is_none());
@@ -108,6 +112,15 @@ fn the_form_of_a_token() {
         r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC""#,
         r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\ud800"}"#,
         r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\q"}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\ud83dx"}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\ud83d\ud83d"}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\ud83d\ue000"}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":"\u00g0"}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":1000000000000000}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","x":true}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","Exp":1}"#,
+        r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC","IP":"x"}"#,
+        "{\"v\":\"1\",\"exp\":$EXP,$REST,\"hmac\":\"$MAC\",\"x\":\"a\nb\"}",
         " ",
         "{}",
     ] {
@@ -116,6 +129,26 @@ fn the_form_of_a_token() {
     let t = signed(r#"{"v":"1","exp":$EXP,$REST,"hmac":"$MAC"}"#);
     assert_eq!(check(&[&t[..], b"="].concat(), &B, NOW, &digest), Verdict::BadSig);
     assert_eq!(check(&vec![b'A'; MAX_TOKEN + 1], &B, NOW, &digest), Verdict::BadSig);
+}
+
+/// `\u` escapes, a pair of halves included, are the character they name.
+#[test]
+fn escapes_in_a_host() {
+    let b = Bound { host: "a\u{1f600}\u{e9}".as_bytes(), ..B };
+    let t = mint(&b, NOW + 9, b"n", &digest).unwrap();
+    assert_eq!(check(&t, &b, NOW, &digest), Verdict::Ok);
+    let mac = hmac(b.secret, "1|1800000009|203.0.113.7|a\u{1f600}\u{e9}|web|n".as_bytes(), &digest);
+    let mac: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+    let json = format!(
+        r#"{{"v":"1","exp":1800000009,"ip":"203.0.113.7","host":"a\ud83d\uDE00\u00e9","scope":"web","nonce":"n","hmac":"{mac}"}}"#
+    );
+    assert_eq!(check(&b64(json.as_bytes()), &b, NOW, &digest), Verdict::Ok);
+}
+
+#[test]
+fn a_time_before_the_epoch() {
+    let ended = signed(r#"{"v":"1","exp":0,$REST,"hmac":"$MAC"}"#);
+    assert_eq!(check(&ended, &B, -5, &digest), Verdict::Expired);
 }
 
 #[test]

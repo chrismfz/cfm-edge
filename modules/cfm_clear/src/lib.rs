@@ -42,6 +42,9 @@ pub struct Bound<'a> {
 
 const V: &[u8] = b"1";
 
+/// The last time a token can carry: 15 digits, all of them whole in the Lua's numbers.
+const MAX_EXP: i64 = 999_999_999_999_999;
+
 /// Is `token` valid for `b` at `now` (Unix time)?
 pub fn check(token: &[u8], b: &Bound, now: i64, sha: Sha256) -> Verdict {
     if token.is_empty() {
@@ -74,7 +77,7 @@ pub fn check(token: &[u8], b: &Bound, now: i64, sha: Sha256) -> Verdict {
         return Verdict::ScopeMismatch;
     }
     // `|` parts the fields in what is signed: no field may hold one
-    if t.nonce.is_empty() || parted(&[&t.ip, &t.host, &t.scope, &t.nonce]) {
+    if trim(&t.nonce).is_empty() || parted(&[&t.ip, &t.host, &t.scope, &t.nonce]) {
         return Verdict::BadSig;
     }
     let Some(mac) = unhex(&t.hmac) else {
@@ -90,7 +93,7 @@ pub fn check(token: &[u8], b: &Bound, now: i64, sha: Sha256) -> Verdict {
 
 /// A token for `b`, valid until `exp`. None: no secret, no nonce, or no such time.
 pub fn mint(b: &Bound, exp: i64, nonce: &[u8], sha: Sha256) -> Option<Vec<u8>> {
-    if b.secret.is_empty() || nonce.is_empty() || exp <= 0 {
+    if b.secret.is_empty() || trim(nonce).is_empty() || !(1..=MAX_EXP).contains(&exp) {
         return None;
     }
     let host = normalize_host(b.host);
@@ -245,6 +248,8 @@ fn quote(o: &mut Vec<u8>, s: &[u8]) {
     }
 }
 
+const NAMES: [&[u8]; 7] = [b"v", b"exp", b"ip", b"host", b"scope", b"nonce", b"hmac"];
+
 #[derive(Default)]
 struct Token {
     v: Vec<u8>,
@@ -258,7 +263,8 @@ struct Token {
 
 impl Token {
     /// One flat object of strings and plain integers, and nothing after it. A name given twice:
-    /// the last one, as both sides' JSON readers take it. A name it does not know is skipped.
+    /// the last one, as both sides' JSON readers take it. A name it does not know is skipped,
+    /// but for one of ours in other letter case, which Go's reader would take: refused.
     fn read(raw: &[u8]) -> Option<Token> {
         let mut t = Token::default();
         let mut r = Reader(raw);
@@ -266,6 +272,9 @@ impl Token {
         loop {
             let name = r.string()?;
             r.take(b':')?;
+            if NAMES.iter().any(|n| name != *n && name.eq_ignore_ascii_case(n)) {
+                return None;
+            }
             if r.peek()? == b'"' {
                 let v = r.string()?;
                 match name.as_slice() {
@@ -327,7 +336,7 @@ impl Reader<'_> {
         (self.next()? == c).then_some(())
     }
 
-    /// Digits, 15 at most, no leading zero.
+    /// Digits, 15 at most (`MAX_EXP`), no leading zero.
     fn integer(&mut self) -> Option<i64> {
         self.blanks();
         let n = self.0.iter().take_while(|c| c.is_ascii_digit()).count();

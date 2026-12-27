@@ -424,18 +424,21 @@ if [ "$NGX_CFM" = 1 ]; then
     clr_c="$(printf '{"v":"1","exp":%s,"ip":"%s","host":"example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$clr_exp" "$clr_ip" "$clr_mac" \
         | base64 -w0 | tr '+/' '-_' | tr -d =)"
     clr_get() { curl -s -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$1" -H 'Host: example.com' http://127.0.0.1:9080/clr || true; }
+    clr_ask() { clr_st="$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"clearance":{[^}]*}' || true)"; }
+    clr_same() { grep -oE '"same":[0-9]+' <<<"$clr_st" | cut -d: -f2; }
     clr_new=""; clr_st=""
     for _ in $(seq 1 20); do
         clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' || true)"
-        clr_get "${clr_c%??????}" >/dev/null
-        clr_st="$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"clearance":{[^}]*}' || true)"
+        clr_ask
         [ -n "$clr_new" ] && grep -q '"mint":[1-9]' <<<"$clr_st" && break
         sleep 0.2
     done
+    # by now the edge has the secret: one damaged cookie, one more alike
+    clr_before="$(clr_same)"; clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"; clr_ask
     echo "  clr   ${clr_st:-no clearance}"
     check "native clearance: CFM's Lua takes the cookie and makes a new one" test -n "$clr_new"
-    check "native clearance: the module says the same of the good and the damaged one" \
-        bash -c 'grep -qE "\"same\":([2-9]|[1-9][0-9])" <<<"$1"' _ "$clr_st"
+    check "native clearance: both refuse the damaged one" \
+        test "$(clr_same)" = "$((${clr_before:-0} + 1))" -a "$clr_dam" = 0
     check "native clearance: each takes the other's new one" grep -q '"mint":[1-9]' <<<"$clr_st"
     check "native clearance: no difference, no fault" \
         bash -c 'for k in differ mint_bad error odd reason; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$clr_st"

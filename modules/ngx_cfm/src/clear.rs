@@ -16,7 +16,8 @@
 //!
 //! `check`: 0 valid until after `now`; 1 no token, 2 no secret, 3 not one of ours, 4 expired,
 //! 5 another address, 6 another host, 7 another scope (`cfm_clear::Verdict`). The mint: the
-//! token's length, or -1, none made (no secret, no randomness, more than `cap`).
+//! token's length, or -1, none made (no secret, no such time, a `|` in a field, a token past 4096
+//! bytes or `cap`, no randomness).
 
 use core::ffi::c_int;
 use core::ptr;
@@ -27,6 +28,7 @@ use cfm_waf::sha256::digest;
 unsafe extern "C" {
     /// OpenSSL's; 1 when all `n` bytes are random.
     fn RAND_bytes(buf: *mut u8, n: c_int) -> c_int;
+    fn ERR_clear_error();
 }
 
 /// The caller's bytes; none for a null pointer.
@@ -95,6 +97,8 @@ pub unsafe extern "C" fn cfm_clear_mint_v1(
     let mut raw = [0u8; 16];
     // SAFETY: 16 bytes of ours
     if unsafe { RAND_bytes(raw.as_mut_ptr(), raw.len() as c_int) } != 1 {
+        // SAFETY: this thread's error queue, which nginx's next TLS call would report as its own
+        unsafe { ERR_clear_error() };
         return -1;
     }
     // SAFETY: the caller's strings, used only in this call

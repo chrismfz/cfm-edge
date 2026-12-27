@@ -24,7 +24,8 @@ every byte of it.
 
 Base64url of `{"v":"1","exp":…,"ip":…,"host":…,"scope":…,"nonce":…,"hmac":…}`, the HMAC-SHA256
 of `v|exp|ip|host|scope|nonce` under the node's secret. CFM's daemon makes it at a solve, the
-edge makes a new one on each accepted request, and both read both. A cookie made before the
+edge makes a new one on each accepted request (unless `CHALLENGE_COOKIE_REFRESH = 0`), and
+both read both. A cookie made before the
 move is good after it, and the other way round.
 
 ## The parts of `cfm_clearance.lua`
@@ -54,7 +55,8 @@ token can write it another way (below), and the Lua alone takes that.
 
 ## What is stricter than the Lua
 
-A token written as neither side writes one: a nested value, `null`, `exp` as `1.8e9`, `+`, `/`
+A token written as neither side writes one: a nested value, `null` or `true`, a number
+that is not 1 to 15 plain digits, one of its names in other letter case, `+`, `/`
 or `=` in the base64, more than 4096 characters. Only the holder of a good token can write its
 values so, and gains nothing: the native side refuses it.
 
