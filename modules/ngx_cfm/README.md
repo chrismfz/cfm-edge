@@ -361,15 +361,16 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 `$cfm_ja4`, `$cfm_ja4n` (the JA4 without the two extensions of a resumed
 connection) and `$cfm_qtp` (HTTP/3's transport parameters), as CFM's
 Lua computed them before (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
-http block says `cfm_fp off;`. CFM logs them; nothing decides from them.
+http block says `cfm_fp off;`. CFM logs these three; nothing decides from
+them.
 
 `$cfm_tls_tuple` is the tuple whose hash is CFM's `tls_fp` id:
 `1|protocol|ciphers|curves|ALPN|HTTP version|resumed`, the lists as nginx's
 `$ssl_ciphers` and `$ssl_curves` have them, cleaned and cut to 1024 bytes each and
-2048 in all by the rules of CFM's `cfm_tlsfp.lua`. The handshake's part is read at
+2048 in all by the rules of CFM's old Lua (`modules/cfm_fp/tests/cfm_tlsfp.lua`). The handshake's part is read at
 the connection's first request that asks and kept; the HTTP version is each
-request's. Shadow: CFM compares it with its own (`NATIVE-FP.md`, F5). A hello
-without a JA4 still has one.
+request's. A hello without a JA4 still has one. CFM's fingerprint policies and its
+group challenge act on it (`NATIVE-FP.md`, F6): with `cfm_fp off;` they do not.
 
 nginx's ClientHello callback calls the module first (`patches/nginx/0008`), on
 every TLS and QUIC listener, with an `ssl_client_hello_by_lua` block or
