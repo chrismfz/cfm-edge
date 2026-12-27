@@ -82,7 +82,8 @@ a canary**.
   fuzz-body` before it reaches a canary, and an input the fuzzer ever failed
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
-  `cfm_geo` change `make fuzz-geo`, and a `cfm_fp` change `make fuzz-fp`.
+  `cfm_geo` change `make fuzz-geo`, and a `cfm_fp` change `make fuzz-fp`. A
+  change to the SYN parser (`patches/nginx/0004`) runs `make fuzz-syn`.
   `cfm_fp` (the ClientHello's fingerprints, NATIVE-FP.md) is the one part that is
   ON unless the config says `cfm_fp off;`. Its hook
   (`patches/nginx/0008`, without which `ngx_cfm` does not link) returns nothing,

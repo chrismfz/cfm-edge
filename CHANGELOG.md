@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`$cfm_syn`: the client's TCP SYN in CFM's own layout** (NATIVE-FP.md, "The
+  SYN's own layout"): `mstnw/64240/1460/7/57/d`, the options as letters, then
+  window, MSS, scale, TTL and flags. `$cfm_tcpfp` stays as it is and still feeds
+  every decision; a CFM of the same day compares the two (`edge_health`,
+  `native-fp`), an older one ignores the new one.
 - **`$cfm_tls_tuple`: what CFM's `tls_fp` id is made of, built by the edge
   (NATIVE-FP.md, F5).** Shadow: CFM's Lua still builds its own and uses it. A CFM
   with the comparison counts whether the two are the same, byte for byte
