@@ -442,7 +442,7 @@ has_quic() { [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_RE
 if [ "$NGX_CFM" = 1 ]; then
     fp_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$fp_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_seen":{[^}]*}' || true)"; }
+    fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_seen":{[^{}]*\({[^{}]*}[^{}]*\)*}' || true)"; }
     fp_pan="$(curl -sk --max-time 5 --http1.1 https://127.0.0.1:12083/ || true)"
     check "native fingerprints: the panel ports have the edge's, which CFM's readers get (${fp_pan:-no answer})" \
         grep -qE '^(t1[23]i[0-9]{4}h1_[0-9a-f]{12}_[0-9a-f]{12}) \1$' <<<"$fp_pan"
@@ -464,6 +464,21 @@ if [ "$NGX_CFM" = 1 ]; then
     check "native fingerprints: the panel ports counted" grep -q '"panel":1[,}]' <<<"$fp_st"
     check "native fingerprints: no connection without" \
         bash -c 'for k in none panel_none q_none; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_st"
+    # F5, shadow: $cfm_tls_tuple against CFM's own tuple, at every reading. This
+    # client is the node itself, which the policies skip: /__cfm_verify reads it for
+    # everyone. A worker counts 16 the same at once
+    for _ in $(seq 1 12); do
+        for i in $(seq 1 24); do
+            case $((i % 4)) in 0) v=(--http1.1) ;; 1) v=(--tls-max 1.2) ;; *) v=(--http2) ;; esac
+            curl -sk -o /dev/null --max-time 5 "${v[@]}" --resolve example.com:9043:127.0.0.1 https://example.com:9043/__cfm_verify || true
+            curl -sk -o /dev/null --max-time 5 --http1.1 https://127.0.0.1:12083/__cfm_verify || true
+        done
+        fp_ask
+        grep -q '"same":[1-9]' <<<"$fp_st" && grep -q '"panel_same":[1-9]' <<<"$fp_st" && break
+    done
+    check "native tls_fp tuple: CFM's own, to the byte, web and panel (${fp_st:-no fp_seen})" \
+        bash -c 'for k in differ lua edge panel_differ panel_lua panel_edge bad_at; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done
+                 grep -q "\"same\":[1-9]" <<<"$1" && grep -q "\"panel_same\":[1-9]" <<<"$1"' _ "$fp_st"
     if [ -n "$fp_h3" ]; then
         check "native fingerprints: HTTP/3's qtp too" grep -q '"q_seen":[1-9]' <<<"$fp_st"
     else
