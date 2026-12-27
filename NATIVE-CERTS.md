@@ -1,8 +1,9 @@
 # Native certificates: phase 4
 
-**Status, 2026-12-26: 4c (`own=on`) answers every handshake on all 8 nodes,
+**Status, 2026-12-27: 4c (`own=on`) answers every handshake on all 8 nodes,
 and CFM has no Lua certificate code since the same day. cfm-edge's half of step
-C is written ("Step C, cfm-edge's half", below), to be merged from 2026-12-29.
+C (#150) is on all 8 since 2026-12-27 02:42 Athens. What it gave is under "What
+it gave, measured".
 The sections on 3b, 4a and 4b are history: what they describe (`serve=`,
 `parse=`, `callback=`, `alone=`, their symbols, the hook, the package's guard) is
 gone with it.** The store itself (load, blob,
@@ -342,7 +343,7 @@ downgraded first. Without that the older binary refuses the configuration: a
 running edge goes on, a cold start fails, and the failsafe leaves the origin
 serving.
 
-### Step C, cfm-edge's half (approved 2026-12-26; written, merged from 2026-12-29)
+### Step C, cfm-edge's half (approved 2026-12-26; on all 8 nodes 2026-12-27)
 
 CFM's half is on all 8 nodes since 2026-12-26: no Lua certificate code, no
 switches. What is left here is the code of the phases, in the callback every
@@ -436,7 +437,8 @@ certificates after it, after a reload and after a cold start.
 Lua for 3 days (from 2026-12-29). titan and virgo for 24 h, with a forced
 renewal, a reload and a hot upgrade on our own test domains; then the other
 six. The way back is the previous cfm-edge package: CFM needs no change either
-way.
+way. (As it went: merged and installed on all 8 at once on 2026-12-27, at the
+operator's word; the read 3 minutes later was clean on all 8.)
 
 ### When
 The first text asked for two weeks of 4b before anything. Proposed instead,
@@ -513,6 +515,50 @@ stopped for the 2-3 s of an ingest. If memory hardly moves, the parsed objects
 or the allocator hold it, and that is looked at before the next node.
 
 Order: titan, virgo (slowest CPU), earth (most names), then the other five.
+
+## What it gave, measured
+
+Read on the nodes, 2026-12-18 to 2026-12-27. Different days and builds, so
+other changes are in the numbers too.
+
+**Memory: the gain.** RSS per worker, MB, 6 workers a node:
+
+| Node | Lua store loaded, workers ~2.5 h old (2026-12-24 03:04) | No Lua store, ~2 h old (2026-12-27 00:10) |
+|---|---|---|
+| earth | 626-638 | 115-123 |
+| orion | 320-328 | 122-137 |
+| mars | 235-239 | 107-119 |
+| titan | 234-241 (46 min old, 01:20) | 121-135 |
+| virgo | 215-220 | 92-103 |
+| rigel | 195-205 | 103-125 |
+| speedhost | 113-117 | 66-75 |
+| qualityweb | 99-109 | 69-77 |
+
+On the left one worker was higher on most nodes (on titan 329). Summed over the
+workers it is about 7 GB less on the 8 nodes, 3 GB of it on earth: an estimate,
+since RSS counts the shared zones in every worker.
+
+**Time per handshake: no clear difference.** titan, µs, for finding and setting
+the certificate only:
+
+| | p50 | p99 |
+|---|---|---|
+| Lua alone | 13-15 | 25-29 |
+| native through the Lua (`serve=on`) | 30 | 56 |
+| native first, the Lua behind it (4a) | 21-23 | 38-47 |
+| native alone (`own=on`) | 18 | 34 |
+
+The Lua's clock started after its own lookup and native's covers the whole
+callback, so the first row does not compare with the last. With `own=on`, one
+worker's last summary per node, 2026-12-27: p50 10-27 and p99 19-103 (earth, the
+most pairs).
+
+**A new certificate** was loaded about 3-5 s after it was installed in the
+forced renewals on titan; the Lua's workers followed the native store by 10-20 s
+(the renewals of 2026-12-18).
+
+**Not measured:** handshake CPU before and after, which the baseline above
+asked for.
 
 ## Work
 
