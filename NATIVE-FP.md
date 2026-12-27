@@ -225,7 +225,8 @@ directive starts.
   `cfm_fppolicy.lua` stays: asking the daemon what is armed is policy. **From here
   the edge's fingerprints are not only logged:** `cfm_fp off;`, or a cfm-edge
   before F5, leaves CFM without a `tls_fp`, so no policy on a fingerprint acts, a
-  Deny included, nor the group challenge. `native-fp` then warns, as it does for
+  Deny included, and the group challenge, the solver-farm detector and the
+  Continue ask by networks stop; the group ask goes on without it in its key. `native-fp` then warns, as it does for
   one request without a tuple. *The way back* is the CFM package before it. The
   Lua stays here as the frozen twin of `modules/cfm_fp/tests/tls.rs` and
   `tests/t/cfm_tls_tuple.t`.
