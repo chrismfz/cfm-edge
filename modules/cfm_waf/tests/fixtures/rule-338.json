@@ -1,0 +1,1 @@
+{"id": 338, "name": "rule_b64_nested", "description": "Base64 PHP, or a command that writes a file, inside another base64", "rev": 1, "tag": "NESTED", "tags": ["WAF_B64_INJECT"], "engine_min": 13, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "b64_nested"}]}

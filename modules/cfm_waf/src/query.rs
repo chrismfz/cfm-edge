@@ -10,7 +10,7 @@ use crate::checks::Said;
 use crate::heads::List;
 use crate::request::Asked;
 use crate::texts::LINE_READ;
-use crate::tf::lua_normalize;
+use crate::tf::{lua_normalize, lua_space};
 
 /// Lua's `%s`.
 fn space(c: u8) -> bool {
@@ -346,6 +346,29 @@ pub fn oast_host(s: &[u8], lists: &[List]) -> bool {
         let whole = |i: usize| (i == 0 || !word(s[i - 1])) && !s.get(i + h.len()).is_some_and(|&c| word(c));
         each(s, h).take(16).any(whole)
     })
+}
+
+/// `detect_query_shell_redirect` (339): `2>&1` or `2>/dev/null`, blanks behind the `>` and
+/// around the `&` or not.
+pub fn shell_redirect(a: &[u8]) -> Option<&'static str> {
+    let blanks = |s: &[u8]| s.iter().take_while(|&&c| lua_space(c) || c == b'+').count();
+    let word = |c: Option<&u8>| c.is_some_and(u8::is_ascii_alphanumeric);
+    let mut null = false;
+    for i in memchr::memmem::find_iter(a, b"2>") {
+        if i > 0 && word(a.get(i - 1)) {
+            continue;
+        }
+        let v = &a[i + 2..];
+        let v = &v[blanks(v)..];
+        if let Some(v) = v.strip_prefix(b"&") {
+            let v = &v[blanks(v)..];
+            if v.first() == Some(&b'1') && !word(v.get(1)) {
+                return Some("PAY_REDIR_STDOUT");
+            }
+        }
+        null |= v.strip_prefix(b"/dev/null").is_some_and(|v| !word(v.first()));
+    }
+    null.then_some("PAY_REDIR_NULL")
 }
 
 /// `lfi_abs` (335): a value that is a file no site gives by its whole path.

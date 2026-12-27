@@ -1,0 +1,1 @@
+{"id": 339, "name": "rule_cmd_payload_shell_redirect", "description": "A shell's redirection in the query", "rev": 1, "tag": "PAY_REDIR", "tags": ["WAF_CMD_PAYLOAD"], "engine_min": 13, "phase": "request", "where": [{"t": "scan_args_wide"}], "match": [{"op": "check", "v": "query_shell_redirect"}]}
