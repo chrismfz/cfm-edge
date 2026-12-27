@@ -78,6 +78,10 @@
 //! Since engine 10, of `phase: request`: the target `body`, the texts with the body in
 //! them and those without SQL's comments, the checks of [`crate::body`].
 //!
+//! Since engine 11, of `phase: request`: the checks of a whole request and of its fields as
+//! PHP registers them ([`crate::req`], [`crate::fields`]): [`crate::batch`],
+//! [`crate::objects`], [`crate::origin`], [`crate::plugins`], [`crate::posted`].
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -92,12 +96,13 @@ use std::collections::HashMap;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 
-use crate::checks::{self, Check, Gate, Reads, Said};
+use crate::checks::{self, Check, Gate, Place, Reads, Said};
 use crate::form;
 use crate::gate::{self, Gates, Need, Src};
 use crate::heads::List;
 use crate::json::{self, Value};
 use crate::present::{self, Strings};
+use crate::req::Req;
 use crate::request::{Asked, Dropped};
 use crate::rx::{self, Found, Rx};
 use crate::sha256;
@@ -107,7 +112,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 10;
+pub const ENGINE: i64 = 11;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -555,7 +560,8 @@ impl Cond {
                         (Gate::Lengths, _) => more.push(Need::Lengths),
                         (Gate::Braces, _) => more.push(Need::Braces),
                         (Gate::Bytes(n), _) => more.push(Need::Bytes(n)),
-                        _ => {}
+                        (Gate::All(all), _) => more.extend(all.iter().filter_map(either)),
+                        (g, _) => more.extend(either(&g)),
                     }
                 }
                 _ => {}
@@ -567,6 +573,47 @@ impl Cond {
         }
         out.extend(more);
         out
+    }
+}
+
+/// A gate of a whole request's, as one need.
+fn either(g: &Gate) -> Option<Need> {
+    let mut all = ways(g);
+    match &all[..] {
+        _ if all.iter().any(Vec::is_empty) => None,
+        [one] if one.len() == 1 => all.pop()?.pop(),
+        _ => Some(Need::Any(all)),
+    }
+}
+
+/// The ways it holds, each a list of needs; one that is empty: nothing is known.
+fn ways(g: &Gate) -> Vec<Vec<Need>> {
+    let strings = |l: &[&str]| l.iter().map(|s| s.as_bytes().to_vec()).collect::<Vec<_>>();
+    let src = |p: Place| match p {
+        Place::Uri => Src::Uri,
+        Place::RawUri => Src::RawUri,
+        Place::Query => Src::Query,
+        Place::Cookie => Src::Cookie,
+        Place::Header(n) => Src::Header(n.into()),
+    };
+    match *g {
+        Gate::In(t, l) => vec![vec![Need::Words(Src::Text(t), strings(l))]],
+        Gate::At(p, l) => vec![vec![Need::Words(src(p), strings(l))]],
+        Gate::LongAt(p, n) => vec![vec![Need::Long(src(p), n)]],
+        Gate::Methods(l) => vec![vec![Need::Method(strings(l))]],
+        Gate::Field(l, value) => {
+            let mut all = vec![vec![Need::NotWhole]];
+            all.extend((!value).then(|| vec![Need::Multipart]));
+            all.push(vec![Need::Words(Src::Text(Text::All), strings(l))]);
+            all
+        }
+        Gate::Any(l) => l.iter().flat_map(ways).collect(),
+        Gate::All(l) => l.iter().fold(vec![vec![]], |all, g| {
+            let more = ways(g);
+            let with = |a: &Vec<Need>| more.iter().map(|m| [&a[..], m].concat()).collect::<Vec<_>>();
+            all.iter().flat_map(with).collect()
+        }),
+        _ => vec![vec![]],
     }
 }
 
@@ -1336,7 +1383,7 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         // "not X" would hold as soon as one of the readings lacks X
         return Err("multi: not with a negated operator".into());
     }
-    let of_request = |o: &Op| matches!(&o.kind, OpKind::Check(c, _) if matches!(c.reads, Reads::Request(..)));
+    let of_request = |o: &Op| matches!(&o.kind, OpKind::Check(c, _) if matches!(c.reads, Reads::Request(..) | Reads::Whole(_)));
     match targets.contains(&Target::Request) {
         true if targets.len() > 1 || !ops.iter().all(of_request) => {
             return Err("where.t request: alone, and only for a check that reads it".into());
@@ -2591,18 +2638,23 @@ impl<'r, 'a> Run<'r, 'a> {
 
     /// The checks that read a request as it is.
     fn request(&self, c: &Cond) -> Ans<Match> {
-        let Some(q) = self.asked else {
+        let (Some(q), Some(texts)) = (self.asked, self.texts) else {
             return Ans::Unread;
         };
         let mut said: Option<Said> = None;
         for op in &c.ops {
-            let OpKind::Check(Check { reads: Reads::Request(run, cost), .. }, lists) = &op.kind else {
+            let OpKind::Check(check, lists) = &op.kind else {
                 return Ans::Unread; // `cond` lets no other in
             };
-            if !self.pay(STEP + cost(q)) {
+            let s = match check.reads {
+                Reads::Request(run, cost) if self.pay(STEP + cost(q)) => run(q, lists),
+                Reads::Whole(run) if self.pay(STEP) => run(&Req { q, texts, pay: &|n| self.pay(n) }, lists),
+                _ => return Ans::Unread,
+            };
+            // what it could not pay for it read as empty
+            if self.spent.get() {
                 return Ans::Unread;
             }
-            let s = run(q, lists);
             if s.is_some() == op.negate {
                 return Ans::No;
             }
@@ -2617,7 +2669,10 @@ impl<'r, 'a> Run<'r, 'a> {
             target: Target::Request.name(),
             key: None,
             offset: 0,
-            value: value.unwrap_or_default(),
+            value: value.map(|mut v| {
+                v.truncate(MAX_VALUE);
+                v
+            }).unwrap_or_default(),
             number,
         })
     }

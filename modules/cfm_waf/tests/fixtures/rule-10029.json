@@ -1,0 +1,1 @@
+{"id": 10029, "name": "rule_cve_fabrik_listfilter_eval", "description": "Fabrik: a list filter that is run as code (CVE-2026-67282)", "rev": 1, "tag": "FABRIK", "tags": ["WAF_CVE", "CVE-2026-67282"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "fabrik_eval"}]}

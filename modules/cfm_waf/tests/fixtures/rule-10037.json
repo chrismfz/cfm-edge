@@ -1,0 +1,1 @@
+{"id": 10037, "name": "rule_cve_joomla_api_public", "description": "Joomla: its API made public by a field (CVE-2023-23752)", "rev": 1, "tag": "JOOMLA", "tags": ["WAF_CVE", "CVE-2023-23752"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "joomla_public"}]}

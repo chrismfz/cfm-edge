@@ -1,0 +1,1 @@
+{"id": 440, "name": "rule_plugin_dropper_cmd", "description": "The command field of a dropped plugin's web shell", "rev": 1, "tag": "PLUGIN_CMD", "tags": ["WAF_BACKDOOR"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "plugin_dropper"}]}

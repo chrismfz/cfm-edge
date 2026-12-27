@@ -1,0 +1,1 @@
+{"id": 10042, "name": "rule_cve_wp2shell_oversize", "description": "WordPress's own REST batch route with a body that was not all there (CVE-2026-63030)", "rev": 1, "tag": "BATCH", "tags": ["WAF_CVE", "CVE-2026-63030"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "batch_oversize"}]}

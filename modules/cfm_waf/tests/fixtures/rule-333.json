@@ -1,0 +1,1 @@
+{"id": 333, "name": "rule_php_object_injection_wp_cookie", "description": "What rule 329 looks for, on a request with a WordPress login cookie", "rev": 1, "tag": "PHP_OBJECT", "tags": ["WAF_RCE"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "php_object_login"}]}

@@ -8,6 +8,8 @@
 
 use std::cell::OnceCell;
 
+use crate::fields::Posted;
+use crate::req::Named;
 use crate::request::Asked;
 use crate::rules::first_header;
 use crate::tf::{find, json_doc, json_unescape_ascii, lua_normalize, lua_space, remove_sql_comments};
@@ -56,7 +58,12 @@ pub(crate) const TEXTS: usize = Text::ALL.len();
 
 /// What was made of one request.
 #[derive(Default)]
-pub(crate) struct Texts([OnceCell<Kept>; TEXTS]);
+pub(crate) struct Texts {
+    made: [OnceCell<Kept>; TEXTS],
+    path: OnceCell<Vec<u8>>,
+    posted: OnceCell<Posted>,
+    named: OnceCell<Vec<Named>>,
+}
 
 enum Kept {
     Own(Vec<u8>),
@@ -352,14 +359,37 @@ fn is_json(q: &Asked) -> bool {
 impl Texts {
     /// Whether it is there already: then it costs nothing.
     fn made(&self, t: Text) -> bool {
-        self.0[t as usize].get().is_some()
+        self.made[t as usize].get().is_some()
     }
 
     pub(crate) fn get(&self, t: Text, q: &Asked) -> &[u8] {
-        match self.0[t as usize].get_or_init(|| t.make(q, self)) {
+        match self.made[t as usize].get_or_init(|| t.make(q, self)) {
             Kept::Own(v) => v,
             Kept::Is(t) => self.get(*t, q),
         }
+    }
+
+    /// The path in lowercase.
+    pub(crate) fn path(&self, q: &Asked) -> &[u8] {
+        self.path.get_or_init(|| q.uri.unwrap_or(b"").to_ascii_lowercase())
+    }
+
+    /// How PHP reads the body ([`crate::req`] pays for it once).
+    pub(crate) fn posted(&self, q: &Asked) -> &Posted {
+        self.posted.get_or_init(|| Posted::of(q))
+    }
+
+    pub(crate) fn has_posted(&self) -> bool {
+        self.posted.get().is_some()
+    }
+
+    /// The fields several rules read.
+    pub(crate) fn named(&self) -> Option<&[Named]> {
+        self.named.get().map(|n| &n[..])
+    }
+
+    pub(crate) fn keep_named(&self, named: Vec<Named>) -> &[Named] {
+        self.named.get_or_init(|| named)
     }
 }
 

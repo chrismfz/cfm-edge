@@ -756,7 +756,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 61, "{}", s.summary());
+    assert_eq!(s.request.len(), 89, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -784,19 +784,27 @@ fn what_runs_on_a_visitors_request() {
             let raw = format!("{path}?{query}");
             let q = Asked {
                 method: b"GET", uri: Some(path.as_bytes()), raw_uri: Some(raw.as_bytes()), query: Some(query.as_bytes()),
-                host: Some(b"www.example.com"), headers: &heads, ..Asked::default()
+                host: Some(b"www.example.com"), headers: &heads, body_budget: 2048, ..Asked::default()
             };
             run.extend(s.runs(&q).into_iter().map(|id| (id, raw.clone(), ua)));
         }
     }
-    // a word of a list that stands in one by chance (`/wp-includes/`) is no harm
-    assert!(run.len() <= uas.len() * paths.len(), "{run:#?}");
+    // a word of a list that stands in one by chance (`/wp-includes/`) is no harm; those on a
+    // request as a whole need a word of their own
+    assert!(run.len() <= 2 * uas.len() * paths.len(), "{run:#?}");
+    assert!(run.iter().all(|r| !WHOLE.contains(&&r.0.to_string()[..])), "{run:#?}");
 }
 
 /// Those on the query and the body (tests/body.rs).
 const BODY: [&str; 24] = [
     "301", "303", "304", "305", "307", "309", "318", "319", "322", "323", "324", "325", "326", "327", "328", "330", "331", "334",
     "601", "605", "606", "611", "701", "702",
+];
+
+/// Those on a request as a whole (tests/requests.rs, which has the requests that cost them most).
+const WHOLE: [&str; 28] = [
+    "329", "333", "440", "503", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
+    "10019", "10020", "10025", "10026", "10029", "10030", "10034", "10035", "10036", "10037", "10042", "10043",
 ];
 
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
@@ -820,8 +828,8 @@ fn the_budget() {
     let six = ["104", "336", "410", "413", "602", "612"].map(of);
     // as CFM's file has them, and the other way round
     let query = ["101", "302", "306", "310", "312", "313", "314", "315", "316", "317", "320", "332", "335", "801"].map(of);
-    let body = BODY.map(of);
-    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).chain(query.iter().chain(&body).map(|r| &r[..])).collect();
+    let (body, all) = (BODY.map(of), WHOLE.map(of));
+    let mut rules: Vec<&str> = six.iter().map(|r| &r[..]).chain(RULES.iter().map(|r| r.1)).chain(query.iter().chain(&body).chain(&all).map(|r| &r[..])).collect();
     let on = |rules: &[&str]| RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
     let there = rules.clone();
     rules.reverse();
@@ -830,7 +838,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 61, "{}", s.summary());
+                assert_eq!(s.request.len(), 89, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })

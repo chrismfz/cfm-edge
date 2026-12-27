@@ -1,5 +1,6 @@
 -- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
--- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs and tests/body.rs: CFM's own functions,
+-- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs, tests/body.rs and
+-- tests/requests.rs: CFM's own functions,
 -- for the transforms and checks that are twins of them. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
@@ -242,6 +243,134 @@ function checks.step_c(s)
     table.sort(out)
     return table.concat(out, " ")
   end)(rest)
+end
+-- step D (tests/requests.rs): the same with these alone. Of each hit the detector's own
+-- tag, `/1` where it says one thing more of it, and in hex the value a rule reports.
+local whole, heard
+local function tohex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
+local function whole_rules()
+  whole = {}
+  for k in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "disabled") end end
+  local function on(name, id)
+    waf.set_rule("rule_" .. name, "challenge_v2")
+    assert(waf.rule_id_for("rule_" .. name) == id, name)
+    whole[id] = true
+  end
+  -- what a detector answers, by the rule it answers for
+  local function hear(name, f)
+    local run = assert(det[name], name)
+    det[name] = function(...)
+      local a, b, c = run(...)
+      if a then f(a, b, c) end
+      return a, b, c
+    end
+  end
+  local function plain(id, rule, name)
+    on(rule, id)
+    hear("detect_" .. name, function(tag) heard[id] = tag end)
+  end
+  on("php_object_injection", 329) on("php_object_injection_wp_cookie", 333)
+  hear("detect_php_object_injection", function(tag) heard[329], heard[333] = tag, tag end)
+  plain(440, "plugin_dropper_cmd", "plugin_dropper_cmd")
+  on("wp_admin_cross_screen", 503)
+  hear("detect_wp_admin_cross_screen", function(tag)
+    local head, value = tag:match("^([^:]+:FROM):(.*)$")
+    if not head then head, value = tag:match("^(NONCE_%u+):(.*)$") end
+    heard[503] = (head or tag):gsub(":", "_") .. (value and "!" .. tohex(value) or "")
+  end)
+  on("wc_cart_get_crawl", 530)
+  hear("detect_wc_cart_get_crawl", function(tag, in_app) heard[530] = tag .. (in_app and "/1" or "") end)
+  plain(10004, "cve_litespeed_hash_privesc", "cve_litespeed_privesc")
+  plain(10005, "cve_revslider", "cve_revslider")
+  plain(10006, "cve_w3tc", "cve_w3tc")
+  plain(10007, "cve_post_smtp", "cve_post_smtp")
+  plain(10008, "cve_fusion_builder", "cve_fusion_builder")
+  plain(10009, "cve_kirki_forgot_password", "cve_kirki_forgot_password")
+  plain(10010, "cve_gf_multi_uploader", "cve_gf_multi_uploader")
+  -- these two from their reasons
+  on("cve_wp2shell", 10011) on("cve_wp2shell_oversize", 10042)
+  plain(10013, "cve_gravity_smtp", "cve_gravity_smtp")
+  plain(10017, "cve_wp_pagename_traversal", "cve_wp_pagename_traversal")
+  on("cve_translatepress_reset_preview", 10018) on("cve_translatepress_reset_preview_authed", 10020)
+  hear("detect_cve_translatepress_reset_preview", function(tag) heard[10018], heard[10020] = tag, tag end)
+  plain(10019, "cve_translatepress_id_lookup", "cve_translatepress_id_lookup")
+  plain(10025, "cve_pixelyoursite_xss", "cve_pixelyoursite_xss")
+  plain(10026, "cve_pixelyoursite_session_xss", "cve_pixelyoursite_session_xss")
+  plain(10029, "cve_fabrik_listfilter_eval", "cve_fabrik_listfilter_eval")
+  plain(10030, "cve_drupal_render_callback", "cve_drupal_render_callback")
+  on("cve_wp_rocket_beacon", 10034) on("cve_wp_rocket_beacon_unseen", 10035)
+  hear("detect_cve_wp_rocket_beacon", function(tag, _, ev)
+    local v = ev and ev ~= "" and "!" .. tohex(ev:sub(1, 128)) or ""
+    heard[10034], heard[10035] = tag .. v, tag .. v
+  end)
+  on("cve_sneeit_callback", 10036)
+  hear("detect_cve_sneeit_callback", function(tag, _, name) heard[10036] = tag .. "!" .. tohex(name:sub(1, 128)) end)
+  plain(10037, "cve_joomla_api_public", "cve_joomla_api_public")
+  plain(10043, "cve_vbulletin_runmaths", "cve_vbulletin_runmaths")
+end
+function checks.step_d(s)
+  if not whole then whole_rules() end
+  heard = {}
+  local at, is, body = 1, nil, nil
+  for i = 1, 2 do
+    local n, e = s:match("^(%d+):()", at)
+    at = e + n
+    if i == 1 then is = s:sub(e, at - 1) else body = s:sub(e, at - 1) end
+  end
+  return headed(function(h, method, uri, raw, query)
+    local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
+                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_deferred = is == "later", body_unread = is == "unread" }
+    local _, _, _, _, hits = waf.check(c)
+    local out = {}
+    for _, x in ipairs(hits or {}) do
+      local id = x.waf_rule_id
+      assert(whole[id], id)
+      if id == 10011 or id == 10042 then heard[id] = x.reason:match(":BATCH_(.*)$"):gsub(":", "_") end
+      out[#out + 1] = id .. "=" .. heard[id]
+    end
+    table.sort(out)
+    return table.concat(out, " ")
+  end)(s:sub(at))
+end
+-- the fields as PHP registers them (tests/fields.rs): each_request_field and
+-- each_multipart_field, every pair, then every file with where its content stands
+local each_field = inner(det.php_request_fields, "each_request_field")
+local each_part = inner(each_field, "each_multipart_field")
+local content_type, media_type = inner(each_field, "php_content_type"), inner(each_field, "php_media_type")
+function checks.fields(s)
+  local all, at = {}, 1
+  while at <= #s do
+    local n, e = s:match("^(%d+):()", at)
+    all[#all + 1], at = s:sub(e, e + n - 1), e + n
+  end
+  local method, query, body = all[1]:lower(), all[2], all[3]
+  local ct = { unpack(all, 4) }
+  local h, out = { ["content-type"] = #ct > 1 and ct or ct[1] }, {}
+  each_field(method, query, body, h, function(k, v, src, enc)
+    if enc then v = u.url_decode_once((v:gsub("%+", " "))) end
+    out[#out + 1] = (src == "args" and "q" or "b") .. tohex(k) .. "=" .. tohex(v)
+  end)
+  local raw = content_type(h)
+  if method == "post" and body ~= "" and media_type(raw) == "multipart/form-data" then
+    out[#out + 1] = ""
+    local files = #out
+    local again, over = each_part(body, raw, nil, function(f, name, from, to)
+      out[#out + 1] = ("f%s=%s=%d=%d"):format(tohex(f), name and tohex(name) or "-", from - 1, to)
+    end)
+    out[files] = (again and "1" or "0") .. (over and "1" or "0")
+  end
+  return table.concat(out, " ")
+end
+-- the requests CFM keeps with what a real PHP registered of each: how many, and one
+local kept
+function checks.fields_kept(s)
+  kept = kept or dofile(arg[1] .. "/scripts/tests/fixtures/php_request_fields.lua")
+  if s == "0" then return tostring(#kept) end
+  local c = kept[tonumber(s)]
+  local out = { tohex(c.method), tohex(c.query), tohex(c.ct), tohex(c.body) }
+  for k, v in pairs(c.want) do out[#out + 1] = tohex(k) .. "=" .. (v == true and "*" or tohex(v)) end
+  for _, f in ipairs(c.files) do out[#out + 1] = "f=" .. tohex(f) end
+  return table.concat(out, "\t")
 end
 local fns = {
   lua_normalize = u.normalize,

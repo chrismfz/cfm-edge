@@ -1,0 +1,1 @@
+{"id": 329, "name": "rule_php_object_injection", "description": "A PHP object in the query or the body, plain or in base64, but for Joomla's own updates", "rev": 1, "tag": "PHP_OBJECT", "tags": ["WAF_RCE"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "php_object"}]}

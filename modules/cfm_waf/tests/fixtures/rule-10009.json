@@ -1,0 +1,1 @@
+{"id": 10009, "name": "rule_cve_kirki_forgot_password", "description": "Kirki: an account taken over by its password reset (CVE-2026-8206)", "rev": 1, "tag": "KIRKI", "tags": ["WAF_CVE", "CVE-2026-8206"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "kirki_password"}]}

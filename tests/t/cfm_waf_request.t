@@ -18,7 +18,10 @@
 #   11    the 24 rules on the query and the body: a tag of each, and how much of the
 #         body they read;
 #   12    a caller of engine 9's, whose struct ends in front of the body: the rules on
-#         the query answer, those on the body say nothing.
+#         the query answer, those on the body say nothing; and one of engine 10's;
+#   13    the 28 rules on a request as a whole: a tag of each;
+#   14    what the caller did with the body: read (all of it or not), none of it, or later;
+#         and one of engine 10's, who says nothing of that.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -36,6 +39,8 @@ our $R416 = '{"id": 416, "tag": "BODY_IS_", "where": [{"t": "raw_head"}], "match
 our @HEADS = map { join "", fixture("rule-$_.json") } 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 .. 610, 613, 10012, 10023, 10032;
 our @BODY = map { join "", fixture("rule-$_.json") } 301, 303, 304, 305, 307, 309, 318, 319, 322 .. 328, 330, 331, 334, 601, 605, 606,
     611, 701, 702;
+our @WHOLE = map { join "", fixture("rule-$_.json") } 329, 333, 440, 503, 530, 10004 .. 10011, 10013, 10017 .. 10020, 10025, 10026,
+    10029, 10030, 10034 .. 10037, 10042, 10043;
 our @SIX = map { join "", fixture("rule-$_.json") } 104, 336, 410, 413, 602, 612;
 sub on { my ($id, $t, $m) = @_;
     qq({"id": $id, "tag": "T$id", "phase": "request", "where": [{"t": "$t"}], "match": [$m]}) }
@@ -53,6 +58,8 @@ our $HttpConfig = <<'_EOC_';
                 uint32_t size, max_headers;
                 cfm_waf_str_t method, uri, raw_uri, query, host, cookie, body;
                 size_t body_budget;
+                uint32_t body_flags, reserved;
+                size_t body_read;
             } cfm_waf_request_t;
             typedef struct {
                 uint32_t id, number, flags, offset;
@@ -70,6 +77,7 @@ our $HttpConfig = <<'_EOC_';
             local q, a = ffi.new("cfm_waf_request_t"), ffi.new("cfm_waf_answer_t")
             q.size, a.size = of.size or ffi.sizeof(q), of.out or ffi.sizeof(a)
             q.max_headers, q.body_budget = of.max or 0, of.budget or 0
+            q.body_flags, q.body_read = of.flags or 0, of.read or 0
             for _, k in ipairs{"method", "uri", "raw_uri", "query", "host", "cookie", "body"} do
                 local v = of[k]
                 if v then q[k].data, q[k].len = ffi.cast("const unsigned char *", v), #v end
@@ -109,19 +117,23 @@ our $All = <<'_EOC_';
         ngx.say(ask(q)) ngx.exit(200)
     }
 _EOC_
-# with its body; `?size` as engine 9's caller
+# with its body; /nine and /ten: as those engines' callers
 our $Body = <<'_EOC_';
+    client_body_buffer_size 64k; # a body in a file is none to get_body_data()
     access_by_lua_block {
         local q = this()
         ngx.req.read_body()
         q.raw_uri, q.query, q.body, q.budget = ngx.var.request_uri, ngx.var.args, ngx.req.get_body_data(), 8192
-        if q.uri == "/nine" then q.size = require("ffi").offsetof("cfm_waf_request_t", "body") end
+        q.cookie, q.flags, q.read = ngx.var.http_cookie, tonumber(ngx.var.http_x_flags), tonumber(ngx.var.http_x_read)
+        if q.flags then q.body = nil end
+        local old = ({ ["/nine"] = "body", ["/ten"] = "body_flags" })[q.uri]
+        if old then q.size = require("ffi").offsetof("cfm_waf_request_t", old) end
         ngx.say((ask(q):gsub("=[^@]*@%d+", ""))) ngx.exit(200)
     }
 _EOC_
-sub post { my ($path, $b, $ct) = @_;
+sub post { my ($path, $b, $ct, @h) = @_;
     join "\r\n", "POST $path HTTP/1.1", "Host: t", "Connection: close", "Content-Length: " . length $b,
-        "Content-Type: " . ($ct // "application/x-www-form-urlencoded"), "", $b }
+        "Content-Type: " . ($ct // "application/x-www-form-urlencoded"), @h, "", $b }
 sub by { my ($line, @h) = @_; (my $r = get("/", @h)) =~ s/^GET \/ /$line /; $r }
 
 run_tests();
@@ -396,5 +408,59 @@ X-Client-IP: 1'
 [::post("/nine", "a=phar://x"), ::post("/nine?a=phar://x", "a=1"), ::post("/ten", "a=phar://x")]
 --- response_body eval
 ["0\n", "1 305:WRAP_PHAR\n", "1 305:WRAP_PHAR\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 13: the 28 rules on a request as a whole
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::WHOLE)
+--- raw_requests eval
+[::post("/", "a=1"), ::post("/", 'a=O:8:"stdClass":0:{}'), ::get("/?a=Tzo4OiJzdGRDbGFzcyI6MDp7fQ==", "Cookie: wordpress_logged_in_ab=1"),
+ ::get("/wp-content/plugins/q.php?task=download&url=ftp://b"),
+ ::get("/wp-json/wp/v2/users/1", "Cookie: wordpress_logged_in_ab=1", "Sec-Fetch-Site: cross-site", "X-HTTP-Method-Override: PUT"),
+ ::get("/shop/?add-to-cart=9"), ::get("/", "Cookie: litespeed_role=1"),
+ ::get("/wp-admin/admin-ajax.php?action=revslider_show_image&img=../x.php"),
+ ::get("/wp-comments-post.php?comment=mfun", "User-Agent: w3 total cache"), ::get("/?page=postman_email_log"),
+ ::post("/wp-admin/admin-ajax.php", "action=fusion_get_widget_markup&render_logics=PD9waHAgeCgp"),
+ ::post("/kirki-forgot-password", "username=admin&email=a\@b.gr"),
+ ::post("/?gf_page=upload", "gform_unique_id=../c.phtml"),
+ ::get("/?_method=POST&rest_route=/batch/v1&requests[0][path]=///"),
+ ::get("/?rest_route=/gravitysmtp/v1/tests/mock-data"), ::get("/?pagename=../x"),
+ ::post("/wp-login.php", "trp-edit-translation=preview&action=retrievepassword"),
+ ::get("/wp-admin/admin-ajax.php?action=trp_get_translations_regular&string_ids[]=1"),
+ ::post("/wp-login.php", "trp-edit-translation=preview&action=retrievepassword", undef, "Cookie: wordpress_logged_in_ab=1"),
+ ::get("/", "Cookie: pys_utm_content=%3Cframe%2F%3E"), ::get("/a/<b/onx=>"), ::get("/?t___x[eval]=0"),
+ ::get("/user/register?a[%23pre_render][]=exec"),
+ ::post("/wp-admin/admin-ajax.php", 'action=rocket_beacon&rocket_beacon_nonce=ab&results={"preload_fonts":["https://b.gr//fonts.googleapis.com/css"]}'),
+ ::get("/wp-admin/admin-ajax.php?action=sneeit_articles_pagination&callback=system"),
+ ::get("/api/index.php/v1/users?public=true"), ::get("/ajax/render/x?pagenum=1^2")]
+--- response_body eval
+["0\n", "1 329:PLAIN\n", "1 333:BASE64\n", "1 440:DOWNLOAD\n", "1 503:REST_USERS_CROSS_SITE\n", "1 530:NO_REFERER\n", "1 10004:ROLE_COOKIE\n",
+ "1 10005:LFI\n", "1 10006:UA_TOKEN_LEAK\n", "1 10007:EMAIL_LOG\n", "1 10008:RCE\n", "1 10009:FORGOT_PASSWORD\n", "1 10010:TRAVERSAL_PHTML\n",
+ "1 10011:DESYNC\n", "1 10013:MOCK_DATA\n", "1 10017:ARG\n", "1 10018:LOSTPASSWORD\n", "1 10019:STRING_IDS\n", "1 10020:LOSTPASSWORD\n",
+ "1 10025:COOKIE_MARKUP\n", "1 10026:PATH_MARKUP\n", "1 10029:EVAL_ZERO\n", "1 10030:PRE_RENDER\n", "1 10034:PRELOAD_FONTS\n",
+ "1 10036:PAGINATION\n", "1 10037:INDEX\n", "1 10043:PAGE_FIELD\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: what the caller did with the body
+--- http_config eval: $::On
+--- config eval: $::Body
+--- user_files eval: ::rules(@::WHOLE)
+--- raw_requests eval
+[(map { ::post("/?rest_route=/batch/v1", $_->[0], "application/json", @{$_->[1]}) }
+    ['{"a":1}', []], ['{"a":1}', ["X-Flags: 2"]], ['{"a":1}', ["X-Flags: 1"]], ['{"a":1}', ["X-Flags: 1", "X-Read: 7"]],
+    ['{"a":1}', ["X-Flags: 1", "X-Read: 6"]], ['{"a":1}', ["X-Read: 7"]], ["y" x 32767, []], ["y" x 32768, []]),
+ ::post("/ten?rest_route=/batch/v1", '{"a":1}', "application/json", "X-Read: 7"),
+ ::post("/ten?rest_route=/batch/v1", "y" x 32768, "application/json"),
+ ::post("/wp-json/batch/v1", '{"a":1}', "application/json", "X-Flags: 2", "Cookie: wordpress_logged_in_ab=1", "X-WP-Nonce: a")]
+--- response_body eval
+["0\n", "1 10042:OVERSIZE\n", "0\n", "0\n", "1 10042:OVERSIZE\n", "1 10042:OVERSIZE\n", "0\n", "1 10042:OVERSIZE\n",
+ "0\n", "1 10042:OVERSIZE\n", "1 10042:OVERSIZE_WP_LOGGED_IN\n"]
 --- no_error_log
 [error]

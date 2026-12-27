@@ -1,0 +1,1 @@
+{"id": 10020, "name": "rule_cve_translatepress_reset_preview_authed", "description": "What rule 10018 looks for, with a WordPress login cookie (CVE-2026-19632)", "rev": 1, "tag": "TRANSLATEPRESS", "tags": ["WAF_CVE", "CVE-2026-19632"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "reset_preview_login"}]}

@@ -188,11 +188,17 @@ requests in CI, and a random run by hand. The native reader:
 
 - **reads the buffer the call was given**, also when `cfm_body` is off: the twin
   sees 32 KB, the streaming scanner the whole body, and mixing them would make
-  every large upload a disagreement. Multipart goes through `cfm_body`'s scanner
-  code, which follows PHP's `rfc1867.c` and has its own PHP oracle;
+  every large upload a disagreement. Multipart has a reader of its own
+  (`cfm_waf/src/fields.rs`), not `cfm_body`'s scanner code as first planned: the
+  scanner reads a stream, looks at every byte of the content and, behind a
+  `MAX_FILE_SIZE` cut, follows one PHP, where the Lua gives several reads one
+  behind the other. A rule can only be compared with its twin on the same fields
+  in the same order. The two follow the same `rfc1867.c`, and a test compares them;
 - gives the fields by name **and the plain list of pairs in order**, which 329,
   333, 10011, 10029, 10030, 10038 and 10043 walk;
-- **registers at least every field PHP does, with PHP's value.** It may report
+- **registers at least every field a PHP with its default limits does, with PHP's
+  value** (but for a part behind a cut file with more than 16 header lines, which is
+  10021's; the Lua leaves out the same). It may report
   more (every value of a repeated name, a part behind a `MAX_FILE_SIZE` cut), as
   the Lua does on purpose;
 - passes the same 414 requests, a random run against a real PHP, and a random
@@ -502,3 +508,43 @@ or said otherwise:
   does the same work beside it. Of the engine's own time a plain GET takes about 4 µs, the
   rest is the call. 304's base64 decoder went letter by letter at first and took a third
   of the time of a plain 2 KB form.
+
+## As built: engine 11, the 28 rules of step D
+
+The reader (section 3) is `cfm_waf/src/fields.rs`. The rules are in `objects.rs` (329, 333),
+`origin.rs` (503, 530), `plugins.rs` (440, 10004 to 10010, 10013, 10025, 10026), `batch.rs`
+(10011, 10042) and `posted.rs` (the rest); compared with CFM's whole `waf.check()`, these
+rules alone, in `tests/requests.rs`.
+
+- **A check for each rule, on the target `request`.** What such a rule asks is about a
+  request as a whole (this screen, this field, no login), and the Lua's own order of
+  looking decides which tag it names. Only 10006's User-Agent is data. The words that are
+  lists stay in the rules file: 530's crawlers, 10036's functions, 10043's fields.
+- **`req.rs` is a request read once for all of them**: the fields that several rules look
+  at by name, the path in lowercase, how PHP reads the body. A check pays for what it reads
+  as it goes (`Req::pay`); where the budget does not pay, it reads nothing and the rule is
+  not reported.
+- **The call says what became of a body it does not give** (`body_flags`): 1, the caller
+  asks about it in a second pass (CFM's body burn-in); 2, it was not read. 10042, 10034,
+  10035 and 10043 turn on it. And how much of one the caller reads (`body_read`), which is
+  where a body was cut. An older caller's struct ends in front of them.
+- **What stays in the Lua's translator:** 10011 gives its hit the number 1 where the Lua
+  looks for that mark only once 10042 has said no; 530 gives it where the browser is inside
+  an app, which the Lua never blocks. 503's tag is the Lua's with `_` for its `:`, and the
+  screen it came from is the value. 329 and 333, 10018 and 10020, 10034 and 10035 are pairs
+  with one detector in the Lua; here each rule asks for its own half.
+- **`gate.rs` knows "one of these"** (`Need::Any`): most of the 28 need a word of theirs in
+  the query or the body, or a request too long to say. None of them ran on any of the 44
+  visitors' requests of `tests/heads.rs`, with or without a body.
+- **The budget is 20 M units** (18 before): the dearest request found takes 15.7 M with all
+  89 rules. It only knows what a check says it reads, so a test (`long_lines`) times every
+  rule on 64 KB lines made of one word repeated: the slowest took about 30 ms on a busy
+  machine, 260 KB of one plugin's cookies.
+- **Evidence:** 2.2 million made requests, each asked of the engine and of the whole
+  `waf.check()`. They and the independent review found what was wrong, all fixed: a quote
+  that closes a value opened a key for 10011 and one that closes a key opened none, 10035
+  took JSON that is no object for one that was read, and 329's base64 and the attributes
+  10025 and 10026 look for were read again for each letter of them. No difference at the
+  end, and every answer the 28 rules can give came more than 1,000 times. 1,444 of the
+  requests are recorded (`tests/fixtures/requests.tsv`, also in CFM, whose own test runs
+  its Lua, its comparison and its translators on them).

@@ -1,0 +1,1 @@
+{"id": 10026, "name": "rule_cve_pixelyoursite_session_xss", "description": "PixelYourSite: a script in what it keeps of a session (CVE-2026-1844)", "rev": 1, "tag": "PIXELYOURSITE", "tags": ["WAF_CVE", "CVE-2026-1844"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "pys_session"}]}

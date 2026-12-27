@@ -1,0 +1,1224 @@
+//! The rules on a request's fields and on a request as a whole (`src/batch.rs`,
+//! `src/objects.rs`, `src/origin.rs`, `src/plugins.rs`, `src/posted.rs`): by hand, and with
+//! `CFM_WAF_LUA` (`make test-rust`) against CFM's own `check()` with these rules alone, on
+//! made-up requests, and `fixtures/requests.tsv` (its answers, recorded;
+//! `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies).
+use cfm_waf::{Answer, Asked, RuleSet};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+#[allow(dead_code)]
+mod lua;
+
+/// Asked for a number in the middle of a call that is asked for another.
+struct Gen(RefCell<lua::Gen>);
+
+impl Gen {
+    fn next(&self, n: usize) -> usize {
+        self.0.borrow_mut().next(n)
+    }
+}
+
+macro_rules! rules {
+    ($($id:literal)*) => { [$(($id, include_str!(concat!("fixtures/rule-", $id, ".json")))),*] };
+}
+const RULES: [(u32, &str); 28] = rules!(329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017
+    10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043);
+
+fn load(rules: &[&str]) -> RuleSet {
+    let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+    assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
+    s
+}
+
+/// What the caller says of a body it does not give.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Body {
+    #[default]
+    Given,
+    Later,
+    Unread,
+}
+
+#[derive(Clone, Default)]
+struct Req {
+    method: &'static str,
+    uri: Vec<u8>,
+    /// as it was sent, where it is not the same
+    raw: Option<Vec<u8>>,
+    query: Vec<u8>,
+    body: Vec<u8>,
+    headers: Vec<(&'static str, Vec<u8>)>,
+    is: Body,
+}
+
+impl std::fmt::Debug for Req {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let show = |v: &[u8]| {
+            let s = v[..v.len().min(700)].escape_ascii().to_string();
+            if v.len() > 700 { format!("{s}.. ({})", v.len()) } else { s }
+        };
+        write!(f, "{} {} ? {} body {} {:?}", self.method, show(&self.uri), show(&self.query), show(&self.body), self.is)?;
+        if let Some(r) = &self.raw {
+            write!(f, " raw {}", show(r))?;
+        }
+        self.headers.iter().try_for_each(|(k, v)| write!(f, " | {k}: {}", show(v)))
+    }
+}
+
+/// CFM's `body_budget`, which it tells the engine.
+fn budget(headers: &[(&str, Vec<u8>)]) -> usize {
+    let of = |ct: &Vec<u8>| {
+        let ct = String::from_utf8_lossy(ct).to_lowercase();
+        match () {
+            _ if ct.contains("multipart/form-data") => 16384,
+            _ if ct.contains("application/x-www-form-urlencoded") => 8192,
+            _ if ct.contains("/json") || ct.contains("+json") => 32768,
+            _ if ct.contains("/xml") || ct.contains("+xml") => 16384,
+            _ => 2048,
+        }
+    };
+    headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| of(&h.1)).max().unwrap_or(2048)
+}
+
+fn ask(s: &RuleSet, r: &Req) -> Answer {
+    let headers: Vec<(&[u8], &[u8])> = r.headers.iter().map(|(k, v)| (k.as_bytes(), &v[..])).collect();
+    let cookie = r.headers.iter().find(|h| h.0 == "Cookie" && !h.1.is_empty()).map(|h| &h.1[..]);
+    let q = Asked {
+        method: r.method.as_bytes(),
+        uri: Some(&r.uri),
+        raw_uri: Some(r.raw.as_deref().unwrap_or(&r.uri)),
+        query: Some(&r.query),
+        host: Some(b"example.gr"),
+        cookie,
+        body: Some(&r.body),
+        body_budget: budget(&r.headers),
+        body_deferred: r.is == Body::Later,
+        body_unread: r.is == Body::Unread,
+        headers: &headers,
+        ..Asked::default()
+    };
+    let (a, each) = (s.ask(&q), s.ask_each(&q, cfm_waf::request::BUDGET));
+    // the look says of none that it could match that it cannot
+    assert_eq!(format!("{:?}", a.hits), format!("{:?}", each.hits), "{r:?}");
+    assert!(a.unread.is_empty() && a.faults.is_empty(), "{a:?} {r:?}");
+    a
+}
+
+/// The answer as the twin's: `<id>=<tag>`, a number that says something, a value in hex.
+fn told(a: &Answer) -> String {
+    // 10011's is only one where the request is not 10042's
+    let mut all: Vec<_> = a.hits.iter().filter(|h| !(h.id == 10011 && h.number == 1)).map(|h| {
+        let number = if h.number > 0 { "/1" } else { "" };
+        let value = if matches!(h.id, 503 | 10034..=10036) && !h.value.is_empty() { format!("!{}", lua::hex(&h.value)) } else { String::new() };
+        format!("{}={}{number}{value}", h.id, h.tag)
+    }).collect();
+    all.sort();
+    all.join(" ")
+}
+
+/// As `lua_twins.lua` reads it: each value behind its length.
+fn sent(r: &Req) -> Vec<u8> {
+    let is: &[u8] = match r.is {
+        Body::Given => b"",
+        Body::Later => b"later",
+        Body::Unread => b"unread",
+    };
+    let mut all: Vec<&[u8]> = vec![is, &r.body, r.method.as_bytes(), &r.uri, r.raw.as_deref().unwrap_or(&r.uri), &r.query];
+    all.extend(r.headers.iter().flat_map(|(k, v)| [k.as_bytes(), v]));
+    all.iter().flat_map(|v| [format!("{}:", v.len()).as_bytes(), v].concat()).collect()
+}
+
+const NAMES: [&str; 17] = [
+    "Content-Type", "Cookie", "Referer", "User-Agent", "Host", "Content-Length", "Transfer-Encoding", "X-WP-Nonce",
+    "X-HTTP-Method-Override", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User", "Sec-Purpose", "Origin",
+    "Accept", "X-Requested-With",
+];
+const METHODS: [&str; 7] = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const FORM: &str = "application/x-www-form-urlencoded";
+const LOGIN: &str = "wordpress_logged_in_0a1b=x%7C1";
+
+fn pick<'a>(g: &Gen, l: &[&'a str]) -> &'a str {
+    l[g.next(l.len())]
+}
+
+/// One of the first, and now and then one of the others.
+fn mostly<'a>(g: &Gen, of: &[&'a str], other: &[&'a str]) -> &'a str {
+    if g.next(4) == 0 { pick(g, other) } else { pick(g, of) }
+}
+
+fn base64(v: &[u8]) -> Vec<u8> {
+    let d = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    for c in v.chunks(3) {
+        let n = c.iter().fold(0, |n, &b| n << 8 | usize::from(b)) << (8 * (3 - c.len()));
+        out.extend((0..=c.len()).map(|i| d[n >> (18 - 6 * i) & 63]));
+        out.extend(&b"=="[c.len() - 1..]);
+    }
+    out
+}
+
+/// In one of the ways a form's text is sent.
+fn encoded(g: &Gen, v: &[u8]) -> Vec<u8> {
+    let way = g.next(8);
+    let mut out = Vec::new();
+    for &c in v {
+        let plain = c.is_ascii_alphanumeric() || b"-_.".contains(&c);
+        let hex = match way {
+            0 => true,
+            1 => g.next(4) == 0,
+            2 | 3 => b"&=+%# ".contains(&c),
+            _ => !plain,
+        };
+        match c {
+            b' ' if g.next(2) == 0 => out.push(b'+'),
+            _ if hex && g.next(8) == 0 => out.extend(format!("%{c:02x}").bytes()),
+            _ if hex => out.extend(format!("%{c:02X}").bytes()),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn f(name: &str, value: &str) -> (Vec<u8>, Vec<u8>) {
+    (name.into(), value.into())
+}
+
+fn pairs(g: &Gen, all: &Fields) -> Vec<u8> {
+    let one = |g: &Gen, (n, v): &(Vec<u8>, Vec<u8>)| {
+        let name = if g.next(3) == 0 { encoded(g, n) } else { n.clone() };
+        [&name[..], if v.is_empty() && g.next(2) == 0 { b"" } else { b"=" }, &encoded(g, v)].concat()
+    };
+    let all: Vec<_> = all.iter().map(|p| one(g, p)).collect();
+    all.join(&b"&"[..])
+}
+
+fn parts(g: &Gen, all: &Fields) -> Vec<u8> {
+    let nl = pick(g, &["\r\n", "\r\n", "\r\n", "\n"]);
+    let mut out = Vec::new();
+    for (n, v) in all {
+        let quote = pick(g, &["\"", "\"", "\"", "'", ""]);
+        let more = pick(g, &["", "", "", "; filename=\"a.txt\"", "\r\nContent-Type: text/plain", "; filename=\"\""]);
+        let name = [quote.as_bytes(), n, quote.as_bytes()].concat();
+        out.extend(format!("--x{nl}Content-Disposition: form-data; name=").bytes());
+        out.extend(name);
+        out.extend(format!("{more}{nl}{nl}").bytes());
+        out.extend(v);
+        out.extend(nl.bytes());
+    }
+    if g.next(6) > 0 {
+        out.extend(format!("--x--{nl}").bytes());
+    }
+    out
+}
+
+/// The fields in the query, in a form or in parts, with others around them.
+fn fill(g: &Gen, r: &mut Req, mut all: Fields) {
+    for _ in 0..[0, 0, 1, 2][g.next(4)] {
+        let at = g.next(all.len() + 1);
+        let other = f(pick(g, &["a", "id", "b[c]", "_wpnonce", "page"]), pick(g, &["1", "", "x y", "a&b=c", "%25"]));
+        all.insert(at, other);
+    }
+    if g.next(12) == 0 && !all.is_empty() {
+        let twice = all[g.next(all.len())].clone();
+        all.push(twice);
+    }
+    let post = r.method.eq_ignore_ascii_case("POST");
+    let (mut query, mut body) = (Vec::new(), Vec::new());
+    let way = if post { g.next(8) } else { 0 };
+    for p in all {
+        let q = match way {
+            0 => true,
+            1 => g.next(2) == 0,
+            _ => false,
+        };
+        if q { query.push(p) } else { body.push(p) }
+    }
+    if !query.is_empty() {
+        r.query = pairs(g, &query);
+    }
+    if body.is_empty() && !post {
+        return;
+    }
+    if g.next(3) == 0 {
+        r.body = parts(g, &body);
+        r.headers.push((NAMES[0], pick(g, &["multipart/form-data; boundary=x", "Multipart/Form-Data; boundary=\"x\""]).into()));
+    } else {
+        r.body = pairs(g, &body);
+        r.headers.push((NAMES[0], pick(g, &[FORM, FORM, FORM, "application/x-www-form-urlencoded; charset=UTF-8", "text/plain"]).into()));
+    }
+}
+
+fn req(g: &Gen, of: &[&'static str], uri: &str) -> Req {
+    let method = if g.next(10) == 0 { METHODS[g.next(METHODS.len())] } else { pick(g, of) };
+    Req { method, uri: uri.into(), ..Req::default() }
+}
+
+fn login(g: &Gen, r: &mut Req, one_in: usize) {
+    if g.next(one_in) == 0 {
+        let c = pick(g, &[LOGIN, "a=1; wordpress_logged_in_ab=1", "Wordpress_Logged_In_=1", "a=wordpress_logged_in_"]);
+        r.headers.push(("Cookie", c.into()));
+    }
+}
+
+fn object(g: &Gen) -> Vec<u8> {
+    let s = [
+        "O:8:\"stdClass\":0:{}", "a:1:{i:0;O:1:\"x\":0:{}}", "C:3:\"abc\":0:{}", "o:+8:\"a\"", "O:8:", "O:8%3a%22", "oc:1:\"", "O:123:\"a\"", "E:3:\"A:b\";",
+        "R:2;", "a:1:{s:1:\"a\";s:2:\"bc\";}", "O%3a4%3a%22", "no:1:\"x\"", "O::\"", "c:0:\"",
+    ];
+    let v = pick(g, &s).as_bytes().to_vec();
+    match g.next(4) {
+        0 | 1 => v,
+        2 => {
+            let mut v = [&v[..], b":0:{}abcdef"].concat();
+            v.truncate(9 + g.next(16));
+            base64(&v)
+        }
+        _ => {
+            let mut b = base64(&v);
+            b.retain(|&c| c != b'=');
+            if g.next(3) == 0 { [b"x", &b[..]].concat() } else { b }
+        }
+    }
+}
+
+/// Joomla's own update.
+fn updates(g: &Gen) -> Req {
+    let mut r = req(g, &["POST"], pick(g, &["/index.php", "/index.php", "/sub/index.php", "/Index.php", "/index.php/a"]));
+    r.query = pick(g, &["jautoupdate=1", "jautoupdate=1", "jautoupdate=0", "jautoupdate=1&jautoupdate=0", "jautoupdate=", "jautoupdate=1&x=1", "a=1"]).into();
+    let of = [
+        "O:13:\"ZIPExtraction\":1:{s:1:\"a\";O:8:\"stdClass\":0:{}}", "O:13:\"ZIPExtraction\":0:{}", "O:8:\"stdClass\":0:{}", "O:3:\"foo\":0:{}",
+        "O:13:\"ZIPExtraction\":1:{i:0;O:3:\"foo\":0:{}}", "O:13:\"ZIPExtraction\":1:{i:0;R:1;}", "O:14:\"ZIPExtraction\":0:{}", "O:+8:\"stdClass\":0:{}",
+        "O:13:\"ZIPExtraction\":1:{E:1:\"a\"}", "a:0:{}",
+    ];
+    let instance = base64(pick(g, &of).as_bytes());
+    let mut all = vec![f("password", pick(g, &["abc", "abc", "Tzo4OiJzdGRDbGFzcyI6MDp7fQ==", "O:8:\"a\"", ""])), (b"instance".to_vec(), instance)];
+    all.push(f("task", mostly(g, &["startExtract", "stepExtract", "finalizeUpdate"], &["startextract", "x", ""])));
+    match g.next(10) {
+        0 => all.push(f("extra", "1")),
+        1 => all.push(f("password", "x")),
+        2 => _ = all.pop(),
+        _ => {}
+    }
+    r.body = pairs(g, &all);
+    r.headers.push(("Content-Type", pick(g, &[FORM, FORM, FORM, "text/plain"]).into()));
+    let n = if g.next(8) == 0 { r.body.len() + 1 } else { r.body.len() };
+    r.headers.push(("Content-Length", n.to_string().into()));
+    if g.next(16) == 0 {
+        r.headers.push(("Content-Length", n.to_string().into()));
+    }
+    r
+}
+
+fn admin(g: &Gen) -> Req {
+    const SCREENS: [&str; 22] = [
+        "user-new.php", "users.php", "user-edit.php", "profile.php", "site-users.php", "options.php", "update.php", "plugins.php", "theme-editor.php",
+        "plugin-editor.php", "admin-ajax.php", "options-general.php", "plugin-install.php", "theme-install.php", "post.php", "", "themes.php", "index.php",
+        "authorize-application.php", "edit.php", "foo", "User-New.php",
+    ];
+    let screen = pick(g, &SCREENS);
+    let mut r;
+    let mut all = Vec::new();
+    if g.next(3) == 0 {
+        // a REST route
+        let route = pick(g, &["/wp/v2/users", "/wp/v2/users/", "/wp/v2/users/12", "/wp/v2/users/me", "/wp/v2/users/me/", "/wp/v2/users/1/application-passwords",
+            "/wp/v2/users/me/application-passwords", "/wp/v2/plugins", "/wp/v2/plugins/a/b", "/wp/v2/posts", "/wp/v2/users/x", "/WP/v2/Users", "/wp/v2/pluginsx",
+            "/wp/v2/users//application-passwords", "/wp/v2/users\n", "\\wp/v2/users"]);
+        let by_field = g.next(3) == 0;
+        r = req(g, &["POST", "POST", "PUT", "DELETE", "GET"], &if by_field { "/".to_string() } else { format!("{}{}", pick(g, &["/wp-json", "/a/wp-json", "/WP-JSON", "/wp-json/"]), route) });
+        if by_field {
+            all.push(f(pick(g, &["rest_route", "rest_route", "rest.route", "route"]), route));
+        }
+        if g.next(6) == 0 {
+            r.headers.push(("X-HTTP-Method-Override", pick(g, &["PUT", "delete", "GET", ""]).into()));
+        }
+        if g.next(8) == 0 {
+            all.push(f("_method", pick(g, &["PUT", "delete", "GET"])));
+        }
+        if g.next(3) == 0 {
+            all.push(f(pick(g, &["email", "password", "roles[]", "username", "name", "myemail"]), "x"));
+        }
+    } else {
+        let of = pick(g, &["/wp-admin/", "/wp-admin/", "/wp-admin/", "/wp-admin/network/", "/wp-admin/user/", "/b/wp-admin/", "/WP-Admin/", "/wp-admin"]);
+        let end = pick(g, &["", "", "", "", "", "/x", "/a.php", "x"]);
+        r = req(g, &["POST", "POST", "GET"], &format!("{of}{screen}{end}"));
+        let own = match screen {
+            "users.php" => &["promote", "dodelete", "doremove"][..],
+            "user-new.php" => &["adduser", "createuser"],
+            "site-users.php" => &["newuser", "adduser", "promote", "remove"],
+            "update.php" => &["upload-plugin", "upload-theme", "install-plugin", "install-theme", "activate-plugin"],
+            "plugins.php" => &["activate", "activate-selected"],
+            "admin-ajax.php" => &["edit-theme-plugin-file", "install-plugin", "activate-plugin"],
+            _ => &[],
+        };
+        if !own.is_empty() && g.next(3) > 0 {
+            all.push(f("action", pick(g, own)));
+        } else if g.next(3) > 0 {
+            all.push(f("action", pick(g, &["promote", "dodelete", "doremove", "adduser", "createuser", "newuser", "remove", "upload-plugin", "upload-theme", "install-plugin",
+                "install-theme", "activate-plugin", "activate", "activate-selected", "edit-theme-plugin-file", "update", "Promote", "\ractivate", "upgrade-plugin", ""])));
+        }
+        if g.next(6) == 0 {
+            all.push(f(pick(g, &["changeit", "changeit2", "tab", "option_page"]), pick(g, &["1", "plugin-information", "general", "General", "x"])));
+        }
+        if screen == "options.php" && g.next(2) == 0 {
+            all.push(f("option_page", mostly(g, &["general"], &["reading", "GENERAL"])));
+        }
+        if screen == "plugin-install.php" && g.next(2) == 0 {
+            all.push(f("tab", "plugin-information"));
+        }
+    }
+    let post = !r.method.eq_ignore_ascii_case("GET") && !r.method.eq_ignore_ascii_case("HEAD");
+    fill(g, &mut r, all);
+    if post && g.next(8) == 0 {
+        r.body = pick(g, &["{\"email\":\"a@b\"}", "{\"password\" :1}", "{\"email\"}", "email=1", "{\"slug\":\"plugin\"}", "xemail=1", "&roles[]=a"]).into();
+        r.headers.retain(|h| h.0 != "Content-Type");
+        r.headers.push(("Content-Type", "application/json".into()));
+    }
+    if g.next(12) > 0 {
+        r.headers.push(("Cookie", LOGIN.into()));
+    }
+    if g.next(3) > 0 {
+        let v = pick(g, &["document", "document", "empty", "iframe", "image", "script", "frame", "object", "embed", "", "Empty"]);
+        r.headers.push(("Sec-Fetch-Dest", v.into()));
+    }
+    if g.next(3) > 0 {
+        r.headers.push(("Sec-Fetch-Site", pick(g, &["same-origin", "same-origin", "cross-site", "same-site", "none", "Cross-Site"]).into()));
+    }
+    if g.next(3) > 0 {
+        r.headers.push(("Sec-Fetch-Mode", pick(g, &["navigate", "navigate", "cors", "no-cors"]).into()));
+    }
+    if g.next(3) == 0 {
+        r.headers.push(("Sec-Fetch-User", pick(g, &["?1", "?1", ""]).into()));
+    }
+    if g.next(10) == 0 {
+        r.headers.push(("Sec-Purpose", pick(g, &["prefetch", "prefetch;prerender", "x"]).into()));
+    }
+    if g.next(4) > 0 {
+        let host = pick(g, &["example.gr", "example.gr", "example.gr", "EXAMPLE.gr", "example.gr:443", "example.gr.", "u:p@example.gr", "other.gr", "", "[::1]:80"]);
+        let at = pick(g, &["", "/", "/?a=1", "/#x", "/wp-admin/", "/page/", "/wp-admin", "?x", "/wp-admin/x?y=/wp-admin/users.php"]);
+        let screen = pick(g, &SCREENS);
+        let of = pick(g, &["https://", "https://", "https://", "http://", "HTTPS://", "//", "", "app+x://"]);
+        let v = match g.next(3) {
+            0 => format!("{of}{host}{at}"),
+            _ => format!("{of}{host}/wp-admin/{screen}{}", pick(g, &["", "?a=b", "#c", "/x"])),
+        };
+        r.headers.push(("Referer", v.into()));
+    }
+    host(g, &mut r);
+    r
+}
+
+fn host(g: &Gen, r: &mut Req) {
+    if g.next(3) == 0 {
+        r.headers.push(("Host", pick(g, &["example.gr", "Example.gr:8080", "www.example.gr", "example.gr.", "", "[::1]:80", "gr", "other.gr"]).into()));
+    }
+}
+
+fn cart(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "GET", "HEAD"], pick(g, &["/", "/shop/"]));
+    let name = mostly(g, &["add-to-cart"], &["ADD-TO-CART", "add_to_cart", " add-to-cart", "add-to-cart[]", "xadd-to-cart", "add-to-carts"]);
+    let all = vec![f(name, mostly(g, &["12", "x1", "99999"], &["", "abc", "%31"]))];
+    fill(g, &mut r, all);
+    if g.next(5) == 0 {
+        let c = pick(g, &["woocommerce_items_in_cart=1", "a=1; wp_woocommerce_session_ab=1", "a=woocommerce_items_in_cart", LOGIN, "a=1;\tWordpress_logged_in_=1", "x=y", ";"]);
+        r.headers.push(("Cookie", c.into()));
+    }
+    if g.next(4) == 0 {
+        r.headers.push(("Sec-Fetch-Site", pick(g, &["same-origin", "same-site", "cross-site", "none", "Same-Origin", "CROSS-site"]).into()));
+    }
+    if g.next(3) == 0 {
+        r.headers.push(("Referer", pick(g, &["https://example.gr/", "https://www.example.gr/a", "https://m.example.gr", "https://other.gr/", "https://xexample.gr/", "https://gr/",
+            "example.gr", "", "https:///x", "https://a@/b", "https://example.gr:444/", "android-app://com.google"]).into()));
+    }
+    if g.next(6) > 0 {
+        r.headers.push(("User-Agent", pick(g, &["Mozilla/5.0 Chrome/120", "Mozilla/5.0 Chrome/120", "ClaudeBot/1.0", "Mozilla (compatible; FooBot; x)", "foobot", "CUBOT X50", "Mozilla [Pinterest/iOS]",
+            "Pinterest/0.2", "musical_ly_4", "Instagram 1", "[FBAN/x;FBAV/1]", "Mozilla Line/1", "snapchat", "meta-externalagent/1", "a crawler", "foobot)", "bot", "afma-sdk Googlebot", "myindexer", "WP Rocket", ""]).into()));
+    }
+    host(g, &mut r);
+    r
+}
+
+fn revslider(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "POST"], "/wp-admin/admin-ajax.php");
+    let all = if g.next(2) == 0 {
+        vec![f("action", mostly(g, &["revslider_show_image"], &["Revslider_show_image", "revslider_show"])), f("img", mostly(g, &["../wp-config.php", "..\\x", "%2e%2e/x", "..%2fx"], &["a.png", "..", "a/b"]))]
+    } else {
+        vec![f("action", mostly(g, &["revslider_ajax_action"], &["revslider_x", "REVSLIDER_AJAX_ACTION"])), f("client_action", mostly(g, &["update_plugin"], &["update", "Update_Plugin"]))]
+    };
+    fill(g, &mut r, all);
+    login(g, &mut r, 5);
+    r
+}
+
+/// Rules 10006 to 10010 and 10013.
+fn plugin(g: &Gen, id: u32) -> Req {
+    let mut r;
+    let all = match id {
+        10006 => {
+            r = req(g, &["POST"], mostly(g, &["/wp-comments-post.php", "/wp-json/wp/v2/comments", "/x/WP-Comments-Post.php"], &["/wp-comments.php", "/"]));
+            if g.next(3) == 0 {
+                r.headers.push(("User-Agent", pick(g, &["W3 Total Cache/2", "w3 total cache", "W3 TotalCache", "x W3 Total Cache"]).into()));
+            }
+            vec![f("comment", mostly(g, &["<!-- mfunc x -->", "mclude", "MFUNC"], &["mfun", "hello", "m func"]))]
+        }
+        10007 => {
+            r = req(g, &["GET", "POST"], mostly(g, &["/wp-json/post-smtp/v1/x", "/wp-admin/admin.php", "/postman_email_log"], &["/wp-json/post-smtp", "/"]));
+            r.query = mostly(g, &["page=postman_email_log", "page=postman_view_log", "a=Postman_x_log", "x=postman", "page=postman_email_LOG"], &["postman__log", "postman_e1_log", ""]).into();
+            login(g, &mut r, 5);
+            return r;
+        }
+        10008 => {
+            r = req(g, &["POST"], mostly(g, &["/wp-admin/admin-ajax.php"], &["/wp-admin/ajax.php", "/WP-ADMIN/Admin-Ajax.php"]));
+            if g.next(2) == 0 {
+                vec![f("action", mostly(g, &["fusion_form_submit_ajax", "Fusion_Form_Submit_Ajax"], &["fusion_form"])), f("privacy_expiration_action", "delete")]
+            } else {
+                let code = mostly(g, &["a:system(id)", "phpinfo();x", "<?php x()", "CALL_USER_FUNC", "xxxx<?=1"], &["[{\"a\":1}]", "system", "hello world"]);
+                let v = match g.next(8) {
+                    0 => code.into(),
+                    _ => base64(code.as_bytes()),
+                };
+                vec![f("action", mostly(g, &["fusion_get_widget_markup"], &["fusion_get_widget"])), (b"render_logics".to_vec(), v)]
+            }
+        }
+        10009 => {
+            r = req(g, &["POST"], mostly(g, &["/wp-json/x/v1/kirki-forgot-password", "/KIRKI-forgot-password"], &["/kirki", "/"]));
+            vec![f("username", "admin"), f(mostly(g, &["email", "Email"], &["mail"]), "a@b.gr")]
+        }
+        10010 => {
+            r = req(g, &["POST"], pick(g, &["/", "/a"]));
+            let name = ["gform_unique_id", "gform_unique_id", "gform_unique_id", "gform_unique_id", "gform_unique_id", "Gform_unique_id"][g.next(6)];
+            let v = format!("{}{}", mostly(g, &["../../", "..\\", "%2e%2e/", "..%2f"], &["", "a/", "../"]), mostly(g, &["x.phtml", "x.php", "a.php7", "b.phar", "c.pht", "d.PHP5?"], &["x.jpg", "x.phpx", "x.phtmlz", "x"]));
+            let all = vec![(name.into(), v.into())];
+            fill(g, &mut r, all);
+            let page = ["gf_page=upload", "gf_page=upload", "gf_page=upload", "GF_page=Upload", "a=1&gf_page=upload", "gf_page=x"][g.next(6)];
+            r.query = if g.next(3) == 0 { [&r.query[..], b"&", page.as_bytes()].concat() } else { page.into() };
+            return r;
+        }
+        _ => {
+            r = req(g, &["GET", "POST"], mostly(g, &["/wp-json/gravitysmtp/v1/tests/mock-data", "/wp-json/gravitysmtp//v1/tests/mock-data", "/"], &["/wp-json/gravitysmtp/v1/tests", "/wp-json/GravitySMTP/v1/tests/mock-data"]));
+            r.query = pick(g, &["", "rest_route=/gravitysmtp/v1/tests/mock-data", "rest_route=/gravitysmtp%2fv1/tests/mock-data", "a=1"]).into();
+            login(g, &mut r, 5);
+            return r;
+        }
+    };
+    fill(g, &mut r, all);
+    r
+}
+
+fn cut(g: &Gen, r: &mut Req, one_in: usize) {
+    let n = r.body.len();
+    let l = match g.next(one_in) {
+        0 => n + 1 + g.next(9),
+        1 => {
+            r.headers.push(("Transfer-Encoding", "chunked".into()));
+            return;
+        }
+        2 => {
+            r.is = [Body::Later, Body::Unread][g.next(2)];
+            r.body.clear();
+            [40_000, 32_768, 32_769, 10][g.next(4)]
+        }
+        _ => n,
+    };
+    if g.next(12) > 0 {
+        r.headers.push(("Content-Length", l.to_string().into()));
+    }
+}
+
+fn batch(g: &Gen) -> Req {
+    let mut r = req(g, &["POST", "POST", "POST", "GET"], "/");
+    let route = mostly(g, &["/batch/v1", "/batch/v1/", "batch/v1", "/batch%2fv1", "/BATCH/v1"], &["/acme-batch/v1", "/batch/v12", "/wp/v2/posts", "/batch/v1/x"]);
+    let mut all = Vec::new();
+    match g.next(3) {
+        0 => all.push(f("rest_route", route)),
+        1 => r.uri = format!("/wp-json{}{route}", if route.starts_with('/') { "" } else { "/" }).into(),
+        _ => r.query = [&b"rest_route="[..], route.as_bytes()].concat(),
+    }
+    if r.method == "GET" && g.next(2) == 0 {
+        match g.next(2) {
+            0 => r.headers.push(("X-HTTP-Method-Override", mostly(g, &["POST", "post"], &["PUT", ""]).into())),
+            _ => r.query.extend(pick(g, &["&_method=POST", "&_method=post", "&_method=GET", "&_method[]=POST"]).bytes()),
+        }
+    }
+    let path = mostly(g, &["///", "http://", "//:x", "/wp/v2/posts//", "/wp/v2/posts?author_exclude=1) or 1", "/a///b", "/wp/v2/users?author_not_in[0]=a"], &["/wp/v2/posts", "/a?b=///", "/wp/v2/posts?author_exclude=1,2"]);
+    if g.next(2) == 0 {
+        let name = pick(g, &["requests[0][path]", "requests[0][path]", "Requests[a][path]x", "requests[0][path][]", "requests[0][body][requests][0][path]", " requests[1][path]", "requests[][method]"]);
+        all.push(f(name, path));
+        let q = r.query.clone();
+        fill(g, &mut r, all);
+        if !q.is_empty() {
+            r.query = if r.query.is_empty() { q } else { [&q[..], b"&", &r.query].concat() };
+        }
+    } else {
+        let sp = pick(g, &["", "", " ", "\n "]);
+        let esc = path.replace('/', pick(g, &["/", "\\/", "\\u002f"]));
+        let body = match g.next(4) {
+            0 => format!("{{\"requests\"{sp}:{sp}[{{\"path\"{sp}:{sp}\"{esc}\"}},{{\"body\":{{\"requests\"{sp}:[]}}}}]}}"),
+            1 => format!("{{\"requests\":[{{\"path\"{sp}:\"/a\\\"b\"}},{{\"path\":{sp}\"{esc}\"}}]}}"),
+            _ => format!("{{\"requests\":[{{\"method\":\"POST\",\"path\":{sp}\"{esc}\"}}]}}"),
+        };
+        if !all.is_empty() {
+            r.query = pairs(g, &all);
+        }
+        if r.method != "GET" {
+            r.body = body.into();
+            r.headers.push(("Content-Type", pick(g, &["application/json", "application/json", "text/plain", FORM]).into()));
+        }
+    }
+    cut(g, &mut r, 9);
+    if g.next(4) == 0 {
+        r.headers.push(("Cookie", pick(g, &[LOGIN, "a=1;  wordpress_logged_in_ab=1", "wordpress_logged_in_a-b=1", "xwordpress_logged_in_=1", "wordpress_logged_in_=1"]).into()));
+        match g.next(3) {
+            0 => r.headers.push(("X-WP-Nonce", pick(g, &["abc", ""]).into())),
+            1 => r.query.extend(pick(g, &["&_wpnonce=1", "&_wpnonce=", "&x_wpnonce=1"]).bytes()),
+            _ => {}
+        }
+    }
+    r
+}
+
+fn pagename(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "POST", "POST"], "/");
+    let name = mostly(g, &["pagename"], &["pagename[]", " pagename", "PageName", "pagename[a", "page.name", "pagenames", "xpagename"]);
+    let v = mostly(g, &["../../x", "..\\x", "%2e%2e/x", "a/../b", "..", "a/..", "%252e%252e/"], &["a..b", "about", "...", "a/.../b", ""]);
+    let all = vec![f(name, v)];
+    fill(g, &mut r, all);
+    if g.next(4) == 0 {
+        // parts PHP makes nothing of
+        let (nl, q) = (pick(g, &["\r\n", "\n"]), pick(g, &["\"", "'", ""]));
+        let name = mostly(g, &["pagename", "pagename", "%70agename", " pagename", "Pagename", "p%61gename", "pagename[x]"], &["pagenam", "xpagename", "pagename.x"]);
+        let long = "z".repeat([0, 0, 0, 85 + g.next(8)][g.next(4)]);
+        let sp = pick(g, &["", " ", "\t"]);
+        let head = pick(g, &["--x", "", "garbage", "--y"]);
+        r.method = "POST";
+        r.query.clear();
+        r.body = format!("{head}{nl}X: {}name{sp}={sp}{q}{name}{long}{q}{}{nl}{}{nl}{v}{nl}", pick(g, &["", "file", ";", " "]), pick(g, &["", ";a", "x"]), pick(g, &["", "", "", "A: b\n", "\r"])).into();
+        if g.next(3) == 0 {
+            r.body = [&r.body[..], &r.body].concat();
+        }
+        r.headers = vec![("Content-Type", pick(g, &["multipart/form-data; boundary=x", "multipart/form-data", "x multipart/form-data"]).into())];
+    }
+    r
+}
+
+fn preview(g: &Gen) -> Req {
+    let mut r = req(g, &["POST"], "/wp-login.php");
+    let mut all = vec![f(mostly(g, &["trp-edit-translation"], &["trp-edit-translation[]", "trp_edit_translation"]), pick(g, &["preview", "", "true"]))];
+    match g.next(2) {
+        0 => all.push(f("action", mostly(g, &["lostpassword", "retrievepassword", "lost\rpassword"], &["login", "LostPassword", ""]))),
+        _ => {
+            all.push(f(mostly(g, &["user_login"], &["user"]), "admin"));
+            all.push(f(mostly(g, &["wc_reset_password", "woocommerce-lost-password-nonce"], &["wc_reset"]), "true"));
+        }
+    }
+    fill(g, &mut r, all);
+    login(g, &mut r, 2);
+    r
+}
+
+fn strings(g: &Gen) -> Req {
+    let mut r = req(g, &["POST", "GET"], "/wp-admin/admin-ajax.php");
+    let all = vec![
+        f("action", mostly(g, &["trp_get_translations_regular", "trp_get_\rtranslations_regular"], &["trp_get_translations", "TRP_get_translations_regular", "xtrp_get_translations_regular"])),
+        f(mostly(g, &["string_ids", "string_ids[]"], &["strings"]), mostly(g, &["[1,2]", "1", "[ 3 ]"], &["[]", "", " [ ] "])),
+    ];
+    fill(g, &mut r, all);
+    login(g, &mut r, 5);
+    r
+}
+
+const MARKUP: [&str; 22] = [
+    "<script>x</script>", "<svg onload=a>", "<img src=x onerror =1", "\" onmouseover=\"x", "\"a\" style=x", "javascript:x", "java&#115;cript:x", "&#x6A;avascript&colon;x", "\"JavaScript\t:x",
+    "<a href=javascript:x>", "<iframe-x>", "<frame/>", "<b/onx=>", "<b>", "\"abc\"", "\"a\"b/onx=\"", "data:text/html", "&amp;lt;", "vbscript&#58;", "' onx=1", "<x srcdoc=1>", "java&newline;script:",
+];
+
+fn cookies(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "POST"], "/");
+    for _ in 0..1 + g.next(5) / 4 {
+        let name = mostly(g, &["pys_landing_page", "last_pys_landing_page", "pysTrafficSource", "pys_utm_source", "last_pysTrafficSource", "pys_utm_content"], &["pys_x", "xpys_landing_page", "landing", "utm_source", "pys.landing_page", "PYS_LANDING_PAGE"]);
+        let v = pick(g, &MARKUP).as_bytes();
+        let v = encoded(g, v);
+        let end = pick(g, &["", "", "; b=2"]);
+        let c = [pick(g, &["", "a=1; ", "a=1;", ";"]).as_bytes(), name.as_bytes(), b"=", &v, end.as_bytes()].concat();
+        r.headers.push(("Cookie", c));
+    }
+    r
+}
+
+fn session(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "POST"], "/a");
+    let v = pick(g, &MARKUP);
+    match g.next(3) {
+        0 => {
+            let raw = format!("/{}{}{}", pick(g, &["", "a/", "x?y="]), if g.next(3) == 0 { v.replace(' ', "/") } else { v.to_string() }, pick(g, &["", "?q", "/"]));
+            r.raw = Some(raw.into());
+        }
+        1 => {
+            let of = [
+                format!("https://{v}"), format!("https://a{}/b", v.replace('/', "")), format!("//{v}/"), format!("{}:80", v), format!("https://x/{v}"), format!("https://u@{v}:80/x"), v.into(), format!("https://a?{v}"),
+                format!("x+y://<script>:99999"), format!("<script>:123456"), format!("<svg/onload=1:8"),
+            ];
+            r.headers.push(("Referer", of[g.next(of.len())].clone().into()));
+            if g.next(4) == 0 {
+                r.headers.push(("Referer", of[g.next(of.len())].clone().into()));
+            }
+        }
+        _ => {
+            let all = vec![f(mostly(g, &["utm_source", "UTM_Medium", "utm_campaign", "utm_term", "utm_content", "utm.source"], &["utm_x", "xutm_source", "utm_source[]"]), v)];
+            r.method = "GET";
+            fill(g, &mut r, all);
+        }
+    }
+    r
+}
+
+fn fabrik(g: &Gen) -> Req {
+    let mut r = req(g, &["GET", "POST"], pick(g, &["/", "/", "/component/fabrik/list/1", "/index.php"]));
+    let mut all = Vec::new();
+    if g.next(3) > 0 {
+        all.push(f(pick(g, &["option", "option", " option", "Option"]), mostly(g, &["com_fabrik", " Com_Fabrik", "com_fabrikx"], &["com_content", "com_fab"])));
+    }
+    let name = mostly(g, &["t___x[eval]", "fabrik___filter[list_1][eval][0]", "a[ eval ]", "x[eval][]", "A[Eval]"], &["eval", "a[evals]", "a[xeval]", "a[eval", "a.eval"]);
+    for _ in 0..1 + g.next(4) / 3 {
+        all.push(f(name, pick(g, &["1", "0", "", "phpinfo()", "00"])));
+    }
+    fill(g, &mut r, all);
+    r
+}
+
+fn drupal(g: &Gen) -> Req {
+    let mut r = req(g, &["POST", "POST", "GET", "PATCH", "PUT"], "/user/register");
+    let key = mostly(g, &["region_callback", "post_render", "pre_render", "lazy_builder", "access_callback", "Post_Render"], &["type", "markup", "post_renders", "xpost_render"]);
+    let hidden = |g: &Gen, s: &str| -> String {
+        let one = |c: char| if g.next(6) == 0 { format!("\\u{:04x}", c as u32) } else { c.into() };
+        s.chars().map(one).collect()
+    };
+    let json = {
+        let name = format!("#{key}");
+        let name = if g.next(3) == 0 { hidden(g, &name) } else { name };
+        format!("{{\"a\":{{\"{name}\"{}:[\"x\"]}}}}", pick(g, &["", "", " ", "x"]))
+    };
+    let all = match g.next(4) {
+        0 => vec![f(&format!("{}[{}{key}]{}", pick(g, &["mail", "a[b]", ""]), pick(g, &["#", "#", "#", "", "%23"]), pick(g, &["[]", "", "[0]"])), "exec")],
+        1 => vec![f(pick(g, &["destination", "Destination", "dest"]), &format!("a?x[{}{key}]=1", pick(g, &["#", "%23", "%2523"])))],
+        2 => {
+            let v = match g.next(4) {
+                0 => String::from_utf8(encoded(g, json.as_bytes())).unwrap(),
+                1 => format!(" {json}"),
+                _ => json,
+            };
+            vec![f(pick(g, &["data", "q[a]"]), &v)]
+        }
+        _ => {
+            r.body = json.into();
+            r.headers.push(("Content-Type", pick(g, &["application/json", "application/vnd.api+json", "text/plain", "", FORM, "multipart/form-data; boundary=x", "x/json"]).into()));
+            if g.next(6) == 0 {
+                r.body = [&b"[\""[..], &vec![b'y'; [2040, 8190, 32700][g.next(3)] + g.next(9)], b"\",", &r.body, b"]"].concat();
+            }
+            return r;
+        }
+    };
+    fill(g, &mut r, all);
+    if g.next(6) == 0 && !r.query.is_empty() {
+        r.query.extend(b"&z=");
+        r.query.extend(vec![b'y'; 4000 + g.next(100)]);
+    }
+    r
+}
+
+fn beacon(g: &Gen, unseen: bool) -> Req {
+    let mut r = req(g, &["POST"], "/wp-admin/admin-ajax.php");
+    let origin = mostly(g, &["https://a.gr/x", "https://a.gr:x", "https://a.gr/\"><script>", "x", "https://%3cscript", "https://a b/c", "https://[a]", "http://a%2fb", "https://a@b"],
+        &["https://a.gr", "https://a.gr/", "https://a.gr:80", "null", "", "https://[::1]:8", "https://a_b.gr", "https://%C3%A9", "https://%20a"]);
+    let font = mostly(g, &["https://fonts.googleapis.com/css?x", "https://fonts.google\\\\apis.com", "//FONTS.googleapis.com", "https://fonts.google%0aapis.com", "https://fonts.\\u0001googleapis.com", "https://fonts.google%0%0aaapis.com"],
+        &["https://a.gr/x.woff2", "fonts.googleapis.co", "https://fonts.google apis.com"]);
+    let sp = pick(g, &["", "", " ", "\n"]);
+    let list = match g.next(6) {
+        0 => format!("\"preconnect_external_domain\":{sp}[\"https://b.gr\",\"{origin}\"]"),
+        1 => format!("\"preconnect_external_domain\":\"{origin}\""),
+        2 => format!("\"preload_fonts\":[\"{font}\"]"),
+        3 => format!("\"preload_fonts\":{{\"a\":\"{font}\",\"b\":[\"x\"]}}{sp}"),
+        4 => format!("\"lcp\":[{{\"preload_fonts\":\"{font}\"}}],\"pre\\u006coad_fonts\":[1,null,true,-1.5e3,\"{font}\"]"),
+        _ => format!("\"preconnect_external_domain\":[],\"preload_fonts\":[\"{font}\"]"),
+    };
+    let mut json = format!("{{\"lcp\":[{{\"type\":\"img\"}}],{sp}{list}}}");
+    if g.next(if unseen { 2 } else { 8 }) == 0 {
+        match g.next(7) {
+            6 => json = format!("{sp}{}{sp}", pick(g, &["\"preconnect\"", "\"\\u0070reload\"", "\"x\"", "12", "null", "true"])),
+            0 => json.push('x'),
+            1 => _ = json.pop(),
+            2 => json = json.replace('[', "[01,"),
+            3 => json = json.replace(":", ":\u{1}"),
+            4 => json = format!("{}{json}{}", "[".repeat(510 + g.next(4)), "]".repeat(511)),
+            _ => json.truncate(g.next(json.len())),
+        }
+    }
+    let mut all = vec![f("action", mostly(g, &["rocket_beacon"], &["rocket_beacon_x", "ROCKET_beacon", "rocket_bea\rcon"])), f("rocket_beacon_nonce", "ab"), f("url", "https://a.gr/")];
+    all.push(f("results", &json));
+    if g.next(4) == 0 {
+        let n = g.next(all.len());
+        all.swap(n, 3);
+    }
+    if g.next(3) > 0 {
+        // nothing else in it, as a browser sends one
+        r.method = "POST";
+        if g.next(2) == 0 {
+            r.body = parts(g, &all);
+            r.headers.push(("Content-Type", "multipart/form-data; boundary=x".into()));
+        } else {
+            r.body = pairs(g, &all);
+            r.headers.push(("Content-Type", FORM.into()));
+        }
+    } else {
+        fill(g, &mut r, all);
+    }
+    let n = r.body.len();
+    if g.next(3) == 0 {
+        r.body.truncate(n - g.next(n.min(if g.next(2) == 0 { 12 } else { 200 }) + 1));
+        r.headers.push(("Content-Length", n.to_string().into()));
+    } else {
+        cut(g, &mut r, 24);
+    }
+    r
+}
+
+fn sneeit(g: &Gen) -> Req {
+    let mut r = req(g, &["POST", "GET"], "/wp-admin/admin-ajax.php");
+    let rule = RULES.iter().find(|r| r.0 == 10036).unwrap().1;
+    let of = |k: &str| rule.split_once(&format!("\"{k}\": [")).unwrap().1.split_once(']').unwrap().0;
+    let l: Vec<&str> = of(if g.next(3) == 0 { "hooks" } else { "functions" }).split(", ").map(|s| s.trim_matches('"')).collect();
+    let name = match g.next(6) {
+        0 => pick(g, &["__return_true", "systems", "", "sneeit_x", "a\\system"]).to_string(),
+        1 => format!("\\{}", pick(g, &l)),
+        2 => pick(g, &l).to_uppercase(),
+        3 => format!("{}\r", pick(g, &l)),
+        _ => pick(g, &l).to_string(),
+    };
+    let mut all = vec![f("action", mostly(g, &["sneeit_articles_pagination", "sneeit_compact_menu_mega_content"], &["sneeit_x", "Sneeit_articles_pagination"])), f("callback", &name)];
+    if g.next(5) == 0 {
+        all.push(f("callback", pick(g, &l)));
+    }
+    if g.next(8) == 0 {
+        all.push(f("action", "sneeit_compact_menu_mega_content"));
+    }
+    fill(g, &mut r, all);
+    r
+}
+
+fn joomla(g: &Gen) -> Req {
+    let path = mostly(g, &["/api/index.php/v1/config", "/a/api/index.php/v1/users", "/api/v1/config/application", "/api/v1/users", "/api/v1/users/1", "/API/v1/users"], &["/api/v1/usersx", "/api/v2/config/", "/api/index.php", "/x/api/v1/users", "/api/v1/config"]);
+    let mut r = req(g, &["GET", "POST"], path);
+    let name = mostly(g, &["public", "public[]", "PUBLIC", " public", "amp;public"], &["publicx", "xpublic", "pub"]);
+    r.query = [pick(g, &["", "", "a=1&", "a=1&amp;", "a=&amp;&amp;"]).as_bytes(), &encoded(g, name.as_bytes()), pick(g, &["=true", "=1", "", "=true&amp;b", "[x]=1"]).as_bytes()].concat();
+    r
+}
+
+fn maths(g: &Gen) -> Req {
+    let on = mostly(g, &["ajax/render/widget_tabbedcontainer_tab_panel", "ajax/render/x", "ajax/renderx/y", "Ajax/Render/z"], &["ajax/render/", "ajax/renderForm", "ajax/api/x", "ajax/render//x"]);
+    let mut r = req(g, &["POST", "POST", "GET"], pick(g, &["/", "/index.php"]));
+    let mut all = Vec::new();
+    match g.next(4) {
+        0 | 1 => r.uri = format!("/forum/{}", if g.next(3) == 0 { on.replacen('/', "%2F", 1) } else { on.into() }).into(),
+        2 => all.push(f(pick(g, &["routestring", "routestring", "routestring[]", "route"]), on)),
+        _ => r.uri = format!("/{on}&{}={}", pick(g, &["pagenum", "x"]), pick(g, &["1^2", "((1).(2)^1)(3)", "1"])).into(),
+    }
+    let name = pick(g, &["pagenum", "subWidgets[0][config][pagenumber]", "Index", "x", "widgetConfig[code]", "a[from]", "count[]", "b[total", "text"]);
+    let v = pick(g, &["1", "1^2", "((9).(1)^(2).(3))(4)", "(1)(2)", "(1).(2)", "(1)./**/1", "f/**/(1)", "((1)..(2)|1)(3)", "a (b) (c)", "1|2", "1&2", "(1^2).(3)(4)", "(((1).(1))^1)()", "x (1.5) y", "/*(*/1^1", "1/*", "((((1).(2)^(3).(4))))(5)",
+        "<b>(1).(2)^3)(4)", "(1)-(2)", "[(1).(2)&(3)](4)", "(1).-1^2)(", "((1).-(1)^1)(1)"]);
+    all.push(f(name, v));
+    fill(g, &mut r, all);
+    cut(g, &mut r, 10);
+    r
+}
+
+fn dropper(g: &Gen) -> Req {
+    let mut r = req(g, &["POST", "GET"], mostly(g, &["/wp-content/plugins/x/y.php", "/wp-content/mu-plugins/z.php/a", "/a/WP-content/plugins/q.PHP"], &["/wp-content/plugins/x/", "/x.php/wp-content/plugins/a.php", "/wp-content/plugins/a.phpx", "/wp-content/themes/a.php"]));
+    let mut all = vec![f(mostly(g, &["task", "Task", " task"], &["tasks", "task[]"]), mostly(g, &["download", "run", " Run\t", "DOWNLOAD"], &["runs", "list", ""]))];
+    if g.next(4) > 0 {
+        all.push(f(mostly(g, &["url"], &["urls", "URL"]), mostly(g, &["http://a.gr/x", " ftp://b", "x+y://"], &["a.gr", "://", "1http://a", ""])));
+    }
+    fill(g, &mut r, all);
+    r
+}
+
+fn made(g: &Gen, id: u32) -> Req {
+    match id {
+        329 | 333 => {
+            let mut r = if g.next(4) == 0 {
+                updates(g)
+            } else {
+                let at = pick(g, &["/", "/", "/", "/a/com_joomlaupdate/extract.php", "/com_akeeba/restore.php", "/com_joomlaupdate/x", "/administrator/components/com_joomlaupdate/finalisation.php", "/extract.php"]);
+                let mut r = req(g, &["POST", "GET"], at);
+                let all = vec![(pick(g, &["a", "data", "x[y]"]).into(), object(g))];
+                fill(g, &mut r, all);
+                r
+            };
+            login(g, &mut r, if id == 333 { 1 } else { 6 });
+            r
+        }
+        440 => dropper(g),
+        503 => admin(g),
+        530 => cart(g),
+        10004 => {
+            let mut r = req(g, &["GET", "POST"], "/");
+            let n = mostly(g, &["litespeed_hash=x", "litespeed_role=1", "litespeed_role=1; litespeed_hash=2"], &["litespeed_hash", "Litespeed_role=1", "xlitespeed_hash=1", "litespeed_roles=1"]);
+            r.headers.push(("Cookie", format!("{}{n}", pick(g, &["", "a=1; ", ";", " ", "a=1 ", "a=1;\t\t"])).into()));
+            r
+        }
+        10005 => revslider(g),
+        10006..=10010 | 10013 => plugin(g, id),
+        10011 | 10042 => batch(g),
+        10017 => pagename(g),
+        10018 | 10020 => preview(g),
+        10019 => strings(g),
+        10025 => cookies(g),
+        10026 => session(g),
+        10029 => fabrik(g),
+        10030 => drupal(g),
+        10034 => beacon(g, false),
+        10035 => beacon(g, true),
+        10036 => sneeit(g),
+        10037 => joomla(g),
+        10043 => maths(g),
+        _ => unreachable!(),
+    }
+}
+
+/// One of a rule's, changed here and there.
+fn near(g: &Gen, id: u32) -> Req {
+    let mut r = made(g, id);
+    if g.next(6) == 0 {
+        let v = match g.next(8) {
+            0 => &mut r.uri,
+            1..=3 if !r.query.is_empty() => &mut r.query,
+            7 if !r.headers.is_empty() => {
+                let n = g.next(r.headers.len());
+                &mut r.headers[n].1
+            }
+            _ => &mut r.body,
+        };
+        let at = g.next(v.len() + 1);
+        match g.next(4) {
+            0 if at < v.len() => _ = v.remove(at),
+            1 => _ = v.splice(at..at, pick(g, &["&", "=", "%", "+", "\\", "\"", "[", "]", ";", " ", "%00", "\r\n", "--x\r\n", "/", ".", "\0", ":", "\t"]).bytes()),
+            2 if at < v.len() => v[at] = g.next(256) as u8,
+            _ => v.truncate(at),
+        }
+    }
+    // to where the texts end, now and then
+    if g.next(16) == 0 {
+        let n = [400, 2030, 2040, 2046, 2048, 4090, 8170, 8180, 8190, 8192, 16380, 32700][g.next(12)] + g.next(8);
+        let pad = [&b"yA&"[..], b"y", b"&", b" "][g.next(4)];
+        let pad: Vec<u8> = pad.iter().copied().cycle().take(n).collect();
+        let v = if g.next(2) == 0 { &mut r.query } else { &mut r.body };
+        // in front of a field, so that it is still one
+        let at = if g.next(2) == 0 { 0 } else { g.next(v.len() + 1) };
+        v.splice(at..at, if at == 0 { [&pad[..], b"&"].concat() } else { pad });
+        if r.is != Body::Given {
+            r.body.clear();
+        }
+    }
+    // none of these gets this far
+    r.headers.iter_mut().for_each(|h| h.1.retain(|c| !b"\0\r\n".contains(c)));
+    r.headers.iter_mut().for_each(|h| h.1 = h.1.trim_ascii().to_vec());
+    r.headers.retain(|h| h.0 != "Content-Length" || !h.1.is_empty() && h.1.iter().all(u8::is_ascii_digit));
+    r.body.truncate(32768);
+    r
+}
+
+#[test]
+fn by_hand() {
+    let s = load(&RULES.map(|r| r.1));
+    let post = |uri: &str, query: &str, body: &str| Req {
+        method: "POST",
+        uri: uri.into(),
+        query: query.into(),
+        body: body.into(),
+        headers: vec![("Content-Type", FORM.into()), ("Content-Length", body.len().to_string().into())],
+        ..Req::default()
+    };
+    for (r, want) in [
+        (post("/", "", "a=O:8:\"stdClass\":0:{}"), "329=PLAIN"),
+        (post("/", "a=Tzo4OiJzdGRDbGFzcyI6MDp7fQ==", ""), "329=BASE64"),
+        (post("/wp-content/plugins/a/b.php", "", "task=run"), "440=RUN"),
+        (post("/", "pagename=../x", ""), "10017=ARG"),
+        (post("/", "", "pagename=..%2fx"), "10017=BODY"),
+        (post("/", "mail[%23post_render][]=x", ""), "10030=POST_RENDER"),
+        (post("/forum/ajax/render/x", "", "pagenum=1^2"), "10043=PAGE_FIELD"),
+        (post("/", "", "a=1"), ""),
+        // JSON that is no list and no object
+        (post("/", "", "action=rocket_beacon&results=%22preconnect%22"), "10035=UNPARSED!22707265636f6e6e65637422"),
+        // the quote that closes a key opens the next
+        (post("/wp-json/batch/v1", "", "{\"path\"path\":\"//:\"}"), "10011=PATH_CONFUSION"),
+        (post("/wp-json/batch/v1", "", "{\"requests\"requests\":[{\"requests\"requests\":["), "10011=NESTED"),
+    ] {
+        assert_eq!(told(&ask(&s, &r)), want, "{r:?}");
+    }
+}
+
+fn read(hex: &str) -> Req {
+    let (v, mut parts, mut at) = (lua::unhex(hex), Vec::new(), 0);
+    while at < v.len() {
+        let to = at + v[at..].iter().position(|&c| c == b':').unwrap();
+        let end = to + 1 + std::str::from_utf8(&v[at..to]).unwrap().parse::<usize>().unwrap();
+        parts.push(v[to + 1..end].to_vec());
+        at = end;
+    }
+    let known = |l: &[&'static str], v: &[u8]| *l.iter().find(|n| n.as_bytes() == v).unwrap();
+    Req {
+        is: match &parts[0][..] {
+            b"" => Body::Given,
+            b"later" => Body::Later,
+            _ => Body::Unread,
+        },
+        body: parts[1].clone(),
+        method: known(&METHODS, &parts[2]),
+        uri: parts[3].clone(),
+        raw: Some(parts[4].clone()),
+        query: parts[5].clone(),
+        headers: parts[6..].chunks(2).map(|h| (known(&NAMES, &h[0]), h[1].clone())).collect(),
+    }
+}
+
+#[test]
+fn recorded() {
+    let s = load(&RULES.map(|r| r.1));
+    let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+    for l in include_str!("fixtures/requests.tsv").lines().filter(|l| !l.starts_with('#')) {
+        let (hex, want) = l.split_once('\t').unwrap();
+        let r = read(hex);
+        assert_eq!(told(&ask(&s, &r)), want, "{r:?}");
+        want.split(' ').for_each(|w| *n.entry(w.split('!').next().unwrap()).or_default() += 1);
+    }
+    assert!(n.len() > 80, "{} {n:?}", n.len());
+}
+
+#[test]
+fn as_the_lua_says() {
+    let s = load(&RULES.map(|r| r.1));
+    let alone: Vec<RuleSet> = RULES.iter().map(|r| load(&[r.1])).collect();
+    let g = Gen(RefCell::new(lua::Gen(std::env::var("BODY_SEED").map_or(0x2545_f491_4f6c_dd1d, |n| n.parse().unwrap()))));
+    let rounds: usize = std::env::var("BODY_ROUNDS").map_or(4_000, |n| n.parse().unwrap());
+    let mut said = Vec::new();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut none: BTreeMap<u32, usize> = BTreeMap::new();
+    let only = std::env::var("BODY_RULE").map_or(0, |n| n.parse().unwrap());
+    for (id, _) in RULES.into_iter().filter(|r| only == 0 || only == r.0) {
+        for i in 0..rounds {
+            let r = near(&g, id);
+            let a = ask(&s, &r);
+            if i % 16 == 0 {
+                for (rule, set) in RULES.iter().zip(&alone) {
+                    let of = |a: &Answer| a.hits.iter().find(|h| h.id == rule.0).map(|h| (h.tag.clone(), h.offset, h.number, h.value.clone()));
+                    assert_eq!(of(&ask(set, &r)), of(&a), "{} alone: {r:?}", rule.0);
+                }
+            }
+            let t = told(&a);
+            t.split(' ').filter(|w| !w.is_empty()).for_each(|w| *kinds.entry(w.split('!').next().unwrap().into()).or_default() += 1);
+            if !t.contains(&format!("{id}=")) {
+                *none.entry(id).or_default() += 1;
+            }
+            said.push((id, r, t));
+        }
+    }
+    let seen = |id: u32| kinds.iter().filter(|(k, _)| k.starts_with(&format!("{id}="))).map(|k| k.1).sum::<usize>();
+    let few: Vec<_> = RULES.iter().filter(|r| seen(r.0) * 10 < rounds || none.get(&r.0).is_none_or(|n| n * 8 < rounds)).map(|r| r.0).collect();
+    if std::env::var("BODY_ROUNDS").is_ok() {
+        eprintln!("near misses {none:?}\nhits {kinds:#?}");
+    }
+
+    // `BODY_AT=<n>`: that one alone, whole
+    if let Ok(n) = std::env::var("BODY_AT") {
+        let (_, r, t) = said.swap_remove(n.parse().unwrap());
+        eprintln!("{t}: {r:?}\n{}", r.body.escape_ascii());
+        said = vec![(only, r, t)];
+    }
+    let q: Vec<(&str, Vec<u8>)> = said.iter().map(|(_, r, _)| ("step_d", sent(r))).collect();
+    let Some(lua) = lua::ask(&q) else { return };
+    let fix = |s: &str| if s == "nil" { String::new() } else { s.to_string() };
+    let wrong: Vec<_> = said.iter().zip(&lua).filter(|((_, _, t), l)| *t != fix(l)).collect();
+    let mut shown: BTreeMap<u32, usize> = BTreeMap::new();
+    for ((id, r, t), l) in &wrong {
+        eprintln!("at {}", said.iter().position(|s| std::ptr::eq(&s.1, r)).unwrap());
+        let n = shown.entry(*id).or_default();
+        *n += 1;
+        if *n <= 4 {
+            eprintln!("{id}: [{t}], the Lua [{l}]: {r:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}: {shown:?}", wrong.len(), said.len());
+    assert!(only != 0 || few.is_empty(), "{few:?}: {none:?} {kinds:?}");
+    if std::env::var("CFM_WAF_LUA_RECORD").is_ok() {
+        let mut f = String::from(
+            "# A request in hex (what is said of its body, its body, method, path, path as sent, query,\n\
+             # and each header's name and value, each behind its length and a `:`), what CFM's Lua says of\n\
+             # it: the tag, `/1` where it says more, a value in hex. Written by tests/requests.rs\n\
+             # (CFM_WAF_LUA_RECORD=1).\n",
+        );
+        // CFM's tests hold the rules it ships to these
+        RULES.iter().for_each(|r| f.push_str(&format!("# rule: {}\n", r.1.trim_end())));
+        let mut n: BTreeMap<String, usize> = BTreeMap::new();
+        for ((_, r, _), l) in said.iter().zip(&lua) {
+            let key = |w: &str| w.split('!').next().unwrap().to_string();
+            let new = l.split(' ').any(|w| *n.get(&key(w)).unwrap_or(&0) < if w.is_empty() { 300 } else { 10 });
+            let v = sent(r);
+            if new && v.len() < 700 {
+                l.split(' ').for_each(|w| *n.entry(key(w)).or_default() += 1);
+                f.push_str(&format!("{}\t{l}\n", lua::hex(&v)));
+            }
+        }
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/requests.tsv"), f).unwrap();
+    }
+}
+
+/// What those that read a text more than once might stumble on.
+const WORDS: &[&str] = &[
+    "a", "&", "=", "%", "%25", "&a=", "&a[", "[", "]", "&pagename=../", "&pagename", "name=", "name=pagename\n\n", "--x\r\n", "\n\n", "\r\n--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n",
+    "--x\nContent-Disposition: name=results\n\n", "\n--x\nContent-Disposition: name=a; filename=\"\"\n\n", "Tzo4Oi", "O:1:", "zo", "O:8:\"stdClass\":0:{}", "&instance=Tzo4OiJzdGRDbGFzcyI6MDp7fQ==",
+    "\"path\":\"//:", "\"path\":\"\\\"", "&requests[0][path]=//:", "\"requests\":[", "author_exclude=1&", "author_exclude", "path\"", "[#post_render]", "&destination=[%23post_render", "&a={\"#region_callback\"", "\\u0023",
+    "\\u0050", "{\"#x\":", "region_callback post render access lazy builder pre ", "&results={\"preload_fonts\":[\"x\"]}", "%5B", "%22%2C", "%5C%5C", "%250a", "\"x\",", "{\"a\":", "\\", "%0a", "&x=(1).(2)^", "(((((", "))))))",
+    "/*", "/**/", ".(", "&pagenum=1^1", "&a[pagenum]=^", "](", "[eval]", "&a[eval]=0", "&callback=system", "&action=x", "&add-to-cart=1", "&amp;public", "&utm_source=<b ", "<b onx", "on", "\"on", "srcdoc", "&#x6a;", "&rest_route=/wp/v2/users/1",
+];
+
+/// Every rule CFM has on a request.
+fn all_rules() -> RuleSet {
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "json"));
+    let files: Vec<String> = files.map(|f| std::fs::read_to_string(f).unwrap()).filter(|r| r.contains(r#""phase": "request""#)).collect();
+    let s = load(&files.iter().map(|r| &r[..]).collect::<Vec<_>>());
+    assert!(s.request.len() >= 72, "{}", s.summary());
+    s
+}
+
+/// A line of a request is nginx's longest at most, 64 KB, and eight of them: none makes a
+/// rule read it over and over. (The budget only knows of what a check says it reads.)
+#[test]
+fn long_lines() {
+    const LONG: usize = 65_000;
+    const PRINTED: &str = " !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~";
+    let s = all_rules();
+    let words = WORDS.iter().copied().chain((0..PRINTED.len()).map(|c| &PRINTED[c..=c]));
+    let words: Vec<&str> = words.collect();
+    let places: [(&str, &[&str]); 12] = [
+        ("path", &["/", "/<a", "/\""]),
+        ("Cookie", &["", "pys_landing_page=\"<a", "pys_landing_page=", "wordpress_logged_in_=1; ", "litespeed_hash"]),
+        ("Referer", &["", "https://", "https://<a", "https://example.gr/wp-admin/"]),
+        ("User-Agent", &["", "Mozilla/5.0 "]),
+        ("Host", &[""]),
+        ("Content-Type", &["", "multipart/form-data; boundary=", "multipart/form-data; "]),
+        ("Accept", &[""]),
+        ("Accept-Encoding", &[""]),
+        ("Authorization", &["Basic ", ""]),
+        ("X-HTTP-Method-Override", &[""]),
+        ("Range", &["bytes="]),
+        ("X-Any", &[""]),
+    ];
+    let slow = std::thread::scope(|t| {
+        let one = |n: usize| {
+            let (s, words, places) = (&s, &words, &places);
+            t.spawn(move || {
+                let mut slow = (0, String::new());
+                for w in words.iter().skip(n).step_by(4) {
+                    for (place, starts) in places {
+                        for start in *starts {
+                            let line = [start, &w.repeat(LONG / w.len())[..]].concat();
+                            let header = *place != "path";
+                            let path = if header { "/wp-admin/admin-ajax.php" } else { &line };
+                            let copies = if header { 4 } else { 0 };
+                            let headers = vec![(place.as_bytes(), line.as_bytes()); copies];
+                            let q = Asked {
+                                method: b"POST", uri: Some(path.as_bytes()), raw_uri: Some(path.as_bytes()), query: Some(b"add-to-cart=1&action=install-plugin&plugin=a"),
+                                host: Some(if *place == "Host" { line.as_bytes() } else { b"example.gr" }),
+                                cookie: Some(if *place == "Cookie" { line.as_bytes() } else { b"wordpress_logged_in_=1" }),
+                                body: Some(b"a=1"), body_budget: 8192, headers: &headers, ..Asked::default()
+                            };
+                            // the faster of two: the machine may be busy
+                            let time = || {
+                                let from = std::time::Instant::now();
+                                s.ask(&q);
+                                from.elapsed().as_micros()
+                            };
+                            slow = slow.max((time().min(time()), format!("{place} {start:?} {w:?}")));
+                        }
+                    }
+                }
+                slow
+            })
+        };
+        let each: Vec<_> = (0..4).map(one).collect();
+        each.into_iter().map(|t| t.join().unwrap()).max().unwrap()
+    });
+    eprintln!("the slowest: {} us, {}", slow.0, slow.1);
+    assert!(slow.0 < 250_000, "{slow:?}");
+}
+
+/// The dearest requests of these rules, with every other that CFM has on a request beside
+/// them: 64 KB of path and query and 32 KB of body, made of what they look for behind what
+/// has each of them run, are all answered, with a fifth of the budget left.
+#[test]
+fn the_budget() {
+    let s = all_rules();
+    // what each of them needs to run
+    let all = "a=rocket_beacon&trp-edit-translation=1&action=rocket_beacon&action=trp_get_translations_regular&string_ids=&eval=___&sneeit_=&routestring=ajax/render/x&\
+        revslider_show_image=&fusion_get_widget_markup=&mfunc=&username=&email=&jautoupdate=1&task=startExtract&gf_page=upload&gform_unique_id=&postman=&gravitysmtp=&add-to-cart=x&plugin=&\
+        route=&option=com_fabrik&callback=&public_=&utm=<&rest_route=/batch/v1&";
+    let paths = ["/wp-admin/update.php", "/wp-content/plugins/a.php", "/api/index.php/", "/ajax/render/a&x=", "/admin-ajax.php/kirki-forgot-password", "/wp-json/batch/v1"];
+    let types = [FORM, "multipart/form-data; boundary=x", "application/json", "multipart/form-data; boundary="];
+    let worst = std::thread::scope(|t| {
+        let one = |n: usize| {
+            let s = &s;
+            t.spawn(move || {
+                let (mut slow, mut dear) = ((0, String::new()), (0, String::new()));
+                for (i, w) in WORDS.iter().enumerate().skip(n).step_by(4) {
+                    for (j, ct) in types.iter().enumerate() {
+                        for (login, query) in [(false, 60_000), (true, 60_000), (false, 0), (true, 0)] {
+                            let path = [paths[(i + j) % paths.len()].to_string(), w.repeat(if query == 0 { 60_000 / w.len() } else { 0 })].concat();
+                            let query = [all, &w.repeat(query / w.len())].concat();
+                            let raw = format!("/<a{path}");
+                            let part = "--x\nContent-Disposition: form-data; name=action\n\nrocket_beacon\n--x\nContent-Disposition: form-data; name=results\n\n";
+                            let head = if ct.starts_with("multi") { part } else if j == 2 { "[" } else { all };
+                            let body = [head, &w.repeat((32_768 - head.len()) / w.len())].concat();
+                            let referer = format!("https://{}", w.repeat(8_000 / w.len()));
+                            let cookie = format!("{}pys_landing_page=\"<a{}", if login { "wordpress_logged_in_=1;" } else { "" }, w.repeat(8_000 / w.len()));
+                            let headers: [(&[u8], &[u8]); 5] = [
+                                (b"Content-Type", ct.as_bytes()), (b"Referer", referer.as_bytes()), (b"User-Agent", referer.as_bytes()), (b"Cookie", cookie.as_bytes()), (b"X-HTTP-Method-Override", b"post"),
+                            ];
+                            for method in ["POST", "GET"] {
+                                let q = Asked {
+                                    method: method.as_bytes(), uri: Some(path.as_bytes()), raw_uri: Some(raw.as_bytes()), query: Some(query.as_bytes()), host: Some(b"example.gr"),
+                                    cookie: Some(cookie.as_bytes()), body: Some(body.as_bytes()), body_budget: 32_768, headers: &headers, ..Asked::default()
+                                };
+                                let from = std::time::Instant::now();
+                                let a = s.ask(&q);
+                                let took = from.elapsed().as_micros();
+                                let what = || format!("{w:?} {ct} {method} {path:.30} login {login} query {}", query.len());
+                                assert!(a.unread.is_empty() && a.faults.is_empty(), "{}: {a:?}", what());
+                                if took > slow.0 {
+                                    slow = (took, what());
+                                }
+                                let done = |b: usize| s.ask_within(&q, b << 16).unread.is_empty();
+                                let (mut no, mut yes) = (dear.0, cfm_waf::request::BUDGET >> 16);
+                                if done(no) {
+                                    continue;
+                                }
+                                while yes - no > 1 {
+                                    let mid = (no + yes) / 2;
+                                    if done(mid) { yes = mid } else { no = mid }
+                                }
+                                dear = (yes, what());
+                            }
+                        }
+                    }
+                }
+                (slow, dear)
+            })
+        };
+        let each: Vec<_> = (0..4).map(one).collect();
+        each.into_iter().map(|t| t.join().unwrap()).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))).unwrap()
+    });
+    let (slow, dear) = worst;
+    eprintln!("the slowest: {} us, {}; the dearest: {}, {}", slow.0, slow.1, dear.0 << 16, dear.1);
+    assert!(dear.0 << 16 <= cfm_waf::request::BUDGET / 5 * 4, "{dear:?}");
+}
