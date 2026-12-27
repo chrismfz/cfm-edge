@@ -98,7 +98,7 @@ They come from nginx's own list, but **read as the twins read them**:
   `waf_request_headers` does;
 - a repeated header is what each rule makes of it today, and the check says
   which: the first non-empty line (most), every line (10025), skipped (308), a
-  finding in itself (608, 610, 613), joined with `, ` (Content-Type);
+  finding in itself (608, 613), joined with `, ` (Content-Type);
 - more lines than `max_header_lines`: not reported.
 - 308, 321 and 328 walk the headers in no fixed order, so when two match, the
   Lua names either. There only the kind of hit is compared.
@@ -239,6 +239,9 @@ counts it: `cfm_waf_rate_v1(rule, kind, client, window)` returns the count.
 
 ## 5. The order
 
+CFM removed rules 503, 610 and 611 on 2026-12-27 (`docs/waf.md` there, "Rules removed"),
+and their code left the engine; the table and the notes on each step name them as built.
+
 Each step is a cfm-edge release that raises the engine's number, then a CFM
 PR that puts its rules in shadow. A step starts when the one before has run on
 the nodes for a day without a crash or an unexplained difference.
@@ -264,7 +267,7 @@ the nodes for a day without a crash or an unexplained difference.
   word.
 - **10011 and 10042 answer apart:** 10042 must stand when 10011's marker is not
   one that blocks.
-- **611 is off and 337 reads no request bytes.** Both move for completeness.
+- **337 reads no request bytes.** It moves for completeness, as 611 did, which was off.
 - 418 to 420 already decide on the engine's facts; what moves is the few lines
   that read them.
 

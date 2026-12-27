@@ -1,1 +1,0 @@
-{"id": 611, "name": "rule_bad_utf8", "description": "UTF-8 that is none in the query or in a body that is text", "rev": 1, "tag": "BAD_UTF8", "tags": ["WAF_BAD_UTF8"], "engine_min": 10, "phase": "request", "legs": [{"where": [{"t": "scan_args"}], "match": [{"op": "check", "v": "utf8_query"}]}, {"where": [{"t": "body"}], "match": [{"op": "check", "v": "utf8_body"}]}]}

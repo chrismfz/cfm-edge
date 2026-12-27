@@ -75,8 +75,6 @@ pub(crate) enum Need {
     Braces,
     /// `${`, encoded or not, in the value of some header
     Lookups,
-    /// a byte of 0x80 or more in the query, encoded or not
-    High,
     /// a control byte in the query as it was sent
     Control,
     /// a field of the query with so many bytes in its value (behind the first `=`), each
@@ -134,7 +132,6 @@ enum Kind {
     Lengths,
     Braces,
     Lookups,
-    High,
     Control,
     Pair,
     Bytes,
@@ -437,7 +434,6 @@ impl Gates {
             }
             Need::Braces => push(Kind::Braces, 0, 0),
             Need::Lookups => push(Kind::Lookups, 0, 0),
-            Need::High => push(Kind::High, 0, 0),
             Need::Control => push(Kind::Control, 0, 0),
             Need::Pair(n) => push(Kind::Pair, 0, *n as u128),
             Need::Bytes(n) => push(Kind::Bytes, 0, *n as u128),
@@ -463,7 +459,6 @@ impl Gates {
             first: [0; NAMES],
             words: [const { Cell::new(None) }; FIXED + NAMES],
             near: Cell::new(None),
-            high: Cell::new(None),
             control: Cell::new(None),
             multipart: Cell::new(None),
             shape: [const { Cell::new(None) }; FIXED + NAMES],
@@ -624,7 +619,6 @@ pub(crate) struct Seen<'a> {
     words: [Cell<Option<u128>>; FIXED + NAMES],
     /// of all headers together, what [`near`] says
     near: Cell<Option<(bool, bool)>>,
-    high: Cell<Option<bool>>,
     control: Cell<Option<bool>>,
     multipart: Cell<Option<bool>>,
     /// how long the longest value is, and whether one may be an address
@@ -661,7 +655,6 @@ impl Seen<'_> {
             Kind::Lengths => self.there & s.data as u64 != 0 || (self.twice | self.no_number) & 1 << s.at != 0,
             Kind::Braces => self.near().0,
             Kind::Lookups => self.near().1,
-            Kind::High => self.high(),
             Kind::Control => {
                 self.control.get().unwrap_or_else(|| {
                     let c = control(self.q.query.unwrap_or(b""), true);
@@ -689,25 +682,6 @@ impl Seen<'_> {
         let n = all.fold((false, false), |a, b| (a.0 | b.0, a.1 | b.1));
         self.near.set(Some(n));
         n
-    }
-
-    fn high(&self) -> bool {
-        if let Some(h) = self.high.get() {
-            return h;
-        }
-        let q = self.q.query.unwrap_or(b"");
-        let sent = !q.is_ascii();
-        // `%25` may be the `%` of one
-        let encoded = || {
-            memchr::memchr_iter(b'%', q).any(|i| match q[i + 1..] {
-                [b'2', b'5', ..] => true,
-                [c, ..] => !c.is_ascii_digit() || c > b'7',
-                [] => false,
-            })
-        };
-        let h = sent || encoded();
-        self.high.set(Some(h));
-        h
     }
 
     /// Whether `of` holds on a value of the source's.

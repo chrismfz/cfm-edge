@@ -1,5 +1,5 @@
 //! The other rules on a request's line and headers (`src/heads.rs`, and what of them is
-//! data): 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 to 610, 613, 10012, 10023 and
+//! data): 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 to 609, 613, 10012, 10023 and
 //! 10032, by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua they are
 //! twins of, on made-up requests, and `fixtures/heads.tsv` (its answers, recorded;
 //! `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies).
@@ -19,7 +19,7 @@ const SECRETS: [&str; 8] = [
     "/.git/", "/.env", "/wp-config.php", "/.htaccess", "/.htpasswd", "/config.php", "/configuration.php", "/settings.php",
 ];
 
-const RULES: [(u32, &str); 17] = [
+const RULES: [(u32, &str); 16] = [
     (102, include_str!("fixtures/rule-102.json")),
     (103, include_str!("fixtures/rule-103.json")),
     (201, include_str!("fixtures/rule-201.json")),
@@ -32,7 +32,6 @@ const RULES: [(u32, &str); 17] = [
     (607, include_str!("fixtures/rule-607.json")),
     (608, include_str!("fixtures/rule-608.json")),
     (609, include_str!("fixtures/rule-609.json")),
-    (610, include_str!("fixtures/rule-610.json")),
     (613, include_str!("fixtures/rule-613.json")),
     (10012, include_str!("fixtures/rule-10012.json")),
     (10023, include_str!("fixtures/rule-10023.json")),
@@ -114,7 +113,6 @@ impl Req {
             }
             604 if t == "CT_CHARSET_BYPASS" => format!("{t}:{}", value(32)),
             609 => format!("{t}:{n}"),
-            610 if n > 0 => format!("{t}:{n}"),
             10032 => format!("{t}:len={n}"),
             _ => t.clone(),
         }
@@ -275,14 +273,6 @@ fn by_hand() {
     assert_eq!(get(609, "/", &[("Cookie", &long), ("AUTHORIZATION", &long), ("Y", "x")]), "nil");
     assert_eq!(get(609, "/", &[("X", &long), ("x", &long)]), "nil", "a repeated one counts once");
 
-    let range = |v| get(610, "/", &[("Range", v)]);
-    assert_eq!(range("bytes=0-1"), "nil");
-    assert_eq!(range("bytes=0-1,2,3,4,5,6,7,8"), "MANY_RANGES:8");
-    assert_eq!(range("bytes=0-1,2,3,4,5,6,7"), "nil");
-    assert_eq!(get(610, "/", &[("Range", &",".repeat(513))]), "RANGE_OVERSIZED:513");
-    assert_eq!(get(610, "/", &[("Range", ""), ("range", "")]), "MULTI_RANGE_HEADER");
-    assert_eq!(get(610, "/", &[("Request-Range", "")]), "REQUEST_RANGE_HEADER");
-
     assert_eq!(get(10012, "/", &[("X-WCPay-Platform-Checkout-User", "")]), "PLATFORM_CHECKOUT_HDR");
     assert_eq!(get(10012, "/", &[("X-WCPay-Platform-Checkout", "1")]), "nil");
 
@@ -310,14 +300,14 @@ fn what_a_rule_may_say() {
     assert_eq!(r("request", req, "", eq), alone);
     assert_eq!(r("request", req, "", &format!("{flood}, {eq}")), alone);
     assert_eq!(r("request", &format!("{req}, {head}"), "", &flood), alone);
-    assert_eq!(r("request", req, "", &ck("range_abuse", "")), alone);
+    assert_eq!(r("request", req, "", &ck("long_path_segment", "")), alone);
     assert_eq!(r("request", req, r#""tf": ["lowercase"],"#, &flood), "where.t request: no tf, multi or head");
     assert_eq!(r("request", head, "", &flood), "check: this one reads the target request");
     for (t, m) in [("request", &flood[..]), ("method", eq), ("content_type", eq)] {
         let t1 = format!(r#"{{"t": "{t}"}}"#);
         assert_eq!(r("body", &t1, "", m), format!("where.t {t}: not in phase body"));
     }
-    assert_eq!(r("body", head, "", &ck("range_abuse", "")), "check: this one is only for phase request");
+    assert_eq!(r("body", head, "", &ck("long_path_segment", "")), "check: this one is only for phase request");
 
     let lines = |n: &str| format!(r#"{{"op": "lines", "v": {n}}}"#);
     assert_eq!(r("request", head, "", &lines("2")), "loaded");
@@ -338,7 +328,7 @@ fn what_a_rule_may_say() {
     assert_eq!(ct(r#", "lists": {"charset": ["utf-8"], "x": ["y"]}"#), "lists: x is none of the check's");
     assert_ne!(ct(r#", "lists": {"charset": []}"#), "loaded");
     assert_eq!(ct(r#", "lists": {"charset": ["UTF-8"]}"#), "lists: charset: UTF-8 is not in lower case");
-    assert_eq!(r("request", head, "", &ck("range_abuse", r#", "lists": {"x": ["y"]}"#)), "lists: x is none of the check's");
+    assert_eq!(r("request", head, "", &ck("long_path_segment", r#", "lists": {"x": ["y"]}"#)), "lists: x is none of the check's");
     assert_eq!(r("request", head, "", r#"{"op": "eq", "v": "x", "lists": {"x": ["y"]}}"#), "lists: not for eq");
     let ua = |library: &str| {
         let lists = format!(r#", "lists": {{"library": {library}, "machine": ["/api"], "secret": {{"S": ["/s"]}}}}"#);
@@ -365,22 +355,22 @@ fn what_a_hit_tells() {
     let none = rule(r#"{"t": "content_type"}"#, r#"{"op": "eq", "v": "a"}"#);
     assert_eq!(ask(&none, &req("GET", "/", &[])), None);
 
-    let range = r#"{"t": "header", "key": "range"}"#;
-    let many = req("GET", "/", &[("Range", "1,2,3,4,5,6,7,8")]);
-    let check = rule(range, r#"{"op": "check", "v": "range_abuse"}"#);
-    assert_eq!(ask(&check, &many), Some(("MANY_RANGES".into(), "header", 8, "1,2,3,4,5,6,7,8".into())));
+    let x = r#"{"t": "header", "key": "x"}"#;
+    let (seg, told) = ("a".repeat(900), "a".repeat(128));
+    let many = req("GET", "/", &[("X", &seg)]);
+    let check = rule(x, r#"{"op": "check", "v": "long_path_segment"}"#);
+    assert_eq!(ask(&check, &many), Some(("SEG".into(), "header", 900, told.clone())));
     // what it did not find it does not count
-    let not = rule(range, r#"{"op": "check", "v": "range_abuse", "negate": true}"#);
+    let not = rule(x, r#"{"op": "check", "v": "long_path_segment", "negate": true}"#);
     assert_eq!(ask(&not, &many), None);
-    assert_eq!(ask(&not, &req("GET", "/", &[("Range", "1")])), Some(("T".into(), "header", 0, "1".into())));
+    assert_eq!(ask(&not, &req("GET", "/", &[("X", "1")])), Some(("T".into(), "header", 0, "1".into())));
     let not = rule(r#"{"t": "request"}"#, r#"{"op": "check", "v": "header_flood", "negate": true}"#);
     assert_eq!(ask(&not, &many), Some(("T".into(), "request", 0, String::new())));
     let long = req("GET", "/", &[("X", &"a".repeat(20_000))]);
     assert_eq!(ask(&not, &long), None);
     // of two checks, all that the first one says
-    let two = rule(range, r#"{"op": "check", "v": "range_abuse"}, {"op": "check", "v": "php_opener_loose"}"#);
-    let php = "1,2,3,4,5,6,7,8<?php ";
-    assert_eq!(ask(&two, &req("GET", "/", &[("Range", php)])), Some(("MANY_RANGES".into(), "header", 8, php.trim_end().into())));
+    let two = rule(x, r#"{"op": "check", "v": "long_path_segment"}, {"op": "check", "v": "php_opener_loose"}"#);
+    assert_eq!(ask(&two, &req("GET", "/", &[("X", &(seg + "<?php"))])), Some(("SEG".into(), "header", 905, told)));
     // a header's name, not its value
     let shell = rule(r#"{"t": "request"}"#, r#"{"op": "check", "v": "shellshock_header"}"#);
     let name = "x-".to_string() + &"n".repeat(200);
@@ -402,7 +392,6 @@ fn words(id: u32, rule: &str) -> Vec<Vec<u8>> {
         ],
         321 => &[("function _M.detect_proxy_header_sqli", "\nend")],
         604 => &[("local CHARSET_SAFE = {", "\n}")],
-        610 => &[("function _M.detect_range_abuse", "\nend")],
         _ => &[],
     };
     for (from, to) in parts {
@@ -576,16 +565,6 @@ fn near(g: &mut Gen, id: u32, own: &[Vec<u8>]) -> Req {
                 r.heads.push((b(names[g.next(names.len())]), [pad(g), vec![b'v'; n], pad(g)].concat()));
             }
         }
-        610 => {
-            for _ in 0..[1, 1, 1, 2][g.next(4)] {
-                let n = [1, 5, 6, 7, 8, 9, 60, 200, 255, 256, 257, 300][g.next(12)];
-                let v = if g.next(8) == 0 { Vec::new() } else { [b("bytes="), b(["1,", ",,", "2-3,"][g.next(3)]).repeat(n)].concat() };
-                r.heads.push((b(["Range", "range", "Range", "If-Range"][g.next(4)]), v));
-            }
-            if g.next(6) == 0 {
-                r.heads.push((b("Request-Range"), Vec::new()));
-            }
-        }
         10012 => {
             let k = ["X-WCPAY-Platform-Checkout-User", "x-wcpay-platform-checkout-user", "X-WCPAY-Platform-Checkout", "X-User"][g.next(4)];
             r.heads.push((cased(g, b(k)), b(["", "1"][g.next(2)])));
@@ -729,7 +708,7 @@ fn as_the_lua_says() {
             let v = r.told();
             // the length is what these are about: a few of them
             let (most, long) = match id {
-                102 | 609 | 610 | 10032 => (2, 18_000),
+                102 | 609 | 10032 => (2, 18_000),
                 201 if l.contains('+') => (120, 300),
                 201 => (6, 300),
                 _ => (if l == "nil" { 40 } else { 12 }, 300),
@@ -756,7 +735,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 119, "{}", s.summary());
+    assert_eq!(s.request.len(), 116, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -797,14 +776,14 @@ fn what_runs_on_a_visitors_request() {
 }
 
 /// Those on the query and the body (tests/body.rs).
-const BODY: [&str; 24] = [
+const BODY: [&str; 23] = [
     "301", "303", "304", "305", "307", "309", "318", "319", "322", "323", "324", "325", "326", "327", "328", "330", "331", "334",
-    "601", "605", "606", "611", "701", "702",
+    "601", "605", "606", "701", "702",
 ];
 
 /// Those on a request as a whole (tests/requests.rs, which has the requests that cost them most).
-const WHOLE: [&str; 57] = [
-    "329", "333", "338", "440", "503", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
+const WHOLE: [&str; 56] = [
+    "329", "333", "338", "440", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
     "10019", "10020", "10025", "10026", "10029", "10030", "10034", "10035", "10036", "10037", "10042", "10043",
     "10001", "10002", "10003", "10014", "10016", "10021", "10022", "10024", "10027", "10028", "10031", "10033", "10038", "10039", "10040",
     "10041", "10044", "10045",
@@ -842,7 +821,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 119, "{}", s.summary());
+                assert_eq!(s.request.len(), 116, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })

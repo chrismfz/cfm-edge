@@ -89,8 +89,6 @@ pub struct Check {
 pub(crate) enum Gate {
     /// nothing is known
     Open,
-    /// a value that is there
-    Value,
     /// one of so many bytes
     Long(usize),
     /// an address
@@ -103,8 +101,6 @@ pub(crate) enum Gate {
     In(Text, &'static [&'static str]),
     /// a string of the list with this number, or one of these
     List(usize, &'static [&'static str]),
-    /// a byte of 0x80 or more in the query, encoded or not
-    High,
     /// a control byte in the query as it was sent
     Control,
     /// a line of this header
@@ -187,13 +183,6 @@ pub fn lookup(name: &str) -> Option<Check> {
         "php_short_tag" => (|b| plain(php::short_tag(b)), 10, false, &["<?"]),
         "php_short_tag_code" => (|b| plain(php::short_tag_code(b)), 10, false, &["<?"]),
         "php_char_pool" => (|b| plain(hidden::char_pool(b)), 10, true, &[]),
-        "php_eval_loader_b64" => (
-            |b| plain(hidden::eval_loader_b64(b)),
-            10,
-            true,
-            &["eval", "assert", "call_user_func"],
-        ),
-        "php_concat_call" => (|b| plain(hidden::concat_call(b)), 10, true, &[]),
         "php_decode_chain" => (
             |b| plain(hidden::decode_chain(b)),
             10,
@@ -314,8 +303,6 @@ fn of_body(name: &str) -> Option<Check> {
         "control_body" => (Reads::With(body::control_body), 1, &[], &[]),
         "crlf" => (Reads::Request(body::crlf, |_| 16 * crate::texts::ARGS_READ), 1, &[], &[]),
         "request_line" => (Reads::Value(body::request_line), 4, &[], &["http/"]),
-        "utf8_query" => (Reads::With(body::utf8_query), 1, &[], &[]),
-        "utf8_body" => (Reads::With(body::utf8_body), 1, &[], &[]),
         "dword_address" => (Reads::Value(|v| plain(body::dword_address(v))), 1, &[], &["://0", "://1", "://2", "://3", "://4"]),
         "tunnel_host" => (Reads::Told(body::tunnel_host), 2, &[("hosts", true)], &[]),
         "ssrf_address" => (Reads::With(ssrf::address), 4, &[("schemes", true)], &[]),
@@ -335,7 +322,6 @@ fn of_body(name: &str) -> Option<Check> {
             "number_tautology" => Gate::Words(&[&["and", "or"], &["="]]),
             "union_operand" => Gate::Words(&[&["union"], &["select"]]),
             "control_query" => Gate::Control,
-            "utf8_query" => Gate::High,
             "lookup_header_strong" | "lookup_header_weak" => Gate::Lookups,
             "crlf" => Gate::In(Text::Marks, &body::RESPONSE_HEADERS),
             "tunnel_host" => Gate::List(0, &[]),
@@ -393,14 +379,6 @@ fn of_whole(name: &str) -> Option<Check> {
                 At(Uri, &["/wp-content/plugins/", "/wp-content/mu-plugins/"]),
                 At(Uri, &[".php"]),
                 Field(&["task"], false),
-            ]),
-            &[],
-        ),
-        "admin_action" => (
-            |r, _| origin::admin_action(r),
-            All(&[
-                At(Cookie, &["wordpress_logged_in_"]),
-                Any(&[At(Uri, &["/wp-admin/", "/wp-json/"]), In(Text::All, &["route"])]),
             ]),
             &[],
         ),
@@ -568,7 +546,6 @@ fn of_heads(name: &str) -> Option<Check> {
     let gate = match name {
         "long_path_segment" => Gate::Long(heads::LONG_SEGMENT),
         "raw_path_dotdot" => Gate::Words(&[&["..", "%2e", "%252e"]]),
-        "range_abuse" => Gate::Value,
         "content_type_anomaly" => Gate::Words(&[&["charset", "boundary"]]),
         "php2shell_boundary" => Gate::Words(&[&["poc", "php"], &["boundary"]]),
         "bad_ua_score" => Gate::BlankOr("user-agent", 0),
@@ -581,7 +558,6 @@ fn of_heads(name: &str) -> Option<Check> {
     let (reads, work, lists): (Reads, _, &'static [_]) = match name {
         "long_path_segment" => (Reads::Told(|v, _| heads::long_segment(v)), 1, &[]),
         "raw_path_dotdot" => (Reads::Value(|v| plain(heads::dotdot(v))), 2, &[]),
-        "range_abuse" => (Reads::Told(|v, _| heads::range(v)), 1, &[]),
         "content_type_anomaly" => (Reads::Told(heads::content_type), 2, &[("charset", false)]),
         "php2shell_boundary" => (Reads::Value(|v| plain(heads::php2shell_boundary(v))), 2, &[]),
         "bad_ua_score" => (

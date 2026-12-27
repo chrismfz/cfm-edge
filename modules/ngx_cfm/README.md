@@ -140,8 +140,8 @@ transforms `php`, `lowercase`, `lua_normalize`, `lua_base64`,
 `prefix`, `suffix`, `rx`, `byte_range`, `validate_utf8`, `validate_urlenc` and
 `check` (`php_file_start`, rule 416's twin; `php_short_echo` and
 `php_opener_loose`, rule 402's; `php_short_tag` and `php_short_tag_code`, rule
-415's; `php_char_pool`, `php_eval_loader_b64`, `php_concat_call` and
-`php_decode_chain`, rules 431, 433, 435 and 436; `php_webshell_score`, rules 404
+415's; `php_char_pool` and `php_decode_chain`, rules 431 and
+436; `php_webshell_score`, rules 404
 and 417; `obfuscation_score`, rules 403 and 405; `php_numeric_xor`, rule 439;
 `multipart_filenames` and `upload_filename`, rule 401; `zip_php_entry`, rule 414)
 with `negate`, `multi`
@@ -156,7 +156,7 @@ schema is reserved: a rule that uses it is left out. It says
 and `when.header_present`, the operator `lines` (so many lines of a header), the
 checks of `cfm_waf/src/heads.rs` (`long_path_segment`, `raw_path_dotdot`,
 `bad_ua_score`, `shellshock_header`, `content_type_anomaly`, `smuggling_lengths`,
-`header_flood`, `range_abuse`, `php2shell_boundary`, `oversized_auth`), which may take
+`header_flood`, `php2shell_boundary`, `oversized_auth`), which may take
 `lists` of strings from the rules file and give a hit its number, the transforms `cut_query`,
 `basename` and `trim_tilde`, the checks `ip_host` (rule 602) and
 `ua_fetch_metadata` (612); and `pm`, `eq`, `prefix` and `suffix` may list their
@@ -169,11 +169,11 @@ without SQL's comments, `sql_query`, `sql_query_ws`, `sql_post`, `sql_post_ws`, 
 checks of `cfm_waf/src/body.rs` and `shell.rs` (`string_tautology`, `number_tautology`,
 `union_operand`, `superglobal_key`, `b64_injection`, `xxe`, `java_text`, `java_body`,
 `lookup_strong`, `lookup_weak`, `lookup_header_strong`, `lookup_header_weak`,
-`control_query`, `control_body`, `crlf`, `request_line`, `utf8_query`, `utf8_body`,
+`control_query`, `control_body`, `crlf`, `request_line`,
 `dword_address`, `tunnel_host`, `xss_body`, `shell_write`). Of the request as a whole, with
-its fields as PHP registers them (`cfm_waf/src/fields.rs`), it has a check for each of 28
+its fields as PHP registers them (`cfm_waf/src/fields.rs`), it has a check for each of 27
 rules, on the target `request`: `php_object`, `php_object_login`, `plugin_dropper`,
-`admin_action`, `cart_crawl`, `litespeed_cookie`, `revslider`, `w3tc_comment`, `post_smtp`,
+`cart_crawl`, `litespeed_cookie`, `revslider`, `w3tc_comment`, `post_smtp`,
 `fusion_builder`, `kirki_password`, `gf_uploader`, `batch_route`, `batch_oversize`,
 `gravity_smtp`, `pys_cookie`, `pys_session`, `pagename_traversal`, `reset_preview`,
 `reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
@@ -184,13 +184,13 @@ rules, on the target `request`: `php_object`, `php_object_login`, `plugin_droppe
 `wishlist_crawl`, `proxy_no_client` (`client.rs`), `facts_past`, `facts_disguise` and
 `facts_glued` (`facts.rs`); since engine 15, on a text of the query and the body,
 `ssrf_address` (`ssrf.rs`). (Engine 10:
-none of those 28; engine 9: none of the body's either;
+none of those 27; engine 9: none of the body's either;
 engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
 others but the last three checks; engine 4: the three
 checks before those neither, nor the last two
 transforms, `media` / `media_not`, `file`'s `ct` / `ext` and a leg's `when`; engine 3: the checks of
-431, 433, 435 and 436 neither; engine 2: rule
+431 and 436 neither; engine 2: rule
 415's neither; engine 1: `raw_head`,
 `header`, `body_status`, `php`, `lowercase`, `pm`, `pm_all`, `eq`,
 `php_file_start`). A change to `cfm_waf` runs `make fuzz-waf` before a canary.

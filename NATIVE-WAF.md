@@ -603,8 +603,8 @@ rules read, and those the schema reserved for rules that do not exist yet
 engine: 434, 437, 438, and most new CVE markers. It still needs its id, mode
 and family in CFM, like any rule, and a Lua twin until "Rules without a twin"
 is met. A rule with logic of its own still needs a named check, so a cfm-edge release: 401, 402,
-403, 404, 405, 412, 414, 415, 417, 431 (a backreference), 433 (`%b`), 435, 436 and 439. (415 has its
-checks since engine 3; 431, 433, 435 and 436 since engine 4;
+403, 404, 405, 412, 414, 415, 417, 431 (a backreference), 436 and 439. (415 has its
+checks since engine 3; 431 and 436 since engine 4;
 403, 404, 405, 412, 417 and 439 since engine 5; 401 and 414 since engine 6.)
 
 - **One capture: the body's first bytes, as many as the largest `head` or
@@ -1207,6 +1207,9 @@ code follows, `<jsp:`. Block since 2026-11-24, its ban held. The rule is
 
 ### Rules 431, 433, 435 and 436 (engine 4)
 
+CFM removed 433 and 435 on 2026-12-27, and their checks left the engine with them; 431
+and 436 challenge since. What follows is how the four were built.
+
 PHP that hides the names of the functions it calls, in the first 2 KB of a POST
 body, whatever its type. All four are logonly. Each is one Lua function with
 logic no pattern can say, so each gets one named check (`src/hidden.rs`), and one
@@ -1643,7 +1646,7 @@ The comparison covers ModSecurity v3, Coraza and OWASP CRS v4
 |---|---|---|---|
 | Per-target exclusions | `ctl:ruleRemoveTargetById` | host / path + rule id | in Lua, from the hit's `t` / `k` |
 | libinjection | `@detectSQLi`, `@detectXSS` | none (lexical SQLi rules) | `sqli` / `xss` reserved; a `sqli` shadow was planned and decided against ("libinjection in shadow"); `xss` not planned |
-| Encoding validators | `@validateUtf8Encoding`, `@validateUrlEncoding`, `@validateByteRange` | 611 (off), 601 | ops reserved |
+| Encoding validators | `@validateUtf8Encoding`, `@validateUrlEncoding`, `@validateByteRange` | 601 | ops reserved |
 | JSON / XML bodies as args | `requestBodyProcessor=JSON/XML` | readers for one rule each | `json` / `xml` targets reserved; JSON as PHP's `json_decode` reads it, with an oracle |
 | Response inspection | phases 3 / 4, `RESPONSE_BODY` | none | `phase: response` reserved; logonly at most, and it must cost nothing when off |
 

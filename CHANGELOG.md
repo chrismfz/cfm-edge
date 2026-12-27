@@ -34,6 +34,11 @@ Fixed / Hardened / Security / Removed**.
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Removed
+- **The native WAF engine's checks for five rules CFM removed** (433, 435, 503, 610
+  and 611; the other seven were data alone). None of them decided anything: they ran
+  in shadow. An older CFM that still ships them works as before: the engine leaves
+  each one out, names it in `not_loaded=`, and the Lua answers it. So install the two
+  in either order.
 - **The switches and the code of the certificate store's earlier phases
   (NATIVE-CERTS.md, step C).** `own=on`, which CFM's config ships, answers
   every handshake as before. `serve=`, `parse=`, `callback=` and `alone=` are

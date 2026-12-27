@@ -35,8 +35,11 @@
 //! Since engine 3: the checks `php_short_tag` and `php_short_tag_code`
 //! ([`crate::php`]).
 //!
-//! Since engine 4: the checks `php_char_pool`, `php_eval_loader_b64`,
-//! `php_concat_call` and `php_decode_chain` ([`crate::hidden`]).
+//! Since engine 4: the checks `php_char_pool` and `php_decode_chain`
+//! ([`crate::hidden`]).
+//!
+//! A check whose rule CFM removed leaves the engine without a new number: a file that
+//! still names it has that rule left out, and its Lua twin decides.
 //!
 //! Since engine 5:
 //! - the checks `php_webshell_score`, `obfuscation_score` and
@@ -547,8 +550,7 @@ impl Cond {
                     }
                     match (c.gate, &src) {
                         (Gate::Words(ls), _) => ls.iter().for_each(|l| words(strings(l))),
-                        (Gate::Value | Gate::Long(_) | Gate::Address, Some(Src::Text(_))) => {}
-                        (Gate::Value, Some(s)) if whole => more.push(Need::Long(s.clone(), 1)),
+                        (Gate::Long(_) | Gate::Address, Some(Src::Text(_))) => {}
                         // several lines of a Content-Type are read as one
                         (Gate::Long(n), Some(s)) if whole && *target != Target::ContentType => more.push(Need::Long(s.clone(), n)),
                         // what an address opens with is looked for where the value opens
@@ -564,10 +566,7 @@ impl Cond {
                         (Gate::Line(l), Some(Src::Query)) if whole => more.push(Need::Words(Src::Text(Text::ArgsWide), strings(l))),
                         (Gate::In(t, l), _) => more.push(Need::Words(Src::Text(t), strings(l))),
                         (Gate::List(n, l), _) => words(lists[n].strings.iter().cloned().chain(strings(l)).collect()),
-                        // looked for in the query as it was sent; the first also behind its `%XX`
-                        (Gate::High, Some(Src::Query | Src::Text(Text::Args | Text::ArgsWide | Text::ArgsAll))) if whole => {
-                            more.push(Need::High)
-                        }
+                        // looked for in the query as it was sent
                         (Gate::Control, Some(Src::Query)) if whole => more.push(Need::Control),
                         (Gate::Lookups, _) => more.push(Need::Lookups),
                         (Gate::Lengths, _) => more.push(Need::Lengths),
