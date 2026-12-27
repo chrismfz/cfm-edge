@@ -576,3 +576,19 @@ with CFM's whole `waf.check()` in the same test.
 - **Not alike, on purpose:** with a boundary of 5118 bytes or more, which PHP refuses, the
   Lua's reader of parts keeps a buffer of 5120 bytes and this one's grows as PHP's does. So
   10021, 10024 and 10039 can differ there; 10033 says `BOUNDARY_TOO_LARGE` on both sides.
+- **Speed** (2026-12-27, `waf.check()` in the edge's own worker, in shadow; what the 17 rules
+  add beside what all the rules on a request do):
+
+  | Request | the 17 rules | all of them |
+  |---|---|---|
+  | GET, no query | 0 to 1 µs | 11 to 17 µs |
+  | GET, 190-byte query | about 0 | 23 to 28 µs |
+  | login form, 100 bytes | none measured | 33 to 35 µs |
+  | small upload | 14 µs (0.6 %) | 105 µs (4.7 %) |
+  | upload of a 200 KB photo | none measured | 0.3 ms (3 %) |
+  | 300 parts | 71 µs (0.8 %) | 0.5 ms (5.6 %) |
+  | 32 KB of JSON to Magento's REST | 0.16 ms (1 %) | 0.4 ms (2.8 %) |
+  | 32 KB of XML to its SOAP | 0.05 ms (0.3 %) | 0.2 ms (1 %) |
+
+  A plain GET and an ordinary query stay over section 7 in shadow, as at step D; these rules
+  do not add to it.
