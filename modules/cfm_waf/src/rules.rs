@@ -92,6 +92,9 @@
 //! ([`crate::login`]; [`crate::rate`] counts it), the body as cfm_body read it
 //! ([`crate::facts`]), a proxy that names no client.
 //!
+//! Since engine 15, of `phase: request`: an address a server is made to ask, less what
+//! ordinary content carries ([`crate::ssrf`]).
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -122,7 +125,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 14;
+pub const ENGINE: i64 = 15;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.

@@ -47,6 +47,7 @@ pub mod rx;
 pub mod score;
 pub mod sha256;
 mod shell;
+mod ssrf;
 mod texts;
 pub mod tf;
 mod upload;

@@ -99,6 +99,10 @@ Fixed / Hardened / Security / Removed**.
   so and CFM hands the node to the origin. Two workers dead on the same
   certificate now set only that one aside; other sites go on. The downgrade
   guard removes `own=` for an older cfm-edge.
+- **The native WAF engine is engine 15: rule 701 (SSRF) as CFM narrowed it.** A stack
+  trace in a scanner's report, a post's link to a file on its author's own PC and a phone
+  number (`tel://`) are no hit any more. The load line in the error log says `engine=15`.
+  The rule stays in shadow; with a CFM from before that it is compared as before.
 - **The native WAF engine is engine 14: it has what CFM's last ten rules need** (337, 418
   to 420, 501, 502, 510 to 512, 531): who the client is, the module's own body facts,
   logins and XML-RPC, a wishlist's link. The rules that count logins are told by a new

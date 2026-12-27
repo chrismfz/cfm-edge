@@ -39,11 +39,11 @@ const CHECKS: [&str; 22] = [
     "raw_path_dotdot", "range_abuse", "content_type_anomaly", "php2shell_boundary",
 ];
 /// Those of a text made of the path and the query.
-const QUERY: [&str; 25] = [
+const QUERY: [&str; 26] = [
     "cmd_param", "path_no_data_uri", "cmd_payload_semi", "cmd_payload_pipe_wget", "cmd_payload_pipe_curl", "cmd_payload_pipe_bash",
     "cmd_payload_pipe_sh", "cmd_payload_backtick", "debug_toggles", "php_code_args", "oast_host", "lfi_abs", "ip_host",
     "string_tautology", "number_tautology", "union_operand", "superglobal_key", "lookup_strong", "lookup_weak", "dword_address",
-    "tunnel_host", "xss_body", "shell_write", "request_line", "query_shell_redirect",
+    "tunnel_host", "ssrf_address", "xss_body", "shell_write", "request_line", "query_shell_redirect",
 ];
 /// Those of the body, or of the query as it was sent.
 const BODY: [&str; 9] = [
@@ -54,11 +54,11 @@ const TEXTS: [&str; 14] = [
     "scan_post", "scan_marks", "sql_query", "sql_query_ws", "sql_post", "sql_post_ws",
 ];
 /// What stands around their strings.
-const NEAR: [&str; 83] = [
+const NEAR: [&str; 86] = [
     "%25", "%2527", "%27", "%3b", "%253B", "%7c", "%60", "%", "+", "+", " ", "&", "=", "a=", "?", ";wget", ";sh ", "|sh+", "|curl", "`id`", "cmd=",
     "exec=", "system=", ";ls", "debug=1", "trace=true", "xdebug_session_start=1", "=/etc/passwd", "\\windows\\win.ini", "bxss.me", "data:", "data:a/b,",
     "fopen(", "<?php", "$_get", "$a=1", "var_dump(md5(31337", "'sys'.'tem'", "require 'a'", "${",
-    "' or 'a'='a", "and 123=123", "union select null", "_get[", "globals=", "${jndi:", "${env:", "%24%7bjndi:", "://2130706433", "bxss.me/", "<b onload=1", "\"onload=",
+    "' or 'a'='a", "and 123=123", "union select null", "_get[", "globals=", "${jndi:", "${env:", "%24%7bjndi:", "://2130706433", "http://2130706433", "tel://2102345678", "https://0x7f000001 ", "bxss.me/", "<b onload=1", "\"onload=",
     "<script>", ";wget a.php", "touch -t 1", "|tee a.inc", "get / http/1.1", "=PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==", "<!ENTITY a SYSTEM 'x'", "rO0AB",
     "ACED0005", "\x01", "\x1e", "\u{c0}", "%c0%af", "%0d%0aset-cookie:", "\r\nlocation:", "/**/", "/*", "*/", "\\u003c", "{\"",
     "p=customizer", "%70=customizer", "customizer=eyJ4Ijp7ImRpcmVjdGl2ZXMiOlt7Im5hbWUiOiJjYWxsIn1dfX0", "&customizer_session=a_0_b", "c%75stomizer", "option=com_ajax",
@@ -141,6 +141,7 @@ impl Made {
                     "cmd_param" => r#", "lists": {"commands": ["rm", "ls"], "elfinder": ["rm"]}"#,
                     "oast_host" => r#", "lists": {"hosts": ["bxss.me", "a"]}"#,
                     "tunnel_host" => r#", "lists": {"hosts": {"B_A": ["bxss.me/", "a"], "B_B": ["xss.me"]}}"#,
+                    "ssrf_address" => r#", "lists": {"schemes": {"SSRF_FILE": ["file://"], "SSRF_FTP": ["ftp://", "a"]}}"#,
                     "b64_injection" => r#", "lists": {"markers": {"M_A": ["<script"], "M_B": ["a", "eval("]}}"#,
                     "xss_body" => r#", "lists": {"handlers": ["onload", "onerror"]}"#,
                     _ => "",

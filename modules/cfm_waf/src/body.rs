@@ -1,6 +1,6 @@
 //! The checks of the rules that read a request's body next to its query (engine 10):
-//! 301's and 334's back references, 304, 307, 318, 326, 328, 330, 331, 601, 605, 606, 611,
-//! 701 and 702. Each is the twin of a function of `cfm_waf_detectors.lua`, whose name its
+//! 301's and 334's back references, 304, 307, 318, 326, 328, 330, 331, 601, 605, 606, 611
+//! and 702. Each is the twin of a function of `cfm_waf_detectors.lua`, whose name its
 //! text gives; a value is one of [`crate::texts`], lowercase and decoded, or as it was sent.
 
 use std::borrow::Cow;
@@ -542,7 +542,8 @@ pub fn request_line(v: &[u8]) -> Option<Cow<'static, str>> {
     verb.map(|v| Cow::Owned(format!("SMUG_{}", v.to_ascii_uppercase())))
 }
 
-/// `detect_ssrf_proto`'s last (701): an address as one number.
+/// `detect_ssrf_proto`'s last: an address as one number. 701 as CFM shipped it before
+/// engine 15 asks it ([`crate::ssrf`] since).
 pub fn dword_address(s: &[u8]) -> bool {
     each(s, "://").any(|i| {
         let v = &s[i + 3..];
