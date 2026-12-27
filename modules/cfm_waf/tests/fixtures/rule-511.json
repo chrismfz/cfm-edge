@@ -1,0 +1,4 @@
+{"id": 511, "name": "rule_xmlrpc_pingback",
+ "description": "XML-RPC: a pingback (number 1: it is the call WordPress makes; 2: it says it is Jetpack)",
+ "rev": 1, "tag": "AUTH_WP_XMLRPC_PINGBACK", "tags": ["WAF_AUTH_BURST"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "xmlrpc_pingback"}]}

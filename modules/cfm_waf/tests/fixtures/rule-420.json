@@ -1,0 +1,4 @@
+{"id": 420, "name": "rule_body_facts_glued",
+ "description": "The body's own delimiter inside a file, as cfm_body read it",
+ "rev": 1, "tag": "GLUED", "tags": ["WAF_UPLOAD_CONTENT"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "facts_glued"}]}

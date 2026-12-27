@@ -59,6 +59,7 @@ mod geo;
 mod shared;
 mod status;
 mod waf;
+mod waf_rate;
 mod waf_request;
 use core::ptr;
 use std::borrow::Cow;

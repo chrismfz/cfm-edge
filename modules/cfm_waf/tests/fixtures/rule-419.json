@@ -1,0 +1,4 @@
+{"id": 419, "name": "rule_body_facts_disguise",
+ "description": "An uploaded file that is not what it says it is, as cfm_body read it",
+ "rev": 1, "tag": "DISGUISE", "tags": ["WAF_UPLOAD_CONTENT"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "facts_disguise"}]}

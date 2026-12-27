@@ -1,0 +1,4 @@
+{"id": 501, "name": "rule_auth_burst",
+ "description": "A password sent to a login: it counts, the tag says as what",
+ "rev": 1, "tag": "AUTH_LOGIN_POST", "tags": ["WAF_AUTH_BURST"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "login_sent"}]}

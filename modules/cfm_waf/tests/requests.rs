@@ -1717,6 +1717,7 @@ const WORDS: &[&str] = &[
     "<a b=", "<", "< ", "<a:b c:type=\"", ":type=\"map", "<!doctype ", "<!doctype a public\"\"", "<!DOCTYPE a ", "<!", "&#", "&#x3c;!", "&lt;", "&amp;", "\\u0000", "\\u003c", "\\\"", "\\n", "\"custom_options\":", "\"\\u0063\":", "\"\"", "\"",
     "[file_info", "&a[file_info][x]=1", "&services=quoteCart", "--x\n", "--x\na: b\n\n", "--x\nContent-Disposition: a\n", "--x\nContent-Disposition: a; filename=\"a.php\"\n\n", "--x\nContent-Disposition: a; name=\"a[\"; filename=sess_\n\nO:1",
     "PK\u{3}\u{4}", "PK\u{1}\u{2}", "a.ph", "o:", "o%3a1", "\0\u{8}", "\u{1}\u{1}\0\u{1}\0\u{8}\0\0\0\u{1}", "\u{b}\u{1}REMOTE_ADDR", "name='image_jpg'", "$_get<?", "filename=a.php\r\n", "/v1/carts/", "/rest/", "/soap", "/",
+    "<methodName>", "<methodName/>", "<a ''", "\"pwd\"", "&#x3c;", "<![CDATA[]]>", "&pwd=",
     "a=UEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0gUEQ5d2FI&", "O3dnZXQgLU8gYS5waHAg", "\"O3dnZXQgLU8gYS5waCAgO3dnZXQgLU8gYS5waCAgO3RvdWNoIC1kIGEg\"", "O2VjaG8gPiBh", "\"QUFBQUFB", "QUFB",
 ];
 
@@ -1726,7 +1727,7 @@ fn all_rules() -> RuleSet {
     let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "json"));
     let files: Vec<String> = files.map(|f| std::fs::read_to_string(f).unwrap()).filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = load(&files.iter().map(|r| &r[..]).collect::<Vec<_>>());
-    assert!(s.request.len() >= 109, "{}", s.summary());
+    assert!(s.request.len() >= 119, "{}", s.summary());
     s
 }
 
@@ -1804,13 +1805,14 @@ fn the_budget() {
         route=&nf_fu_upload&elementor_pro_forms_send_form&services=x&option=com_fabrik&callback=&public_=&utm=<&rest_route=/batch/v1&";
     let paths = ["/wp-admin/update.php", "/wp-content/plugins/a.php", "/api/index.php/", "/ajax/render/a&x=", "/admin-ajax.php/kirki-forgot-password", "/wp-json/batch/v1",
         // these with an upload in front
-        "/rest/v1/guest-carts/a/items/admin-ajax.php/com_sppagebuilder/asset.upload/com_jce/profiles.import/simple-file-list/ee-file-engine.php/simple-file-list/ee-upload-engine.php/customer/address_file/upload/"];
+        "/rest/v1/guest-carts/a/items/xmlrpc.php/wp-login.php/admin-ajax.php/com_sppagebuilder/asset.upload/com_jce/profiles.import/simple-file-list/ee-file-engine.php/simple-file-list/ee-upload-engine.php/customer/address_file/upload/"];
     let types = [FORM, "multipart/form-data; boundary=x", "application/json", "multipart/form-data; boundary=", "application/xml+json"];
     let worst = std::thread::scope(|t| {
         let one = |n: usize| {
             let s = &s;
             t.spawn(move || {
                 let (mut slow, mut dear) = ((0, String::new()), (0, String::new()));
+                let facts = format!("enc=mp past=1 pm=1 glued=1{}", " F:a:-:-:text:1!past_eval".repeat(160));
                 // the dearest JSON of the customizer's, in front of the words
                 let dear_json = base64(format!("{{\"a\\\\\":{}}}", in_strings(format!("[{}1]", "1,".repeat(10_800)), 16, 0)).as_bytes());
                 let dear_json = String::from_utf8(dear_json).unwrap();
@@ -1839,7 +1841,8 @@ fn the_budget() {
                             for method in ["POST", "GET"] {
                                 let q = Asked {
                                     method: method.as_bytes(), uri: Some(path.as_bytes()), raw_uri: Some(raw.as_bytes()), query: Some(query.as_bytes()), host: Some(b"example.gr"),
-                                    cookie: Some(cookie.as_bytes()), body: Some(body.as_bytes()), body_budget: 32_768, headers: &headers, ..Asked::default()
+                                    cookie: Some(cookie.as_bytes()), body: Some(body.as_bytes()), body_budget: 32_768, headers: &headers,
+                                    client: Some(b"172.70.1.1"), peer: Some(b"172.70.1.1"), proxy: true, facts: Some(facts.as_bytes()), ..Asked::default()
                                 };
                                 let from = std::time::Instant::now();
                                 let a = s.ask(&q);

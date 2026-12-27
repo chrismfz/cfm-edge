@@ -165,6 +165,8 @@ pub struct MainConf {
     /// `cfm_waf_rules`: the loaded rules file (waf.rs owns it; null without
     /// the directive). Here because it is the module's one main conf.
     pub waf: *mut cfm_waf::RuleSet,
+    /// what its rules count (waf_rate.rs), with it; null: nothing is counted
+    pub waf_rates: *mut ngx_shm_zone_t,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
     /// `cfm_fp on|off` (fp.rs), unset (on) when absent
@@ -189,6 +191,7 @@ impl Default for MainConf {
             shrink_hold: SHRINK_HOLD_DEFAULT,
             own: false,
             waf: ptr::null_mut(),
+            waf_rates: ptr::null_mut(),
             geo: Default::default(),
             fp: -1,
         }

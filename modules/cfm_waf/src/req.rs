@@ -19,7 +19,7 @@ pub(crate) fn has(s: &[u8], n: &str) -> bool {
 
 /// The fields several rules read, by their lowercase names: CFM's `PHP_FIELDS_WANT`.
 /// (`ACTION` is another field to PHP. That reads more, not less.)
-const NAMES: [&str; 20] = [
+const NAMES: [&str; 28] = [
     "pagename",
     "action",
     "string_ids",
@@ -40,6 +40,14 @@ const NAMES: [&str; 20] = [
     "customizer_session",
     "p",
     "option",
+    "route",
+    "_format",
+    "pwd",
+    "pass",
+    "passwd",
+    "password",
+    "login",
+    "pma_password",
 ];
 
 /// One of them, where it stands.

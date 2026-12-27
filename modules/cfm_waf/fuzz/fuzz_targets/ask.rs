@@ -2,7 +2,8 @@
 // The rules on a request and the first of its body (as CFM ships them) against any
 // request. The input is split on 0xff: method, path as sent, query, host, cookie, then
 // header name/value pairs; behind an 0xfe the body, its first byte how much of it is
-// text. No rule may panic (a
+// text; the host is the client too, the cookie its peer, the query what cfm_body says.
+// No rule may panic (a
 // fuzz build aborts on one), every rule must answer within the budget (the longest
 // request there is: tests/heads.rs, the_budget), and a hit's value stays short.
 use libfuzzer_sys::fuzz_target;
@@ -121,6 +122,16 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10045.json"),
             include_str!("../../tests/fixtures/rule-338.json"),
             include_str!("../../tests/fixtures/rule-339.json"),
+            include_str!("../../tests/fixtures/rule-337.json"),
+            include_str!("../../tests/fixtures/rule-418.json"),
+            include_str!("../../tests/fixtures/rule-419.json"),
+            include_str!("../../tests/fixtures/rule-420.json"),
+            include_str!("../../tests/fixtures/rule-501.json"),
+            include_str!("../../tests/fixtures/rule-502.json"),
+            include_str!("../../tests/fixtures/rule-510.json"),
+            include_str!("../../tests/fixtures/rule-511.json"),
+            include_str!("../../tests/fixtures/rule-512.json"),
+            include_str!("../../tests/fixtures/rule-531.json"),
         ];
         let s = cfm_waf::RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
         assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
@@ -154,6 +165,11 @@ fuzz_target!(|data: &[u8]| {
         body_unread: flags & 8 != 0,
         body_unmeasured: flags & 12 == 12,
         body_read: usize::from(flags >> 4) << 11,
+        // the same bytes in another place
+        client: host,
+        peer: cookie,
+        proxy: flags & 64 != 0,
+        facts: query,
         headers: &headers,
     };
     let a = set().ask(&q);

@@ -50,6 +50,7 @@ check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-on
 check "has ngx_ssl_cfm_client_hello_hook (cfm_fp)" bash -c "nm -D --defined-only '$BIN' | grep -qw ngx_ssl_cfm_client_hello_hook"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
+check "exports cfm_waf_rate_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_rate_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"
 check "exports cfm_certs_callback_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_callback_v1"

@@ -1,0 +1,4 @@
+{"id": 512, "name": "rule_xmlrpc_post_burst",
+ "description": "A POST to XML-RPC: it counts (number 2: it says it is Jetpack)",
+ "rev": 1, "tag": "AUTH_WP_XMLRPC_POST_BURST", "tags": ["WAF_AUTH_BURST"], "engine_min": 14, "phase": "request",
+ "where": [{"t": "request"}], "match": [{"op": "check", "v": "xmlrpc_post"}]}

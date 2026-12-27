@@ -57,7 +57,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=13 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=14 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -106,11 +106,19 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   caller whose struct ends in front of these two has no body, and no rule on one hits), and
   since engine 11 what became of a body it does not give (`body_flags`: 1, it is asked about
   in a second call; 2, it was not read; since engine 12 also 4, the request says no length
-  of one and it was not read) and how much of one it reads (`body_read`);
+  of one and it was not read) and how much of one it reads (`body_read`), and since engine 14
+  the client's address, the connection's, whether the first is a trusted proxy
+  (`client_flags`: 1) and the `$cfm_body_facts` it read;
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
   such header, method or string) is answered without being run. With a file of such rules only, the
   body filter is there and passes every body on.
+- **The rules that count** (501, 502 of a HEAD, 512, since engine 14) say in their hit only that
+  the request counts, and the tag as what. `int cfm_waf_rate_v1(uint32_t rule, const unsigned
+  char *kind, size_t kind_len, const unsigned char *client, size_t client_len, uint32_t
+  window_ms)` counts it and returns how many there were since the client's window opened
+  ([`src/waf_rate.rs`](src/waf_rate.rs)); below 1 is "not counted" (-1: no `cfm_waf_rules`).
+  `cfm_waf_rules` brings the memory for it, 512 KB shared by the workers and kept by a reload.
 - **A rule that panics on a request** (a bug: none is known) costs its own answer
   for that request, not the worker: `[crit] ... rule N panicked`, and after three in
   a worker that rule is not run there again. A panic in what they share, before
@@ -142,7 +150,7 @@ built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for 
 (its nickname, CFM's CFG key) and `description` are read and checked, for
 excludes, searches and the CLI, never matched on. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=13`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=14`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the
@@ -171,7 +179,10 @@ rules, on the target `request`: `php_object`, `php_object_login`, `plugin_droppe
 `reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
 `rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`; since engine 12 one for each of 17 more
 (`upload.rs`, `magento.rs`); since engine 13 `b64_nested` (`nested.rs`), `yootheme_customizer`
-(`customizer.rs`) and, on a text of the query, `query_shell_redirect`. (Engine 10:
+(`customizer.rs`) and, on a text of the query, `query_shell_redirect`; since engine 14
+`login_sent`, `wp_login_probe`, `xmlrpc_multicall`, `xmlrpc_pingback`, `xmlrpc_post` (`login.rs`),
+`wishlist_crawl`, `proxy_no_client` (`client.rs`), `facts_past`, `facts_disguise` and
+`facts_glued` (`facts.rs`). (Engine 10:
 none of those 28; engine 9: none of the body's either;
 engine 8: no text of a query either and none of its checks; engine 7: of these none of `method`, `content_type`, `request`, `header_present`,
 `lines`, `lists` and the checks of `heads.rs`, and no number; engine 6: none of these at all; engine 5: all of the
@@ -376,8 +387,10 @@ one JSON object, its length returned. A length above `cap` means nothing was
 written; 0, that this process has nothing to report. CFM's Lua reads it, and
 CFM looks for the name in the binary to know that `cfm_geo_table` is there.
 
-`{"v":1,"geo":{...},"fp":{"state":"on","tuple":true}}`. A part without a status yet (`certs`, `waf`, `body`) is
-absent, which means "not reported", never "off". `fp` has a `state`: `on`,
+`{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"waf":{"rate_lost":0}}`. A part without a status (`certs`,
+`body`, and `waf` without `cfm_waf_rules`) is absent, which means "not reported", never "off". `waf` has
+`rate_lost`: how many counts of `cfm_waf_rate_v1` were given up with their window open since
+the memory was made, a flood's own most of all. `fp` has a `state`: `on`,
 `off` or `failed`, and with `on` a `tuple` where `$cfm_tls_tuple` exists. `geo`:
 
 | | |

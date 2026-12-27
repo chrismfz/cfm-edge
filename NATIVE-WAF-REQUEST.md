@@ -212,16 +212,16 @@ It is a PR of its own, reviewed on its own, with no rule in it.
 
 Matching and counting are two things. The engine says that a request counts (a
 login POST with a password field) and for which kind of login page; a second call
-counts it: `cfm_rate_v1(rule, kind, key, window)` returns the count.
+counts it: `cfm_waf_rate_v1(rule, kind, client, window)` returns the count.
 
-- **The key** is rule, kind (501 counts each kind of login page apart) and the
+- **The key** is rule, kind (501 counts each kind of login page apart: the hit's tag) and the
   Lua's client key (`cfm_selfip.count_key`: an IPv6 client is its /64, a guarded
   one its address).
 - **The window and the threshold come from the Lua with each call**: operators
   change them. The window opens at the first hit and does not move, and a
   threshold of 1 needs two hits, all as today.
-- **The store:** one 64-bit word per entry (a part of the key's hash, the end of
-  the window, the count), changed by compare-and-swap. So there is no lock, and no
+- **The store:** one 64-bit word per entry (26 bits of the key's hash, 26 of the end of
+  the window in steps of 64 ms, 12 of the count), changed by compare-and-swap. So there is no lock, and no
   half-written entry when a worker dies. 65,536 entries are 512 KB. The hash has a
   secret of its own, so nobody can choose keys that collide.
 - **When a bucket is full** an expired entry goes first, then the one with the
@@ -251,7 +251,7 @@ the nodes for a day without a crash or an unexplained difference.
 | **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
 | **E. PHP's multipart, uploads, Magento** (engine 12) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
 | **Between E and F** (engine 13) | 338 339 10045 | base64 inside base64 and a reader of the JSON that YOOtheme's customizer sends, for three rules CFM got on 2026-12-27 |
-| **F. Counters and the rest** (engine 14) | 337 418 419 420 501 502 510 511 512 | the counter, the body facts read in the engine |
+| **F. Counters and the rest** (engine 14) | 337 418 419 420 501 502 510 511 512, and 531 (CFM's since) | the counter, the body facts read in the engine |
 
 - **Step A goes first with six rules:** 104, 336, 410, 413, 602 and 612. They are
   simple, and they had 416,000 hits in the week: if the entry is wrong anywhere,
@@ -628,3 +628,34 @@ CFM's Lua got them on 2026-12-27 (`docs/waf.md`), after the plan. They are twins
   7's 10 % on the hostile ones, but for one: 8 KB of SQL in the query, which the Lua is done
   with early, 0.25 ms on 1.9 (13 %). A plain GET is as after engine 12, one with a field
   that ends in `p=` 0.2 to 0.3 us more.
+
+## As built: engine 14, the 10 rules of step F
+
+With these every rule CFM has is in the engine but 311, which has nothing to move. They are
+twins like the others, in shadow first.
+
+- **What the caller says beside the request** (four fields at the end of the struct; a caller
+  whose struct ends in front of them says none of it, and no rule that needs one hits): the
+  client's address and the connection's, whether the first is a proxy the edge trusts, and
+  `$cfm_body_facts` as it read it.
+- **337** (`client.rs`, `proxy_no_client`): the tag is NOCLIENT, WORKER or CF_CLIENT, and 1 as
+  the number says that a `CF-Worker` header is there (the Lua's `:CFW`).
+- **418, 419, 420** (`facts.rs`): the line of `cfm_body`, read in the engine as the Lua reads
+  it. They take the line the caller has, not the module's own, so both sides judge the same
+  text.
+- **501, 502, 510, 511, 512** (`login.rs`): the page a password is sent to, a request to
+  `wp-login.php` no browser makes, and the methods of an XML-RPC call as WordPress reads them
+  (entities, CDATA, comments). **501, 512 and a HEAD of 502 (number 0) say that a request
+  counts, not that it is too many.** 502's other hits (number 1) stand alone. 510 to 512 say
+  with 2 in the number that the request calls itself Jetpack: whose address that is only the
+  host knows, so the caller drops such a hit when it is Jetpack's own.
+- **531** (`origin.rs`, `wishlist_crawl`): 530's reader on a wishlist's link. 1 as the number
+  is a browser inside an app. The Lua asks it only when 530 did not count.
+- **The counter** (`rate.rs`, `cfm_waf_rate_v1` in `ngx_cfm/src/waf_rate.rs`) is section 4's.
+  The rule, the kind, the client and the window come with each call; -1, -2 and -3 are "not
+  counted", never 0. Its memory comes with `cfm_waf_rules` (512 KB, one for all workers) and
+  has no way to fail a configuration. `cfm_native_status_v1` says how many counts were given up
+  with their window open (`"waf":{"rate_lost":N}`).
+- **What stays in the Lua:** the modes, the windows and thresholds, the client's key,
+  Jetpack's addresses, the cap on a visitor who comes without a proxy, `critical_only`, the
+  burn-in, and that 512 does not count what 511 refused.

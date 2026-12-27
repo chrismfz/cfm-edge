@@ -14,7 +14,7 @@ use crate::request::Asked;
 use crate::texts::Text;
 use crate::tf::lua_space;
 use crate::req::Req;
-use crate::{batch, body, client, customizer, hidden, magento, names, nested, objects, origin, php, plugins, posted, query, score, shell, upload};
+use crate::{batch, body, client, customizer, facts, hidden, login, magento, names, nested, objects, origin, php, plugins, posted, query, score, shell, upload};
 
 type Suffix = Option<Cow<'static, str>>;
 type Run = fn(&[u8]) -> Suffix;
@@ -124,6 +124,8 @@ pub(crate) enum Gate {
     Pair(usize),
     /// the multipart body of a POST
     Multipart,
+    /// a client that is a proxy
+    Proxy,
     /// one of these methods, in capitals
     Methods(&'static [&'static str]),
     /// `field_gate_open` of one of these ([`Req::may_have`]); whether it is of a value
@@ -142,6 +144,8 @@ pub(crate) enum Place {
     Cookie,
     /// only for [`Gate::LongAt`]
     Body,
+    /// what cfm_body says of the body
+    Facts,
     Header(&'static str),
 }
 
@@ -361,6 +365,7 @@ fn of_whole(name: &str) -> Option<Check> {
     // the first line of it: that is how CFM knows an upload
     const UPLOAD: Gate = At(Header("content-type"), &["multipart/form-data"]);
     const MAGENTO: Gate = Any(&[At(Uri, &["/rest/", "soap"]), At(RawUri, &["/rest/", "soap"])]);
+    const RPC: Gate = All(&[POST, At(Uri, &["/xmlrpc.php"])]);
     const ADDRESS: Gate = All(&[POST, At(Uri, &["/customer/address_file/upload"])]);
     type Rule = (WholeRun, Gate, &'static [(&'static str, bool)]);
     let (run, gate, lists): Rule = match name {
@@ -398,10 +403,28 @@ fn of_whole(name: &str) -> Option<Check> {
             &[],
         ),
         "cart_crawl" => (
-            origin::cart_crawl,
+            |r, l| origin::cart_crawl(r, l, "add-to-cart"),
             All(&[Methods(&["GET", "HEAD"]), Field(&["add-to-cart"], true)]),
             &[("crawler", false), ("in_app", false), ("apps", false)],
         ),
+        "wishlist_crawl" => (
+            |r, l| origin::cart_crawl(r, l, "add_to_wishlist"),
+            All(&[Methods(&["GET", "HEAD"]), Field(&["add_to_wishlist"], true)]),
+            &[("crawler", false), ("in_app", false), ("apps", false)],
+        ),
+        "proxy_no_client" => (|r, _| client::no_client(r.q), Gate::Proxy, &[]),
+        "login_sent" => (
+            |r, _| login::login(r),
+            All(&[POST, At(Uri, &["login", "phpmyadmin", "/administrator/index.php", "/admin"])]),
+            &[],
+        ),
+        "wp_login_probe" => (|r, _| login::wp_login(r), All(&[Methods(&["HEAD", "POST"]), At(Uri, &["/wp-login.php"])]), &[]),
+        "xmlrpc_post" => (|r, _| login::xmlrpc_post(r), RPC, &[]),
+        "xmlrpc_multicall" => (|r, _| login::xmlrpc_call(r, true), RPC, &[]),
+        "xmlrpc_pingback" => (|r, _| login::xmlrpc_call(r, false), RPC, &[]),
+        "facts_past" => (|r, _| facts::past(r), At(Place::Facts, &["past=1"]), &[]),
+        "facts_disguise" => (|r, _| facts::disguise(r), At(Place::Facts, &["~mm", "!"]), &[]),
+        "facts_glued" => (|r, _| facts::glued(r), At(Place::Facts, &["glued=1"]), &[]),
         "litespeed_cookie" => (|r, _| plugins::litespeed(r), At(Cookie, &["litespeed_hash=", "litespeed_role="]), &[]),
         "revslider" => (|r, _| plugins::revslider(r), Field(&["revslider_"], true), &[]),
         "w3tc_comment" => (
