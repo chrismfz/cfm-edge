@@ -1,9 +1,9 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-27: F1 to F5 run on all 8 nodes since 06:18 (Athens); F5's
-gate is met, and F6 is in CFM's and this repo's `main`, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the
+**Status, 2026-12-27: F1 to F6 run on all 8 nodes since the evening; the SYN's own
+layout (below) is written, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the
 only ones CFM reads (F4: `edge-native/0004-client-hello-fingerprints` there). The
-`tls_fp` tuple is compared live with the Lua's, which decides until F6. It is CFM's
+`tls_fp` tuple is the edge's alone too (F6: `edge-native/0005-tls-tuple`). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -115,7 +115,8 @@ Checked against FoxIO's repository on 2026-12-26:
   that was a mistake.
 
 So there is nothing to replace in `ja4` and `ja4n`. What is left is `$cfm_tcpfp`,
-whose first part is laid out as JA4T. Not legal advice.
+whose first part is laid out as JA4T, and it is on its way out ("The SYN's own
+layout"). Not legal advice.
 
 ## The design
 
@@ -155,15 +156,30 @@ repeats the Lua's cleaning, cutting and `TRUNC` rules. The Lua's cut also
 depends on the length of the request's protocol, so the cleaned lists are kept on
 the connection and the cut and the join are each request's, with its own.
 
-**The SYN's own layout.** A second variable, `$cfm_syn`, with the same facts in
-CFM's order (options first, then window, MSS, scale, TTL, flags). The daemon
-learns to read both before any edge sends it. The two carry the same facts, so
-old log values can be converted. The readers to change together: `tcpShape`
-(`internal/tlsfp`; a value it refuses is "not reported", which switches off
-`os_lie` and the group challenge without a word), `synFamily` and the splits in
-`challenge_groups.go`, `client_ledger.go` and `stack_readings.go`, and the
-edge's `tcp_field()`, which feeds the verify header, the decision's `tcp=` and
-the log.
+**The SYN's own layout.** A second variable, `$cfm_syn`, the same facts from the
+same reading: `OPTIONS/WINDOW/MSS/SCALE/TTL/FLAGS`, as `mstnw/64240/1460/7/57/d`. A
+letter per TCP option in wire order (`m` MSS, `s` SACK permitted, `t` timestamps, `n`
+NOP, `w` window scale, `z` end of list and its padding, `x34` any other kind); `-`
+for what is absent. In two steps:
+
+- **S1 (2026-12-27): the edge gives both.** The daemon keeps every SYN in this
+  layout and reads either (`internal/tlsfp/syn.go`), so its readers (`os_lie`, the
+  group challenge, the ledger) know one. CFM's Lua sends the older value
+  everywhere, as before, and `$cfm_syn` beside it in the log socket only, on a
+  connection's first request; the daemon counts whether the two say the same
+  (`edge_health` `native-fp`, `evidence.syn`). The two packages go in either order.
+  Measured before it shipped: 1.2 million made SYNs, real layouts and malformed
+  ones, through this patch's parser under ASan and UBSan and then the daemon's
+  reader: the 1,030,900 it gave a value for read the same from both.
+  `make fuzz-syn` repeats the parser's half and compares the two layouts; the
+  readers' cases are CFM's `scripts/tests/fixtures/syn_layouts.txt`.
+- **S2: `$cfm_tcpfp` goes.** Gate, on each of the 8 nodes after a day of traffic:
+  `same` in the thousands, `differ` and `new_only` 0, and `older_only` no longer
+  growing once the edge's old workers are gone (a connection without `$cfm_syn` is
+  counted there, whatever the reason). The Lua's `tcp_field()` reads `$cfm_syn` only, and the older
+  layout leaves the patch, the daemon and the tests (`tests/fuzz-syn.c` too). From there CFM needs a
+  cfm-edge with `$cfm_syn`: without one the SYN is "not reported", which switches
+  off `os_lie` and the group challenge without a word, so `edge_health` has to say so.
 
 **On by default, unlike the other parts** (operator, 2026-12-26). It decided
 nothing then, and without a drop-in there is no step to forget and no order between
