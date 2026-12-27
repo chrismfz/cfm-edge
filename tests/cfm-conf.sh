@@ -84,6 +84,8 @@ server {
     location / { content_by_lua_block {
         ngx.say(require("cfm_tlsfp").ja4() or "none", " ", ngx.var.cfm_ja4 or "none")
     } }
+    # as the rendered ones read the tls_fp tuple
+    location = /__cfm_verify { content_by_lua_block { require("cfm_tlsfp").stamp() ngx.say("ok") } }
 }
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cfm-edge-selftest" \

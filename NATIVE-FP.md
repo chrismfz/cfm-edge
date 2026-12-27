@@ -211,8 +211,9 @@ directive starts.
   `native-fp` counts them, the panel ports apart; one that is not the same is a
   warning. Behind a trusted proxy the Lua has none and nothing is compared.
   *Written 2026-12-27:* 1,003,671 random and chosen handshakes through both, 0
-  differ. *Gate:* 0 differ over every request of a day on all 8,
-  because a different `tls_fp` moves the group challenge and the asks, not only
+  differ. *Gate:* 0 differ over every reading of a day on all 8 (requests
+  that end before the policies' step read none, nor does most of a node with
+  `FP_POLICY = 0`), because a different `tls_fp` moves the group challenge and the asks, not only
   an armed policy.
 - **F6, the tuple's Lua goes**, most of `cfm_tlsfp.lua`. `cfm_fppolicy.lua`
   stays: asking the daemon what is armed is policy.
