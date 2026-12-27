@@ -41,8 +41,9 @@
 //! directive there is no zone and no timer, and both variables are not found.
 //!
 //! `cfm_fp off;` (http block) turns off the TLS ClientHello's fingerprints
-//! (`fp.rs`, NATIVE-FP.md): `$cfm_ja4`, `$cfm_ja4n`, `$cfm_qtp`, on by default.
-//! CFM's Lua compares them with its own; nothing decides from them.
+//! (`fp.rs`, NATIVE-FP.md): `$cfm_ja4`, `$cfm_ja4n`, `$cfm_qtp` and
+//! `$cfm_tls_tuple`, on by default. CFM logs the first three and compares the
+//! last with its Lua's; nothing decides from them.
 //!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
@@ -206,7 +207,7 @@ impl HttpModule for Module {
         ) -> ngx_int_t;
         // they always exist, so a configuration that names them works
         // whether the module is on or not ("not found" when off)
-        let vars: [(ngx_str_t, Get, usize); 7] = [
+        let vars: [(ngx_str_t, Get, usize); 8] = [
             (ngx_string!("cfm_body_facts"), facts_variable, 0),
             (ngx_string!("cfm_waf_hits"), hits_variable, 0),
             (ngx_string!("cfm_geo_cc"), geo::variable, 0),
@@ -214,6 +215,7 @@ impl HttpModule for Module {
             (ngx_string!("cfm_ja4"), fp::variable, 0),
             (ngx_string!("cfm_ja4n"), fp::variable, 1),
             (ngx_string!("cfm_qtp"), fp::variable, 2),
+            (ngx_string!("cfm_tls_tuple"), fp::variable, 3),
         ];
         for (mut name, get, data) in vars {
             // SAFETY: cf is nginx's configuration being parsed

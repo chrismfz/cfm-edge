@@ -27,3 +27,10 @@ path = "fuzz_targets/hello.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tuple"
+path = "fuzz_targets/tuple.rs"
+test = false
+doc = false
+bench = false

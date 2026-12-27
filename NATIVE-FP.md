@@ -1,7 +1,7 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-26: F1 to F3 run on all 8 nodes since 22:16 (Athens); F4 is
-written, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the ones CFM
+**Status, 2026-12-27: F1 to F4 run on all 8 nodes since 02:42 (Athens); F5 is
+written in shadow, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the ones CFM
 reads, and with F4 the only ones: its Lua for them is gone from CFM
 (`edge-native/0004-client-hello-fingerprints` there). It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
@@ -152,8 +152,8 @@ fingerprint in cfm-web (420 today) and every policy the operator arms. The
 native code takes the four lists from nginx's own `$ssl_*` variables, once per
 connection and at its first request (some are not known at the hello), and
 repeats the Lua's cleaning, cutting and `TRUNC` rules. The Lua's cut also
-depends on the length of the request's protocol, 8 bytes in every normal
-request; the native one takes 8.
+depends on the length of the request's protocol, so the cleaned lists are kept on
+the connection and the cut and the join are each request's, with its own.
 
 **The SYN's own layout.** A second variable, `$cfm_syn`, with the same facts in
 CFM's order (options first, then window, MSS, scale, TTL, flags). The daemon
@@ -205,9 +205,15 @@ directive starts.
   brings a Lua back: nothing is reported. *The way back* is the CFM package
   before it, on any cfm-edge. The Lua stays here as the frozen twin of
   `modules/cfm_fp/tests/lua.rs`.
-- **F5, the tuple.** Once per connection, compared byte for byte with the Lua's
-  before it is used. *Gate:* 0 differ over every request of a day on all 8,
-  because a different `tls_fp` moves the group challenge and the asks, not only
+- **F5, the tuple.** `$cfm_tls_tuple` (`cfm_fp::tls`): fields 1 to 7, the four
+  lists read once per connection. Shadow: CFM's Lua decides, and every time it
+  builds the tuple (`cfm_tlsfp.lua` `value()`) it compares the two byte for byte.
+  `native-fp` counts them, the panel ports apart; one that is not the same is a
+  warning. Behind a trusted proxy the Lua has none and nothing is compared.
+  *Written 2026-12-27:* 1,003,671 random and chosen handshakes through both, 0
+  differ. *Gate:* 0 differ over every reading of a day on all 8 (requests
+  that end before the policies' step read none, nor does most of a node with
+  `FP_POLICY = 0`), because a different `tls_fp` moves the group challenge and the asks, not only
   an armed policy.
 - **F6, the tuple's Lua goes**, most of `cfm_tlsfp.lua`. `cfm_fppolicy.lua`
   stays: asking the daemon what is armed is policy.

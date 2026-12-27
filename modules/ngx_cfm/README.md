@@ -349,6 +349,14 @@ connection) and `$cfm_qtp` (HTTP/3's transport parameters), as CFM's
 Lua computed them before (`modules/cfm_fp`, `NATIVE-FP.md`). On unless the
 http block says `cfm_fp off;`. CFM logs them; nothing decides from them.
 
+`$cfm_tls_tuple` is the tuple whose hash is CFM's `tls_fp` id:
+`1|protocol|ciphers|curves|ALPN|HTTP version|resumed`, the lists as nginx's
+`$ssl_ciphers` and `$ssl_curves` have them, cleaned and cut to 1024 bytes each and
+2048 in all by the rules of CFM's `cfm_tlsfp.lua`. The handshake's part is read at
+the connection's first request that asks and kept; the HTTP version is each
+request's. Shadow: CFM compares it with its own (`NATIVE-FP.md`, F5). A hello
+without a JA4 still has one.
+
 nginx's ClientHello callback calls the module first (`patches/nginx/0008`), on
 every TLS and QUIC listener, with an `ssl_client_hello_by_lua` block or
 without. The answer hangs on the connection's `SSL` object and goes with it.
@@ -365,9 +373,9 @@ one JSON object, its length returned. A length above `cap` means nothing was
 written; 0, that this process has nothing to report. CFM's Lua reads it, and
 CFM looks for the name in the binary to know that `cfm_geo_table` is there.
 
-`{"v":1,"geo":{...},"fp":{"state":"on"}}`. A part without a status yet (`certs`, `waf`, `body`) is
-absent, which means "not reported", never "off". `fp` has a `state` alone: `on`,
-`off` or `failed`. `geo`:
+`{"v":1,"geo":{...},"fp":{"state":"on","tuple":true}}`. A part without a status yet (`certs`, `waf`, `body`) is
+absent, which means "not reported", never "off". `fp` has a `state`: `on`,
+`off` or `failed`, and with `on` a `tuple` where `$cfm_tls_tuple` exists. `geo`:
 
 | | |
 |---|---|
@@ -464,7 +472,8 @@ the reloads are there too. A stress run (45 s, two builds, a new table every
 second, reloads, workers killed at random): 1.85 M requests, no wrong answer.
 `tests/t/cfm_fp.t` makes real handshakes (TLS 1.2 and 1.3, resumed, early data,
 a HelloRetryRequest, HTTP/2, HTTP/3, broken hellos) and compares with a JA4
-written anew in the test; `tests/cfm-conf.sh` with CFM's own Lua.
+written anew in the test; `tests/t/cfm_tls_tuple.t` compares the tuple with
+CFM's Lua in the same request; `tests/cfm-conf.sh` with CFM's own Lua.
 
 ## Turning it on
 
