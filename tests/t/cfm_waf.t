@@ -32,7 +32,7 @@
 #         300 decoy files, with cfm_body off and a Content-Type changed later;
 #   48    rule 402's two checks, end to end: code, and text that is none;
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
-#   50    rules 431, 433, 435 and 436: PHP that hides what it calls, in the first 2 KB.
+#   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -62,7 +62,7 @@ sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]"
     <$h> }
 our $R402 = join "", fixture("rule-402.json");
 our $R415 = join "", fixture("rule-415.json");
-our $R43x = join ",", map { join "", fixture("rule-$_.json") } 431, 433, 435, 436;
+our $R43x = join ",", map { join "", fixture("rule-$_.json") } 431, 436;
 our $R40x = join ",", map { join "", fixture("rule-$_.json") } 403, 404, 405, 412, 417, 439;
 our $R4names = join ",", map { join "", fixture("rule-$_.json") } 401, 414;
 our $RFIELD = '{"id": 90003, "tag": "FIELD", "where": [{"t": "field"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["marker"]}]}';
@@ -1051,7 +1051,7 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 [error]
 
 
-=== TEST 50: rules 431, 433, 435 and 436: a call by a hidden name, in any body, in the 2 KB they read
+=== TEST 50: rules 431 and 436: a call by a hidden name, in any body, in the 2 KB they read
 --- http_config eval: $::BodyOn
 --- config eval: $::Config
 --- user_files eval
@@ -1059,16 +1059,12 @@ qr/hits=\[v=1 set=\w{12} done=1 1:W1;t=raw;o=\d+;past=1 2:W2;t=file;k=up;o=\d+;p
 --- raw_requests eval
 [(map { ::post("/up", $_) }
   '$f = $t_o[61].$t_o[7] . $t_o[34];', '$t[1].$t[2].$T[3]',
-  'EVAL(@$a($b("' . "QUJD" x 50 . '")))', 'eval($a($b("' . "QUJD" x 49 . '")))',
-  '$a="sys".\'tem\'; $a($b);', '$a="sys".\'tem\'; $o->$a($b);',
   'gzinflate(Base64_Decode(strrev($p)))', 'gzinflate(base64_decode($p))',
   '$t[1].$t[2].$t[3];gzinflate(base64_decode(strrev($p)))',
   "." x 2031 . '$t[1].$t[2].$t[3]', "." x 2032 . '$t[1].$t[2].$t[3]'),
  ::post("/up", ::mp(['up', 'b.jpg', "\xff\xd8\xff" . '$t[1].$t[2].$t[3]']), ct => $::MP)]
 --- response_body_like eval
 [qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
- qr/ done=1 433:EVAL_LOADER_B64;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
- qr/ done=1 435:CONCAT_FUNCNAME_CALL;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
  qr/ done=1 436:DECODE_CHAIN;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,
  qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0 436:DECODE_CHAIN;t=raw;o=0;past=0\]$/,
  qr/ done=1 431:CHAR_POOL_BUILDER;t=raw;o=0;past=0\]$/, qr/ done=1\]$/,

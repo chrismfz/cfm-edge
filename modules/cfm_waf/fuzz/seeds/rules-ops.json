@@ -24,8 +24,6 @@
  {"id": 23, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag"}]},
  {"id": 24, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_short_tag_code"}]},
  {"id": 25, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_char_pool"}]},
- {"id": 26, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_eval_loader_b64"}]},
- {"id": 27, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_concat_call"}]},
  {"id": 28, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_decode_chain"}]},
  {"id": 29, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "php_webshell_score"}]},
  {"id": 30, "tag": "T", "where": [{"t": "field"}, {"t": "header", "key": "x-a"}], "tf": ["lowercase"], "match": [{"op": "check", "v": "obfuscation_score"}]},

@@ -1,5 +1,5 @@
 //! Checks of the request line and the headers: rules 102, 103, 201, 308, 604, 608,
-//! 609, 610, 10023 and 10032, each the twin of the function of CFM's
+//! 609, 10023 and 10032, each the twin of the function of CFM's
 //! (`cfm_waf_detectors.lua`) that its text names. What is a list there stands in the
 //! rules file, where its rule needs one ([`List`]).
 
@@ -135,19 +135,6 @@ pub fn dotdot(raw: &[u8]) -> bool {
     let mut s = lua_normalize(&p[..p.len().min(PATH_READ)]);
     s.iter_mut().filter(|c| **c == b'\\').for_each(|c| *c = b'/');
     has(&s, b"/../") || s.ends_with(b"/..")
-}
-
-/// `detect_range_abuse`, of a Range that stands once: longer than any client's, or
-/// 8 ranges and more.
-pub fn range(v: &[u8]) -> Option<Said> {
-    if v.len() > 512 {
-        return counted("RANGE_OVERSIZED", v.len());
-    }
-    let commas = v.iter().filter(|&&c| c == b',').count();
-    if commas < 7 {
-        return None;
-    }
-    counted("MANY_RANGES", commas + 1)
 }
 
 /// What follows a parameter's name in a Content-Type: `%s*=%s*`.

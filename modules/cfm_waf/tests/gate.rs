@@ -32,11 +32,11 @@ const RX: [&str; 14] = [
     r"^(?:file|a)\.(?:php|1)$", r"(?i)^basic +|boundary", r"[0-9]+\.[0-9]+", r"(?:php2shell|nphp[0-9]+)", r"\bphp\b",
     r"^(?:(?:file|curl)\.php|chrome/[89])(?:\.[cm]?1)?$", r"(?:utf|UTF)-[78]", r"(?s:.)*\.htaccess",
 ];
-const CHECKS: [&str; 22] = [
+const CHECKS: [&str; 19] = [
     "php_file_start", "php_short_echo", "php_opener_loose", "php_short_tag", "php_short_tag_code", "php_char_pool",
-    "php_eval_loader_b64", "php_concat_call", "php_decode_chain", "php_webshell_score", "obfuscation_score", "php_numeric_xor",
+    "php_decode_chain", "php_webshell_score", "obfuscation_score", "php_numeric_xor",
     "upload_filename", "multipart_filenames", "zip_php_entry", "ip_host", "ua_fetch_metadata", "long_path_segment",
-    "raw_path_dotdot", "range_abuse", "content_type_anomaly", "php2shell_boundary",
+    "raw_path_dotdot", "content_type_anomaly", "php2shell_boundary",
 ];
 /// Those of a text made of the path and the query.
 const QUERY: [&str; 26] = [
@@ -46,8 +46,8 @@ const QUERY: [&str; 26] = [
     "tunnel_host", "ssrf_address", "xss_body", "shell_write", "request_line", "query_shell_redirect",
 ];
 /// Those of the body, or of the query as it was sent.
-const BODY: [&str; 9] = [
-    "b64_injection", "xxe", "java_text", "java_body", "control_query", "control_body", "utf8_query", "utf8_body", "request_line",
+const BODY: [&str; 7] = [
+    "b64_injection", "xxe", "java_text", "java_body", "control_query", "control_body", "request_line",
 ];
 const TEXTS: [&str; 14] = [
     "scan_query", "scan_query_nodata", "scan_query_plus", "scan_args", "scan_args_wide", "scan_args_all", "scan_body", "scan_all",
@@ -65,9 +65,9 @@ const NEAR: [&str; 86] = [
     "2>&1", "2>+/dev/null", "=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ", "\"O3dnZXQgLU8gYS5waHAgaHR0cDovL2EuZ3IveA==\"",
     "%%%%%%%%%%%%%%%%%%%%%%%%=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ",
 ];
-const OF_ALL: [&str; 34] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
+const OF_ALL: [&str; 33] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
     "lookup_header_strong", "lookup_header_weak", "crlf",
-    "php_object", "php_object_login", "plugin_dropper", "admin_action", "litespeed_cookie", "revslider", "w3tc_comment", "post_smtp",
+    "php_object", "php_object_login", "plugin_dropper", "litespeed_cookie", "revslider", "w3tc_comment", "post_smtp",
     "fusion_builder", "kirki_password", "gf_uploader", "batch_route", "batch_oversize", "gravity_smtp", "pys_cookie", "pys_session",
     "pagename_traversal", "reset_preview", "reset_preview_login", "translation_ids", "fabrik_eval", "drupal_render", "rocket_beacon",
     "joomla_public", "b64_nested", "yootheme_customizer",

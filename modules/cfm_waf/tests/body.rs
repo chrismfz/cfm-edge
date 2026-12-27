@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 mod lua;
 
 /// Each with what CFM puts in front of its tag; one that ends in no `:` has none there.
-const RULES: [(u32, &str, &str); 24] = [
+const RULES: [(u32, &str, &str); 23] = [
     (301, "WAF_SQLI", include_str!("fixtures/rule-301.json")),
     (303, "WAF_JS_PROTO:", include_str!("fixtures/rule-303.json")),
     (304, "WAF_B64_INJECT:", include_str!("fixtures/rule-304.json")),
@@ -33,7 +33,6 @@ const RULES: [(u32, &str, &str); 24] = [
     (601, "WAF_CTRL_CHARS", include_str!("fixtures/rule-601.json")),
     (605, "WAF_CRLF:", include_str!("fixtures/rule-605.json")),
     (606, "WAF_HTTP_SMUGGLING:", include_str!("fixtures/rule-606.json")),
-    (611, "WAF_BAD_UTF8:", include_str!("fixtures/rule-611.json")),
     (701, "WAF_SSRF:", include_str!("fixtures/rule-701.json")),
     (702, "WAF_C2:TUNNEL:", include_str!("fixtures/rule-702.json")),
 ];
@@ -188,7 +187,6 @@ fn seeds(id: u32) -> &'static [&'static str] {
             " http/1.1", "get / http/1.1", "POST /x HTTP/1.0", "\"GET / HTTP/1.1\" 200", "\"GET / HTTP/1.1\" 200 5", "\"GET / HTTP/1.1\" 2000", "get  /a?b  http/2", "get / http/x", "xget / http/1", "unlock /a http/1", "+http/", "get+/+http/1.1", "copy a http/1", "head /%20http/1",
             "propfind / http/1.1", "patch /x\thttp/1",
         ],
-        611 => &["\u{e9}", "\u{20ac}", "%c0%af", "%c1%81", "%e0%80%80", "%ed%a0%80", "%f4%90%80%80", "%f0%80%80%80", "%c3%a9", "%25c0%25af", "%ff", "%e2%82", "%c0a"],
         701 => &[
             "file://", "gopher://", "dict://", "ldap://", "ldaps://", "tftp://", "sftp://", "ftp://", "stratum+tcp://", "http://0177.0.0.1", "http://0177.00.00.01/", "http://0x7f000001/", "http://0x7f0000012", "http://2130706433/", "http://4294967296", "http://21307064331",
             "http://4294967295", "file:%2f%2f", "tel://2102345678", "tel://2102345678", "tel://0x7f000001", "hotel://2130706433", "-tel://2130706433", "ftps://2130706433", "x://0177.00.00.01", "xhttps://0x7f000001 ", "http:\\/\\/2130706433",

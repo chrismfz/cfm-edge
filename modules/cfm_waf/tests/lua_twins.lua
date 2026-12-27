@@ -74,11 +74,9 @@ local checks = {
       :gsub(":.*", "") .. ""
   end,
 }
--- rules 431, 433, 435 and 436 (tests/hidden.rs): each is one function of CFM's
+-- rules 431 and 436 (tests/hidden.rs): each is one function of CFM's
 local hidden = {
   { "php_char_pool", det.detect_php_char_pool_obfuscation },
-  { "php_eval_loader_b64", det.detect_php_eval_loader_b64 },
-  { "php_concat_call", det.detect_php_concat_funcname_eval },
   { "php_decode_chain", det.detect_php_decode_chain },
 }
 for _, h in ipairs(hidden) do
@@ -186,7 +184,6 @@ checks.rule_604 = headed(det.detect_content_type_anomaly)
 checks.rule_607 = headed(function(_, m) return (select(2, det.detect_exploit_method(m))) end)
 checks.rule_608 = headed(det.detect_smuggling_cl)
 checks.rule_609 = headed(det.detect_header_flood)
-checks.rule_610 = headed(det.detect_range_abuse)
 checks.rule_613 = headed(function(h) return det.detect_content_type_repeated(h) and "CT_REPEATED" end)
 checks.rule_10012 = headed(det.detect_cve_woocommerce_payments)
 checks.rule_10023 = headed(det.detect_cve_php2shell_tool)
@@ -225,7 +222,7 @@ function checks.step_c(s)
     for _, k in ipairs({ "sqli", "js_proto", "b64_injection", "php_wrappers", "xxe", "sqli_blind_lexical",
                          "superglobal_override", "sqli_union_variant", "reverse_shell", "persistence", "rootkit_artifacts",
                          "lolbin", "java_deserialize", "coinminer", "log4shell", "xss_body", "shell_write_exec",
-                         "sqli_shape", "ctrl_chars", "crlf_injection", "http_smuggling", "bad_utf8", "ssrf", "c2_tunnel" }) do
+                         "sqli_shape", "ctrl_chars", "crlf_injection", "http_smuggling", "ssrf", "c2_tunnel" }) do
       waf.set_rule("rule_" .. k, "challenge_v2")
       bodied[assert(waf.rule_id_for("rule_" .. k), k)] = true
     end
@@ -277,12 +274,6 @@ local function whole_rules()
   hear("detect_php_object_injection", function(tag) heard[329], heard[333] = tag, tag end)
   plain(338, "b64_nested", "b64_nested")
   plain(440, "plugin_dropper_cmd", "plugin_dropper_cmd")
-  on("wp_admin_cross_screen", 503)
-  hear("detect_wp_admin_cross_screen", function(tag)
-    local head, value = tag:match("^([^:]+:FROM):(.*)$")
-    if not head then head, value = tag:match("^(NONCE_%u+):(.*)$") end
-    heard[503] = (head or tag):gsub(":", "_") .. (value and "!" .. tohex(value) or "")
-  end)
   on("wc_cart_get_crawl", 530)
   hear("detect_wc_cart_get_crawl", function(tag, in_app) heard[530] = tag .. (in_app and "/1" or "") end)
   plain(10004, "cve_litespeed_hash_privesc", "cve_litespeed_privesc")

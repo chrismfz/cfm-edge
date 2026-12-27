@@ -1,5 +1,5 @@
 //! The checks of the rules that read a request's body next to its query (engine 10):
-//! 301's and 334's back references, 304, 307, 318, 326, 328, 330, 331, 601, 605, 606, 611
+//! 301's and 334's back references, 304, 307, 318, 326, 328, 330, 331, 601, 605, 606
 //! and 702. Each is the twin of a function of `cfm_waf_detectors.lua`, whose name its
 //! text gives; a value is one of [`crate::texts`], lowercase and decoded, or as it was sent.
 
@@ -13,7 +13,7 @@ use crate::heads::{near, List, Name};
 use crate::request::Asked;
 use crate::rules::{first_header, joined_type};
 use crate::texts::ARGS_READ;
-use crate::tf::{lua_base64, lua_normalize, lua_space as space, url_decode_once, BASE64};
+use crate::tf::{lua_base64, lua_space as space, url_decode_once, BASE64};
 
 fn find(h: &[u8], n: &str) -> Option<usize> {
     memmem::find(h, n.as_bytes())
@@ -113,52 +113,6 @@ pub fn control_query(v: &[u8], q: &Asked, _: &[List]) -> Option<Said> {
 /// ... and of a body that is text, where 0x1e frames messages.
 pub fn control_body(v: &[u8], q: &Asked, _: &[List]) -> Option<Said> {
     (control(v, false) && textual(q) && not_measured(q)).then(|| Said::tag(""))
-}
-
-/// `utf8_walk`
-fn bad_utf8(s: &[u8]) -> Option<&'static str> {
-    let mut i = 0;
-    while let Some(&b) = s.get(i) {
-        let (need, least) = match b {
-            0xc0 | 0xc1 if s.get(i + 1).is_some_and(|c| (0x80..=0xbf).contains(c)) => return Some("UTF8_OVERLONG"),
-            0xc2..=0xdf => (1, 0x80),
-            0xe0..=0xef => (2, 0x800),
-            0xf0..=0xf4 => (3, 0x10000),
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        let more = s.get(i + 1..i + 1 + need)?;
-        if !more.iter().all(|c| (0x80..=0xbf).contains(c)) {
-            i += 1;
-            continue;
-        }
-        let lead = u32::from(b) & (0x3f >> need);
-        let cp = more.iter().fold(lead, |n, c| n << 6 | u32::from(c & 0x3f));
-        match cp {
-            _ if cp < least => return Some("UTF8_OVERLONG"),
-            0xd800..=0xdfff => return Some("UTF8_SURROGATE"),
-            0x110000.. => return Some("UTF8_OUT_OF_RANGE"),
-            _ => i += need + 1,
-        }
-    }
-    None
-}
-
-/// `detect_bad_utf8` (611), of the query, decoded ...
-pub fn utf8_query(v: &[u8], q: &Asked, _: &[List]) -> Option<Said> {
-    let tag = bad_utf8(v)?;
-    (!binaryish(q.uri.unwrap_or(b""))).then(|| Said::tag(tag))
-}
-
-/// ... and of a body that is text.
-pub fn utf8_body(v: &[u8], q: &Asked, _: &[List]) -> Option<Said> {
-    let v = up_to(v, ARGS_READ);
-    if v.is_ascii() && memchr::memchr(b'%', v).is_none() || !textual(q) || binaryish(q.uri.unwrap_or(b"")) {
-        return None;
-    }
-    bad_utf8(&lua_normalize(v)).map(Said::tag)
 }
 
 /// `detect_superglobal_override` (318): a parameter named after one of PHP's own arrays.
@@ -649,21 +603,6 @@ pub fn xss_body(s: &[u8], lists: &[List]) -> Option<Said> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn utf8() {
-        for (s, want) in [
-            (&b"\xce\xb1\xe2\x82\xac\xf0\x9f\x98\x80"[..], None),
-            (b"\xc0\xaf", Some("UTF8_OVERLONG")),
-            (b"\xc0a\xe0\x80\x80", Some("UTF8_OVERLONG")),
-            (b"\xed\xa0\x80", Some("UTF8_SURROGATE")),
-            (b"\xf4\x90\x80\x80", Some("UTF8_OUT_OF_RANGE")),
-            (b"\xf5\x80\x80\x80\xff", None),
-            (b"\xe0\x80", None),
-        ] {
-            assert_eq!(bad_utf8(s), want, "{s:x?}");
-        }
-    }
 
     #[test]
     fn metrics() {

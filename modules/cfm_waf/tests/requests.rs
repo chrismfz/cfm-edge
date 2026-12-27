@@ -23,7 +23,7 @@ impl Gen {
 macro_rules! rules {
     ($($id:literal)*) => { [$(($id, include_str!(concat!("fixtures/rule-", $id, ".json")))),*] };
 }
-const RULES: [(u32, &str); 47] = rules!(329 333 440 503 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
+const RULES: [(u32, &str); 46] = rules!(329 333 440 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
     10013 10014 10016 10017 10018 10019 10020 10021 10022 10024 10025 10026 10027 10028 10029 10030 10031 10033 10034 10035
     10036 10037 10038 10039 10040 10041 10042 10043 10044 338 10045);
 
@@ -120,7 +120,7 @@ fn told(a: &Answer) -> String {
             n if h.id == 10033 => format!("/{n}"),
             _ => "/1".into(),
         };
-        let value = if matches!(h.id, 503 | 10034..=10036) && !h.value.is_empty() { format!("!{}", lua::hex(&h.value)) } else { String::new() };
+        let value = if matches!(h.id, 10034..=10036) && !h.value.is_empty() { format!("!{}", lua::hex(&h.value)) } else { String::new() };
         format!("{}={}{number}{value}", h.id, h.tag)
     }).collect();
     all.sort();
@@ -698,104 +698,6 @@ fn updates(g: &Gen) -> Req {
     if g.next(16) == 0 {
         r.headers.push(("Content-Length", n.to_string().into()));
     }
-    r
-}
-
-fn admin(g: &Gen) -> Req {
-    const SCREENS: [&str; 22] = [
-        "user-new.php", "users.php", "user-edit.php", "profile.php", "site-users.php", "options.php", "update.php", "plugins.php", "theme-editor.php",
-        "plugin-editor.php", "admin-ajax.php", "options-general.php", "plugin-install.php", "theme-install.php", "post.php", "", "themes.php", "index.php",
-        "authorize-application.php", "edit.php", "foo", "User-New.php",
-    ];
-    let screen = pick(g, &SCREENS);
-    let mut r;
-    let mut all = Vec::new();
-    if g.next(3) == 0 {
-        // a REST route
-        let route = pick(g, &["/wp/v2/users", "/wp/v2/users/", "/wp/v2/users/12", "/wp/v2/users/me", "/wp/v2/users/me/", "/wp/v2/users/1/application-passwords",
-            "/wp/v2/users/me/application-passwords", "/wp/v2/plugins", "/wp/v2/plugins/a/b", "/wp/v2/posts", "/wp/v2/users/x", "/WP/v2/Users", "/wp/v2/pluginsx",
-            "/wp/v2/users//application-passwords", "/wp/v2/users\n", "\\wp/v2/users"]);
-        let by_field = g.next(3) == 0;
-        r = req(g, &["POST", "POST", "PUT", "DELETE", "GET"], &if by_field { "/".to_string() } else { format!("{}{}", pick(g, &["/wp-json", "/a/wp-json", "/WP-JSON", "/wp-json/"]), route) });
-        if by_field {
-            all.push(f(pick(g, &["rest_route", "rest_route", "rest.route", "route"]), route));
-        }
-        if g.next(6) == 0 {
-            r.headers.push(("X-HTTP-Method-Override", pick(g, &["PUT", "delete", "GET", ""]).into()));
-        }
-        if g.next(8) == 0 {
-            all.push(f("_method", pick(g, &["PUT", "delete", "GET"])));
-        }
-        if g.next(3) == 0 {
-            all.push(f(pick(g, &["email", "password", "roles[]", "username", "name", "myemail"]), "x"));
-        }
-    } else {
-        let of = pick(g, &["/wp-admin/", "/wp-admin/", "/wp-admin/", "/wp-admin/network/", "/wp-admin/user/", "/b/wp-admin/", "/WP-Admin/", "/wp-admin"]);
-        let end = pick(g, &["", "", "", "", "", "/x", "/a.php", "x"]);
-        r = req(g, &["POST", "POST", "GET"], &format!("{of}{screen}{end}"));
-        let own = match screen {
-            "users.php" => &["promote", "dodelete", "doremove"][..],
-            "user-new.php" => &["adduser", "createuser"],
-            "site-users.php" => &["newuser", "adduser", "promote", "remove"],
-            "update.php" => &["upload-plugin", "upload-theme", "install-plugin", "install-theme", "activate-plugin"],
-            "plugins.php" => &["activate", "activate-selected"],
-            "admin-ajax.php" => &["edit-theme-plugin-file", "install-plugin", "activate-plugin"],
-            _ => &[],
-        };
-        if !own.is_empty() && g.next(3) > 0 {
-            all.push(f("action", pick(g, own)));
-        } else if g.next(3) > 0 {
-            all.push(f("action", pick(g, &["promote", "dodelete", "doremove", "adduser", "createuser", "newuser", "remove", "upload-plugin", "upload-theme", "install-plugin",
-                "install-theme", "activate-plugin", "activate", "activate-selected", "edit-theme-plugin-file", "update", "Promote", "\ractivate", "upgrade-plugin", ""])));
-        }
-        if g.next(6) == 0 {
-            all.push(f(pick(g, &["changeit", "changeit2", "tab", "option_page"]), pick(g, &["1", "plugin-information", "general", "General", "x"])));
-        }
-        if screen == "options.php" && g.next(2) == 0 {
-            all.push(f("option_page", mostly(g, &["general"], &["reading", "GENERAL"])));
-        }
-        if screen == "plugin-install.php" && g.next(2) == 0 {
-            all.push(f("tab", "plugin-information"));
-        }
-    }
-    let post = !r.method.eq_ignore_ascii_case("GET") && !r.method.eq_ignore_ascii_case("HEAD");
-    fill(g, &mut r, all);
-    if post && g.next(8) == 0 {
-        r.body = pick(g, &["{\"email\":\"a@b\"}", "{\"password\" :1}", "{\"email\"}", "email=1", "{\"slug\":\"plugin\"}", "xemail=1", "&roles[]=a"]).into();
-        r.headers.retain(|h| h.0 != "Content-Type");
-        r.headers.push(("Content-Type", "application/json".into()));
-    }
-    if g.next(12) > 0 {
-        r.headers.push(("Cookie", LOGIN.into()));
-    }
-    if g.next(3) > 0 {
-        let v = pick(g, &["document", "document", "empty", "iframe", "image", "script", "frame", "object", "embed", "", "Empty"]);
-        r.headers.push(("Sec-Fetch-Dest", v.into()));
-    }
-    if g.next(3) > 0 {
-        r.headers.push(("Sec-Fetch-Site", pick(g, &["same-origin", "same-origin", "cross-site", "same-site", "none", "Cross-Site"]).into()));
-    }
-    if g.next(3) > 0 {
-        r.headers.push(("Sec-Fetch-Mode", pick(g, &["navigate", "navigate", "cors", "no-cors"]).into()));
-    }
-    if g.next(3) == 0 {
-        r.headers.push(("Sec-Fetch-User", pick(g, &["?1", "?1", ""]).into()));
-    }
-    if g.next(10) == 0 {
-        r.headers.push(("Sec-Purpose", pick(g, &["prefetch", "prefetch;prerender", "x"]).into()));
-    }
-    if g.next(4) > 0 {
-        let host = pick(g, &["example.gr", "example.gr", "example.gr", "EXAMPLE.gr", "example.gr:443", "example.gr.", "u:p@example.gr", "other.gr", "", "[::1]:80"]);
-        let at = pick(g, &["", "/", "/?a=1", "/#x", "/wp-admin/", "/page/", "/wp-admin", "?x", "/wp-admin/x?y=/wp-admin/users.php"]);
-        let screen = pick(g, &SCREENS);
-        let of = pick(g, &["https://", "https://", "https://", "http://", "HTTPS://", "//", "", "app+x://"]);
-        let v = match g.next(3) {
-            0 => format!("{of}{host}{at}"),
-            _ => format!("{of}{host}/wp-admin/{screen}{}", pick(g, &["", "?a=b", "#c", "/x"])),
-        };
-        r.headers.push(("Referer", v.into()));
-    }
-    host(g, &mut r);
     r
 }
 
@@ -1404,7 +1306,6 @@ fn made(g: &Gen, id: u32) -> Req {
         }
         338 => nested(g),
         440 => dropper(g),
-        503 => admin(g),
         530 => cart(g),
         10004 => {
             let mut r = req(g, &["GET", "POST"], "/");
@@ -1727,7 +1628,7 @@ fn all_rules() -> RuleSet {
     let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "json"));
     let files: Vec<String> = files.map(|f| std::fs::read_to_string(f).unwrap()).filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = load(&files.iter().map(|r| &r[..]).collect::<Vec<_>>());
-    assert!(s.request.len() >= 119, "{}", s.summary());
+    assert!(s.request.len() >= 116, "{}", s.summary());
     s
 }
 

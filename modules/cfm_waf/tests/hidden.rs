@@ -1,4 +1,4 @@
-//! Rules 431, 433, 435 and 436 (`src/hidden.rs`) against the Lua they are twins
+//! Rules 431 and 436 (`src/hidden.rs`) against the Lua they are twins
 //! of: cases worked out by hand, `fixtures/hidden.tsv` (CFM's
 //! Lua, recorded), and with `CFM_WAF_LUA` (`make test-rust`) the Lua itself on
 //! made-up values, the whole rules too. `CFM_WAF_LUA_RECORD=1` writes
@@ -8,12 +8,7 @@ use lua::{hex, unhex, Gen};
 
 mod lua;
 
-const CHECKS: [&str; 4] = [
-    "php_char_pool",
-    "php_eval_loader_b64",
-    "php_concat_call",
-    "php_decode_chain",
-];
+const CHECKS: [&str; 2] = ["php_char_pool", "php_decode_chain"];
 /// The first bytes the rules read.
 const HEAD: usize = 2048;
 
@@ -22,7 +17,7 @@ fn check(name: &str, value: &[u8]) -> &'static str {
     let c = checks::lookup(name).unwrap_or_else(|| panic!("no {name}"));
     let low = value.to_ascii_lowercase();
     let v = match name {
-        "php_eval_loader_b64" | "php_decode_chain" => &low,
+        "php_decode_chain" => &low,
         _ => value,
     };
     ["0", "1"][usize::from(c.of(v, &[]).is_some())]
@@ -76,121 +71,10 @@ fn char_pool_cases() {
 }
 
 #[test]
-fn eval_loader_cases() {
-    let lit = |n: usize| "A".repeat(n);
-    let with = |code: &str| format!("{code} \"{}\"", lit(200));
-    let fed = |tail: &str| format!("eval($a({tail}");
-    let code: Vec<String> = [
-        "eval($a(",
-        "eVal \x0b( \x0c@$a_1\t(",
-        "assert(@$9(",
-        "call_user_func($a",
-        "CALL_USER_FUNC_ARRAY ( @$a",
-        "medieval($a(",
-        "eval eval($a(",
-        "eval() eval($a(",
-    ]
-    .iter()
-    .map(|c| with(c))
-    .chain([
-        fed(&format!("'{}'", lit(200))),
-        fed(&format!("\"{}\"", "aZ09+/=".repeat(30))),
-        // nine in ten
-        fed(&format!("\"{}{}\"", lit(180), "\n".repeat(20))),
-        // the third quote with the fourth
-        fed(&format!("\"x\"\"{}\"", lit(200))),
-        // before the call, and with quotes of the other kind in it
-        format!("\"{}'\" eval($a(", lit(200)),
-    ])
-    .collect();
-    let none: Vec<String> = [
-        "",
-        "eval($",
-        "eval(",
-        "eval(@",
-        "eval($a",
-        "eval($a)",
-        "eval(@@$a(",
-        "eval(@ $a(",
-        "eval(base64_decode(",
-        "evil($a(",
-        "eval$a(",
-        "call_user_func('a'",
-        "call_user_func_arr($a",
-        "call_user_func($",
-    ]
-    .iter()
-    .map(|c| with(c))
-    .chain([
-        with(""),
-        fed(&format!("\"{}\"", lit(199))),
-        fed(&format!("\"{}", lit(400))),
-        fed(&format!("\"{}'", lit(400))),
-        fed(&format!("\"{}{}\"", lit(179), "\n".repeat(21))),
-        // between two literals, not in one
-        fed(&format!("\"x\"{}\"", lit(400))),
-        fed(&format!("\"\" \" \"{}\"\"", lit(200))),
-        fed(&format!("\"{}\"", "-_".repeat(200))),
-        fed("\""),
-        fed("\"\""),
-    ])
-    .collect();
-    cases(CHECKS[1], &code, &none);
-}
-
-#[test]
-fn concat_call_cases() {
-    cases(
-        CHECKS[2],
-        &strings(&[
-            "$a = \"sys\" . \"tem\"; $a($_GET['c']);",
-            "$a='s'.\"y\";$a (",
-            "$a(1);$a=\"s\".'y'",
-            "$a_9 \x0b=\x0c'system'\r.\n'system' $a_9\t(",
-            "$a='s'.'y'.'s';$a(",
-            "$a='s' . 'y';$b($a);$a(",
-            "$a=1;$a='s'.'y';$a(",
-            "$a='toolong'.'y';$b='s'.'y';$b(",
-            "->$a='s'.'y'; $a(",
-            "$$a='s'.'y'; $$a(",
-            "$a='s\".\"y' $a(",
-        ]),
-        &strings(&[
-            "",
-            "$",
-            "$a=",
-            "$a='",
-            "$a='s",
-            "$a='s'",
-            "$a='s'.",
-            "$a='s'.'",
-            "$a(",
-            "$a='s'.'y'",
-            "$a='s'.'y';$b(",
-            "$a='s'.'y';$A(",
-            "$a='s'.'y';$aa(",
-            "$a='s'.'y';$o->$a(",
-            "$a='s'.'y';>$a(",
-            "$a='systems'.'y';$a(",
-            "$a='s'.'systems';$a(",
-            "$a=''.'y';$a(",
-            "$a='s'.'';$a(",
-            "$a='/var'.'/log';$a(",
-            "$a='s1'.'y';$a(",
-            "$a.='s'.'y';$a(",
-            "$a=='s'.'y';$a(",
-            "$a='s','y';$a(",
-            "$a='s'.$y;$a(",
-            "$ a='s'.'y';$ a(",
-        ]),
-    );
-}
-
-#[test]
 fn decode_chain_cases() {
     let far = |n: usize| format!("strrev({}hex2bin(gzdecode(", " ".repeat(n));
     cases(
-        CHECKS[3],
+        CHECKS[1],
         &[
             strings(&[
                 "eval(gzinflate(base64_decode(strrev($p))))",
@@ -265,76 +149,6 @@ fn value(g: &mut Gen, name: &str) -> Vec<u8> {
                 });
             }
         }
-        "php_eval_loader_b64" => {
-            let quote: &[u8] = g.of(&[b"\"", b"'"]);
-            let n = [196, 198, 199, 200, 201, 220, 900][g.next(7)];
-            // none, a tenth and a bit more or less of it something else
-            let odd = [0, 0, 0, n / 10 - 1, n / 10, n / 10 + 1, n / 5][g.next(7)];
-            let mut lit = g.of(&[b"A", b"z", b"9", b"+", b"/", b"="]).repeat(n - odd);
-            lit.extend(g.of(&[b" ", b"\n", b"-", b"_", b"\xff", b"'"]).repeat(odd));
-            let mut call: Vec<&[u8]> = vec![
-                g.of(&[
-                    b"eval",
-                    b"Eval",
-                    b"assert",
-                    b"call_user_func",
-                    b"call_user_func_array",
-                    b"call_USER_func_arr",
-                    b"evil",
-                ]),
-                g.of(BLANKS),
-                b"(",
-                g.of(BLANKS),
-                g.of(&[b"", b"@", b"", b"@@"]),
-                g.of(VARS),
-                g.of(BLANKS),
-                b"(",
-            ];
-            let first = g.next(3) == 0;
-            for s in if first {
-                Vec::new()
-            } else {
-                std::mem::take(&mut call)
-            } {
-                p(s);
-            }
-            p(g.of(&[b"", b"", b"", b"", b"''", b"\"\"", b"'", b"\""]));
-            p(quote);
-            p(&lit);
-            p(quote);
-            call.iter().for_each(|s| p(s));
-        }
-        "php_concat_call" => {
-            #[rustfmt::skip]
-            let pieces: &[&[u8]] = &[
-                b"sys", b"s", b"system", b"_", b"Ev", b"systems", b"", b"s1", b"/v", b"\xe9",
-            ];
-            let var: &[u8] = g.of(VARS);
-            let call = |g: &mut Gen, p: &mut dyn FnMut(&[u8])| {
-                p(g.of(&[b"", b";", b" ", b">", b"->", b"$"]));
-                let same = g.next(5) > 0;
-                p(if same { var } else { g.of(VARS) });
-                p(g.of(BLANKS));
-                p(b"(");
-            };
-            let first = g.next(3) == 0;
-            if first {
-                call(g, &mut p);
-            }
-            p(var);
-            for (i, op) in [b"=", b"."].iter().enumerate() {
-                p(g.of(BLANKS));
-                p(&op[..]);
-                p(g.of(BLANKS));
-                p(g.of(&[b"'", b"\""]));
-                let n = 5 + i + g.next(6 - i);
-                p(g.of(&pieces[..n]));
-                p(g.of(&[b"'", b"\""]));
-            }
-            if !first {
-                call(g, &mut p);
-            }
-        }
         _ => {
             for _ in 0..2 + g.next(4) {
                 #[rustfmt::skip]
@@ -373,7 +187,7 @@ fn hits(answer: &str) -> usize {
 
 #[test]
 fn recorded() {
-    let mut n = [[0; 2]; 4];
+    let mut n = [[0; 2]; 2];
     for l in include_str!("fixtures/hidden.tsv")
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -390,9 +204,9 @@ fn recorded() {
 #[test]
 fn lua_itself() {
     let mut g = Gen(0x431);
-    let asked: Vec<_> = (0..600_000)
+    let asked: Vec<_> = (0..300_000)
         .map(|i| {
-            let c = CHECKS[i % 4];
+            let c = CHECKS[i % 2];
             let mut v = value(&mut g, c);
             // the Lua reads no further
             v.truncate(HEAD);
@@ -402,10 +216,10 @@ fn lua_itself() {
     let Some(answers) = lua::ask(&asked) else {
         return;
     };
-    let mut n = [[0; 2]; 4];
+    let mut n = [[0; 2]; 2];
     for (i, ((c, v), lua)) in asked.iter().zip(&answers).enumerate() {
         assert_eq!(check(c, v), lua, "{c} on {:?}", String::from_utf8_lossy(v));
-        n[i % 4][hits(lua)] += 1;
+        n[i % 2][hits(lua)] += 1;
     }
     // neither answer is rare
     assert!(n.iter().flatten().all(|&n| n > 10_000), "{n:?}");
@@ -434,14 +248,12 @@ fn rules() -> RuleSet {
         r#"{{"version": 1, "engine_min": 1, "window": 32768, "rules": [{}]}}"#,
         [
             include_str!("fixtures/rule-431.json"),
-            include_str!("fixtures/rule-433.json"),
-            include_str!("fixtures/rule-435.json"),
             include_str!("fixtures/rule-436.json"),
         ]
         .join(",")
     );
     let set = RuleSet::load(file.as_bytes());
-    assert_eq!(set.rules.len(), 4, "{}", set.summary());
+    assert_eq!(set.rules.len(), 2, "{}", set.summary());
     set
 }
 
@@ -465,7 +277,7 @@ fn answer(set: &RuleSet, body: &[u8]) -> String {
     }
 }
 
-/// The four rules on whole bodies, one or more shapes in each, now and then
+/// The two rules on whole bodies, one or more shapes in each, now and then
 /// where the bytes they read end.
 #[test]
 fn the_rules_are_the_luas() {
@@ -477,7 +289,7 @@ fn the_rules_are_the_luas() {
             for _ in 0..1 + g.next(3) {
                 let pad = [0, 0, 40, HEAD - 400 + g.next(420)][g.next(4)];
                 b.extend(std::iter::repeat_n(b'.', pad));
-                let c = CHECKS[g.next(4)];
+                let c = CHECKS[g.next(2)];
                 b.extend(value(&mut g, c));
             }
             ("rules_hidden", b)
@@ -499,7 +311,7 @@ fn the_rules_are_the_luas() {
         }
     }
     assert!(cut > 500, "{cut}");
-    assert!(n.len() == 5 && n.values().all(|&n| n > 2_000), "{n:?}");
+    assert!(n.len() == 3 && n.values().all(|&n| n > 2_000), "{n:?}");
 }
 
 /// Code in a value's first bytes is code whatever follows them (`settled`): a
@@ -507,13 +319,7 @@ fn the_rules_are_the_luas() {
 /// of bytes that hold none.
 #[test]
 fn a_cut_value() {
-    let lit = format!("eval($a('{}'", "a".repeat(200));
-    let code = [
-        "$t[1].$t[2].$t[3]",
-        &lit,
-        "$a='s'.'y';$a(",
-        "strrev(hex2bin(gzdecode(",
-    ];
+    let code = ["$t[1].$t[2].$t[3]", "strrev(hex2bin(gzdecode("];
     for (name, code) in CHECKS.iter().zip(code) {
         for (value, unread) in [(code.to_string(), false), (".".repeat(code.len()), true)] {
             let body = format!("f={value}...");
