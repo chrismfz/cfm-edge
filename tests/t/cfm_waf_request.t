@@ -539,8 +539,8 @@ sub change { ::post("/", "customizer=" . encode_base64($_[0], "") . "&customizer
  change('{"config":[{"path":["a.directives",0,"name"],"value":"\u0063all"}]}'),
  change('{"config":[{"path":["menu"],"value":{"name":"call"}}]}'), change('{"a":"x PD9waHAg"'),
  ::post("/", "customizer_session=a_0_b"), ::get("/?option=com_ajax&p=customizer"), ::get("/administrator/?p=customizer"),
- ::get("/?p=custom")]
+ ::get("/administrator/?p=customizer", "Accept: text/html"), ::get("/?p=custom")]
 --- response_body eval
-["1 10045:CALL\n", "1 10045:CALL\n", "0\n", "1 10045:PHP\n", "1 10045:GUEST_TOKEN\n", "1 10045:TOKEN\n", "1 10045:TOKEN\n", "0\n"]
+["1 10045:CALL\n", "1 10045:CALL\n", "0\n", "1 10045:PHP\n", "1 10045:GUEST_TOKEN\n", "1 10045:TOKEN\n", "1 10045:TOKEN\n", "0\n", "0\n"]
 --- no_error_log
 [error]

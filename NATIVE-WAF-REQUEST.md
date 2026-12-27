@@ -615,10 +615,16 @@ CFM's Lua got them on 2026-12-27 (`docs/waf.md`), after the plan. They are twins
   difference, and every tag came more than 700 times in 60,000. The review found one before
   that: the gate counted the escapes of a field's name too, so a name made of `%` hid its
   value. It measures the value alone now. For 10045: 700,000 made requests, a fifth of them
-  hits of its four tags, against the whole `waf.check()`: no difference. The dearest JSON of
-  24 KB (`dear_json`) costs all 109 rules 1.4 ms and leaves a fifth of the budget.
-- **Speed** (2026-12-27, on a machine about twice as slow as the day before's): the two rules
+  hits of its four tags, against the whole `waf.check()`: no difference, nor in 1.4 million
+  of the reviewer's own. The dearest JSON of 24 KB (`dear_json`) costs all 109 rules 2.8 ms.
+  `the_budget` has such a field too: the review found that a string inside a string was
+  charged as dear as the text around it, so that one request could take 88 % of the budget
+  (no rule went unread). Such a byte costs a sixth of that now, and the test's dearest
+  request leaves two fifths.
+- **Speed** (2026-12-27, on a machine about twice as slow as the day before's): the three rules
   add nothing that can be told from the machine's noise, on any of the requests measured
-  before nor on eight more made for them (a JSON body or a form full of base64, a query of
-  long values, `2>` 800 times). All 108 in shadow stay under section 7's 10 % on the hostile
-  ones of those; a plain GET is as after engine 12.
+  before nor on fourteen more made for them (a JSON body or a form full of base64, a query of
+  long values, `2>` 800 times, customizers of 32 KB). All 109 in shadow stay under section
+  7's 10 % on the hostile ones, but for one: 8 KB of SQL in the query, which the Lua is done
+  with early, 0.25 ms on 1.9 (13 %). A plain GET is as after engine 12, one with a field
+  that ends in `p=` 0.2 to 0.3 us more.

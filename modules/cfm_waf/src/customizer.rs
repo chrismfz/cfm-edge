@@ -15,8 +15,11 @@ use crate::tf::{json_unescape_ascii, lua_base64, lua_space};
 const MAX_DEPTH: usize = 600;
 /// Strings that hold JSON, one in the other.
 const MAX_LEVELS: usize = 16;
-/// What a byte of JSON costs each time it is read.
+/// What a byte of JSON costs: a value for each two at the worst.
 const WORK: usize = 12;
+/// And a byte of a string that is read as JSON again: the values were paid for, since those
+/// of all levels together are no more than the first text holds.
+const AGAIN: usize = 2;
 
 /// What a name is, as far as the rule asks.
 #[derive(Clone, Copy, PartialEq)]
@@ -236,7 +239,7 @@ fn names_call(r: &Req, raw: &[u8]) -> bool {
         if m.level > MAX_LEVELS {
             return true;
         }
-        if !r.pay(WORK * m.text.len()) {
+        if !r.pay(AGAIN * m.text.len()) {
             return false;
         }
         let v = (Reader { s: &m.text, i: 0 }).value(1);

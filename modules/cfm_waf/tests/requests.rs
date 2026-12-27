@@ -1517,6 +1517,11 @@ fn by_hand() {
         (changed(r#"{"config":[{"path":["a.directives.0","name"],"value":"\u0063all"}]}"#), "10045=CALL"),
         (changed(r#"{"config":[{"path":["a"],"value":"{\"directives\":[{\"name\":\"call\"}]}"}]}"#), "10045=CALL"),
         (changed(r#"{"config":[{"path":["menu"],"value":{"name":"call"}}]}"#), ""),
+        // as deep as it reads, and one more: lists, and strings in strings
+        (changed(&format!(r#"{{"x":{}{{"directives":[{{"name":"call"}}]"#, "[".repeat(595))), "10045=CALL"),
+        (changed(&format!(r#"{{"x":{}{{"directives":[{{"name":"call"}}]"#, "[".repeat(596))), ""),
+        (changed(&format!(r#"{{"x":{}}}"#, in_strings("\"x\"".into(), 16, 0))), ""),
+        (changed(&format!(r#"{{"x":{}}}"#, in_strings("\"x\"".into(), 17, 0))), "10045=CALL"),
         (changed(r#"{"a":"x PD9waHAg"#), "10045=PHP"),
         (changed(r#"["x PD9waHAg"]"#), ""),
         (post("/", "", "customizer_session=a_0_b"), "10045=GUEST_TOKEN"),
@@ -1663,24 +1668,28 @@ fn as_the_lua_says() {
     }
 }
 
+/// JSON as a string in a string, so often, each in so many lists.
+fn in_strings(mut v: String, levels: usize, lists: usize) -> String {
+    for _ in 0..levels {
+        v = format!("{}\"{}\"{}", "[".repeat(lists), v.replace('\\', "\\u005c").replace('"', "\\u0022"), "]".repeat(lists));
+    }
+    v
+}
+
 /// JSON in the customizer's field that costs the most to read: many small values, lists as
 /// deep as it follows them, and strings in strings, all with a fifth of the budget left.
 #[test]
 fn dear_json() {
     let s = all_rules();
     let mut slow = (0, "");
-    let deep = |mut v: String, levels: usize, lists: usize| {
-        for _ in 0..levels {
-            v = format!("{}\"{}\"{}", "[".repeat(lists), v.replace('\\', "\\u005c").replace('"', "\\u0022"), "]".repeat(lists));
-        }
-        format!("{{\"a\\\\\":{v}}}")
-    };
+    let deep = |v: String, levels, lists| format!("{{\"a\\\\\":{}}}", in_strings(v, levels, lists));
     let of = |start: &str, word: &str| format!("{start}{}", word.repeat(24_000 / word.len()));
     let texts = [
         ("literals", of("{\"a\\\\\":[", "1,")), ("strings", of("{\"a\\\\\":[", "\"\"")), ("lists", of("{\"a\\\\\":[", "[]")), ("open", of("{\"a\\\\\":", "[")),
         ("objects", of("{\"a\\\\\":[", "{\"name\":\"calx\"}")), ("escapes", of("{\"a\":\"", "\\n")), ("texts", of("{\"a\\\\\":[", "\"[\",")),
         ("parts", of("{\"config\":[{\"path\":[\"\\\\", ".")), ("changes", of("{\"config\\\\\":[", "{\"path\":{},\"b\":\"[\"}")), ("names", of("{", "\"a\\\\\":1,")),
         ("one in the other", deep("\"x\"".into(), 11, 0)), ("lists in them", deep("1".into(), 9, 500)), ("a list in each", deep(of("[", "\"[\","), 2, 0)),
+        ("deep lists", of("{\"a\\\\\":[", &format!("{}{},", "[".repeat(597), "]".repeat(597)))),
         ("blanks", of("{\"a\\\\\"", " ")), ("openers", of("{\"a\\\\\"", "PD9waHA")),
     ];
     for (what, json) in &texts {
@@ -1802,15 +1811,26 @@ fn the_budget() {
             let s = &s;
             t.spawn(move || {
                 let (mut slow, mut dear) = ((0, String::new()), (0, String::new()));
+                // the dearest JSON of the customizer's, in front of the words
+                let dear_json = base64(format!("{{\"a\\\\\":{}}}", in_strings(format!("[{}1]", "1,".repeat(10_800)), 16, 0)).as_bytes());
+                let dear_json = String::from_utf8(dear_json).unwrap();
                 for (i, w) in WORDS.iter().enumerate().skip(n).step_by(4) {
                     for (j, ct) in types.iter().enumerate() {
-                        for (login, query) in [(false, 60_000), (true, 60_000), (false, 0), (true, 0)] {
+                        for (login, query, json) in [(false, 60_000, false), (true, 60_000, false), (false, 0, false), (true, 0, false), (false, 60_000, true), (true, 60_000, true)] {
+                            if json && j > 1 {
+                                continue;
+                            }
                             let path = [paths[(i + j) % paths.len()].to_string(), w.repeat(if query == 0 { 60_000 / w.len() } else { 0 })].concat();
                             let query = [all, &w.repeat(query / w.len())].concat();
                             let raw = format!("/<a{path}");
                             let part = "--x\nContent-Disposition: form-data; name=action\n\nrocket_beacon\n--x\nContent-Disposition: form-data; name=results\n\n";
-                            let head = if ct.starts_with("multi") { part } else if j == 2 { "[" } else { all };
-                            let body = [head, &w.repeat((32_768 - head.len()) / w.len())].concat();
+                            let head = match j {
+                                0 if json => format!("{all}p=customizer&customizer={dear_json}&"),
+                                1 if json => format!("--x\nContent-Disposition: form-data; name=customizer\n\n{dear_json}\n{part}"),
+                                2 => "[".into(),
+                                _ => if ct.starts_with("multi") { part } else { all }.to_string(),
+                            };
+                            let body = [&head, &w.repeat((32_768 - head.len()) / w.len())[..]].concat();
                             let referer = format!("https://{}", w.repeat(8_000 / w.len()));
                             let cookie = format!("{}pys_landing_page=\"<a{}", if login { "wordpress_logged_in_=1;" } else { "" }, w.repeat(8_000 / w.len()));
                             let headers: [(&[u8], &[u8]); 5] = [
@@ -1824,7 +1844,7 @@ fn the_budget() {
                                 let from = std::time::Instant::now();
                                 let a = s.ask(&q);
                                 let took = from.elapsed().as_micros();
-                                let what = || format!("{w:?} {ct} {method} {path:.30} login {login} query {}", query.len());
+                                let what = || format!("{w:?} {ct} {method} {path:.30} login {login} json {json} query {}", query.len());
                                 assert!(a.unread.is_empty() && a.faults.is_empty(), "{}: {a:?}", what());
                                 if took > slow.0 {
                                     slow = (took, what());
