@@ -287,9 +287,10 @@ daemon's half (G1), the shadow (G2) and letting it decide (G3) are live on all
 lookup (G5, first step). Left: the Lua is deleted.
 
 **Native client fingerprints** (JA4, its resumption-free form, the QUIC
-parameters, later the `tls_fp` tuple, kept on the connection instead of in a Lua
+parameters, the `tls_fp` tuple, kept on the connection instead of in a Lua
 LRU): plan in `NATIVE-FP.md` (2026-12-26); F1 to F3 run on all
-8 nodes, and F4 is written: CFM's Lua for them is gone. The
+8 nodes, and so do F4, which removed CFM's Lua for them, and F5, the `tls_fp`
+tuple in shadow. F6, which removes the tuple's Lua, is written. The
 cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 

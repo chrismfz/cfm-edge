@@ -85,7 +85,7 @@ server {
         ngx.say(require("cfm_tlsfp").ja4() or "none", " ", ngx.var.cfm_ja4 or "none")
     } }
     # as the rendered ones read the tls_fp tuple
-    location = /__cfm_verify { content_by_lua_block { require("cfm_tlsfp").stamp() ngx.say("ok") } }
+    location = /__cfm_verify { content_by_lua_block { require("cfm_tlsfp").stamp() ngx.say(ngx.req.get_headers()["x-cfm-tls"] or "none") } }
 }
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cfm-edge-selftest" \
@@ -444,7 +444,8 @@ has_quic() { [[ "$(openssl version)" =~ ^OpenSSL\ 3\.([0-9]+) ]] && [ "${BASH_RE
 if [ "$NGX_CFM" = 1 ]; then
     fp_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$fp_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_seen":{[^{}]*\({[^{}]*}[^{}]*\)*}' || true)"; }
+    # fp_st: all of it. fp_con: the connections' counts, without the tuple's
+    fp_ask() { fp_st="$(curl -s -m 5 -H "X-CFM-Token: $fp_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"fp_seen":{[^{}]*\({[^{}]*}[^{}]*\)*}' || true)"; fp_con="$(sed 's/"tuple":{[^}]*}//' <<<"$fp_st")"; }
     fp_pan="$(curl -sk --max-time 5 --http1.1 https://127.0.0.1:12083/ || true)"
     check "native fingerprints: the panel ports have the edge's, which CFM's readers get (${fp_pan:-no answer})" \
         grep -qE '^(t1[23]i[0-9]{4}h1_[0-9a-f]{12}_[0-9a-f]{12}) \1$' <<<"$fp_pan"
@@ -457,18 +458,21 @@ if [ "$NGX_CFM" = 1 ]; then
         done
         [ -z "$fp_h3" ] || fp_get3
         fp_ask
-        grep -q '"seen":[1-9]' <<<"$fp_st" && break
+        grep -q '"seen":[1-9]' <<<"$fp_con" && break
     done
     # a path past the 64k of the config: refused before the request has a protocol
     [ -z "$fp_h3" ] || { fp_get3 "$(head -c 100000 /dev/zero | tr '\0' x)"; fp_ask; }
     echo "  fp    ${fp_st:-no fp_seen}"
-    check "native fingerprints: seen by CFM's Lua" grep -q '"seen":[1-9]' <<<"$fp_st"
-    check "native fingerprints: the panel ports counted" grep -q '"panel":1[,}]' <<<"$fp_st"
+    check "native fingerprints: seen by CFM's Lua" grep -q '"seen":[1-9]' <<<"$fp_con"
+    check "native fingerprints: the panel ports counted" grep -q '"panel":1[,}]' <<<"$fp_con"
     check "native fingerprints: no connection without" \
-        bash -c 'for k in none panel_none q_none; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_st"
-    # F5, shadow: $cfm_tls_tuple against CFM's own tuple, at every reading. This
-    # client is the node itself, which the policies skip: /__cfm_verify reads it for
-    # everyone. A worker counts 16 the same at once
+        bash -c 'for k in none panel_none q_none; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_con"
+    # The tls_fp tuple ($cfm_tls_tuple), which CFM's Lua reads and counts. This
+    # client is the node itself, which the policies skip: /__cfm_verify reads it
+    # for everyone. A worker counts 16 at once
+    fp_tup="$(curl -sk --max-time 5 --http1.1 -H 'X-CFM-TLS: 1|mine' https://127.0.0.1:12083/__cfm_verify || true)"
+    check "native tls_fp tuple: the header CFM sends its daemon (${fp_tup:0:60})" \
+        grep -qE '^1\|TLSv1\.3\|TLS_[A-Za-z0-9_:-]+\|[A-Za-z0-9_:-]+\|[a-z0-9/.]*\|HTTP/1\.1\|\.\|t13i' <<<"$fp_tup"
     for _ in $(seq 1 12); do
         for i in $(seq 1 24); do
             case $((i % 4)) in 0) v=(--http1.1) ;; 1) v=(--tls-max 1.2) ;; *) v=(--http2) ;; esac
@@ -476,11 +480,12 @@ if [ "$NGX_CFM" = 1 ]; then
             curl -sk -o /dev/null --max-time 5 --http1.1 https://127.0.0.1:12083/__cfm_verify || true
         done
         fp_ask
-        grep -q '"same":[1-9]' <<<"$fp_st" && grep -q '"panel_same":[1-9]' <<<"$fp_st" && break
+        grep -q '"tuple":{[^}]*"seen":[1-9]' <<<"$fp_st" && grep -q '"panel_seen":[1-9]' <<<"$fp_st" && break
     done
-    check "native tls_fp tuple: CFM's own, to the byte, web and panel (${fp_st:-no fp_seen})" \
-        bash -c 'for k in differ lua edge panel_differ panel_lua panel_edge bad_at; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done
-                 grep -q "\"same\":[1-9]" <<<"$1" && grep -q "\"panel_same\":[1-9]" <<<"$1"' _ "$fp_st"
+    check "native tls_fp tuple: read by CFM's Lua, web and panel, never missing (${fp_st:-no fp_seen})" \
+        bash -c 't="$(grep -o "\"tuple\":{[^}]*}" <<<"$1")"
+                 for k in none none_at panel_none; do grep -q "\"$k\":0[,}]" <<<"$t" || exit 1; done
+                 grep -q "\"seen\":[1-9]" <<<"$t" && grep -q "\"panel_seen\":[1-9]" <<<"$t"' _ "$fp_st"
     if [ -n "$fp_h3" ]; then
         check "native fingerprints: HTTP/3's qtp too" grep -q '"q_seen":[1-9]' <<<"$fp_st"
     else
