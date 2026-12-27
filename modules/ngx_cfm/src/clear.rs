@@ -1,0 +1,117 @@
+//! `cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
+//! (NATIVE-CLEARANCE.md; `cfm_clear`). CFM's Lua calls them; which cookie it asks about and
+//! what an answer means stays there. No directive: they keep nothing and read nothing but
+//! what they are given.
+//!
+//! ```c
+//! int cfm_clear_check_v1(const unsigned char *token, size_t token_len,
+//!                        const unsigned char *ip, size_t ip_len, const unsigned char *host, size_t host_len,
+//!                        const unsigned char *scope, size_t scope_len,
+//!                        const unsigned char *secret, size_t secret_len, int64_t now);
+//! int cfm_clear_mint_v1(const unsigned char *ip, size_t ip_len, const unsigned char *host, size_t host_len,
+//!                       const unsigned char *scope, size_t scope_len,
+//!                       const unsigned char *secret, size_t secret_len, int64_t exp,
+//!                       unsigned char *out, size_t cap);
+//! ```
+//!
+//! `check`: 0 valid until after `now`; 1 no token, 2 no secret, 3 not one of ours, 4 expired,
+//! 5 another address, 6 another host, 7 another scope (`cfm_clear::Verdict`). The mint: the
+//! token's length, or -1, none made (no secret, no randomness, more than `cap`).
+
+use core::ffi::c_int;
+use core::ptr;
+
+use cfm_clear::Bound;
+use cfm_waf::sha256::digest;
+
+unsafe extern "C" {
+    /// OpenSSL's; 1 when all `n` bytes are random.
+    fn RAND_bytes(buf: *mut u8, n: c_int) -> c_int;
+}
+
+/// The caller's bytes; none for a null pointer.
+///
+/// # Safety
+/// `p` is null or readable for `n` bytes, for as long as the result is used.
+unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if p.is_null() || n > isize::MAX as usize {
+        return &[];
+    }
+    // SAFETY: as above
+    unsafe { core::slice::from_raw_parts(p, n) }
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// Each pointer is null or readable for its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_clear_check_v1(
+    token: *const u8,
+    token_len: usize,
+    ip: *const u8,
+    ip_len: usize,
+    host: *const u8,
+    host_len: usize,
+    scope: *const u8,
+    scope_len: usize,
+    secret: *const u8,
+    secret_len: usize,
+    now: i64,
+) -> c_int {
+    // SAFETY: the caller's strings, used only in this call
+    let (token, b) = unsafe {
+        (
+            bytes(token, token_len),
+            Bound {
+                ip: bytes(ip, ip_len),
+                host: bytes(host, host_len),
+                scope: bytes(scope, scope_len),
+                secret: bytes(secret, secret_len),
+            },
+        )
+    };
+    cfm_clear::check(token, &b, now, &digest) as c_int
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// Each pointer is null or readable for its length; `out` is writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_clear_mint_v1(
+    ip: *const u8,
+    ip_len: usize,
+    host: *const u8,
+    host_len: usize,
+    scope: *const u8,
+    scope_len: usize,
+    secret: *const u8,
+    secret_len: usize,
+    exp: i64,
+    out: *mut u8,
+    cap: usize,
+) -> c_int {
+    let mut raw = [0u8; 16];
+    // SAFETY: 16 bytes of ours
+    if unsafe { RAND_bytes(raw.as_mut_ptr(), raw.len() as c_int) } != 1 {
+        return -1;
+    }
+    // SAFETY: the caller's strings, used only in this call
+    let b = unsafe {
+        Bound {
+            ip: bytes(ip, ip_len),
+            host: bytes(host, host_len),
+            scope: bytes(scope, scope_len),
+            secret: bytes(secret, secret_len),
+        }
+    };
+    match cfm_clear::mint(&b, exp, &cfm_clear::base64(&raw), &digest) {
+        Some(t) if !out.is_null() && t.len() <= cap => {
+            // SAFETY: room for it, in the caller's buffer
+            unsafe { ptr::copy_nonoverlapping(t.as_ptr(), out, t.len()) };
+            t.len() as c_int
+        }
+        _ => -1,
+    }
+}

@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
+  by the edge** (NATIVE-CLEARANCE.md). Shadow: a CFM of the same day compares them with its
+  Lua, which decides (`edge_health`, `native-clearance`); an older one never calls them.
+  `make fuzz-clear` fuzzes the reader.
 - **`$cfm_syn`: the client's TCP SYN in CFM's own layout** (NATIVE-FP.md, "The
   SYN's own layout"): `mstnw/64240/1460/7/57/d`, the options as letters, then
   window, MSS, scale, TTL and flags. `$cfm_tcpfp` stays as it is and still feeds
