@@ -606,6 +606,8 @@ CFM's Lua got both on 2026-12-27 (`docs/waf.md`), after the plan. They are twins
 - **`gate.rs` knows a long field of the query** (`Need::Pair`): 338 is asked where one has
   40 bytes, an escape counted as one, or the body has. An ordinary GET does not ask it; one
   with a long click id (`fbclid`) does.
-- **Evidence:** 1,080,000 made requests for 338 and 180,000 for 339, each against the Lua (338
-  against the whole `waf.check()`). No difference, and every tag came more than 700 times a
-  run.
+- **Evidence:** 640,000 made requests for 338 and 180,000 for 339, each against the Lua (338
+  against the whole `waf.check()`), and as many again from the reviewer's own generator. No
+  difference, and every tag came more than 700 times in 60,000. The review found one before
+  that: the gate counted the escapes of a field's name too, so a name made of `%` hid its
+  value. It measures the value alone now.

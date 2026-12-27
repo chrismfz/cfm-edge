@@ -54,7 +54,7 @@ const TEXTS: [&str; 14] = [
     "scan_post", "scan_marks", "sql_query", "sql_query_ws", "sql_post", "sql_post_ws",
 ];
 /// What stands around their strings.
-const NEAR: [&str; 76] = [
+const NEAR: [&str; 77] = [
     "%25", "%2527", "%27", "%3b", "%253B", "%7c", "%60", "%", "+", "+", " ", "&", "=", "a=", "?", ";wget", ";sh ", "|sh+", "|curl", "`id`", "cmd=",
     "exec=", "system=", ";ls", "debug=1", "trace=true", "xdebug_session_start=1", "=/etc/passwd", "\\windows\\win.ini", "bxss.me", "data:", "data:a/b,",
     "fopen(", "<?php", "$_get", "$a=1", "var_dump(md5(31337", "'sys'.'tem'", "require 'a'", "${",
@@ -62,6 +62,7 @@ const NEAR: [&str; 76] = [
     "<script>", ";wget a.php", "touch -t 1", "|tee a.inc", "get / http/1.1", "=PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==", "<!ENTITY a SYSTEM 'x'", "rO0AB",
     "ACED0005", "\x01", "\x1e", "\u{c0}", "%c0%af", "%0d%0aset-cookie:", "\r\nlocation:", "/**/", "/*", "*/", "\\u003c", "{\"",
     "2>&1", "2>+/dev/null", "=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ", "\"O3dnZXQgLU8gYS5waHAgaHR0cDovL2EuZ3IveA==\"",
+    "%%%%%%%%%%%%%%%%%%%%%%%%=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ",
 ];
 const OF_ALL: [&str; 33] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
     "lookup_header_strong", "lookup_header_weak", "crlf",
