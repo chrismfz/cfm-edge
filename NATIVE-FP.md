@@ -1,9 +1,9 @@
 # Native client fingerprints at the edge
 
-**Status, 2026-12-27: F1 to F4 run on all 8 nodes since 02:42 (Athens); F5 is
-written in shadow, in no package yet.** The edge's `ja4`, `ja4n` and `qtp` are the ones CFM
-reads, and with F4 the only ones: its Lua for them is gone from CFM
-(`edge-native/0004-client-hello-fingerprints` there). It is CFM's
+**Status, 2026-12-27: F1 to F5 run on all 8 nodes since 06:18 (Athens); F6 is
+written, and waits for F5's gate.** The edge's `ja4`, `ja4n` and `qtp` are the
+only ones CFM reads (F4: `edge-native/0004-client-hello-fingerprints` there). The
+`tls_fp` tuple is compared live with the Lua's, which decides until F6. It is CFM's
 `docs/ROADMAP.md` §9f "mechanism jobs" item 4. The header order, the first
 piece of that item, moved on 2026-12-21 (`patches/nginx/0007`).
 
@@ -165,10 +165,11 @@ old log values can be converted. The readers to change together: `tcpShape`
 edge's `tcp_field()`, which feeds the verify header, the decision's `tcp=` and
 the log.
 
-**On by default, unlike the other parts** (operator, 2026-12-26). It decides
-nothing, and without a drop-in there is no step to forget and no order between
+**On by default, unlike the other parts** (operator, 2026-12-26). It decided
+nothing then, and without a drop-in there is no step to forget and no order between
 the two packages: an older cfm-edge has no `$cfm_ja4`, which CFM reads as "not
-reported". `cfm_fp off;` (http block) is the way out; the hook is then not set.
+reported". `cfm_fp off;` (http block) is the way out; the hook is then not set
+(and from F6 no policy on a fingerprint acts).
 CFM's config includes `/etc/cfm-edge/cfm-fp.con[f]` for it and writes no such
 file; `cfm-edge-waf-guard.sh` moves one aside before a cfm-edge without the
 directive starts.
@@ -211,12 +212,23 @@ directive starts.
   `native-fp` counts them, the panel ports apart; one that is not the same is a
   warning. Behind a trusted proxy the Lua has none and nothing is compared.
   *Written 2026-12-27:* 1,003,671 random and chosen handshakes through both, 0
-  differ. *Gate:* 0 differ over every reading of a day on all 8 (requests
-  that end before the policies' step read none, nor does most of a node with
-  `FP_POLICY = 0`), because a different `tls_fp` moves the group challenge and the asks, not only
+  differ. The first live readings: 18,368 the same on all 8 in four minutes, 0 differ;
+  the comparison costs 0.8 µs, the Lua's `value()` 30, the variable 0.6 (the
+  build machine, curl's hello).
+  *Gate* (operator, 2026-12-27; it was a day): 1,000,000 readings the same on the
+  fleet and 20,000 on each node, 0 differ, the panel ports and HTTP/3 among them
+  (requests that end before the policies' step read none, nor does most of a node
+  with `FP_POLICY = 0`). 0, because a different `tls_fp` moves the group challenge and the asks, not only
   an armed policy.
-- **F6, the tuple's Lua goes**, most of `cfm_tlsfp.lua`. `cfm_fppolicy.lua`
-  stays: asking the daemon what is armed is policy.
+- **F6, the tuple's Lua goes**, with the `edge-native/0005-tls-tuple` record.
+  `cfm_tlsfp.lua` keeps the trusted-proxy check, fields 8 to 12 and the header;
+  `cfm_fppolicy.lua` stays: asking the daemon what is armed is policy. **From here
+  the edge's fingerprints are not only logged:** `cfm_fp off;`, or a cfm-edge
+  before F5, leaves CFM without a `tls_fp`, so no policy on a fingerprint acts, a
+  Deny included, nor the group challenge. `native-fp` then warns, as it does for
+  one request without a tuple. *The way back* is the CFM package before it. The
+  Lua stays here as the frozen twin of `modules/cfm_fp/tests/tls.rs` and
+  `tests/t/cfm_tls_tuple.t`.
 
 **A good place to stop: after F4.** By then the Lua is out of the handshake and
 the address-keyed LRU is gone, which is most of the gain. F5 is the riskier half
