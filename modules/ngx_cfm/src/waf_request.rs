@@ -15,8 +15,8 @@
 //!     /* since engine 11; a caller whose size ends in front of them says neither */
 //!     uint32_t body_flags;   /* 1: it asks about the body in a second call, and gives
 //!                               none in this one; 2: it read none, and will not;
-//!                               since engine 12, 4: there is one, of a length the
-//!                               request does not say, and it read none */
+//!                               since engine 12, 4: the request says no length of
+//!                               one, and it read none (there may be none) */
 //!     uint32_t reserved;     /* 0 */
 //!     size_t body_read;      /* how much of a body it reads at most; 0: 32768 */
 //! } cfm_waf_request_t;       /* data NULL: the caller does not say */

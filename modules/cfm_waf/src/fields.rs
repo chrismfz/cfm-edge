@@ -439,13 +439,16 @@ impl<'a> Reader<'a> {
     /// Where the line behind each one that is the boundary starts, whichever byte PHP
     /// reads that line from.
     fn openings(&self) -> impl Iterator<Item = usize> + '_ {
-        let find = Finder::new(&self.line);
         let (mut from, mut lf, mut was) = (0, 0, 0);
         std::iter::from_fn(move || loop {
-            let at = from + find.find(self.b.get(from..)?)?;
-            from = at + 1;
-            let end = at + self.line.len();
-            let next = match self.b.get(end)? {
+            // a boundary has none of the bytes that end its line
+            let end = from + memchr::memchr3(b'\n', b'\r', 0, &self.b[from..])?;
+            from = end + 1;
+            if !self.b[..end].ends_with(&self.line) {
+                continue;
+            }
+            let at = end - self.line.len();
+            let next = match self.b[end] {
                 b'\n' => end + 1,
                 b'\r' if self.b.get(end + 1) == Some(&b'\n') => end + 2,
                 0 => {

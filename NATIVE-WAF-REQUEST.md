@@ -560,8 +560,8 @@ with CFM's whole `waf.check()` in the same test.
   brackets a part costs PHP (10021), and the files of the body. Magento's names (a name
   without its `_`, in any case, in JSON, XML, a form or the query) are read once too, for
   10027, 10028, 10038 and 10041.
-- **`body_flags` 4:** there is a body of a length the request does not say, and the caller
-  read none of it. 10022 turns on it. An engine before 12 ignores it.
+- **`body_flags` 4:** the request says no length of a body, and the caller read none (there
+  may be none). 10022 turns on it. An engine before 12 ignores it.
 - **A rule with two answers for one request** (10028: a body it could not read, and a file's
   data outside a cart) says the first; the Lua records both, in this order.
 - **10033's number is what was left of the body**; `GARBLED_STOP_TRUNC` is the Lua's
@@ -573,3 +573,6 @@ with CFM's whole `waf.check()` in the same test.
   body whose type names multipart and is not one PHP reads (`multipart/form-data%`), and the
   engine did not. Fixed, and none since. Every answer the 17 rules can give came more than
   1,000 times.
+- **Not alike, on purpose:** with a boundary of 5118 bytes or more, which PHP refuses, the
+  Lua's reader of parts keeps a buffer of 5120 bytes and this one's grows as PHP's does. So
+  10021, 10024 and 10039 can differ there; 10033 says `BOUNDARY_TOO_LARGE` on both sides.

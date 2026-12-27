@@ -82,7 +82,8 @@ fn budget(headers: &[(&str, Vec<u8>)]) -> usize {
             _ => 2048,
         }
     };
-    headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| of(&h.1)).max().unwrap_or(2048)
+    let mut types = headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-type"));
+    types.find(|h| !h.1.trim_ascii().is_empty()).map_or(2048, |h| of(&h.1))
 }
 
 fn ask(s: &RuleSet, r: &Req) -> Answer {
