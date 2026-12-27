@@ -659,3 +659,16 @@ twins like the others, in shadow first.
 - **What stays in the Lua:** the modes, the windows and thresholds, the client's key,
   Jetpack's addresses, the cap on a visitor who comes without a proxy, `critical_only`, the
   burn-in, and that 512 does not count what 511 refused.
+- **Evidence:** 960,000 made requests, each asked of the engine and of the Lua's own functions:
+  no difference; 684 of them are recorded and run in CFM too, through the whole `waf.check()`.
+  The reviewer's own generator (828,000 more) found one, a password's key of a JSON body
+  that begins with the quote another one ends with; that reads right now. The Lua's
+  decisions before and after its functions say more than they did: the same on 500,000.
+- **The two counts do not stay equal, and need not.** Their windows end up to 64 ms apart,
+  and a client that never pauses keeps them so. How often each side is at the threshold is
+  what compares them: in a simulation of 200,000 requests at each of five rates the two
+  differed by 5 at most, of 33,000 to 199,000. An entry is read as open for its own window
+  only: the clock in it goes round every 49 days, and an old count could be found again.
+- **Speed** (2026-12-27): on 40 kinds of request the ten rules add nothing that can be told
+  from the noise of the machine, but for a small XML-RPC call: up to 0.04 ms, once for the
+  call and its count. All 119 in shadow add 10 to 15 us to a plain GET, as before.
