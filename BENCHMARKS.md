@@ -9,52 +9,61 @@ worth comparing over time, or telling somebody, is written here too.
 versions ran, where, what the number is of, and what it does not show. Public repo: no
 customer site, no address, no recipe for a gap.
 
+**Doing it again:** `make package deb bench-waf` (docker, and CFM's checkout next to this one or
+`CFM_DIR=`), on a machine with nothing else to do. It takes about three minutes: first that
+the native side says what the Lua says (`tools/waf-verdict.py`), then the table below as it stands
+there (`tools/waf-speed.py`, which also holds the requests). Compare the columns of one run; the
+microseconds are of the machine it ran on.
+
 ## 2026-12-27: the whole WAF, Lua against native
 
 **What:** the CPU time of one `waf.check()`, CFM's whole WAF check of a request. 145 rules
 have a native twin, 119 on a request and 26 on its body.
 
 **Where:** a Debian 13 container on a shared build machine, cfm-edge 1.31.11 (engine 15), one
-worker, thread CPU clock, one core for the client. The configurations take turns; the figure
-is the first quartile, to leave out the machine's noise.
+worker, thread CPU clock, one core for the client (Xeon at 2.1 GHz). The configurations take
+turns; the figure is the first quartile, to leave out the machine's noise.
 
 - **Lua alone:** `native_source = "lua"`.
 - **Shadow:** what every node runs today. Both sides run, the Lua decides.
 - **Native:** all 145 rules at `native`. It needs the change in CFM that lets a request rule
   be set there, which is not released on this date. No node runs this.
 
-| Request | Lua alone | Shadow | Native | Native against Lua |
-|---|---:|---:|---:|---:|
-| GET | 63 µs | 76 µs | 26 µs | −59 % |
-| GET, short query (`?p=123&preview=true`) | 80 µs | 100 µs | 27 µs | −66 % |
-| GET, Greek search | 148 µs | 170 µs | 29 µs | −80 % |
-| GET, 190-byte query | 187 µs | 211 µs | 32 µs | −83 % |
-| GET, a long token | 235 µs | 283 µs | 36 µs | −85 % |
-| POST, 7 bytes of JSON | 127 µs | 207 µs | 56 µs | −56 % |
-| Magento cart, small JSON | 244 µs | 354 µs | 83 µs | −66 % |
-| form, 2 KB | 1.89 ms | 2.08 ms | 0.17 ms | −91 % |
-| upload, 9 parts | 2.26 ms | 2.44 ms | 0.16 ms | −93 % |
-| form, 1000 fields | 5.87 ms | 6.30 ms | 0.39 ms | −93 % |
-| multipart, 300 parts | 9.99 ms | 10.52 ms | 0.54 ms | −95 % |
-| photo, 200 KB | 10.8 ms | 11.3 ms | 0.48 ms | −96 % |
-| JSON, 38 KB | 14.4 ms | 15.0 ms | 0.58 ms | −96 % |
-| form, 36 KB | 14.9 ms | 15.8 ms | 0.88 ms | −94 % |
-| form, 32 KB of base64 | 16.5 ms | 18.0 ms | 1.37 ms | −92 % |
-| Magento REST, 32 KB of JSON | 18.1 ms | 18.8 ms | 0.63 ms | −97 % |
-| **login, 100 bytes** | 243 µs | 333 µs | 306 µs | **+26 %** |
-| **XML-RPC call, small** | 189 µs | 281 µs | 206 µs | **+9 %** |
+| Request | Lua alone | Shadow | Native | Native against Lua | Hit by |
+|---|---:|---:|---:|---:|---|
+| GET | 70 µs | 86 µs | 26 µs | −62 % | - |
+| GET, short query | 91 µs | 133 µs | 31 µs | −66 % | - |
+| GET, Greek search | 165 µs | 210 µs | 30 µs | −82 % | - |
+| GET, 190-byte query | 234 µs | 261 µs | 35 µs | −85 % | - |
+| GET, a long token | 239 µs | 293 µs | 36 µs | −85 % | - |
+| GET, 8 KB query | 10.22 ms | 10.60 ms | 625 µs | −94 % | - |
+| GET, 980 headers | 193 µs | 269 µs | 266 µs | +38 % | 609 |
+| login, 100 bytes | 271 µs | 330 µs | 272 µs | +1 % | 501 |
+| XML-RPC call, small | 175 µs | 228 µs | 164 µs | −6 % | 512 |
+| JSON, 7 bytes | 127 µs | 170 µs | 54 µs | −57 % | - |
+| Magento cart JSON | 214 µs | 280 µs | 62 µs | −71 % | - |
+| form, 2 KB | 1.90 ms | 2.04 ms | 154 µs | −92 % | - |
+| form, 36 KB | 15.01 ms | 15.95 ms | 858 µs | −94 % | - |
+| form, 1000 fields | 6.12 ms | 6.45 ms | 377 µs | −94 % | - |
+| form, 32 KB base64 | 17.23 ms | 18.73 ms | 1.41 ms | −92 % | - |
+| JSON, 38 KB | 14.52 ms | 15.11 ms | 567 µs | −96 % | - |
+| Magento REST, 32 KB | 17.50 ms | 18.37 ms | 571 µs | −97 % | - |
+| upload, 9 parts | 2.33 ms | 2.49 ms | 168 µs | −93 % | - |
+| multipart, 300 parts | 10.71 ms | 11.26 ms | 576 µs | −95 % | - |
+| photo, 200 KB | 10.55 ms | 11.12 ms | 551 µs | −95 % | - |
 
 **What it does not show**
 
 - The gain is on a **clean** request, one that no rule hits. On a hit both sides run and the
-  Lua decides, so it costs more than the Lua alone. A login and an XML-RPC call are always
-  hits: rules 501 and 512 count them. They get cheaper once the Lua itself is removed.
+  Lua decides, so there is none. A login and an XML-RPC call are always hits: rules 501 and
+  512 count them. They get cheaper once the Lua itself is removed.
+- These hits are also where runs differ most: a login at native was 1, 23 and 26 % slower than
+  the Lua alone in three runs, an XML-RPC call from 6 % faster to 9 % slower. Of the other
+  rows the times moved with the machine and the percentage by six points at most.
 - It is the WAF's own CPU, not a page's time: a page is mostly the origin.
 - Nor is it a saving on a node yet. All of the edge's Lua cost about 1.1 core over the whole
   fleet when that was measured (CFM's `docs/ROADMAP.md` §9f). The native code is for
   security, stability and independence from the Lua stack; the time comes with it.
-- Runs differ by some percent. Four copies of one check gave 227 to 245 µs on the
-  190-byte query.
 
 **How many real requests are clean** (each edge's current error log, read that
 evening; the number of rules asked grew in it from release to release):
@@ -64,9 +73,11 @@ evening; the number of rules asked grew in it from release to release):
 | earth | 1,201,248 | 95.5 % |
 | virgo | 561,891 | 95.0 % |
 
-**The same verdict:** 15,130 requests, recorded and random, sent to the Lua alone and to all
-rules at `native`, at the shipped modes and with every rule only logging. Every hit's rule,
-reason, time and action was compared: 0 differ. 3,007 of the requests were clean.
+**The same verdict:** 14,276 requests, 4,763 recorded and 9,513 random, sent to the Lua alone and
+to all rules at `native`, at the shipped modes and with every rule only logging. Every hit's
+rule, reason, time and action was compared: 0 differ, with 123 of the 145 rules hit at least
+once. 3,150 requests spared the Lua. The recorded ones compare the rules on a request; the
+random ones, sent with their bodies, the rules on a body too.
 
 ## 2026-12-27: the fleet in shadow, 145 rules
 

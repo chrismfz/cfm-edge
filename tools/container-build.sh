@@ -11,7 +11,9 @@
 #
 # The tests: smoke (tests/smoke.sh), cfm-conf (CFM's real edge config + Lua,
 # tests/cfm-conf.sh; CFM_DIR=) and, deb only, test-nginx (the Test::Nginx suite,
-# tests/t; Debian 13 only: its Perl modules).
+# tests/t; Debian 13 only: its Perl modules). Not tests but measurements, deb only
+# too (tools/waf-bench.sh, BENCHMARKS.md; CFM_DIR=): waf-verdict (every WAF rule at
+# native says what CFM's Lua says) and waf-speed (what the check costs on each side).
 #
 # The package is installed once, in a container on the host's network. Each
 # test then runs in a fresh container of the result with no network but its
@@ -28,7 +30,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx>..."
+usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed>..."
 EL="${1:?$usage}"
 MODE="${2:?$usage}"
 shift
@@ -109,20 +111,21 @@ if [ "$MODE" = build ]; then
     exit 0
 fi
 
-perl_mods=""
+extra=""   # packages a test needs besides the common ones
 for t in "$@"; do
     case "$EL:$t" in
     *:smoke) ;;
-    *:cfm-conf)
+    *:cfm-conf|deb:waf-speed|deb:waf-verdict)
         # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
-        [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; } ;;
+        [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
+        case "$t" in waf-*) extra="$extra python3" ;; esac ;;
     deb:test-nginx)
         # Test::Nginx's Perl dependencies from the image's own signed archive
         # (EL has no Test::Base without EPEL); the framework is the pinned
         # tarball in SOURCES/, which tests/test-nginx.sh unpacks. ngtcp2-client:
         # an HTTP/3 client for two requests on one connection (cfm_tls_tuple.t).
-        perl_mods="perl libtest-base-perl libtest-longstring-perl libipc-run-perl liblist-moreutils-perl libtext-diff-perl libwww-perl liburi-perl ngtcp2-client" ;;
+        extra="$extra perl libtest-base-perl libtest-longstring-perl libipc-run-perl liblist-moreutils-perl libtext-diff-perl libwww-perl liburi-perl ngtcp2-client" ;;
     *) echo "unknown test for $EL: $t" >&2; exit 2 ;;
     esac
 done
@@ -145,7 +148,7 @@ if [ -n "${EDGE_CA:-}" ]; then
 fi
 apt-get -qq update >/dev/null
 # shellcheck disable=SC2086
-apt-get -qq install -y --no-install-recommends curl openssl binutils logrotate $PERL_MODS /pkgs/cfm-edge_*_amd64.deb >/dev/null
+apt-get -qq install -y --no-install-recommends curl openssl binutils logrotate $EXTRA_PKGS /pkgs/cfm-edge_*_amd64.deb >/dev/null
 '
 else
     PKG=rpm
@@ -167,7 +170,7 @@ trap 'exit 130' INT TERM
 # In the background and waited for: a signal then ends this script at once,
 # and cleanup takes the container with it.
 run() { "$ENGINE" run --name "$name" "$@" & wait "$!"; }
-run --network host "${args[@]}" -e "PERL_MODS=$perl_mods" -v "${OUT}:/pkgs:ro${Z}" "$IMAGE" bash -c "$install"
+run --network host "${args[@]}" -e "EXTRA_PKGS=$extra" -v "${OUT}:/pkgs:ro${Z}" "$IMAGE" bash -c "$install"
 installed="$("$ENGINE" commit "$name")"
 "$ENGINE" rm "$name" >/dev/null
 
@@ -177,6 +180,7 @@ for t in "$@"; do
     case "$t" in
     smoke)      run "${own[@]}" -e "CFM_EDGE_PKG=$PKG" "$installed" bash /src/tests/smoke.sh || rc=1 ;;
     cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1 ;;
+    waf-*)      run "${own[@]}" -e ONLY -e SEED -e SECS -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tools/waf-bench.sh "${t#waf-}" /cfm || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
     esac
 done

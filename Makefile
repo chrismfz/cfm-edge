@@ -29,6 +29,8 @@
 #   make cfm-conf-el9 run CFM's real edge config + Lua on it (CFM_DIR=../cfm)
 #   make test-nginx   the Test::Nginx suite (tests/t) on the .deb, Debian 13
 #                     (TEST_NGINX_JOBS= cases at a time, default 4 per CPU)
+#   make bench-waf    CFM's WAF check: Lua alone, shadow, native; the same verdicts
+#                     and the time of each, on the .deb (BENCHMARKS.md, CFM_DIR=)
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
@@ -119,7 +121,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-fp fuzz-waf test-rust
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-fp fuzz-waf test-rust bench-waf
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -293,6 +295,10 @@ smoke-el8 smoke-el9 smoke-el10: ## Smoke the rpm built for that EL (dist/elN) in
 # CFM's real edge config + Lua against the built rpm (CFM_DIR=../cfm by default)
 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10: ## CFM's real edge config + Lua on that EL's rpm (CFM_DIR=../cfm)
 	tools/container-build.sh $(subst cfm-conf-el,,$@) cfm-conf
+
+# A measurement, not a gate: nothing else runs it, and the machine should be quiet.
+bench-waf: ## CFM's WAF check with the Lua alone, in shadow and native, on the .deb in dist/deb: same verdicts, then the times (BENCHMARKS.md; CFM_DIR=, ONLY=, SEED=, SECS=)
+	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb waf-verdict waf-speed
 
 lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, waf-tolerance and check-deps tests
 	for f in tools/*.sh tests/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do bash -n "$$f"; done
