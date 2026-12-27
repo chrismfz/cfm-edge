@@ -611,3 +611,8 @@ CFM's Lua got both on 2026-12-27 (`docs/waf.md`), after the plan. They are twins
   difference, and every tag came more than 700 times in 60,000. The review found one before
   that: the gate counted the escapes of a field's name too, so a name made of `%` hid its
   value. It measures the value alone now.
+- **Speed** (2026-12-27, on a machine about twice as slow as the day before's): the two rules
+  add nothing that can be told from the machine's noise, on any of the requests measured
+  before nor on eight more made for them (a JSON body or a form full of base64, a query of
+  long values, `2>` 800 times). All 108 in shadow stay under section 7's 10 % on the hostile
+  ones of those; a plain GET is as after engine 12.
