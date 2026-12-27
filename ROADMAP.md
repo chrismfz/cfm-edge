@@ -294,6 +294,11 @@ tuple. Left: the SYN in CFM's own layout (`$cfm_syn`; S1 is written). The
 cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 
+**Native clearance** (the cookie of a visitor who solved the challenge, checked and
+made by `ngx_cfm`): plan in `NATIVE-CLEARANCE.md` (2026-12-28), C1 is written, shadow. The
+order of what is left of CFM's Lua, up to an edge without LuaJIT, is in CFM's
+`docs/ROADMAP.md` §9f.
+
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
 cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`

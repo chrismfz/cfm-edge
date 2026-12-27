@@ -1,0 +1,29 @@
+[package]
+name = "cfm-clear-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not part of any package build (the modules tarball excludes it), and its
+# own workspace (below). Run it with `make fuzz-clear`. The same
+# libfuzzer-sys as cfm_body/fuzz, pinned exactly.
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+cfm-clear = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "token"
+path = "fuzz_targets/token.rs"
+test = false
+doc = false
+bench = false

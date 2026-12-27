@@ -81,6 +81,10 @@ name = "cfm-certs"
 version = "0.1.0"
 
 [[package]]
+name = "cfm-clear"
+version = "0.1.0"
+
+[[package]]
 name = "cfm-fp"
 version = "0.1.0"
 
@@ -226,6 +230,7 @@ version = "0.1.0"
 dependencies = [
  "cfm-body",
  "cfm-certs",
+ "cfm-clear",
  "cfm-fp",
  "cfm-geo",
  "cfm-waf",

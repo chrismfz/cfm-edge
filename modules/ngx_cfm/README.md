@@ -357,6 +357,13 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 - A cfm-edge older than the directive refuses it at `-t`. `cfm edge geo on`
   writes it.
 
+## The clearance cookie (`cfm_clear`)
+
+`cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and
+a scope, and `cfm_clear_mint_v1` makes one (`src/clear.rs` has their C form,
+`NATIVE-CLEARANCE.md` the plan). For CFM's Lua, by FFI: no directive, no state, and the
+secret is the caller's.
+
 ## The ClientHello's fingerprints (`cfm_fp`)
 
 `$cfm_ja4`, `$cfm_ja4n` (the JA4 without the two extensions of a resumed

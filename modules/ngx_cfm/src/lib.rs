@@ -54,6 +54,7 @@
 use core::ffi::{c_char, c_void};
 
 mod certs;
+mod clear;
 mod fp;
 mod geo;
 mod shared;

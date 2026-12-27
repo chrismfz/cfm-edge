@@ -48,6 +48,8 @@ check "exports cfm_certs_lookup_v1 for FFI" bash -c "nm -D --defined-only '$BIN'
 check "exports cfm_native_status_v1 (cfm_geo_table)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_native_status_v1"
 # CFM's downgrade guard looks for this name in the binary (patches/nginx/0008)
 check "has ngx_ssl_cfm_client_hello_hook (cfm_fp)" bash -c "nm -D --defined-only '$BIN' | grep -qw ngx_ssl_cfm_client_hello_hook"
+check "exports cfm_clear_check_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_clear_check_v1"
+check "exports cfm_clear_mint_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_clear_mint_v1"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
 check "exports cfm_waf_rate_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_rate_v1"

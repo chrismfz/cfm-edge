@@ -73,6 +73,9 @@ sed -i "s#/var/lib/cfm/#$R/lib/#g" "$R"/lib/lua/*.lua
 printf 'return "%s"\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$R/lib/lua/cfm_token.lua"
 cp -p "$CFM"/configs/trusted_proxies.conf "$CFM"/configs/challenge_waf_bypass.conf "$R/conf/"
 cp -p /etc/cfm-edge/mime.types "$R/conf/"
+# A visitor who is not this node (127/8 passes before the clearance is asked for): what
+# 127.0.0.77 sends is of the address it names, as from Cloudflare.
+echo 'set_real_ip_from 127.0.0.77;' >>"$R/conf/trusted_proxies.conf"
 # Rendered by the daemon (DNAT on). Here one listener on a panel port: it says
 # which fingerprints CFM's readers get there (below, "the panel ports").
 cat >"$R/conf/cfm-panel-listeners.conf" <<EOF
@@ -408,6 +411,38 @@ if [ "$NGX_CFM" = 1 ]; then
         grep -qE ' POST /upload .*F:f:\.jpg:.*php_tag.* us=[0-9]+$' "$R/logs/body_facts.log"
     check "ngx_cfm: facts on both listeners" \
         bash -c "[ \$(grep -c ' POST /upload .*php_tag' '$R/logs/body_facts.log') -ge 2 ]"
+fi
+
+# The clearance cookie (cfm_clear, NATIVE-CLEARANCE.md): one made here as CFM's daemon
+# makes it goes through CFM's whole config, and its Lua compares its own check and mint with
+# the module's (edge_health's native-clearance). A CFM without the comparison fails here.
+if [ "$NGX_CFM" = 1 ]; then
+    clr_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    printf 'return "%s"\n' "$clr_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    clr_exp=$(($(date +%s) + 600)); clr_ip=203.0.113.77
+    clr_mac="$(printf '1|%s|%s|example.com|web|bm9uY2U' "$clr_exp" "$clr_ip" | openssl dgst -sha256 -hmac "$clr_tok" -r | cut -d' ' -f1)"
+    clr_c="$(printf '{"v":"1","exp":%s,"ip":"%s","host":"example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$clr_exp" "$clr_ip" "$clr_mac" \
+        | base64 -w0 | tr '+/' '-_' | tr -d =)"
+    clr_get() { curl -s -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$1" -H 'Host: example.com' http://127.0.0.1:9080/clr || true; }
+    clr_ask() { clr_st="$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"clearance":{[^}]*}' || true)"; }
+    clr_same() { grep -oE '"same":[0-9]+' <<<"$clr_st" | cut -d: -f2; }
+    clr_new=""; clr_st=""
+    for _ in $(seq 1 20); do
+        clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' || true)"
+        clr_ask
+        [ -n "$clr_new" ] && grep -q '"mint":[1-9]' <<<"$clr_st" && break
+        sleep 0.2
+    done
+    # by now the edge has the secret: one damaged cookie, one more alike
+    clr_before="$(clr_same)"; clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"; clr_ask
+    echo "  clr   ${clr_st:-no clearance}"
+    check "native clearance: CFM's Lua takes the cookie and makes a new one" test -n "$clr_new"
+    check "native clearance: both refuse the damaged one" \
+        test "$(clr_same)" = "$((${clr_before:-0} + 1))" -a "$clr_dam" = 0
+    check "native clearance: each takes the other's new one" grep -q '"mint":[1-9]' <<<"$clr_st"
+    check "native clearance: no difference, no fault" \
+        bash -c 'for k in differ mint_bad error odd reason; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$clr_st"
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
 # One real pair, the daemon's snapshot with it, and TLS handshakes: for the

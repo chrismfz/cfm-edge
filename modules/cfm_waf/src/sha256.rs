@@ -1,7 +1,8 @@
-//! SHA-256 (FIPS 180-4) of the rules file: the `set=` identity a worker's
-//! hits carry and the digest the load line prints for CFM's deploy. Not a
-//! security boundary (it names a file, it authenticates nothing), and small
-//! enough to carry here rather than reach for OpenSSL through the module.
+//! SHA-256 (FIPS 180-4), small enough to carry here rather than reach for OpenSSL
+//! through the module. Of the rules file it makes the `set=` identity a worker's hits
+//! carry and the digest the load line prints for CFM's deploy, and of a ClientHello parts
+//! of its JA4: names, no more. In the clearance cookie's HMAC (`cfm_clear`) it is a
+//! security boundary: a wrong digest there lets nobody in, or anybody.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
