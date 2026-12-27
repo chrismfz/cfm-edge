@@ -36,6 +36,7 @@
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
 #   make fuzz-geo     the same on cfm_geo (the country and ASN table)
 #   make fuzz-fp      the same on cfm_fp (the ClientHello's fingerprints)
+#   make fuzz-syn     the SYN parser of patches/nginx/0004, under ASan (FUZZ_SECONDS=)
 #   make fuzz-waf     the same on cfm_waf (the native WAF's rules reader and matcher)
 #
 #   Every build has the Rust module ngx_cfm (modules/ngx_cfm, ROADMAP.md),
@@ -121,7 +122,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-fp fuzz-waf test-rust bench-waf
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-geo fuzz-fp fuzz-syn fuzz-waf test-rust bench-waf
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -331,6 +332,9 @@ fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's ch
 
 fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints, the tls_fp tuple; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello tuple}" tools/fuzz-body.sh
+
+fuzz-syn: sources ## The SYN parser of patches/nginx/0004 on made SYNs, under ASan + UBSan (FUZZ_SECONDS, default 60)
+	tools/fuzz-syn.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields}" tools/fuzz-body.sh

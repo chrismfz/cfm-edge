@@ -1,5 +1,5 @@
 From: cfm-edge
-Subject: [PATCH] $cfm_tcpfp: the client's TCP SYN (JA4T, TTL, DF, ECN)
+Subject: [PATCH] $cfm_syn: the client's TCP SYN (options, window, TTL, flags)
 
 CFM's stack-consistency readings compare what a client says (its UA)
 with what its stacks send: JA4 for TLS, $cfm_h2fp for HTTP/2. The SYN
@@ -19,21 +19,30 @@ the kernel frees it), or until the connection closes under a binary
 without this patch (a USR2 upgrade, a rollback). Right after accept, ngx_http_init_connection reads the saved IP and TCP headers once
 (TCP_SAVED_SYN, which also frees them) and keeps
 
-    WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS
+    OPTIONS/WINDOW/MSS/SCALE/TTL/FLAGS     (mstnw/64240/1460/7/57/d)
 
 in the HTTP connection, so keepalive requests and HTTP/2 streams read
-the same value. The first part is JA4T (FoxIO): EOL padding is listed
-like NOP, as in FoxIO's mapping (an Apple SYN ends "-4-0-0"), and MSS
-and the window scale are decimal ("00" when absent). TTL is as received
-(the sender's initial value minus the hops); FLAGS are "d" (IPv4 DF),
-"e" (ECN setup) or "-". Exposed as $cfm_tcpfp; empty without a saved
+the same value. OPTIONS is a letter per TCP option in wire order: "m"
+MSS, "s" SACK permitted, "t" timestamps, "n" NOP, "w" window scale, "z"
+end of list and each padding byte after it, "x" with its number for any
+other kind. WINDOW, MSS and SCALE are decimal, "-" for what is absent.
+TTL is as received (the sender's initial value minus the hops); FLAGS
+are "d" (IPv4 DF), "e" (ECN setup) or "-". The layout is CFM's own, and
+its characters are those CFM's tuple and log take as they are.
+
+$cfm_tcpfp is the same reading in the layout CFM used until now,
+WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS, whose first part is laid out as
+FoxIO's JA4T. It stays until CFM reads $cfm_syn on every node
+(NATIVE-FP.md, "The SYN's own layout").
+
+Exposed as $cfm_syn (and $cfm_tcpfp); empty without a saved
 SYN (a SYN cookie), on a UNIX socket, on HTTP/3 and on a PROXY protocol
 listener (the SYN there is the proxy's). A client behind a trusted
 proxy (Cloudflare) carries the proxy's SYN too.
 
 The listening flag sits in ngx_listening_t's existing bit field, so its
 size does not change (dynamic modules walk cycle->listening as an
-array); the value is appended to ngx_http_connection_t, which only
+array); the values are appended to ngx_http_connection_t, which only
 nginx core allocates, so no field moves.
 
 No behaviour change: nothing is refused. One getsockopt per HTTP
@@ -50,7 +59,7 @@ only shortens the value.
 +#if (NGX_LINUX && defined TCP_SAVE_SYN)
 +
 +        /*
-+         * cfm-edge: keep each connection's SYN for $cfm_tcpfp. The kernel
++         * cfm-edge: keep each connection's SYN for $cfm_syn. The kernel
 +         * holds the IP and TCP headers until they are read once, right
 +         * after accept (ngx_http_init_connection), or the socket closes.
 +         * Never switched off: a socket that later serves a binary
@@ -88,7 +97,7 @@ only shortens the value.
      unsigned            add_reuseport:1;
      unsigned            keepalive:2;
      unsigned            quic:1;
-+    /* cfm-edge: TCP_SAVE_SYN for $cfm_tcpfp (in the bit field: no size change) */
++    /* cfm-edge: TCP_SAVE_SYN for $cfm_syn (in the bit field: no size change) */
 +    unsigned            cfm_save_syn:1;
  
      unsigned            change_protocol:1;
@@ -131,29 +140,34 @@ only shortens the value.
      ctx = ngx_palloc(c->pool, sizeof(ngx_http_log_ctx_t));
      if (ctx == NULL) {
          ngx_http_close_connection(c);
-@@ -373,6 +377,214 @@
+@@ -373,6 +377,273 @@
  }
  
  
 +/*
-+ * cfm-edge: $cfm_tcpfp, the client's SYN as the kernel received it
-+ * (TCP_SAVE_SYN on the listening socket). The value is
++ * cfm-edge: $cfm_syn, the client's SYN as the kernel received it
++ * (TCP_SAVE_SYN on the listening socket), in CFM's own layout:
 + *
-+ *     WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS
++ *     OPTIONS/WINDOW/MSS/SCALE/TTL/FLAGS     mstnw/64240/1460/7/57/d
 + *
-+ * The first part is JA4T (FoxIO): the window, the option kinds in wire
-+ * order joined by "-", the MSS and the window scale, "00" for an absent
-+ * one. TTL is the IPv4 TTL or IPv6 hop limit as received (the sender's
-+ * initial value minus the hops). FLAGS: "d" IPv4 don't-fragment, "e" an
-+ * ECN setup (ECE and CWR), "-" neither. Read once per connection, so
++ * OPTIONS is one letter per TCP option in wire order: "m" MSS, "s" SACK
++ * permitted, "t" timestamps, "n" NOP, "w" window scale, "z" end of list
++ * (and each padding byte after it), and "x" with the number for any other
++ * kind (x34). WINDOW, MSS and SCALE are decimal; "-" stands for no option
++ * at all, no MSS, no scale. TTL is the IPv4 TTL or IPv6 hop limit as
++ * received (the sender's initial value minus the hops). FLAGS: "d" IPv4
++ * don't-fragment, "e" an ECN setup (ECE and CWR), "-" neither.
++ *
++ * $cfm_tcpfp is the same reading in the layout CFM used before,
++ * WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS (its first part is laid out as
++ * FoxIO's JA4T). It goes once CFM reads $cfm_syn on every node.
++ *
++ * Read once per connection, so
 + * every request on it (keepalive, HTTP/2 streams) reads the same value.
 + * Empty when the kernel kept no SYN (a SYN cookie under a SYN flood), on
 + * a UNIX socket, on HTTP/3, and on a PROXY protocol listener, whose SYN
 + * is the proxy's. A client behind a trusted proxy (Cloudflare) carries
 + * the proxy's SYN too: the reader ignores the value for those.
-+ * Options are listed in wire order; an end-of-list (0) and the padding
-+ * after it are listed too, one "0" per byte, as FoxIO's mapping does
-+ * (an Apple SYN ends "-4-0-0").
 + * A SYN carries no secret and the client can choose every field: it is a
 + * reading of the TCP stack that opened the connection (a relay's, when
 + * there is one), never a proof of anything.
@@ -164,7 +178,8 @@ only shortens the value.
 +{
 +#if (NGX_LINUX && defined TCP_SAVED_SYN)
 +    u_char      *p, *last, *ip, *tcp, *opt, *end;
-+    u_char       syn[512], kinds[256];
++    u_char      *l, *llast;
++    u_char       syn[512], kinds[256], letters[256];
 +    size_t       iplen, doff, k;
 +    ngx_uint_t   ttl, win, mss, ws, have_mss, have_ws, df, ecn;
 +    socklen_t    len;
@@ -267,6 +282,9 @@ only shortens the value.
 +    p = kinds;
 +    last = kinds + sizeof(kinds);
 +
++    l = letters;
++    llast = letters + sizeof(letters);
++
 +    opt = tcp + 20;
 +    end = tcp + doff;
 +
@@ -277,6 +295,29 @@ only shortens the value.
 +        }
 +
 +        p = ngx_slprintf(p, last, "%ui", (ngx_uint_t) opt[0]);
++
++        switch (opt[0]) {
++        case 0:
++            *l++ = 'z';
++            break;
++        case 1:
++            *l++ = 'n';
++            break;
++        case 2:
++            *l++ = 'm';
++            break;
++        case 3:
++            *l++ = 'w';
++            break;
++        case 4:
++            *l++ = 's';
++            break;
++        case 8:
++            *l++ = 't';
++            break;
++        default:
++            l = ngx_slprintf(l, llast, "x%ui", (ngx_uint_t) opt[0]);
++        }
 +
 +        if (opt[0] == 0 || opt[0] == 1) {   /* end of list (padding), NOP */
 +            opt++;
@@ -339,6 +380,33 @@ only shortens the value.
 +    }
 +
 +    hc->cfm_tcpfp.len = p - hc->cfm_tcpfp.data;
++
++    if (l == letters) {
++        *l++ = '-';
++    }
++
++    k = l - letters;
++
++    /* the five other parts: at most 30 bytes */
++
++    p = ngx_pnalloc(c->pool, k + 64);
++    if (p == NULL) {
++        return;
++    }
++
++    hc->cfm_syn.data = p;
++    last = p + k + 64;
++
++    p = ngx_cpymem(p, letters, k);
++    p = ngx_slprintf(p, last, "/%ui", win);
++    p = have_mss ? ngx_slprintf(p, last, "/%ui", mss)
++                 : ngx_slprintf(p, last, "/-");
++    p = have_ws ? ngx_slprintf(p, last, "/%ui", ws)
++                : ngx_slprintf(p, last, "/-");
++    p = ngx_slprintf(p, last, "/%ui/%s%s%s", ttl, df ? "d" : "",
++                     ecn ? "e" : "", (df || ecn) ? "" : "-");
++
++    hc->cfm_syn.len = p - hc->cfm_syn.data;
 +#endif
 +}
 +
@@ -348,12 +416,13 @@ only shortens the value.
  {
 --- a/src/http/ngx_http_request.h
 +++ b/src/http/ngx_http_request.h
-@@ -339,6 +339,9 @@
+@@ -339,6 +339,10 @@
  
      unsigned                          ssl:1;
      unsigned                          proxy_protocol:1;
 +
 +    /* cfm-edge: the client's SYN, see ngx_http_cfm_read_syn() */
++    ngx_str_t                         cfm_syn;
 +    ngx_str_t                         cfm_tcpfp;
  } ngx_http_connection_t;
  
@@ -364,44 +433,53 @@ only shortens the value.
      ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_remote_port(ngx_http_request_t *r,
      ngx_http_variable_value_t *v, uintptr_t data);
-+static ngx_int_t ngx_http_variable_cfm_tcpfp(ngx_http_request_t *r,
++static ngx_int_t ngx_http_variable_cfm_syn(ngx_http_request_t *r,
 +    ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_proxy_protocol_addr(ngx_http_request_t *r,
      ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_proxy_protocol_port(ngx_http_request_t *r,
-@@ -206,6 +208,8 @@
+@@ -206,6 +208,12 @@
  
      { ngx_string("remote_port"), NULL, ngx_http_variable_remote_port, 0, 0, 0 },
  
-+    { ngx_string("cfm_tcpfp"), NULL, ngx_http_variable_cfm_tcpfp, 0, 0, 0 },
++    { ngx_string("cfm_syn"), NULL, ngx_http_variable_cfm_syn,
++      offsetof(ngx_http_connection_t, cfm_syn), 0, 0 },
++
++    { ngx_string("cfm_tcpfp"), NULL, ngx_http_variable_cfm_syn,
++      offsetof(ngx_http_connection_t, cfm_tcpfp), 0, 0 },
 +
      { ngx_string("proxy_protocol_addr"), NULL,
        ngx_http_variable_proxy_protocol_addr,
        offsetof(ngx_proxy_protocol_t, src_addr), 0, 0 },
-@@ -1371,6 +1375,29 @@
+@@ -1371,6 +1379,34 @@
  
      return NGX_OK;
  }
 +
 +
 +static ngx_int_t
-+ngx_http_variable_cfm_tcpfp(ngx_http_request_t *r,
++ngx_http_variable_cfm_syn(ngx_http_request_t *r,
 +    ngx_http_variable_value_t *v, uintptr_t data)
 +{
-+    ngx_http_connection_t  *hc;
++    ngx_str_t  *syn;
 +
-+    hc = r->http_connection;
-+
-+    if (hc == NULL || hc->cfm_tcpfp.len == 0) {
++    if (r->http_connection == NULL) {
 +        v->not_found = 1;
 +        return NGX_OK;
 +    }
 +
-+    v->len = hc->cfm_tcpfp.len;
++    syn = (ngx_str_t *) ((u_char *) r->http_connection + data);
++
++    if (syn->len == 0) {
++        v->not_found = 1;
++        return NGX_OK;
++    }
++
++    v->len = syn->len;
 +    v->valid = 1;
 +    v->no_cacheable = 0;
 +    v->not_found = 0;
-+    v->data = hc->cfm_tcpfp.data;
++    v->data = syn->data;
 +
 +    return NGX_OK;
 +}

@@ -59,8 +59,9 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
 - `patches/nginx/0003`: `$cfm_tls_rtt`, the handshake's round trip through
   TLS (to the client's Finished) against the kernel's TCP RTT: a relay that
   carries TCP but not TLS shows its client leg as the gap.
-- `patches/nginx/0004`: `$cfm_tcpfp`, the client's SYN as JA4T, TTL and
-  DF / ECN flags (TCP_SAVE_SYN), the operating system's own stack.
+- `patches/nginx/0004`: `$cfm_syn`, the client's SYN: its options, window, TTL
+  and DF / ECN flags (TCP_SAVE_SYN), the operating system's own stack.
+  `$cfm_tcpfp` is the same in an older layout, on its way out.
 - `patches/nginx/0007`: `$cfm_hdr_names`, the request's header names in
   arrival order, lower-cased (at most 100, joined by `:`). CFM's header-order
   reading gets the same names today through lua-nginx-module's internal FFI,

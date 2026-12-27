@@ -34,18 +34,18 @@ seen), from the request's pool.
 
 --- a/src/http/ngx_http_variables.c
 +++ b/src/http/ngx_http_variables.c
-@@ -61,6 +61,8 @@ static ngx_int_t ngx_http_variable_remote_port(ngx_http_request_t *r,
+@@ -61,6 +61,8 @@ static ngx_int_t ngx_http_variable_remot
      ngx_http_variable_value_t *v, uintptr_t data);
- static ngx_int_t ngx_http_variable_cfm_tcpfp(ngx_http_request_t *r,
+ static ngx_int_t ngx_http_variable_cfm_syn(ngx_http_request_t *r,
      ngx_http_variable_value_t *v, uintptr_t data);
 +static ngx_int_t ngx_http_variable_cfm_hdr_names(ngx_http_request_t *r,
 +    ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_proxy_protocol_addr(ngx_http_request_t *r,
      ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_proxy_protocol_port(ngx_http_request_t *r,
-@@ -210,6 +212,9 @@ static ngx_http_variable_t  ngx_http_core_variables[] = {
- 
-     { ngx_string("cfm_tcpfp"), NULL, ngx_http_variable_cfm_tcpfp, 0, 0, 0 },
+@@ -214,6 +216,9 @@ static ngx_http_variable_t  ngx_http_cor
+     { ngx_string("cfm_tcpfp"), NULL, ngx_http_variable_cfm_syn,
+       offsetof(ngx_http_connection_t, cfm_tcpfp), 0, 0 },
  
 +    { ngx_string("cfm_hdr_names"), NULL, ngx_http_variable_cfm_hdr_names,
 +      0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
@@ -53,10 +53,12 @@ seen), from the request's pool.
      { ngx_string("proxy_protocol_addr"), NULL,
        ngx_http_variable_proxy_protocol_addr,
        offsetof(ngx_proxy_protocol_t, src_addr), 0, 0 },
-@@ -1400,6 +1405,112 @@ ngx_http_variable_cfm_tcpfp(ngx_http_request_t *r,
+@@ -1407,6 +1412,112 @@ ngx_http_variable_cfm_syn(ngx_http_reque
+ 
+     return NGX_OK;
  }
- 
- 
++
++
 +/*
 + * cfm-edge: $cfm_hdr_names, the request's header names in arrival order,
 + * lower-cased and joined by ":". It is the same list lua-nginx-module's
@@ -161,8 +163,6 @@ seen), from the request's pool.
 +
 +    return NGX_OK;
 +}
-+
-+
+ 
+ 
  static ngx_int_t
- ngx_http_variable_proxy_protocol_addr(ngx_http_request_t *r,
-     ngx_http_variable_value_t *v, uintptr_t data)
