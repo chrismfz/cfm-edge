@@ -105,8 +105,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   of the body it holds, with how many of them its own text of that Content-Type reads (a
   caller whose struct ends in front of these two has no body, and no rule on one hits), and
   since engine 11 what became of a body it does not give (`body_flags`: 1, it is asked about
-  in a second call; 2, it was not read;
-  since engine 12 also 4, there is one whose length the request does not say) and how much of one it reads (`body_read`);
+  in a second call; 2, it was not read; since engine 12 also 4, there is one whose length
+  the request does not say) and how much of one it reads (`body_read`);
   the header lines are nginx's own, as `ngx.req.get_headers` gives them (over
   HTTP/3 the host comes from `:authority`). A rule the request has nothing for (no
   such header, method or string) is answered without being run. With a file of such rules only, the
