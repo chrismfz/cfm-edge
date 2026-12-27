@@ -15,9 +15,7 @@ const FILE: &[u8] = b"file://";
 const USERS: &[u8] = b":/users/";
 
 /// How each number for a host starts.
-pub const NUMBERS: [&str; 10] = [
-    "http://0", "http://1", "http://2", "http://3", "http://4", "https://0", "https://1", "https://2", "https://3", "https://4",
-];
+pub const NUMBERS: [&str; 5] = ["://0", "://1", "://2", "://3", "://4"];
 
 /// How many of the first bytes are `of`.
 fn run(s: &[u8], of: impl Fn(u8) -> bool) -> usize {
@@ -49,26 +47,29 @@ fn less<'a>(s: &'a [u8], at: impl Iterator<Item = usize>, cut: impl Fn(usize) ->
     Cow::Owned(out)
 }
 
-/// A number for a host, in octal, hex or decimal, behind the `://` of `http` or `https`.
+/// A number for a host, in octal, hex or decimal, behind each `://`. One in decimal behind
+/// `tel` is a phone's.
 fn number(s: &[u8]) -> Option<&'static str> {
     let (mut hex, mut dword) = (false, false);
     for i in memmem::find_iter(s, b"://") {
-        if !(s[..i].ends_with(b"http") || s[..i].ends_with(b"https")) {
-            continue;
-        }
         let v = &s[i + 3..];
         if octal(v) {
             return Some("SSRF_OCTAL_IP");
         }
         hex |= v.starts_with(b"0x") && run(&v[2..], |c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) == 8;
         let n = run(v, |c| c.is_ascii_digit());
-        dword |= n == 10 && &v[..n] <= b"4294967295".as_slice();
+        dword |= n == 10 && &v[..n] <= b"4294967295".as_slice() && !phone(&s[..i]);
     }
     match () {
         _ if hex => Some("SSRF_HEX_IP"),
         _ if dword => Some("SSRF_DWORD_IP"),
         _ => None,
     }
+}
+
+/// `tel` as a word of its own at the end of `s`.
+fn phone(s: &[u8]) -> bool {
+    s.strip_suffix(b"tel").is_some_and(|v| !v.last().is_some_and(u8::is_ascii_alphanumeric))
 }
 
 /// `0[0-7]+` four times, a `.` between.
@@ -137,17 +138,22 @@ fn climbs(s: &[u8], tags: bool) -> bool {
 
 /// `file_link_plain`: nothing in the text is a known way out of the folder of a link.
 fn plain(s: &[u8]) -> bool {
-    let mut s = Cow::Borrowed(s);
-    if s.iter().any(|&c| c.is_ascii_control() || c == b'\\') {
-        let mut v = s.into_owned();
-        v.retain(|c| !c.is_ascii_control());
-        let escape = |i: usize| v.get(i + 1).is_some_and(|c| b"tnrf".contains(c)).then_some((2, &b""[..]));
-        s = Cow::Owned(less(&v, memchr_iter(b'\\', &v), escape).into_owned());
+    let mut v = Vec::with_capacity(s.len());
+    // without the control bytes, and then without `\t`, `\n`, `\r` and `\f`
+    let mut slash = false;
+    for &c in s.iter().filter(|c| !c.is_ascii_control()) {
+        if slash && b"tnrf".contains(&c) {
+            v.pop();
+            slash = false;
+        } else {
+            v.push(c);
+            slash = c == b'\\';
+        }
     }
-    let s = less(&s, memmem::find_iter(&s, b"amp;"), |_| Some((4, b"")));
-    let encoded = memchr_iter(b'%', &s).any(|i| s[i + 1..].len() > 1 && s[i + 1..i + 3].iter().all(u8::is_ascii_hexdigit));
-    let escaped = memchr_iter(b'\\', &s).any(|i| matches!(s.get(i + 1), Some(b'u' | b'x')));
-    let of = ["&#", "&period", "&sol", "&bsol", "&tab", "&newline", "<base", "&lt;base", ":base"];
+    let s = less(&v, memmem::find_iter(&v, b"amp;"), |_| Some((4, b"")));
+    let encoded = s.windows(3).any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit());
+    let escaped = s.windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_alphanumeric());
+    let of = ["&#", "&num", "&percnt", "&period", "&sol", "&bsol", "&tab", "&newline", "<base", "&lt;base", ":base"];
     if encoded || escaped || of.iter().any(|n| has(&s, n)) {
         return false;
     }
@@ -182,7 +188,7 @@ fn link(s: &[u8], i: usize) -> Option<usize> {
     Some(i + 3 + to)
 }
 
-/// 701. The list: the schemes by tag, in the order they are told; `SSRF_FILE` is that of
+/// Rule 701. The list: the schemes by tag, in the order they are told; `SSRF_FILE` is that of
 /// `file://`.
 pub fn address(s: &[u8], q: &Asked, lists: &[List]) -> Option<Said> {
     let [schemes] = lists else {

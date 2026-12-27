@@ -676,8 +676,8 @@ twins like the others, in shadow first.
 ## As built: engine 15, rule 701 narrowed
 
 CFM took three things of ordinary content out of 701 (its docs/waf.md, FP case 15): a
-JavaScript stack frame, a post's link to a file on its author's own PC, a number behind a
-scheme other than `http` or `https`. A rule that changes in the Lua changes here the same way
+JavaScript stack frame, a post's link to a file on its author's own PC, a phone number
+behind `tel://`. A rule that changes in the Lua changes here the same way
 before the engine decides.
 
 - **One check for all of 701** (`ssrf.rs`, `ssrf_address` on `scan_all`; the schemes and their
@@ -686,6 +686,5 @@ before the engine decides.
   `/wp-admin/` lets an `ftp://` hide a number behind a `file://`, as there.
 - **Rev 1 still loads** and `dword_address` stays, for a CFM older than the edge. An older
   engine leaves rev 2 out (`engine_min` 15).
-- **Its gate** is narrower than the rule's was: a scheme of the list, or `http(s)://` and a
-  digit from 0 to 4.
+- **Its gate** is what the rule's was: a scheme of the list, or `://` and a digit from 0 to 4.
 

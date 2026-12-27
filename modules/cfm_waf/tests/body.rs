@@ -191,7 +191,7 @@ fn seeds(id: u32) -> &'static [&'static str] {
         611 => &["\u{e9}", "\u{20ac}", "%c0%af", "%c1%81", "%e0%80%80", "%ed%a0%80", "%f4%90%80%80", "%f0%80%80%80", "%c3%a9", "%25c0%25af", "%ff", "%e2%82", "%c0a"],
         701 => &[
             "file://", "gopher://", "dict://", "ldap://", "ldaps://", "tftp://", "sftp://", "ftp://", "stratum+tcp://", "http://0177.0.0.1", "http://0177.00.00.01/", "http://0x7f000001/", "http://0x7f0000012", "http://2130706433/", "http://4294967296", "http://21307064331",
-            "http://4294967295", "file:%2f%2f", "tel://2102345678", "x://0177.00.00.01", "xhttps://0x7f000001 ", "http:\\/\\/2130706433",
+            "http://4294967295", "file:%2f%2f", "tel://2102345678", "tel://2102345678", "tel://0x7f000001", "hotel://2130706433", "-tel://2130706433", "ftps://2130706433", "x://0177.00.00.01", "xhttps://0x7f000001 ", "http:\\/\\/2130706433",
             // ordinary content, and what it may not be
             "(file:///a/b.js:1:2)", "(file:///srv/x-y_z.min.js:10:5)", "(file:///.js:1:2)", "(file:///a.js:1:2", "(file:///a.js:1:)", "(file:///a/b.php:1:2)", "(file:///a/b.js:1)",
             "<a href=\"file:///c:/users/x/a.pdf\">x</a>", "<a class=\"b\" href=\\\"file:///D:/Users/x\\\">", "<a+href='file:///c:/users/", "<img src=\"file:///c:/users/x\">",
@@ -274,7 +274,7 @@ fn one(g: &mut Gen, id: u32, of: &[Vec<u8>]) -> Vec<u8> {
             let mut v = ["<a href=\"file:///c:/users/", "<a x href='file:///D:/users/", "(file:///a.js:1:2)", ""][g.next(4)].to_string();
             let of = [
                 ".", ".", ".", "/", "\\", "<b>", "<", ">", "&lt;", "&gt;", "&nbsp;", "&amp;", "amp;", "&", ";", "#46;", "\n", "\x7f", "\\t", "\\f", "\\r", "\\", "t", "n", "u002e", " ", "é", "-", "a", "%", "%25", "2e", "&sol", "&ta", "b;", "base", ":", "\">",
-                "&bsol;", "&tab;", "&newline;", "&period;", "&#", "<base", ":base",
+                "&bsol;", "&tab;", "&newline;", "&period;", "&#", "&num;", "&percnt;", "\\b", "\\056", "tel://2102345678", "tel", "<base", ":base",
                 "ftp://a", " ftp://", "sftp://", "1.2.3", "http://", "0x7f000001", "2130706433", "://", "http://2130706433", "https://0x7f000001",
             ];
             (0..g.next(9)).for_each(|_| v.push_str(of[g.next(of.len())]));
@@ -434,6 +434,8 @@ fn by_hand() {
         ("a=%0d%0aset-cookie:b", "", "605=WAF_CRLF:CRLF_URL_ENCODED"),
         ("a=http://2130706433/", "", "701=WAF_SSRF:SSRF_DWORD_IP"),
         ("a=tel://2102345678", "", ""),
+        ("a=ftps://2130706433", "", "701=WAF_SSRF:SSRF_DWORD_IP"),
+        ("a=tel://0x7f000001", "", "701=WAF_SSRF:SSRF_HEX_IP"),
         ("", "a=(file:///a/b.js:1:2)&b=tel://2102345678", ""),
         ("", "a=(file:///a/b.js:1:2)&b=http://2130706433", "701=WAF_SSRF:SSRF_DWORD_IP"),
         ("a=../x", "a=(file:///a/b.js:1:2)", "701=WAF_SSRF:SSRF_FILE"),
@@ -453,7 +455,7 @@ fn by_hand() {
     }
 }
 
-/// The rule as CFM shipped it for engine 10 still loads: an edge may be the newer one.
+/// What 701 asked as CFM shipped it for engine 10 still answers: an edge may be the newer one.
 #[test]
 fn an_address_of_engine_10() {
     let s = load(&[r#"{"id": 701, "name": "rule_ssrf", "description": "x", "rev": 1, "tag": "SSRF", "tags": ["WAF_SSRF"], "engine_min": 10, "phase": "request",

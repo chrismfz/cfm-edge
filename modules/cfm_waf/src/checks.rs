@@ -318,7 +318,7 @@ fn of_body(name: &str) -> Option<Check> {
         "utf8_body" => (Reads::With(body::utf8_body), 1, &[], &[]),
         "dword_address" => (Reads::Value(|v| plain(body::dword_address(v))), 1, &[], &["://0", "://1", "://2", "://3", "://4"]),
         "tunnel_host" => (Reads::Told(body::tunnel_host), 2, &[("hosts", true)], &[]),
-        "ssrf_address" => (Reads::With(ssrf::address), 8, &[("schemes", true)], &[]),
+        "ssrf_address" => (Reads::With(ssrf::address), 4, &[("schemes", true)], &[]),
         "xss_body" => (Reads::Told(body::xss_body), 4, &[("handlers", false)], &[]),
         "shell_write" => (Reads::Value(|v| tag(shell::write_exec(v))), 8, &[], &shell::NAMES),
         _ => return None,
