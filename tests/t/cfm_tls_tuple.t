@@ -138,7 +138,11 @@ same trunc=0 HTTP/1.0 r TLSv1.3 ja4=1
 ::loc(q{
     ask(P1, ARGS, "(printf 'GET / HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n'; sleep 0.3; printf 'GET / HTTP/1.10\\r\\nHost: a\\r\\n\\r\\n'; sleep 0.3; printf 'GET / HTTP/1.0\\r\\n\\r\\n')")
     ngx.print((sh("curl -sk --http2 https://127.0.0.1:" .. P1 .. "/ https://127.0.0.1:" .. P1 .. "/")))
-    ngx.print((sh("curl -sk --http3-only --max-time 5 https://127.0.0.1:" .. P3 .. "/ https://127.0.0.1:" .. P3 .. "/")))
+    -- not curl: Debian 13's (8.14.1, OpenSSL's QUIC) at times never opens its QPACK
+    -- streams, and a second request on the connection then waits for them for ever
+    local u = "https://127.0.0.1:" .. P3 .. "/"
+    ngx.print((sh("d=$(mktemp -d); timeout 5 gtlsclient -q --exit-on-all-streams-close --download=$d 127.0.0.1 " .. P3
+        .. " " .. u .. "a " .. u .. "b >&2; cat $d/a $d/b; rm -r $d")))
 })
 --- request
 GET /t
