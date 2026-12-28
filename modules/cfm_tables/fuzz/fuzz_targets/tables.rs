@@ -5,7 +5,7 @@
 //! - a list of bans made of the input: each of its addresses is found, and one next to it is
 //!   only where it is listed too.
 #![no_main]
-use cfm_tables::{address, Answer, Tables, HEADER};
+use cfm_tables::{address, keys, Answer, Tables, HEADER};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use libfuzzer_sys::fuzz_target;
 use std::collections::BTreeSet;
@@ -24,6 +24,13 @@ fn seal(b: &mut [u8]) {
 
 fuzz_target!(|d: &[u8]| {
     address(d);
+    let ua = keys::user_agent(d);
+    assert!(!ua.is_empty() && ua == ua.to_ascii_lowercase() && ua.len() <= d.len().max(1));
+    keys::fingerprint(d, sum);
+    if let Some(rest) = d.strip_prefix(b"~") {
+        keys::fingerprint(&[b"1|TLSv1.3|", rest].concat(), sum);
+        keys::user_agent(&[b"Mozilla/5.0 (", rest].concat());
+    }
     if d.len() >= HEADER {
         let mut b = d.to_vec();
         seal(&mut b);
@@ -43,6 +50,8 @@ fuzz_target!(|d: &[u8]| {
             }
             for h in d[HEADER..].split(|&c| c == 0) {
                 t.locked_down(h, 0);
+                t.ua_rule(h, 0);
+                t.policy(h.len() as u32, 0);
             }
         }
     }

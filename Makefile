@@ -327,6 +327,8 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cmp modules/cfm_tables/tests/tables.bin "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_tables.bin"
 	cmp modules/cfm_tables/tests/tables.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_tables.txt"
 	cmp modules/cfm_tables/tests/ipkey.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/ipkey.txt"
+	cmp modules/cfm_tables/tests/tls_id.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/tls_id.txt"
+	cmp modules/cfm_tables/tests/ua_norm.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/ua_norm.txt"
 	cd modules/cfm_tables && cargo test --locked --release
 	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 

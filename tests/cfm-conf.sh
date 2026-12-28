@@ -237,7 +237,13 @@ EOF
     if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-tables\.con\[f\];" "$R/conf/nginx.conf"; then
         tab_file="$CFM/scripts/tests/fixtures/edge_tables.bin"
         if [ -f "$tab_file" ]; then
-            install -m 0644 "$tab_file" "$R/lib/edge-tables.bin"
+            # written now (an old file is not answered from): the 8 bytes at 32, and the
+            # checksum at 40 over the file with its own 32 bytes zero
+            tab_le="$(printf '%016x' "$(date +%s)" | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\\x\8\\x\7\\x\6\\x\5\\x\4\\x\3\\x\2\\x\1/')"
+            # shellcheck disable=SC2059  # the escapes are the point
+            { head -c 32 "$tab_file"; printf "$tab_le"; head -c 32 /dev/zero; tail -c +73 "$tab_file"; } >"$R/lib/edge-tables.new"
+            { head -c 40 "$R/lib/edge-tables.new"; openssl dgst -sha256 -binary "$R/lib/edge-tables.new"; tail -c +73 "$R/lib/edge-tables.new"; } >"$R/lib/edge-tables.bin"
+            rm -f "$R/lib/edge-tables.new"; chmod 0644 "$R/lib/edge-tables.bin"
             printf 'cfm_tables %s;\n' "$R/lib/edge-tables.bin" >"$R/conf/cfm-tables.conf"
             TAB=1
             ok "ngx_cfm: the edge tables' drop-in is in place (cfm-tables.con[f], CFM's file)"
@@ -535,6 +541,17 @@ if [ -n "${TAB:-}" ]; then
         bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"once\":2[,}]"' _ "$tab_st"
     check "edge tables: and nobody is refused for it (the Lua decides)" \
         bash -c '[ "$1" = "$2" ] && [ "$3" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https" "$tab_ban"
+    # `cfm edge tables native on`: the same clients, and now cfm-edge decides
+    # shellcheck disable=SC2016  # nginx's variable
+    printf 'cfm_tables %s;\nmap 1 $cfm_tables_native { default on; }\n' "$R/lib/edge-tables.bin" >"$R/conf/cfm-tables.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    tab_no="$(tab_get https 203.0.113.11 9043)"
+    check "edge tables, native on: the client the file bans is refused, on both listeners, by its address and by its /64" \
+        bash -c '[ "$1$2$3" = 403403403 ]' _ "$(tab_get http 203.0.113.10 9080)" "$(tab_get https 203.0.113.10 9043)" "$(tab_get https 2001:db8::77 9043)"
+    check "edge tables, native on: and nobody else ($tab_no)" bash -c '[ "$1" = "$2" ]' _ "$tab_no" "$tab_https"
+    mv "$R/lib/edge-tables.bin" "$R/lib/edge-tables.away"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    check "edge tables, native on, no file: the Lua decides" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

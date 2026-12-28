@@ -9,7 +9,10 @@
 //! An answer is [`Answer::NotReported`] when the file does not have the list, which is never
 //! "not listed".
 
+pub mod keys;
+
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::cmp::Ordering;
 use core::ops::Range;
 
 const MAGIC: &[u8] = b"CFMTAB01";
@@ -51,6 +54,21 @@ pub enum Answer {
     Yes { mode: Mode, wide: bool },
     /// a deny asks for a country or an ASN that is not known here
     Unsure,
+}
+
+/// What an operator armed for a fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Challenge = 1,
+    ChallengeV2 = 2,
+    Deny = 3,
+}
+
+/// What an emergency rule does with a user agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UaAction {
+    Throttle = 1,
+    Block = 2,
 }
 
 /// A checked file.
@@ -220,15 +238,20 @@ impl Tables {
 
     /// The expiry of the record with this key.
     fn find<K: Ord>(&self, l: usize, i: usize, exp: usize, key: impl Fn(&[u8]) -> K, want: &K) -> Option<u32> {
+        self.record(l, i, |r| key(r).cmp(want)).map(|r| u32_at(r, exp))
+    }
+
+    /// The record `order` finds equal; it says how a record's key stands to the one wanted.
+    fn record(&self, l: usize, i: usize, order: impl Fn(&[u8]) -> Ordering) -> Option<&[u8]> {
         let (b, size) = (self.b.get(self.sec[l][i].clone())?, RECS[l][i]);
         let (mut lo, mut hi) = (0, b.len() / size);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let r = b.get(mid * size..(mid + 1) * size)?;
-            match key(r).cmp(want) {
-                core::cmp::Ordering::Less => lo = mid + 1,
-                core::cmp::Ordering::Greater => hi = mid,
-                core::cmp::Ordering::Equal => return Some(u32_at(r, exp)),
+            match order(r) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => return Some(r),
             }
         }
         None
@@ -319,27 +342,45 @@ impl Tables {
         let Some(mode) = self.mode(LOCK) else {
             return Answer::NotReported;
         };
-        let Some(strings) = self.strings() else {
-            return Answer::NotReported;
-        };
-        let name = |r: &[u8]| {
-            let off = u32_at(r, 0) as usize;
-            strings.get(off..off + u32_at(r, 4) as usize).unwrap_or_default()
-        };
-        // (by hand: the key borrows from the strings, not from the record)
-        let (b, size) = (self.b.get(self.sec[LOCK][0].clone()).unwrap_or_default(), RECS[LOCK][0]);
-        let (mut lo, mut hi) = (0, b.len() / size);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let Some(r) = b.get(mid * size..(mid + 1) * size) else { break };
-            match name(r).cmp(host) {
-                core::cmp::Ordering::Less => lo = mid + 1,
-                core::cmp::Ordering::Greater => hi = mid,
-                core::cmp::Ordering::Equal if live(u32_at(r, 8), now) => return Answer::Yes { mode, wide: false },
-                core::cmp::Ordering::Equal => break,
-            }
+        match self.find_name(LOCK, host) {
+            Some(r) if live(u32_at(r, 8), now) => Answer::Yes { mode, wide: false },
+            _ => Answer::No,
         }
-        Answer::No
+    }
+
+    /// The policy armed for a fingerprint. None: not reported, or too old to believe;
+    /// Some(None): none is.
+    pub fn policy(&self, id: u32, now: i64) -> Option<Option<Policy>> {
+        self.mode(FP).filter(|_| self.believed(FP, now))?;
+        let r = self.record(FP, 0, |r| u32_at(r, 0).cmp(&id)).filter(|r| live(u32_at(r, 4), now));
+        Some(r.and_then(|r| match r[8] {
+            1 => Some(Policy::Challenge),
+            2 => Some(Policy::ChallengeV2),
+            3 => Some(Policy::Deny),
+            _ => None,
+        }))
+    }
+
+    /// Whether there is any user-agent rule. None: not reported.
+    pub fn any_ua(&self) -> Option<bool> {
+        self.mode(UA).map(|_| !self.sec[UA][0].is_empty())
+    }
+
+    /// The emergency rule of a user agent in its one form (`keys::user_agent`). None: not
+    /// reported; Some(None): there is none.
+    pub fn ua_rule(&self, ua: &[u8], now: i64) -> Option<Option<UaAction>> {
+        self.mode(UA)?;
+        let r = self.find_name(UA, ua).filter(|r| live(u32_at(r, 8), now));
+        Some(r.map(|r| if r[12] == 1 { UaAction::Throttle } else { UaAction::Block }))
+    }
+
+    /// The record with this name.
+    fn find_name(&self, l: usize, want: &[u8]) -> Option<&[u8]> {
+        let strings = self.strings()?;
+        self.record(l, 0, |r| {
+            let off = u32_at(r, 0) as usize;
+            strings.get(off..off + u32_at(r, 4) as usize).unwrap_or_default().cmp(want)
+        })
     }
 
     fn strings(&self) -> Option<&[u8]> {

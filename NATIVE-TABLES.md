@@ -2,8 +2,9 @@
 
 **Status, 2026-12-28: T0 runs on all 8 nodes** (the daemon writes the file; read by a program
 of its own, its 17,369 bans and 22 clearances taken back were the bridge's, none different).
-**T1 is built:** cfm-edge answers from it for the bans, denies, lockdowns and clearances, in
-shadow, off unless `cfm edge tables on`. Piece 4 of the road to an
+**T1 to T3 are built**, for one deploy: cfm-edge answers from it for all six lists.
+`cfm edge tables on` compares (the Lua decides), `cfm edge tables native on` lets cfm-edge
+decide, with the Lua behind it. Both are off by default. Piece 4 of the road to an
 edge without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** the daemon writes one file with every list the edge now asks it for, and
@@ -90,8 +91,11 @@ it.
 - **Every entry carries its expiry**, so a ban ends on time with no daemon.
 - **A list the file does not have reads "not reported"**, never "empty". An older CFM and an
   older cfm-edge each go on with what they have.
+- **A file written over 10 minutes ago is not answered from** (T2): the daemon stopped, or runs and
+  cannot write (a full disk), and the file cannot say which. The Lua behind it still knows. Before
+  T4, which removes that Lua, the two must be told apart: a stopped daemon's bans should stay.
 - **The daemon renews the file every minute** even with no change, and says for each list when
-  it last had it itself. 10 minutes after that: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
+  it last had it itself. 10 minutes after that, by the plan: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
   and policies are dropped, because nobody could have disarmed them.
 - `cfm disable`, `cfm flush` and a cleared ban store write an empty list, not no list.
 - Readable by root and the edge's group only: it holds visitors' addresses.
@@ -118,8 +122,23 @@ of one moment (the Lua asks the daemon every 5 seconds, and only while there are
 difference counts only when the same client still differs 15 seconds later and the two did not
 agree on it in between; the first time is counted apart. Past about 83,000 bans, what the Lua's
 64 MB dict takes, each one it had to leave out would differ for good: the file takes 200,000. `edge_health` `native-tables` shows both, and whether cfm-edge's copy is as new
-as the daemon's file. The fingerprints and the user agents are in the file and not asked yet
-(T3).
+as the daemon's file. For a fingerprint the id is compared with the daemon's on every request,
+policy or not, so the second copy of that hash is proven by all the traffic. The Lua keeps such
+an answer for 30 seconds, so there a difference has to last 45.
+
+## Where cfm-edge decides (T2, T3)
+
+The Lua modules stay where they are asked from. They take cfm-edge's answer when it has one; "not
+reported", or a deny that needs a country or an ASN that is not known, leaves the Lua's own. Two
+things are kept apart on purpose:
+
+- **A client that has just solved the challenge** is told so by the daemon's answer to its own
+  request. For 5 seconds that word is above both copies of the list.
+- **The user agents' throttle** counts in the Lua's shared dict as before; only which rule applies
+  is cfm-edge's. The counter moves with the main flow.
+
+A fingerprint is not asked of the daemon at all then, so there is nothing to compare it with: the
+comparison is the shadow's, before.
 
 ## Two parts that need care
 

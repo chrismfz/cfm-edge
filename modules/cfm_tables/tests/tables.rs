@@ -1,7 +1,7 @@
 //! The files both repositories have (CFM's `scripts/tests/fixtures/edge_tables.*`, `ipkey.txt`),
 //! and what no file of the daemon's looks like.
 
-use cfm_tables::{address, Answer, Mode, Tables, HEADER};
+use cfm_tables::{address, keys, Answer, Mode, Policy, Tables, UaAction, HEADER};
 
 #[path = "../../cfm_waf/src/sha256.rs"]
 mod sha256;
@@ -85,6 +85,74 @@ fn the_shared_client_keys() {
     assert!(n > 20, "{n}");
 }
 
+/// CFM's own ids (internal/tlsfp wrote the file).
+#[test]
+fn the_shared_fingerprints() {
+    let mut n = 0;
+    for l in include_str!("tls_id.txt").lines().filter(|l| !l.starts_with('#')) {
+        let (tuple, id) = l.rsplit_once('\t').unwrap();
+        let got = keys::fingerprint(tuple.as_bytes(), |b| Some(sha256::digest(b)));
+        assert_eq!(got.map_or("-".into(), |i| format!("{i:08x}")), id, "{l}");
+        n += 1;
+    }
+    assert!(n >= 25, "{n}");
+    assert_eq!(keys::fingerprint(b"1|TLSv1.3", |_| None), None);
+}
+
+/// CFM's own forms: the file its Go and its Lua run too.
+#[test]
+fn the_shared_user_agents() {
+    fn plain(s: &str) -> Vec<u8> {
+        let (mut out, b, mut i) = (Vec::new(), s.as_bytes(), 0);
+        while i < b.len() {
+            if b[i] != b'\\' {
+                out.push(b[i]);
+                i += 1;
+                continue;
+            }
+            i += 2;
+            out.push(match b[i - 1] {
+                b'n' => 10,
+                b'r' => 13,
+                b't' => 9,
+                b'v' => 11,
+                b'f' => 12,
+                b'x' => {
+                    i += 2;
+                    u8::from_str_radix(&s[i - 2..i], 16).unwrap()
+                }
+                c => c,
+            });
+        }
+        out
+    }
+    let mut n = 0;
+    for l in include_str!("ua_norm.txt").lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let (ua, want) = l.split_once('\t').unwrap();
+        assert_eq!(keys::user_agent(&plain(ua)), plain(want), "{l}");
+        n += 1;
+    }
+    assert!(n >= 30, "{n}");
+}
+
+#[test]
+fn policies_and_user_agents() {
+    let t = open(BIN).unwrap();
+    // confirmed at 1700000000
+    let now = 1_700_000_000;
+    assert_eq!(t.policy(0x00ab00ff, now), Some(Some(Policy::Deny)));
+    assert_eq!(t.policy(0xdeadbeef, 43), Some(Some(Policy::ChallengeV2)));
+    assert_eq!(t.policy(0xdeadbeef, 44), Some(None)); // over
+    assert_eq!(t.policy(1, now), Some(None));
+    assert_eq!(t.policy(0x00ab00ff, now + 600), Some(Some(Policy::Deny)));
+    assert_eq!(t.policy(0x00ab00ff, now + 601), None); // not believed any more
+    assert_eq!(t.any_ua(), Some(true));
+    assert_eq!(t.ua_rule(b"badbot", 8), Some(Some(UaAction::Block)));
+    assert_eq!(t.ua_rule(b"badbot", 9), Some(None));
+    assert_eq!(t.ua_rule(b"curl", 7), Some(Some(UaAction::Throttle)));
+    assert_eq!(t.ua_rule(b"cur", 7), Some(None));
+}
+
 #[test]
 fn addresses() {
     for s in ["", "unix:", "1.2.3", "1.2.3.4 ", "fe80::1%eth0", "\u{0}", "1.2.3.4:80"] {
@@ -116,6 +184,8 @@ fn every_byte() {
                         t.denied(ip, Some(*b"zz"), Some(64500), now);
                     }
                     t.locked_down(b"example.com", 5);
+                    t.policy(0xdeadbeef, 5);
+                    t.ua_rule(b"curl", 5);
                 }
             }
         }
@@ -158,4 +228,5 @@ fn refused() {
     assert_eq!(empty.counts(), [None; 6]);
     assert_eq!(empty.banned(address(b"1.2.3.4").unwrap(), 0), Answer::NotReported);
     assert_eq!(empty.locked_down(b"a", 0), Answer::NotReported);
+    assert_eq!((empty.policy(1, 0), empty.any_ua(), empty.ua_rule(b"a", 0)), (None, None, None));
 }

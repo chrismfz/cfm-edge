@@ -47,6 +47,9 @@ our $HTTP = q{
                 int cfm_tables_lockdown_v1(const unsigned char *host, size_t host_len, int64_t now);
                 int cfm_tables_deny_v1(const unsigned char *ip, size_t ip_len,
                     const unsigned char *country, size_t country_len, int64_t asn, int64_t now);
+                int cfm_tables_fp_v1(const unsigned char *tuple, size_t tuple_len, int64_t now, unsigned char *id);
+                int cfm_tables_ua_v1(const unsigned char *ua, size_t ua_len, int64_t now,
+                    unsigned char *out, size_t cap, size_t *out_len);
             ]]
             local C = ffi.C
             local M = { C = C, dir = ngx.config.prefix() .. "html/" }
@@ -64,6 +67,15 @@ our $HTTP = q{
             function M.revoked(ip, now) return C.cfm_tables_revoked_v1(ip, #ip, now) end
             function M.lockdown(h, now) return C.cfm_tables_lockdown_v1(h, #h, now) end
             function M.deny(ip, cc, asn, now) return C.cfm_tables_deny_v1(ip, #ip, cc, cc and #cc or 0, asn or -1, now) end
+            function M.fp(tuple, now)
+                local id = ffi.new("unsigned char[9]")
+                return C.cfm_tables_fp_v1(tuple, #tuple, now, id), ffi.string(id)
+            end
+            function M.ua(ua, now, cap)
+                local out, n = ffi.new("unsigned char[64]"), ffi.new("size_t[1]")
+                local v = C.cfm_tables_ua_v1(ua, #ua, now, out, cap or 64, n)
+                return v, ffi.string(out, n[0])
+            end
             function M.status()
                 local b = ffi.new("unsigned char[4096]")
                 return require("cjson").decode(ffi.string(b, C.cfm_native_status_v1(b, 4096))).tables
@@ -299,7 +311,81 @@ on true 7 1700000005 true
 
 
 
-=== TEST 9: a relative path
+=== TEST 9: a file the daemon has not written for over ten minutes is not answered from
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", $::GOOD])
+--- config eval
+::t(q{
+        for _, now in ipairs({ 1700000605, 1700000606 }) do
+            ngx.say(g.ban("203.0.113.10", now), " ", g.revoked("192.0.2.4", now), " ", g.lockdown("example.com", now), " ", (g.fp("1|TLSv1.3|a|b|h2", now)), " ", (g.ua("x", now)))
+        end
+})
+--- response_body
+2 0 0 -1 0
+-1 -1 -1 -1 -1
+--- no_error_log
+[error]
+
+
+
+=== TEST 10: the fingerprints' ids and policies: CFM's own
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval
+::files(["t.bin", do {
+    # every fingerprint of 1..n denied: here the one id of the first line, by the shared file
+    my ($id) = ::slurp("$::FIX/tls_id.txt") =~ /^1\|[^\n]*\t([0-9a-f]{8})$/m;
+    my $b = "CFMTAB01" . pack("V V Q< Q< Q<", 512, 0, 0, 1, time); $b .= "\0" x (136 - length $b);
+    $b .= pack("C C x6 Q< V x12", 1, 2, time, 1); $b .= "\0" x (512 - length $b);
+    ::seal($b . pack("V V C C x2", hex $id, 0, 3, 0)) }])
+--- config eval
+::t(qq{
+        local n, bad, denied = 0, 0, 0
+        for l in io.lines("$::FIX/tls_id.txt") do
+            if l:sub(1, 1) ~= "#" then
+                local tuple, id = l:match("^(.*)\\t([^\\t]+)\$")
+                local v, got = g.fp(tuple, ngx.time())
+                n = n + 1
+                if v == 3 then denied = denied + 1 end
+                if got ~= (id == "-" and "" or id) or (id == "-" and v ~= 0) then bad = bad + 1; ngx.log(ngx.ERR, l, " ", got, " ", v) end
+            end
+        end
+        ngx.say(n >= 25 and bad == 0 and "all" or bad .. " of " .. n, " ", denied)
+        ngx.say(g.fp("1|TLSv1.3|a|b|h2", ngx.time() + 700))
+})
+--- response_body_like: ^all 3\n-1[0-9a-f]{8}$
+--- no_error_log
+[error]
+
+
+
+=== TEST 11: the user agents' rules
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", $::GOOD])
+--- config eval
+::t(q{
+        for _, x in ipairs({ { "BadBot/1.0", 8 }, { "Mozilla/5.0 (X11) (compatible; badbot/2; +https://x)", 8 }, { "curl/8.1", 7 }, { "curl/8.1", 8 }, { "Mozilla/5.0", 7 }, { "", 7 } }) do
+            local v, ua = g.ua(x[1], x[2])
+            ngx.say(v, " ", ua)
+        end
+        ngx.say(g.ua("curl/8", 7, 3))
+})
+--- response_body
+2 badbot
+2 badbot
+1 curl
+0 
+0 
+0 
+1
+--- no_error_log
+[error]
+
+
+
+=== TEST 12: a relative path
 --- must_die
 --- http_config
     cfm_tables t.bin;
@@ -308,7 +394,7 @@ on true 7 1700000005 true
 
 
 
-=== TEST 10: parameters it does not take
+=== TEST 13: parameters it does not take
 --- must_die
 --- http_config
     cfm_tables /t.bin max=1k;
@@ -317,7 +403,7 @@ has an invalid max=
 
 
 
-=== TEST 11: another
+=== TEST 14: another
 --- must_die
 --- http_config
     cfm_tables /t.bin interval=1ms;
@@ -326,7 +412,7 @@ has an invalid interval=
 
 
 
-=== TEST 12: twice
+=== TEST 15: twice
 --- must_die
 --- http_config
     cfm_tables /t.bin;
