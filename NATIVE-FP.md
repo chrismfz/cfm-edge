@@ -19,7 +19,7 @@ rest on every request.
 | `ja4`, `ja4n` (the JA4 without the two resumption extensions, 41 and 42) | `cfm_ja4.lua`, over the FFI on `patches/openssl/0001` | every handshake of the web listeners | logs and shadows: the ledger, the groups, the farm shadow, `ua_stack` (its Continue button, `CHALLENGE_V2_ASK_UA_STACK`, is off by default and set on no node) |
 | `qtp` (QUIC transport parameters) | `cfm_ja4.lua` | the same, HTTP/3 only | the ledger only |
 | the TLS tuple (protocol, ciphers, curves, ALPN), whose hash is the `tls_fp` id | `cfm_tlsfp.lua`, from nginx's `$ssl_*` | **every TLS request** | the operator's fingerprint policies (web and panel ports), **the group challenge and the Continue asks** (below), the solver-farm detector, WAF attribution, cfm-web's store |
-| `$cfm_tcpfp` (the SYN) | `patches/nginx/0004`, already native | accept | **`os_lie`, which rejects a solve**, **the group challenge**, the ledger |
+| `$cfm_syn` (the SYN) | `patches/nginx/0004`, already native | accept | **`os_lie`, which rejects a solve**, **the group challenge**, the ledger |
 | `$cfm_tls_rtt` | patch 0003, already native | the connection | **the group challenge** (its relay reading), the ledger |
 | `$cfm_h2fp` | patch 0002, already native | the connection | logs and the ledger |
 
@@ -114,9 +114,8 @@ Checked against FoxIO's repository on 2026-12-26:
   shares the name. CFM's roadmap listed it as covered by the FoxIO License;
   that was a mistake.
 
-So there is nothing to replace in `ja4` and `ja4n`. What is left is `$cfm_tcpfp`,
-whose first part is laid out as JA4T, and it is on its way out ("The SYN's own
-layout"). Not legal advice.
+So there was nothing to replace in `ja4` and `ja4n`. `$cfm_tcpfp`, whose first part
+was laid out as JA4T, is gone since S2 ("The SYN's own layout"). Not legal advice.
 
 ## The design
 
@@ -156,14 +155,13 @@ repeats the Lua's cleaning, cutting and `TRUNC` rules. The Lua's cut also
 depends on the length of the request's protocol, so the cleaned lists are kept on
 the connection and the cut and the join are each request's, with its own.
 
-**The SYN's own layout.** A second variable, `$cfm_syn`, the same facts from the
-same reading: `OPTIONS/WINDOW/MSS/SCALE/TTL/FLAGS`, as `mstnw/64240/1460/7/57/d`. A
+**The SYN's own layout.** `$cfm_syn`: `OPTIONS/WINDOW/MSS/SCALE/TTL/FLAGS`, as `mstnw/64240/1460/7/57/d`. A
 letter per TCP option in wire order (`m` MSS, `s` SACK permitted, `t` timestamps, `n`
 NOP, `w` window scale, `z` end of list and its padding, `x34` any other kind); `-`
 for what is absent. In two steps:
 
-- **S1 (2026-12-27): the edge gives both.** The daemon keeps every SYN in this
-  layout and reads either (`internal/tlsfp/syn.go`), so its readers (`os_lie`, the
+- **S1 (2026-12-27): the edge gave both,** this and the older `$cfm_tcpfp`. The daemon kept every SYN in this
+  layout and read either (`internal/tlsfp/syn.go`), so its readers (`os_lie`, the
   group challenge, the ledger) know one. CFM's Lua sends the older value
   everywhere, as before, and `$cfm_syn` beside it in the log socket only, on a
   connection's first request; the daemon counts whether the two say the same
@@ -171,15 +169,16 @@ for what is absent. In two steps:
   Measured before it shipped: 1.2 million made SYNs, real layouts and malformed
   ones, through this patch's parser under ASan and UBSan and then the daemon's
   reader: the 1,030,900 it gave a value for read the same from both.
-  `make fuzz-syn` repeats the parser's half and compares the two layouts; the
-  readers' cases are CFM's `scripts/tests/fixtures/syn_layouts.txt`.
-- **S2: `$cfm_tcpfp` goes.** Gate, on each of the 8 nodes after a day of traffic:
-  `same` in the thousands, `differ` and `new_only` 0, and `older_only` no longer
-  growing once the edge's old workers are gone (a connection without `$cfm_syn` is
-  counted there, whatever the reason). The Lua's `tcp_field()` reads `$cfm_syn` only, and the older
-  layout leaves the patch, the daemon and the tests (`tests/fuzz-syn.c` too). From there CFM needs a
-  cfm-edge with `$cfm_syn`: without one the SYN is "not reported", which switches
-  off `os_lie` and the group challenge without a word, so `edge_health` has to say so.
+  `make fuzz-syn` repeats the parser's half; the readers' cases are CFM's
+  `scripts/tests/fixtures/tls_rtt_tcpfp_field.txt`.
+- **S2 (2026-12-28): `$cfm_tcpfp` is gone.** After a night on the 8 nodes, 4,117,913
+  connections read the same in both layouts, none otherwise and none without
+  `$cfm_syn`. CFM's Lua (`tcp_field()`) and daemon read `$cfm_syn` only, and the
+  older layout left the patch and the tests. **CFM goes first:** one from before S2
+  reads only `$cfm_tcpfp`, so over this cfm-edge it has no SYN, which switches off
+  `os_lie` and the group challenge's SYN reading. The same holds for a CFM of S2
+  over a cfm-edge without `$cfm_syn`; there `edge_health` `native-fp` warns
+  (`evidence.syn`: connections with a SYN and without).
 
 **On by default, unlike the other parts** (operator, 2026-12-26). It decided
 nothing then, and without a drop-in there is no step to forget and no order between

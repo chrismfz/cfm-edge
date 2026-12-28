@@ -30,19 +30,14 @@ TTL is as received (the sender's initial value minus the hops); FLAGS
 are "d" (IPv4 DF), "e" (ECN setup) or "-". The layout is CFM's own, and
 its characters are those CFM's tuple and log take as they are.
 
-$cfm_tcpfp is the same reading in the layout CFM used until now,
-WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS, whose first part is laid out as
-FoxIO's JA4T. It stays until CFM reads $cfm_syn on every node
-(NATIVE-FP.md, "The SYN's own layout").
-
-Exposed as $cfm_syn (and $cfm_tcpfp); empty without a saved
+Exposed as $cfm_syn; empty without a saved
 SYN (a SYN cookie), on a UNIX socket, on HTTP/3 and on a PROXY protocol
 listener (the SYN there is the proxy's). A client behind a trusted
 proxy (Cloudflare) carries the proxy's SYN too.
 
 The listening flag sits in ngx_listening_t's existing bit field, so its
 size does not change (dynamic modules walk cycle->listening as an
-array); the values are appended to ngx_http_connection_t, which only
+array); the value is appended to ngx_http_connection_t, which only
 nginx core allocates, so no field moves.
 
 No behaviour change: nothing is refused. One getsockopt per HTTP
@@ -140,7 +135,7 @@ only shortens the value.
      ctx = ngx_palloc(c->pool, sizeof(ngx_http_log_ctx_t));
      if (ctx == NULL) {
          ngx_http_close_connection(c);
-@@ -373,6 +377,273 @@
+@@ -373,6 +377,218 @@
  }
  
  
@@ -158,12 +153,8 @@ only shortens the value.
 + * received (the sender's initial value minus the hops). FLAGS: "d" IPv4
 + * don't-fragment, "e" an ECN setup (ECE and CWR), "-" neither.
 + *
-+ * $cfm_tcpfp is the same reading in the layout CFM used before,
-+ * WINDOW_OPTIONS_MSS_WSCALE|TTL|FLAGS (its first part is laid out as
-+ * FoxIO's JA4T). It goes once CFM reads $cfm_syn on every node.
-+ *
-+ * Read once per connection, so
-+ * every request on it (keepalive, HTTP/2 streams) reads the same value.
++ * Read once per connection, so every request on it (keepalive, HTTP/2
++ * streams) reads the same value.
 + * Empty when the kernel kept no SYN (a SYN cookie under a SYN flood), on
 + * a UNIX socket, on HTTP/3, and on a PROXY protocol listener, whose SYN
 + * is the proxy's. A client behind a trusted proxy (Cloudflare) carries
@@ -178,8 +169,7 @@ only shortens the value.
 +{
 +#if (NGX_LINUX && defined TCP_SAVED_SYN)
 +    u_char      *p, *last, *ip, *tcp, *opt, *end;
-+    u_char      *l, *llast;
-+    u_char       syn[512], kinds[256], letters[256];
++    u_char       syn[512], letters[256];
 +    size_t       iplen, doff, k;
 +    ngx_uint_t   ttl, win, mss, ws, have_mss, have_ws, df, ecn;
 +    socklen_t    len;
@@ -277,46 +267,37 @@ only shortens the value.
 +    have_mss = 0;
 +    have_ws = 0;
 +
-+    /* at most 40 option bytes, so at most 40 kinds of up to 3 digits */
++    /* at most 40 option bytes, so at most 40 options of up to 4 characters */
 +
-+    p = kinds;
-+    last = kinds + sizeof(kinds);
-+
-+    l = letters;
-+    llast = letters + sizeof(letters);
++    p = letters;
++    last = letters + sizeof(letters);
 +
 +    opt = tcp + 20;
 +    end = tcp + doff;
 +
 +    while (opt < end) {
 +
-+        if (p != kinds) {
-+            *p++ = '-';
-+        }
-+
-+        p = ngx_slprintf(p, last, "%ui", (ngx_uint_t) opt[0]);
-+
 +        switch (opt[0]) {
 +        case 0:
-+            *l++ = 'z';
++            *p++ = 'z';
 +            break;
 +        case 1:
-+            *l++ = 'n';
++            *p++ = 'n';
 +            break;
 +        case 2:
-+            *l++ = 'm';
++            *p++ = 'm';
 +            break;
 +        case 3:
-+            *l++ = 'w';
++            *p++ = 'w';
 +            break;
 +        case 4:
-+            *l++ = 's';
++            *p++ = 's';
 +            break;
 +        case 8:
-+            *l++ = 't';
++            *p++ = 't';
 +            break;
 +        default:
-+            l = ngx_slprintf(l, llast, "x%ui", (ngx_uint_t) opt[0]);
++            p = ngx_slprintf(p, last, "x%ui", (ngx_uint_t) opt[0]);
 +        }
 +
 +        if (opt[0] == 0 || opt[0] == 1) {   /* end of list (padding), NOP */
@@ -340,52 +321,11 @@ only shortens the value.
 +        opt += opt[1];
 +    }
 +
-+    k = p - kinds;
-+
-+    hc->cfm_tcpfp.data = ngx_pnalloc(c->pool, k + 64);
-+    if (hc->cfm_tcpfp.data == NULL) {
-+        return;
-+    }
-+
-+    p = hc->cfm_tcpfp.data;
-+    last = p + k + 64;
-+
-+    p = ngx_slprintf(p, last, "%ui_", win);
-+
-+    if (k) {
-+        p = ngx_cpymem(p, kinds, k);
-+
-+    } else {
-+        *p++ = '0';
-+        *p++ = '0';
-+    }
-+
-+    p = have_mss ? ngx_slprintf(p, last, "_%ui", mss)
-+                 : ngx_slprintf(p, last, "_00");
-+    p = have_ws ? ngx_slprintf(p, last, "_%ui", ws)
-+                : ngx_slprintf(p, last, "_00");
-+
-+    p = ngx_slprintf(p, last, "|%ui|", ttl);
-+
-+    if (df) {
-+        *p++ = 'd';
-+    }
-+
-+    if (ecn) {
-+        *p++ = 'e';
-+    }
-+
-+    if (!df && !ecn) {
++    if (p == letters) {
 +        *p++ = '-';
 +    }
 +
-+    hc->cfm_tcpfp.len = p - hc->cfm_tcpfp.data;
-+
-+    if (l == letters) {
-+        *l++ = '-';
-+    }
-+
-+    k = l - letters;
++    k = p - letters;
 +
 +    /* the five other parts: at most 30 bytes */
 +
@@ -416,14 +356,13 @@ only shortens the value.
  {
 --- a/src/http/ngx_http_request.h
 +++ b/src/http/ngx_http_request.h
-@@ -339,6 +339,10 @@
+@@ -339,6 +339,9 @@
  
      unsigned                          ssl:1;
      unsigned                          proxy_protocol:1;
 +
 +    /* cfm-edge: the client's SYN, see ngx_http_cfm_read_syn() */
 +    ngx_str_t                         cfm_syn;
-+    ngx_str_t                         cfm_tcpfp;
  } ngx_http_connection_t;
  
  
@@ -438,20 +377,16 @@ only shortens the value.
  static ngx_int_t ngx_http_variable_proxy_protocol_addr(ngx_http_request_t *r,
      ngx_http_variable_value_t *v, uintptr_t data);
  static ngx_int_t ngx_http_variable_proxy_protocol_port(ngx_http_request_t *r,
-@@ -206,6 +208,12 @@
+@@ -206,6 +208,8 @@
  
      { ngx_string("remote_port"), NULL, ngx_http_variable_remote_port, 0, 0, 0 },
  
-+    { ngx_string("cfm_syn"), NULL, ngx_http_variable_cfm_syn,
-+      offsetof(ngx_http_connection_t, cfm_syn), 0, 0 },
-+
-+    { ngx_string("cfm_tcpfp"), NULL, ngx_http_variable_cfm_syn,
-+      offsetof(ngx_http_connection_t, cfm_tcpfp), 0, 0 },
++    { ngx_string("cfm_syn"), NULL, ngx_http_variable_cfm_syn, 0, 0, 0 },
 +
      { ngx_string("proxy_protocol_addr"), NULL,
        ngx_http_variable_proxy_protocol_addr,
        offsetof(ngx_proxy_protocol_t, src_addr), 0, 0 },
-@@ -1371,6 +1379,34 @@
+@@ -1371,6 +1375,34 @@
  
      return NGX_OK;
  }
@@ -468,7 +403,7 @@ only shortens the value.
 +        return NGX_OK;
 +    }
 +
-+    syn = (ngx_str_t *) ((u_char *) r->http_connection + data);
++    syn = &r->http_connection->cfm_syn;
 +
 +    if (syn->len == 0) {
 +        v->not_found = 1;

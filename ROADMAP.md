@@ -290,7 +290,7 @@ lookup (G5, first step). Left: the Lua is deleted.
 parameters, the `tls_fp` tuple, kept on the connection instead of in a Lua
 LRU): plan in `NATIVE-FP.md` (2026-12-26); F1 to F3 run on all
 8 nodes, and so do F4 to F6, which removed CFM's Lua for them and for the `tls_fp`
-tuple. Left: the SYN in CFM's own layout (`$cfm_syn`; S1 is written). The
+tuple. The SYN is in CFM's own layout (`$cfm_syn`), and the older one is gone. The
 cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 
@@ -1541,7 +1541,7 @@ Done (spec `--without-*`):
 - [x] **Test::Nginx for the patches** (2026-12-14, `tests/t`, `make
   test-nginx`, in `test-all` and CI). One case per input that curl cannot
   send: HTTP/2 prefaces written byte by byte for `$cfm_h2fp`, a PROXY
-  protocol listener and a UNIX socket for `$cfm_tcpfp`, nginx's own
+  protocol listener and a UNIX socket for `$cfm_syn`, nginx's own
   proxy_ssl (full and resumed, TLS 1.3 and 1.2) for `$cfm_tls_rtt`.
   smoke.sh keeps the shapes, the Server header and the raw ClientHello.
   - **It runs on Debian 13 only.** EL has no `perl-Test-Base` without EPEL,
