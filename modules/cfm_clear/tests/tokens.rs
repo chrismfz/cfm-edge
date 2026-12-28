@@ -1,4 +1,4 @@
-//! The tokens both repositories have (tests/tokens.txt: cfm's Go and Lua read the same file),
+//! The tokens both repositories have (tests/tokens.txt: cfm's Go reads the same file),
 //! and what only this reader says.
 use cfm_clear::{check, hmac, mint, normalize_host, Bound, Verdict, MAX_TOKEN};
 

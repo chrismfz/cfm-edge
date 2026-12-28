@@ -1,6 +1,6 @@
 //! CFM's clearance cookie (NATIVE-CLEARANCE.md): `check` says whether a token is a valid one
-//! for this client, host and scope, and `mint` makes one. The token is what CFM's daemon
-//! (`issueClearanceToken`) and CFM's Lua (`cfm_clearance.lua`) make and read:
+//! for this client, host and scope, and `mint` makes one. The token is the one CFM's daemon
+//! (`issueClearanceToken`) makes at a solve and reads too:
 //!
 //! base64url, without padding, of
 //! `{"v":"1","exp":<Unix time>,"ip":..,"host":..,"scope":..,"nonce":..,"hmac":<hex>}`, where

@@ -78,8 +78,8 @@ check "no system libssl/libcrypto" bash -c "! grep -qE 'lib(ssl|crypto)\.so' '$P
 # when a config or OPENSSL_MODULES asks for a module.
 check "OPENSSLDIR is the private /usr/lib/cfm-edge/ssl" bash -c \
     "strings '$BIN' | grep -q '^/usr/lib/cfm-edge/ssl\$' && ! strings '$BIN' | grep -qE '\.openssl/ssl\$'"
-# OpenSSL is static, so LuaJIT FFI users (resty.sha256 = cfm_clearance's
-# HMAC backend on this edge: there is no ngx.hmac_sha256 in stock ngx_lua)
+# OpenSSL is static, so LuaJIT FFI users (resty.sha256: the clearance cookie's HMAC of a
+# CFM before 2026-12-28; there is no ngx.hmac_sha256 in stock ngx_lua)
 # reach it only if the binary exports its symbols (nginx links with -Wl,-E).
 # cfm_SSL_client_hello_get0_extensions_raw is our OpenSSL patch (patches/openssl):
 # ngx_cfm's cfm_fp reads the hello through it. The Lua of a CFM before 2026-12-27
@@ -308,7 +308,7 @@ $RUSTCONF
                     res[m] = ok and "ok" or tostring(err)
                 end
                 res.shdict = ngx.shared.smoke:set("k", 1) and "ok" or "set failed"
-                -- resty.sha256 over the FFI (cfm_clearance's HMAC-SHA256 backend here)
+                -- resty.sha256 over the FFI (an older CFM's clearance cookie)
                 local sha = require("resty.sha256"):new()
                 sha:update("abc")
                 local hex = require("resty.string").to_hex(sha:final())

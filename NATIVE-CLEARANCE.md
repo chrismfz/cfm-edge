@@ -1,9 +1,7 @@
 # The clearance cookie, checked and made by cfm-edge
 
-**Status, 2026-12-28: C1 and C2 run on all 8 nodes since 01:23 (Athens), and the Lua
-decides.** C3 is written in CFM, behind a switch that is off. The panel ports' part of its
-gate was tried on every node with made cookies: 559 read alike, 229 new ones taken by both,
-no difference.
+**Status, 2026-12-28: cfm-edge checks and makes the cookie on all 8 nodes, and CFM's Lua for
+it is gone (C4).** Left: the filter on a site's `Set-Cookie` (C5).
 
 **In one line:** `ngx_cfm` checks and makes `cfm_clearance`, the cookie that lets a visitor
 who solved the challenge pass, instead of CFM's Lua (`cfm_clearance.lua`).
@@ -43,20 +41,18 @@ move is good after it, and the other way round.
 
 - **C1, cfm-edge:** the two functions, exported for the Lua's FFI. No directive, no state;
   the secret is given to them.
-- **C2, CFM, shadow:** the Lua decides, and each token it is asked about is read by both.
-  Each side also reads the other's new token. Counts in `edge_health`'s `native-clearance`.
-- **C3, CFM: the native side decides** where `[webdetector] EDGE_CLEARANCE_NATIVE = 1`, off
-  by default. Both still read every token. It passes only when both take it, a new token is
-  the native one once the Lua has read it, and without a native answer (an older cfm-edge, a
-  fault) the Lua's stands.
-- **C4, CFM:** the Lua's check and mint go, with their HMAC (`edge-native/`).
+- **C2, CFM, shadow** (2026-12-28, 01:23): the Lua decided, and each token it was asked about
+  was read by both. Each side also read the other's new token.
+- **C3, CFM: the native side decided** on all 8 nodes from about 13:55 the same day, with the Lua behind
+  it: a token passed only when both took it.
+- **C4, CFM: the Lua's check and mint are gone**, with their HMAC (CFM's
+  `edge-native/0006-clearance-cookie`). `edge_health`'s `native-clearance` counts the cookies taken,
+  refused by reason, and made.
 - **C5, cfm-edge and CFM:** the filter on the site's `Set-Cookie`.
 
-**The gate for C3**, on every node: `differ`, `mint_bad` and `error` 0, over some thousand tokens for
-the fleet and both kinds of scope (`web`, `panel:<port>`), and no crash. At the
-rate of the hour measured, a day has tens of thousands. `reason` may be above 0: both refuse, and only the reason they give is not
-the same. So may `odd`: what is signed is the values, not the text, so the holder of a good
-token can write it another way (below), and the Lua alone takes that.
+**What C4 rested on:** 51,068 cookies and 50,504 new ones on the 8 nodes, 384 of the cookies on
+panel ports, after 788 made there for a test, no difference and no fault; in the
+first hour of C3 visitors solved no more challenges than in the hour before (87, 93).
 
 ## What is stricter than the Lua
 
@@ -65,14 +61,14 @@ that is not 1 to 15 plain digits, one of its names in other letter case, `+`, `/
 or `=` in the base64, more than 4096 characters. Only the holder of a good token can write its
 values so, and gains nothing: the native side refuses it.
 
-With C2 the Lua and the daemon refuse two things more, as the native side does: a value of
+With C2 the Lua and the daemon refused two things more, as the native side does: a value of
 another type than either side writes (the daemon did already), and a `|` in any field, which is
 what parts them in the signed text. No token either side makes is affected.
 
 ## Tests
 
 - `modules/cfm_clear/tests/tokens.txt`: tokens with the answer expected, the same file as CFM's
-  `scripts/tests/fixtures/clearance_tokens.txt`, read by the Rust, CFM's Go and CFM's Lua.
+  `scripts/tests/fixtures/clearance_tokens.txt`, read by the Rust and CFM's Go.
 - `cargo test` (every character of a token changed, its form, RFC 4231), `make fuzz-clear`,
   `tests/t/cfm_clear.t` in the built edge; `tests/cfm-conf.sh` sends a good and a damaged
   cookie through CFM's whole config and reads the counts.
@@ -82,6 +78,7 @@ what parts them in the signed text. No token either side makes is affected.
 
 ## Way back
 
-C1 and C2 change no answer. An older cfm-edge has no such functions and the Lua goes on
-alone. C3: `EDGE_CLEARANCE_NATIVE = 0` in `detectors.conf`, about 15 seconds, no reload; the
-cookies made meanwhile stay good.
+The CFM package from before C4, which checks the cookie itself; cookies made meanwhile stay
+good. It needs `resty.sha256` here, so lua-resty-string stays in the build for now, though
+no CFM Lua calls it any more. **CFM from C4 needs these two functions**: its packages refuse an older
+cfm-edge, and nothing here may drop or change them (a change is a `_v2` beside them).

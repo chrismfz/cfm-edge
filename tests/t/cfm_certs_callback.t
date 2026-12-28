@@ -96,12 +96,18 @@ our $HURT = q{
                     local a, b, p = l:match("^(%x+)-(%x+) (%S+)")
                     if p == "rw-s" then
                         a, b = tonumber(a, 16), tonumber(b, 16)
-                        assert(mem:seek("set", a))
-                        local m = (mem:read(b - a) or ""):find("CFMCERT1", 1, true)
-                        if m then
-                            at = a + m - 1
-                            hits = hits + 1
+                        -- in pieces that overlap: whole, the zones of cases side by
+                        -- side take the machine's memory, and a worker is killed
+                        while a < b do
+                            assert(mem:seek("set", a))
+                            local m = (mem:read(math.min(b - a, 1048576 + 7)) or ""):find("CFMCERT1", 1, true)
+                            if m then
+                                at = a + m - 1
+                                hits = hits + 1
+                            end
+                            a = a + 1048576
                         end
+                        collectgarbage()
                     end
                 end
                 assert(hits == 1, "halves found: " .. hits)

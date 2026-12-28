@@ -27,8 +27,8 @@ step lands; delete a section once the code and README say the same thing.
   reading a request body over SSL) hits every TLS edge, h2 off or not. The
   CFM edge template uses no `resolver`, `try_files`/`alias` or
   `proxy_protocol`, so four other CVEs don't apply.
-- **Stock ngx_lua has no `ngx.hmac_sha256`.** On this edge `cfm_clearance`
-  uses `resty.sha256`, which works only because nginx exports the static
+- **Stock ngx_lua has no `ngx.hmac_sha256`.** A CFM from before
+  2026-12-28 checks its clearance cookie with `resty.sha256`, which works only because nginx exports the static
   OpenSSL's symbols (`-Wl,-E`). The smoke test pins it.
 
 ## Next steps (in order)
