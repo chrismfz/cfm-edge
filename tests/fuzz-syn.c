@@ -3,8 +3,7 @@
  * tools/fuzz-syn.sh takes the function out of the patched nginx as
  * read_syn.inc). getsockopt() hands it each SYN; the parser copies it into its
  * own buffer, and ASan + UBSan watch every read and write there. Checked for
- * each: the known SYNs' exact values, $cfm_syn's shape, and that $cfm_tcpfp
- * says the same (that half goes with $cfm_tcpfp, NATIVE-FP.md S2).
+ * each: the known SYNs' exact values and $cfm_syn's shape.
  */
 
 #include <ngx_config.h>
@@ -74,9 +73,8 @@ fail(const char *why, ngx_http_connection_t *hc)
 {
     socklen_t  i;
 
-    printf("FAIL  %s (seed %s)\n  syn   [%.*s]\n  tcpfp [%.*s]\n  SYN   ", why, seed,
-           (int) hc->cfm_syn.len, hc->cfm_syn.data,
-           (int) hc->cfm_tcpfp.len, hc->cfm_tcpfp.data);
+    printf("FAIL  %s (seed %s)\n  syn   [%.*s]\n  SYN   ", why, seed,
+           (int) hc->cfm_syn.len, hc->cfm_syn.data);
     for (i = 0; i < pkt_len; i++) {
         printf("%02x", pkt[i]);
     }
@@ -149,54 +147,13 @@ well_formed(char *s)
 }
 
 
-/* $cfm_tcpfp, WINDOW_KINDS_MSS_SCALE|TTL|FLAGS, written as $cfm_syn */
-
-static void
-relay(char *old, char *out)
-{
-    char  *win, *kinds, *mss, *ws, *ttl, *fl, *k;
-
-    win = strsep(&old, "_");
-    kinds = strsep(&old, "_");
-    mss = strsep(&old, "_");
-    ws = strsep(&old, "|");
-    ttl = strsep(&old, "|");
-    fl = old;
-
-    if (fl == NULL) {
-        strcpy(out, "(not the older layout)");
-        return;
-    }
-
-    if (!strcmp(kinds, "00")) {
-        *out++ = '-';
-
-    } else {
-        while ((k = strsep(&kinds, "-")) != NULL) {
-            switch (atoi(k)) {
-            case 0: *out++ = 'z'; break;
-            case 1: *out++ = 'n'; break;
-            case 2: *out++ = 'm'; break;
-            case 3: *out++ = 'w'; break;
-            case 4: *out++ = 's'; break;
-            case 8: *out++ = 't'; break;
-            default: out += sprintf(out, "x%s", k);
-            }
-        }
-    }
-
-    sprintf(out, "/%s/%s/%s/%s/%s", win, strcmp(mss, "00") ? mss : "-",
-            strcmp(ws, "00") ? ws : "-", ttl, fl);
-}
-
-
 /* reads pkt; want: the exact $cfm_syn, NULL for any. Returns 1 with a value */
 
 static int
 check(const char *want)
 {
     int                     has;
-    char                    syn[512], old[512], again[1024];
+    char                    syn[512];
     struct sockaddr         sa;
     ngx_listening_t         ls;
     ngx_connection_t        c;
@@ -220,12 +177,11 @@ check(const char *want)
     ngx_http_cfm_read_syn(&c, &hc);
     ASAN_UNPOISON_MEMORY_REGION(guarded, guarded_len);
 
-    if (hc.cfm_syn.len >= sizeof(syn) || hc.cfm_tcpfp.len >= sizeof(old)) {
+    if (hc.cfm_syn.len >= sizeof(syn)) {
         fail("a value too long", &hc);
     }
 
     snprintf(syn, sizeof(syn), "%.*s", (int) hc.cfm_syn.len, hc.cfm_syn.data);
-    snprintf(old, sizeof(old), "%.*s", (int) hc.cfm_tcpfp.len, hc.cfm_tcpfp.data);
     has = hc.cfm_syn.len != 0;
 
     if (want != NULL && strcmp(syn, want)) {
@@ -237,19 +193,7 @@ check(const char *want)
         fail("not $cfm_syn's shape", &hc);
     }
 
-    if (has != (hc.cfm_tcpfp.len != 0)) {
-        fail("one layout without the other", &hc);
-    }
-
-    if (has) {
-        relay(old, again);
-        if (strcmp(syn, again)) {
-            fail("the two layouts differ", &hc);
-        }
-    }
-
     free(hc.cfm_syn.data);
-    free(hc.cfm_tcpfp.data);
     return has;
 }
 

@@ -1,4 +1,4 @@
-# $cfm_syn and $cfm_tcpfp, the same SYN in two layouts (patches/nginx/0004):
+# $cfm_syn, the client's SYN (patches/nginx/0004):
 # the cases smoke.sh's curl cannot send.
 # A keepalive connection keeps its first value (the saved SYN is read once
 # at accept); a PROXY protocol listener and a UNIX socket read empty (the
@@ -13,9 +13,9 @@ repeat_each(1);
 no_long_string();
 
 our $HttpConfig = <<'_EOC_';
-    lua_shared_dict tcpfp 1m;
+    lua_shared_dict syn 1m;
     init_by_lua_block {
-        -- one HTTP/1.0 request to target over a cosocket: its syn=[...] tcpfp=[...]
+        -- one HTTP/1.0 request to target over a cosocket: its syn=[...]
         function ask(target)
             local sock = ngx.socket.tcp()
             sock:settimeout(2000)
@@ -31,43 +31,27 @@ our $HttpConfig = <<'_EOC_';
             sock:send(pp .. "GET /fp HTTP/1.0\r\nHost: t\r\n\r\n")
             local res = sock:receive("*a") or ""
             sock:close()
-            ngx.say(res:match("syn=%[[^%]]*%] tcpfp=%[[^%]]*%]") or ("no answer: " .. res))
-        end
-    }
-    init_worker_by_lua_block {
-        -- $cfm_tcpfp written in $cfm_syn's layout
-        function relaid(old)
-            local win, kinds, mss, ws, ttl, fl =
-                old:match("^(%d+)_([%d-]+)_(%d+)_(%d+)|(%d+)|([de-]+)$")
-            local name = { ["0"] = "z", ["1"] = "n", ["2"] = "m",
-                           ["3"] = "w", ["4"] = "s", ["8"] = "t" }
-            local opts = kinds == "00" and "-"
-                or kinds:gsub("%d+", function(k) return name[k] or "x" .. k end):gsub("-", "")
-            local function known(n) return n == "00" and "-" or n end
-            return table.concat({ opts, win, known(mss), known(ws), ttl, fl }, "/")
+            ngx.say(res:match("syn=%[[^%]]*%]") or ("no answer: " .. res))
         end
     }
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2 proxy_protocol;
-        listen unix:$TEST_NGINX_SERVROOT/html/tcpfp.sock;
-        location = /fp { return 200 "syn=[$cfm_syn] tcpfp=[$cfm_tcpfp]"; }
+        listen unix:$TEST_NGINX_SERVROOT/html/syn.sock;
+        location = /fp { return 200 "syn=[$cfm_syn]"; }
     }
 _EOC_
 
 our $Config = <<'_EOC_';
     location = /ask/tcp { content_by_lua_block { ask("tcp:$TEST_NGINX_RAND_PORT_1") } }
     location = /ask/pp { content_by_lua_block { ask("pp:$TEST_NGINX_RAND_PORT_2") } }
-    location = /ask/unix { content_by_lua_block { ask("unix:$TEST_NGINX_SERVROOT/html/tcpfp.sock") } }
+    location = /ask/unix { content_by_lua_block { ask("unix:$TEST_NGINX_SERVROOT/html/syn.sock") } }
     location = /t {
         return 200 "ok\n";
         log_by_lua_block {
             local v = ngx.var.cfm_syn
             ngx.log(ngx.WARN, "syn req ", ngx.var.connection_requests, " [", v, "]")
-            local old = ngx.var.cfm_tcpfp
-            ngx.log(ngx.WARN, relaid(old) == v and "two layouts, one SYN"
-                or "the layouts differ: " .. v .. " " .. old)
-            local d = ngx.shared.tcpfp
+            local d = ngx.shared.syn
             local key = ngx.var.connection
             if ngx.var.connection_requests == "1" then
                 d:set(key, v)
@@ -82,13 +66,13 @@ run_tests();
 
 __DATA__
 
-=== TEST 1: a plain listener: the client's SYN, in both layouts
+=== TEST 1: a plain listener: the client's SYN
 --- http_config eval: $::HttpConfig
 --- config eval: $::Config
 --- request
 GET /ask/tcp
 --- response_body_like chomp
-^syn=\[([mstnwz]|x\d+)+/\d+/\d+/\d+/\d+/(d|e|de|-)\] tcpfp=\[\d+_\d+(-\d+)+_\d+_\d+\|\d+\|(d|e|de|-)\]$
+^syn=\[([mstnwz]|x\d+)+/\d+/\d+/\d+/\d+/(d|e|de|-)\]$
 --- no_error_log
 [error]
 
@@ -100,7 +84,7 @@ GET /ask/tcp
 --- request
 GET /ask/pp
 --- response_body
-syn=[] tcpfp=[]
+syn=[]
 --- no_error_log
 [error]
 
@@ -112,7 +96,7 @@ syn=[] tcpfp=[]
 --- request
 GET /ask/unix
 --- response_body
-syn=[] tcpfp=[]
+syn=[]
 --- no_error_log
 [error]
 
@@ -125,8 +109,7 @@ syn=[] tcpfp=[]
 "GET /t HTTP/1.1\r\nHost: t\r\n\r\nGET /t HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
 --- ignore_response
 --- error_log eval
-[qr{syn req 1 \[([mstnwz]|x\d+)+/\d+/\d+/\d+/\d+/(d|e|de|-)\]}, "syn kept", "two layouts, one SYN"]
+[qr{syn req 1 \[([mstnwz]|x\d+)+/\d+/\d+/\d+/\d+/(d|e|de|-)\]}, "syn kept"]
 --- no_error_log
 syn changed
-the layouts differ
 [error]

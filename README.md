@@ -61,7 +61,6 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   carries TCP but not TLS shows its client leg as the gap.
 - `patches/nginx/0004`: `$cfm_syn`, the client's SYN: its options, window, TTL
   and DF / ECN flags (TCP_SAVE_SYN), the operating system's own stack.
-  `$cfm_tcpfp` is the same in an older layout, on its way out.
 - `patches/nginx/0007`: `$cfm_hdr_names`, the request's header names in
   arrival order, lower-cased (at most 100, joined by `:`). CFM's header-order
   reading gets the same names today through lua-nginx-module's internal FFI,
