@@ -110,6 +110,10 @@
 //! Since engine 17: `base64` in front of `lowercase` in the `tf` of a search of the whole
 //! body, once or twice ([`crate::unwrap`]), and the mode `challenge_click`.
 //!
+//! Since engine 18: `"phase": "unanswered"` ([`crate::unanswered`]), a rule on what the
+//! others could not say. More header lines than the caller reads are no reason to answer
+//! nothing any more: the first ones are read, as the Lua's.
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -136,11 +140,12 @@ use crate::rx::{self, Found, Rx};
 use crate::sha256;
 use crate::texts::{Text, Texts};
 use crate::tf::{self, Out, Tf};
+use crate::unanswered::{self, Modes, Unanswered};
 use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 17;
+pub const ENGINE: i64 = 18;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -774,6 +779,8 @@ pub struct Rule {
     request: bool,
     /// `mode: disabled`
     disabled: bool,
+    /// `phase: unanswered`: it looks at no request, and has no leg.
+    unanswered: Option<Modes>,
 }
 
 /// Every string some rule's `when.ct` looks for, searched once per request.
@@ -793,6 +800,8 @@ pub struct RuleSet {
     /// The rules whose mode is `disabled`: read and checked like the others, and then
     /// not kept, so that they cost a request nothing.
     pub disabled: Vec<u32>,
+    /// The rule on what the others could not say.
+    pub(crate) unanswered: Option<Unanswered>,
     pub(crate) dropped: Dropped,
     /// how many places [`Run::made`] has
     made: usize,
@@ -1662,11 +1671,16 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
             string(x, "tags")?;
         }
     }
+    let mut alone = false;
     let request = match get(&m, "phase") {
         None => false,
         Some(p) => match string(p, "phase")? {
             "body" => false,
             "request" => true,
+            "unanswered" => {
+                alone = true;
+                false
+            }
             "headers" | "response" => return Err("phase: not in this engine".into()),
             o => return Err(format!("phase: unknown {o}")),
         },
@@ -1710,6 +1724,24 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
     }
     if get(&m, "hold").is_some_and(|h| !matches!(h, Value::Bool(_))) {
         return Err("hold: expected true or false".into());
+    }
+    if alone {
+        let (mode, by_tag) = modes_of(&m);
+        if let Some(k) = COND_FIELDS.iter().chain(&["tag", "legs", "all_of", "when"]).find(|k| get(&m, k).is_some()) {
+            return Err(format!("phase unanswered: no {k}: it reads no request"));
+        }
+        return Ok(Rule {
+            id: id as u32,
+            name,
+            description,
+            tag: String::new(),
+            legs: Vec::new(),
+            all_of: Vec::new(),
+            when: When::default(),
+            request: false,
+            disabled,
+            unanswered: Some(Modes::new(mode, &by_tag)?),
+        });
     }
     let legs = match get(&m, "legs") {
         None => vec![Leg {
@@ -1805,7 +1837,21 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         when: get(&m, "when").map_or(Ok(When::default()), |w| when(w, env))?,
         request,
         disabled,
+        unanswered: None,
     })
+}
+
+/// A rule's mode and those of its tags, once their shape was checked.
+fn modes_of<'a>(m: &[(&'a str, &'a Value)]) -> (Option<&'a str>, Vec<(&'a str, &'a str)>) {
+    let word = |v: &'a Value| match v {
+        Value::Str(s) => Some(&s[..]),
+        _ => None,
+    };
+    let by_tag = match get(m, "modes") {
+        Some(Value::Obj(o)) => o.iter().filter_map(|(k, v)| Some((&k[..], word(v)?))).collect(),
+        _ => Vec::new(),
+    };
+    (get(m, "mode").and_then(word), by_tag)
 }
 
 impl RuleSet {
@@ -1816,6 +1862,7 @@ impl RuleSet {
             rules: Vec::new(),
             request: Vec::new(),
             disabled: Vec::new(),
+            unanswered: None,
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -1889,6 +1936,7 @@ impl RuleSet {
             rules: Vec::new(),
             request: Vec::new(),
             disabled: Vec::new(),
+            unanswered: None,
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -1942,6 +1990,14 @@ impl RuleSet {
         }
         set.disabled = set.rules.iter().filter(|r| r.disabled).map(|r| r.id).collect();
         set.rules.retain(|r| !r.disabled);
+        // one word for all that was not said: a second one would repeat it
+        for r in set.rules.iter().filter(|r| r.unanswered.is_some()) {
+            match (&set.unanswered, r.unanswered) {
+                (None, Some(modes)) => set.unanswered = Some(Unanswered { id: r.id, modes }),
+                _ => set.not_loaded.push((r.id.to_string(), "phase unanswered: one rule at most".into())),
+            }
+        }
+        set.rules.retain(|r| r.unanswered.is_none());
         // only the rules that are left take of what the search of the whole body has for all
         for (id, why) in whole::too_much(&set.rules, env.automata.get()) {
             set.rules.retain(|r| r.id != id);
@@ -2187,7 +2243,8 @@ impl RuleSet {
 
     /// Whether the engine runs this rule: not one that is disabled.
     pub fn is_loaded(&self, id: u32) -> bool {
-        self.rules.iter().chain(&self.request).any(|r| r.id == id)
+        let on = |u: &Unanswered| u.id == id;
+        self.rules.iter().chain(&self.request).any(|r| r.id == id) || self.unanswered.as_ref().is_some_and(on)
     }
 
     pub fn is_disabled(&self, id: u32) -> bool {
@@ -2196,7 +2253,7 @@ impl RuleSet {
 
     /// How many rules of the file it took, the disabled ones with them.
     pub fn loaded(&self) -> usize {
-        self.rules.len() + self.request.len() + self.disabled.len()
+        self.rules.len() + self.request.len() + self.disabled.len() + usize::from(self.unanswered.is_some())
     }
 
     /// The load line's text (the module logs it at warn, so `-t` prints it):
@@ -2268,6 +2325,7 @@ impl RuleSet {
             ..Run::new(req, budget)
         };
         let (mut hits, mut nr) = (Vec::new(), Vec::new());
+        let mut why = unanswered::Why::default();
         for (i, r) in self.rules.iter().enumerate() {
             if on[i] == 0 {
                 continue;
@@ -2275,8 +2333,10 @@ impl RuleSet {
             // what the whole body was searched for is known by now
             if run.spent.get() && r.whole().next().is_none() {
                 nr.push(r.id);
+                why.budget.push(r.id);
                 continue;
             }
+            run.ours.set(false);
             let [near, far] = run.rule(i, r, on[i]);
             // the line may hold a match past the window next to `nr=`, which
             // then speaks of the window: never one inside it. Nothing in the
@@ -2284,6 +2344,12 @@ impl RuleSet {
             // `nr=` too
             if matches!((&near, &far), (Ans::Unread, _) | (Ans::No, Ans::Unread)) {
                 nr.push(r.id);
+                match (run.spent.get(), run.ours.get()) {
+                    (true, _) => why.budget.push(r.id),
+                    (_, false) => why.body.push(r.id),
+                    // what cfm-edge did not have says nothing of the sender
+                    _ => {}
+                }
             }
             for a in [near, far] {
                 if let Ans::Hit(h) = a {
@@ -2291,6 +2357,7 @@ impl RuleSet {
                 }
             }
         }
+        hits.extend(self.unanswered.as_ref().and_then(|u| u.hit(&why)));
         (hits, nr)
     }
 
@@ -2465,6 +2532,8 @@ pub(crate) struct Run<'r, 'a> {
     /// own, so that an input chosen against one leaves the other rules theirs.
     rx: Cell<usize>,
     spent: Cell<bool>,
+    /// The rule asked now lacks bytes that cfm-edge did not keep or read, whoever sent them.
+    ours: Cell<bool>,
     /// [`Cond::made`]'s, and whether each is still the value's own bytes but for
     /// their case; None inside: a transform could not read it
     made: Vec<OnceCell<Option<(Cow<'a, [u8]>, bool)>>>,
@@ -2486,6 +2555,7 @@ impl<'r, 'a> Run<'r, 'a> {
             left: Cell::new(budget),
             rx: Cell::new(budget),
             spent: Cell::new(false),
+            ours: Cell::new(false),
             made: Vec::new(),
             texts: None,
             named: Vec::new(),
@@ -2509,6 +2579,12 @@ impl<'r, 'a> Run<'r, 'a> {
             rx: Cell::new(budget.min(BUDGET)),
             ..Run::new(req, budget)
         }
+    }
+
+    /// `Unread` for want of bytes: no word on the request.
+    fn lacking<T>(&self) -> Ans<T> {
+        self.ours.set(true);
+        Ans::Unread
     }
 
     /// Pay for `n` bytes of work; false when the request has used its share.
@@ -2639,11 +2715,11 @@ impl<'r, 'a> Run<'r, 'a> {
     /// first of its targets that has something there, the match that ends first.
     fn whole(&self, i: usize, n: usize, c: &Cond, past: bool) -> Ans<Match> {
         let Some(w) = self.req.whole.filter(|w| w.read(i, self.req.body_len)) else {
-            return Ans::Unread;
+            return self.lacking();
         };
         for (k, t) in c.targets.iter().enumerate() {
             if let (true, Body::Unread) = (t.parts(), self.req.body) {
-                return Ans::Unread;
+                return self.lacking();
             }
             if let Some(f) = w.found(i, n, k, past) {
                 return Ans::Hit(Match {
@@ -2679,9 +2755,9 @@ impl<'r, 'a> Run<'r, 'a> {
                 self.test(c, t, v, None)
             };
             let ans = match t {
-                Target::RawHead if !self.has(RAW_HEAD) => Ans::Unread,
+                Target::RawHead if !self.has(RAW_HEAD) => self.lacking(),
                 Target::RawHead => one(&req.raw[..req.raw.len().min(RAW_HEAD)], Some(0)),
-                Target::Raw if !self.has(c.raw_upto) => Ans::Unread,
+                Target::Raw if !self.has(c.raw_upto) => self.lacking(),
                 Target::Raw => one(&req.raw[..req.raw.len().min(c.raw_upto)], Some(0)),
                 Target::Header(n) => match self.header(n.as_ref(), c.names.get(i).copied().flatten()) {
                     None => Ans::Unread,
@@ -2693,7 +2769,7 @@ impl<'r, 'a> Run<'r, 'a> {
                         a => a,
                     },
                 },
-                Target::BodyStatus if req.body_status == BodyStatus::Unread => Ans::Unread,
+                Target::BodyStatus if req.body_status == BodyStatus::Unread => self.lacking(),
                 Target::BodyStatus => one(req.body_status.as_str().as_bytes(), None),
                 Target::Method => one(self.asked.map_or(b"", |q| q.method), None),
                 Target::ContentType if !self.pay_header(b"content-type") => Ans::Unread,
@@ -2794,9 +2870,9 @@ impl<'r, 'a> Run<'r, 'a> {
     fn parts(&self, c: &Cond, t: &Target) -> Ans<Match> {
         let raw = &self.req.raw[..self.req.raw.len().min(c.parts_upto)];
         match self.req.body {
-            Body::Unread => Ans::Unread,
+            Body::Unread => self.lacking(),
             Body::Other => Ans::No,
-            _ if !self.has(c.parts_upto) => Ans::Unread,
+            _ if !self.has(c.parts_upto) => self.lacking(),
             Body::Parts(ps) | Body::SomeParts(ps) => {
                 for p in ps.iter().filter(|p| p.start < c.parts_upto) {
                     if !self.pay(STEP) {

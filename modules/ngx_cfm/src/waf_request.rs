@@ -46,8 +46,9 @@
 //! and none hit, the answer of nearly every request, and `out` need not be read. More: that many hits and rules not reported, in
 //! `out`, whose memory is this worker's and good until the next call. Less:
 //! nothing is reported and the Lua's rules decide: -1 there is no rule to ask
-//! (no `cfm_waf_rules`, or no worker), -2 not a call this engine knows, -3 more
-//! header lines than `max_headers`.
+//! (no `cfm_waf_rules`, or no worker), -2 not a call this engine knows. (-3, more header
+//! lines than `max_headers`, until engine 17: a sender chose that. Since 18 the first
+//! `max_headers` are read, as the caller reads them.)
 //!
 //! A later engine puts its fields behind these; `size` says which the caller has.
 
@@ -63,7 +64,6 @@ use crate::waf::{WORKER_SET, headers};
 
 const NO_RULES: c_int = -1;
 const BAD_CALL: c_int = -2;
-const MORE_HEADERS: c_int = -3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -201,9 +201,9 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             true => (None, None, None, 0),
             false => ((*q).client.get(), (*q).peer.get(), (*q).facts.get(), (*q).client_flags),
         };
-        let hs = headers(r);
-        if (*q).max_headers != 0 && hs.len() > (*q).max_headers as usize {
-            return MORE_HEADERS;
+        let mut hs = headers(r);
+        if (*q).max_headers != 0 {
+            hs.truncate((*q).max_headers as usize);
         }
         let a = set.ask(&Asked {
             method: (*q).method.get().unwrap_or_default(),

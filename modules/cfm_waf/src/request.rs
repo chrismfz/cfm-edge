@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::rules::{Ans, Run};
 use crate::texts::Texts;
+use crate::unanswered::Why;
 use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
@@ -156,6 +157,7 @@ impl RuleSet {
         };
         let Some((seen, gate)) = seen else {
             out.unread.extend(self.request.iter().map(|r| r.id));
+            self.unsaid(&mut out);
             return out;
         };
         let run = Run::asked(self, q, &req, &texts, budget);
@@ -177,7 +179,29 @@ impl RuleSet {
                 at.set(at.get() + 1);
             }
         }
+        self.unsaid(&mut out);
         out
+    }
+
+    /// The hit on the rules that could not say ([`crate::unanswered`]).
+    fn unsaid(&self, out: &mut Answer) {
+        let Some(u) = self.unanswered.as_ref().filter(|_| !out.unread.is_empty()) else {
+            return;
+        };
+        let faulted = |id: u32| out.faults.iter().any(|(f, _)| *f == id);
+        let mut why = Why::default();
+        if faulted(SHARED) {
+            why.fault = out.unread.clone();
+        } else if !self.dropped.is(self.request.len()) {
+            for (i, r) in self.request.iter().enumerate().filter(|(_, r)| out.unread.contains(&r.id)) {
+                if faulted(r.id) {
+                    why.fault.push(r.id);
+                } else if !self.dropped.is(i) {
+                    why.budget.push(r.id);
+                }
+            }
+        }
+        out.hits.extend(u.hit(&why));
     }
 }
 
@@ -213,5 +237,16 @@ mod tests {
         }
         assert!((0..300).all(|_| s.dropped.fault(0) || s.dropped.0[0].load(Ordering::Relaxed) < FAULTS));
         assert!(s.dropped.is(0), "it does not come round to 0");
+        // and it is one hit of the rule on what was not said, while it is this request's fault
+        let last = r#"{"id": 614, "phase": "unanswered", "mode": "block"}"#;
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}, {last}]}}"#, rule(1)).as_bytes());
+        let tags = |method| -> Vec<String> {
+            let a = s.ask(&Asked { method, uri: Some(b"/"), ..Asked::default() });
+            a.hits.into_iter().map(|h| h.tag).collect()
+        };
+        for _ in 0..FAULTS {
+            assert_eq!(tags(b"FAULT"), ["FAULT"]);
+        }
+        assert!(tags(b"FAULT").is_empty() && tags(b"GET").is_empty());
     }
 }

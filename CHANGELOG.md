@@ -14,6 +14,11 @@ Fixed / Hardened / Security / Removed**.
   its visitors met the challenge again on every page. Off unless the config says so. The next
   CFM's does, with its Lua behind it, and **needs this cfm-edge**: upgrade cfm-edge before it, or
   both together.
+- **The native WAF engine, version 18: a request that a rule could not read is a hit of its own**
+  (NATIVE-WAF.md, "Engine 18"): it costs more work than a request may, its body can be read in
+  more than one way, or a rule failed on it. The next CFM's rule 614 challenges it; until then,
+  and with an older cfm-edge, nothing changes. And a request with more header lines than CFM
+  reads is no longer left to the Lua: the first ones are read.
 - **The native WAF engine, version 17: base64 opened in the whole body** (NATIVE-WAF.md,
   "Engine 17"). A rule can look for its words in what a field, a file or a JSON body holds in
   base64, and in base64 again, however large it is, without keeping the body. And

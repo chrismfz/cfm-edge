@@ -1,0 +1,1 @@
+{"id": 614, "name": "rule_unanswered", "mode": "challenge_v2", "hold": true, "description": "A request that a rule which acts could not be asked about: BUDGET (it costs too much), BODY (it can be read in two ways), FAULT (a rule panicked)", "rev": 1, "tags": ["WAF_UNREAD"], "engine_min": 18, "phase": "unanswered"}

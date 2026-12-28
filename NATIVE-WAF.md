@@ -758,7 +758,7 @@ refuses one without:
 - CFM has a reader for such rules: mode, family, position, early or late;
 - the resumed body is scanned too (an FFI call on the Lua's buffer: `cfm_waf_body_v1`,
   engine 16);
-- `nr=` for such a rule is an event of its own, never silence;
+- `nr=` for such a rule is an event of its own, never silence (engine 18: "Engine 18");
 - `edge_health` names a node that did not load it.
 
 Then it still starts at logonly, as every CFM rule does.
@@ -1492,6 +1492,41 @@ same limits a file, a layer counted apart.
 button's click. CFM acts on it, the engine only checks the word.
 
 A rule with either says `engine_min` 17.
+
+### Engine 18
+
+**`"phase": "unanswered"`: a rule on what the others could not say** (`cfm_waf/src/unanswered.rs`).
+A rule the engine does not report is no miss, and until now its Lua twin decided. Without a twin the
+request would pass, and some of the reasons are the sender's to bring about. So that is a hit
+like any other, with a mode, a tag, an exclude:
+
+```json
+{"id": 614, "name": "rule_unanswered", "mode": "challenge_v2", "tags": ["WAF_UNREAD"],
+ "engine_min": 18, "phase": "unanswered"}
+```
+
+- **The tag is the reason:** `BUDGET` (the request used up the work it may cost), `BODY` (its
+  body can be read in more than one way, or not as far as the rule asks), `FAULT` (a rule on the
+  request panicked; one on a body that came through nginx ends the worker, and the request
+  with it). `modes` may give each its own. Of several, the one with the strongest mode.
+- **Not for what is ours:** a body cfm-edge did not read or keep (`cfm_body off`), a header the
+  Lua changed since, and a rule that is no longer run in this worker after its third panic.
+  Those are named in `nr=` as before, and CFM says so to the operator. A hit there would be one
+  on every request.
+- **It names the rules** that could not say for what the request is, and CFM decides whether one
+  of them acts: a node may set another mode than the file's, a site may exclude a rule.
+- It has an `id`, `mode`, `modes`, `hold` and what is for people, and nothing to match with. One a file.
+- On a body it stands last in `$cfm_waf_hits`, the rules in `k=` and how many in `o=`
+  (`614:BODY;t=rules;k=402.415;o=2;past=0`); on a request it is the last hit of
+  `cfm_waf_request_v1`, the rules its value (`402,415`) and how many its number. No more than
+  fit in 64 bytes are named, so the count may be higher.
+- **On 16.4 million requests and 26 million rules asked about a body** on three nodes
+  (2026-12-21 to 28) no rule was in `nr=`: ordinary traffic does not meet it.
+
+**More header lines than the caller reads** were no answer at all (`-3`). A sender chose that.
+Now the first `max_headers` lines are read, as the Lua reads them; `header_flood` counts them.
+
+An engine before 18 leaves the rule out, as any that is for a later one.
 
 ## libinjection in shadow: `cfm_sqli_v1` (plan, 2026-12-22)
 
