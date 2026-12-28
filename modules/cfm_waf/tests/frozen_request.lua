@@ -1,5 +1,5 @@
 -- CFM's Lua twins of rules 104, 336, 410, 413, 602 and 612, as they were when CFM took them out
--- (chrismfz/cfm edge-native/0007-waf-request-rules has them too, with why and how to put them
+-- (chrismfz/cfm edge-native/0008-waf-request-rules has them too, with why and how to put them
 -- back). FROZEN: tests/request.rs compares the engine with them on made-up requests, and they
 -- never change. A rule that is changed on purpose leaves this file, and its line in
 -- lua_twins.lua and request.rs; its cases by hand stay.
