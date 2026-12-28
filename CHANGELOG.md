@@ -17,10 +17,9 @@ Fixed / Hardened / Security / Removed**.
 - **`cfm_waf_body_v1`: the native WAF reads a POST that was kept during a challenge.** Until
   now only CFM's Lua looked at the body of one. A CFM that does not call it is unaffected.
 - **`cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
-  by the edge** (NATIVE-CLEARANCE.md). A CFM from 2026.12.28 on compares them with its
-  Lua, and the one after it has no check of its own: **it needs this cfm-edge** (its packages
-  say so).
-  `make fuzz-clear` fuzzes the reader.
+  by the edge** (NATIVE-CLEARANCE.md). A CFM since the removal of
+  its own check (its `edge-native/0006-clearance-cookie`) has only this one: **it needs this
+  cfm-edge** (its packages say so). `make fuzz-clear` fuzzes the reader.
 - **`$cfm_syn`: the client's TCP SYN in CFM's own layout** (NATIVE-FP.md, "The
   SYN's own layout"): `mstnw/64240/1460/7/57/d`, the options as letters, then
   window, MSS, scale, TTL and flags.

@@ -421,8 +421,9 @@ if [ "$NGX_CFM" = 1 ]; then
     printf 'return "%s"\n' "$clr_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     clr_exp=$(($(date +%s) + 600)); clr_ip=203.0.113.77
     clr_mac="$(printf '1|%s|%s|example.com|web|bm9uY2U' "$clr_exp" "$clr_ip" | openssl dgst -sha256 -hmac "$clr_tok" -r | cut -d' ' -f1)"
-    clr_c="$(printf '{"v":"1","exp":%s,"ip":"%s","host":"example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$clr_exp" "$clr_ip" "$clr_mac" \
-        | base64 -w0 | tr '+/' '-_' | tr -d =)"
+    clr_make() { printf '{"v":"1","exp":%s,"ip":"%s","host":"example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$clr_exp" "$1" "$2" \
+        | base64 -w0 | tr '+/' '-_' | tr -d =; }
+    clr_c="$(clr_make "$clr_ip" "$clr_mac")"
     clr_get() { curl -s -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$1" -H 'Host: example.com' http://127.0.0.1:9080/clr | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true; }
     clr_ask() { clr_st="$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"clearance":{[^}]*}' || true)"; }
     clr_n() { grep -oE "\"$1\":[0-9]+" <<<"$clr_st" | cut -d: -f2 || true; }
@@ -434,8 +435,11 @@ if [ "$NGX_CFM" = 1 ]; then
         sleep 0.2
     done
     # by now the edge has the secret
-    clr_ask; clr_bad0="$(clr_n bad_sig)"; clr_ok0="$(clr_n ok)"
-    clr_dam="$(clr_get "${clr_c%??????}")"; clr_again="$(clr_get "${clr_new:-none}")"
+    clr_ask; clr_bad0="$(clr_n bad_sig)"; clr_ok0="$(clr_n ok)"; clr_ip0="$(clr_n ip_mismatch)"
+    # whole cookies, each wrong in one thing: its signature, and whose it is
+    clr_dam="$(clr_get "$(clr_make "$clr_ip" "$(tr 0-9a-f 1-9a-f0 <<<"$clr_mac")")")"
+    clr_other="$(clr_get "$(clr_make 203.0.113.78 "$clr_mac")")"
+    clr_again="$(clr_get "${clr_new:-none}")"
     clr_ask; echo "  clr   ${clr_st:-no clearance}"
     # an older base64 reads a token, which has no padding, and says it failed
     clr_raw="$(tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null || true)"
@@ -444,7 +448,8 @@ if [ "$NGX_CFM" = 1 ]; then
     check "clearance: the new one is the module's" \
         grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"203\.0\.113\.77","host":"example\.com","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' <<<"$clr_raw"
     check "clearance: and passes too" test -n "$clr_again" -a "$(clr_n ok)" = "$((${clr_ok0:-0} + 1))"
-    check "clearance: a damaged one is read, and does not" test -z "$clr_dam" -a "$(clr_n bad_sig)" = "$((${clr_bad0:-0} + 1))"
+    check "clearance: one with another signature is read, and does not" test -z "$clr_dam" -a "$(clr_n bad_sig)" = "$((${clr_bad0:-0} + 1))"
+    check "clearance: nor another visitor's" test -z "$clr_other" -a "$(clr_n ip_mismatch)" = "$((${clr_ip0:-0} + 1))"
     check "clearance: none was asked for and not made" test "$(clr_n not_made)" = 0
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
