@@ -10,7 +10,8 @@
 #   5     a string the caller does not give matches nothing, an empty one is read;
 #   6     a rule that panics: not reported for that request, the rules around it
 #         are, the worker lives, and after the third time it is not run again;
-#   7     a call it does not know (-2) and more header lines than asked for (-3);
+#   7     a call it does not know (-2), and more header lines than the caller reads: the
+#         first ones are read;
 #   8     a body's rules and a request's in one request, each in its own place;
 #   9     the other 17 rules on the line and the headers as nginx hands them over: the
 #         tag, the number and the value of each;
@@ -28,7 +29,8 @@
 #   17    YOOtheme's customizer: a tag of each, and what is an administrator's;
 #   18, 21  a login, XML-RPC and a wishlist: the tag, and what the number says;
 #   19    a client that is a proxy; and a caller of engine 13's, who does not say;
-#   20    what cfm_body says of a body, as the variable has it.
+#   20    what cfm_body says of a body, as the variable has it;
+#   22    rule 614: a rule that acts panicked, and is then not run any more.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -306,15 +308,17 @@ GET /t
         content_by_lua_block {
             local C = require("ffi").C
             ngx.say(ask{ size = 8 }, " ", ask{ out = 8 }, " ", C.cfm_waf_request_v1(nil, nil, nil), " ",
-                ask{ uri = "/.env", max = 3 }, " ", ask{ method = "GET", uri = "/.env", max = 4 }, " ",
+                ask{ method = "GET", uri = "/.env", max = 3 }, " ", ask{ method = "GET", uri = "/.env", max = 4 }, " ",
+                ask{ uri = "/", max = 1 }, " ",
                 ask{ size = 4096, uri = "/" })
         }
     }
---- user_files eval: ::rules(@::SIX)
+--- user_files eval
+::rules(@::SIX, '{"id": 7, "tag": "XB", "phase": "request", "where": [{"t": "header", "key": "x-b"}], "match": [{"op": "eq", "v": "2"}]}')
 --- raw_request eval
 ::get("/t", "X-A: 1", "X-B: 2")
 --- response_body
--2 -2 -2 -3 1 104:ENV=.env@0 0
+-2 -2 -2 1 104:ENV=.env@0 2 104:ENV=.env@0 7:XB=2@0 0 1 7:XB=2@0
 --- no_error_log
 [error]
 
@@ -618,3 +622,25 @@ my $far = ("x" x 33000) . '<?php system($_GET[1]);';
 ["X-Said: 1 502:AUTH_WP_LOGIN_HEAD#1", "X-Said: 1 502:AUTH_WP_LOGIN_HEAD", "X-Said: 0"]
 --- no_error_log
 [error]
+
+
+
+=== TEST 22: rule 614: a rule that acts panicked, and then is not run any more
+--- http_config eval: $::On
+--- config
+    location = /t {
+        content_by_lua_block {
+            for _, u in ipairs{"a", "fault", "fault", "fault", "fault"} do ngx.say(ask{ uri = u }) end
+        }
+    }
+--- user_files eval
+::rules(::on(2, "uri", $::FAULT), ::fixture("rule-614.json"))
+--- request
+GET /t
+--- response_body
+0
+2 614:FAULT#1=2@1 nr:2
+2 614:FAULT#1=2@1 nr:2
+2 614:FAULT#1=2@1 nr:2
+1 nr:2
+--- expects_crit

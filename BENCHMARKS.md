@@ -183,6 +183,21 @@ piece, the best of 25, twice each, one core at 2.6 GHz. Without and with the two
 - One figure is left out: a 1 MB form of one field read 15.0 ms without and 9.8 ms with them,
   which can only be the machine.
 
+## 2026-12-28: a rule on what the others could not say (engine 18, rule 614)
+
+The whole check at native, in a container's edge (as "The method" says), the engine and rules
+before and after, two runs of each in turn, on one core at 2.1 GHz. Rule 614 only does something
+when a rule had no answer, so nothing should move, and nothing did beyond the noise.
+
+| Request | engine 17, 137 rules | engine 18, 138 rules |
+|---|---:|---:|
+| GET, short query | 24, 25 µs | 25, 25 µs |
+| GET, 190-byte query | 29, 30 µs | 30, 31 µs |
+| login, 100 bytes | 80, 91 µs | 64, 66 µs |
+| JSON, 7 bytes | 47, 47 µs | 48, 50 µs |
+| form, 2 KB | 107, 146 µs | 113, 135 µs |
+| upload, 9 parts | 119, 155 µs | 142, 176 µs |
+
 ## 2026-12-28: base64 opened in the whole body (engine 17, rules 441 to 443)
 
 The scanner and the search alone, a body in 16 KB pieces, the best of 7 (300 for the two small

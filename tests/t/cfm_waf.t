@@ -65,6 +65,7 @@ sub fixture { my $f = "$FindBin::Bin/../../modules/cfm_waf/tests/fixtures/$_[0]"
     <$h> }
 our $R402 = join "", fixture("rule-402.json");
 our $R415 = join "", fixture("rule-415.json");
+our $R614 = join "", fixture("rule-614.json");
 our $R43x = join ",", map { join "", fixture("rule-$_.json") } 431, 436;
 our $R40x = join ",", map { join "", fixture("rule-$_.json") } 403, 404, 405, 412, 417, 439;
 our $R4names = join ",", map { join "", fixture("rule-$_.json") } 401, 414;
@@ -220,7 +221,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=17 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=18 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -316,7 +317,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=17 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=18 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -333,7 +334,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=17 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=18 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -379,7 +380,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=17 416=1 402=0 other=0 short=0
+v1=18 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1267,7 +1268,7 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 --- response_body_like eval
 [qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
 --- error_log eval
-qr/cfm_waf_rules \S+: engine=17 .* loaded=2 disabled=416$/m
+qr/cfm_waf_rules \S+: engine=18 .* loaded=2 disabled=416$/m
 --- no_error_log
 [error]
 
@@ -1368,5 +1369,44 @@ my $form = "application/x-www-form-urlencoded";
 --- response_body_like eval
 [qr/done=1 90014:FIELD;t=field;k=b;o=48012;past=1/, qr/done=1 90015:TWICE;t=field;k=b;o=\d+;past=1/, qr/done=1 90016:JSON;t=raw;o=48020;past=1/,
  qr/done=1\]$/, qr/^same hits=1 facts=\d 90014:FIELD;t=field;k=b;o=13;past=0/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 62: a rule that acts could not say: rule 614, where PHP may read other parts than the scanner
+--- http_config eval: $::BodyOn
+--- config eval: $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules($::R402, $::R416, $::R614)
+--- raw_requests eval
+[::post("/up", ::mp(['MAX_FILE_SIZE', undef, '9'], ['up', 'a.jpg', $::HIDES]), ct => $::MP),
+ ::post("/up", ::mp(['up', 'a.jpg', 'x']), ct => $::MP)]
+--- response_body_like eval
+[qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402 614:BODY;t=rules;k=402;o=1;past=0\]\n\z/, qr/\Ahits=\[v=1 set=\w{12} done=1\]\n\z/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 63: ... and not where cfm-edge itself did not read the body, nor read it as another type
+--- http_config eval: $::HttpConfig
+--- config eval
+$::Config . q(
+    location = /typed {
+        cfm_body on;
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.req.set_header("Content-Type", "multipart/form-data; boundary=b")
+            ngx.say("hits=[", ngx.var.cfm_waf_hits or "nil", "]")
+        }
+    }
+)
+--- user_files eval
+">>> rules.json\n" . ::rules($::R402, $::R416, $::R614)
+--- raw_requests eval
+[::post("/up", ::mp(['up', 'a.jpg', 'xx $_GET[1] <? yy']), ct => $::MP), ::post("/typed", "x" x 3000, ct => "text/plain")]
+--- response_body_like eval
+[qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402\]\n\z/, qr/\Ahits=\[v=1 set=\w{12} done=1 nr=402\]\n\z/]
 --- no_error_log
 [error]
