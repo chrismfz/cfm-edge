@@ -446,16 +446,23 @@ if [ "$NGX_CFM" = 1 ]; then
     # writes it). Every worker reads the file within 10 s: the answers of 12 s
     printf 'return { clearance_refresh = true, clearance_native = true }\n' >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"
     sleep 12
-    clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true)"
+    # the module writes its token in one order; the Lua's JSON in any, another in each
+    # process, so three in a row in that order are not the Lua's
+    clr_own=0
+    for _ in 1 2 3; do
+        clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true)"
+        ! tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null \
+            | grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"[^"]*","host":"[^"]*","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' || clr_own=$((clr_own + 1))
+    done
+    clr_ask; clr_before="$(clr_same)"
     clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"
+    clr_ask; clr_dam="$clr_dam:$(($(clr_same) - ${clr_before:-0}))"
     clr_again="$(clr_get "${clr_new:-none}" | grep -ic '^set-cookie: cfm_clearance=' || true)"
     clr_ask; echo "  clr   $clr_st"
     check "native clearance, deciding: it says so" grep -q '"decides":"native"' <<<"$clr_st"
     check "native clearance, deciding: the good cookie passes, and the one it makes" test -n "$clr_new" -a "$clr_again" = 1
-    # the module writes the version first; the Lua's JSON has an order of its own
-    check "native clearance, deciding: the new cookie is the module's" \
-        bash -c 'tr -- -_ +/ <<<"$1" | base64 -d 2>/dev/null | grep -q "^{\"v\":\"1\",\"exp\":[0-9]*,\"ip\":\"[^\"]*\",\"host\":\"[^\"]*\",\"scope\":\"web\",\"nonce\":\"[A-Za-z0-9_-]\{22\}\","' _ "$clr_new"
-    check "native clearance, deciding: the damaged one does not" test "$clr_dam" = 0
+    check "native clearance, deciding: the new cookies are the module's" test "$clr_own" = 3
+    check "native clearance, deciding: the damaged one is read, and does not" test "$clr_dam" = 0:1
     check "native clearance, deciding: no difference, no fault" \
         bash -c 'for k in differ mint_bad error; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$clr_st"
     rm -f "$R/lib/lua/cfm_bridge_token.lua" "$R/lib/lua/cfm_bridge_config.lua"
