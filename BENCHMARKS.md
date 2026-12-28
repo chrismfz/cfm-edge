@@ -241,28 +241,6 @@ While the two are compared, a question costs 0.35 to 0.6 µs more than the Lua's
 **What it does not show:** a gain anybody would notice. All of it together is about a thousandth of
 one core for the fleet; the reason for the move is an edge without Lua.
 
-## Earlier readings
-
-| Date | What | Result |
-|---|---|---|
-| 2026-12-25 | body rules only, 15 in shadow (container): GET / login / 2 KB form | 41 → 41 / 142 → 159 / 1301 → 1358 µs |
-| 2026-12-26 | the fleet's first day with 26, then 49 rules | 20.5 M body comparisons, 8.9 M requests, 0 disagreements |
-| 2026-12-27 | 89 request rules, Lua / native side alone (container): GET | 45–53 / 13–16 µs |
-| 2026-12-27 | the same, 190-byte query | 146–148 / 26–28 µs |
-| 2026-12-27 | the same, 2 KB form | 908–923 / 86 µs |
-
-## What we learnt about measuring
-
-- **A hot loop lies.** The engine alone in a tight loop looked 3 to 5 times faster than
-  inside a real edge, where its code and data are cold. Only runs in cfm-edge count.
-- **Reaching a rule costs more than running it.** 1 to 2 µs each, whether it could match or
-  not. Deciding first which rules can match at all is what made the engine fast on a GET.
-- **Look at what a test request trips.** Our 2 KB form went to `/x.php`, a webshell's name
-  for rule 410. It was a hit, both sides ran, and native looked only 22 % faster. The same
-  form on an ordinary path: 91 %.
-- **Measure the hostile case, not only the ordinary one.** A pattern that is fine on a page
-  can take seconds on 32 KB written for it; each rule has a budget and a timing test.
-
 ## 2026-12-29: the first six rules without their Lua
 
 **What:** the CPU time of one `waf.check()` with every rule at `native`, before and after CFM took
@@ -285,3 +263,25 @@ it. The gain comes when the last rule's Lua goes, and with it the texts it prepa
 
 From here on the column "lua" of `make bench-waf` is no longer the Lua alone: these six rules
 are the engine's there too.
+
+## Earlier readings
+
+| Date | What | Result |
+|---|---|---|
+| 2026-12-25 | body rules only, 15 in shadow (container): GET / login / 2 KB form | 41 → 41 / 142 → 159 / 1301 → 1358 µs |
+| 2026-12-26 | the fleet's first day with 26, then 49 rules | 20.5 M body comparisons, 8.9 M requests, 0 disagreements |
+| 2026-12-27 | 89 request rules, Lua / native side alone (container): GET | 45–53 / 13–16 µs |
+| 2026-12-27 | the same, 190-byte query | 146–148 / 26–28 µs |
+| 2026-12-27 | the same, 2 KB form | 908–923 / 86 µs |
+
+## What we learnt about measuring
+
+- **A hot loop lies.** The engine alone in a tight loop looked 3 to 5 times faster than
+  inside a real edge, where its code and data are cold. Only runs in cfm-edge count.
+- **Reaching a rule costs more than running it.** 1 to 2 µs each, whether it could match or
+  not. Deciding first which rules can match at all is what made the engine fast on a GET.
+- **Look at what a test request trips.** Our 2 KB form went to `/x.php`, a webshell's name
+  for rule 410. It was a hit, both sides ran, and native looked only 22 % faster. The same
+  form on an ordinary path: 91 %.
+- **Measure the hostile case, not only the ordinary one.** A pattern that is fine on a page
+  can take seconds on 32 KB written for it; each rule has a budget and a timing test.
