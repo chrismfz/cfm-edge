@@ -414,8 +414,8 @@ if [ "$NGX_CFM" = 1 ]; then
 fi
 
 # The clearance cookie (cfm_clear, NATIVE-CLEARANCE.md): one made here as CFM's daemon
-# makes it goes through CFM's whole config, and its Lua compares its own check and mint with
-# the module's (edge_health's native-clearance). A CFM without the comparison fails here.
+# makes it goes through CFM's whole config, where only the module can check it and make the
+# new one. A CFM that still has its own check fails here (no such counts).
 if [ "$NGX_CFM" = 1 ]; then
     clr_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$clr_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
@@ -423,50 +423,30 @@ if [ "$NGX_CFM" = 1 ]; then
     clr_mac="$(printf '1|%s|%s|example.com|web|bm9uY2U' "$clr_exp" "$clr_ip" | openssl dgst -sha256 -hmac "$clr_tok" -r | cut -d' ' -f1)"
     clr_c="$(printf '{"v":"1","exp":%s,"ip":"%s","host":"example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$clr_exp" "$clr_ip" "$clr_mac" \
         | base64 -w0 | tr '+/' '-_' | tr -d =)"
-    clr_get() { curl -s -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$1" -H 'Host: example.com' http://127.0.0.1:9080/clr || true; }
+    clr_get() { curl -s -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$1" -H 'Host: example.com' http://127.0.0.1:9080/clr | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true; }
     clr_ask() { clr_st="$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"clearance":{[^}]*}' || true)"; }
-    clr_same() { grep -oE '"same":[0-9]+' <<<"$clr_st" | cut -d: -f2; }
+    clr_n() { grep -oE "\"$1\":[0-9]+" <<<"$clr_st" | cut -d: -f2 || true; }
     clr_new=""; clr_st=""
     for _ in $(seq 1 20); do
-        clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' || true)"
+        clr_new="$(clr_get "$clr_c")"
         clr_ask
-        [ -n "$clr_new" ] && grep -q '"mint":[1-9]' <<<"$clr_st" && break
+        [ -n "$clr_new" ] && grep -q '"made":[1-9]' <<<"$clr_st" && break
         sleep 0.2
     done
-    # by now the edge has the secret: one damaged cookie, one more alike
-    clr_before="$(clr_same)"; clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"; clr_ask
-    echo "  clr   ${clr_st:-no clearance}"
-    check "native clearance: CFM's Lua takes the cookie and makes a new one" test -n "$clr_new"
-    check "native clearance: both refuse the damaged one" \
-        test "$(clr_same)" = "$((${clr_before:-0} + 1))" -a "$clr_dam" = 0
-    check "native clearance: each takes the other's new one" grep -q '"mint":[1-9]' <<<"$clr_st"
-    check "native clearance: no difference, no fault" \
-        bash -c 'for k in differ mint_bad error odd reason; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$clr_st"
-    # The same with the native side deciding (EDGE_CLEARANCE_NATIVE = 1, as the daemon
-    # writes it). Every worker reads the file within 10 s: the answers of 12 s
-    printf 'return { clearance_refresh = true, clearance_native = true }\n' >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"
-    sleep 12
-    # the module writes its token in one order; the Lua's JSON in any, another in each
-    # process, so three in a row in that order are not the Lua's
-    clr_own=0
-    for _ in 1 2 3; do
-        clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true)"
-        # an older base64 reads a token, which has no padding, and says it failed
-        clr_raw="$(tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null || true)"
-        ! grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"[^"]*","host":"[^"]*","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' <<<"$clr_raw" || clr_own=$((clr_own + 1))
-    done
-    clr_ask; clr_before="$(clr_same)"
-    clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"
-    clr_ask; clr_dam="$clr_dam:$(($(clr_same) - ${clr_before:-0}))"
-    clr_again="$(clr_get "${clr_new:-none}" | grep -ic '^set-cookie: cfm_clearance=' || true)"
-    clr_ask; echo "  clr   $clr_st"
-    check "native clearance, deciding: it says so" grep -q '"decides":"native"' <<<"$clr_st"
-    check "native clearance, deciding: the good cookie passes, and the one it makes" test -n "$clr_new" -a "$clr_again" = 1
-    check "native clearance, deciding: the new cookies are the module's" test "$clr_own" = 3
-    check "native clearance, deciding: the damaged one is read, and does not" test "$clr_dam" = 0:1
-    check "native clearance, deciding: no difference, no fault" \
-        bash -c 'for k in differ mint_bad error; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$clr_st"
-    rm -f "$R/lib/lua/cfm_bridge_token.lua" "$R/lib/lua/cfm_bridge_config.lua"
+    # by now the edge has the secret
+    clr_ask; clr_bad0="$(clr_n bad_sig)"; clr_ok0="$(clr_n ok)"
+    clr_dam="$(clr_get "${clr_c%??????}")"; clr_again="$(clr_get "${clr_new:-none}")"
+    clr_ask; echo "  clr   ${clr_st:-no clearance}"
+    # an older base64 reads a token, which has no padding, and says it failed
+    clr_raw="$(tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null || true)"
+    check "clearance: the module is there" grep -q '"available":true' <<<"$clr_st"
+    check "clearance: the daemon's cookie passes, and gets a new one" test -n "$clr_new" -a "$clr_new" != "$clr_c"
+    check "clearance: the new one is the module's" \
+        grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"203\.0\.113\.77","host":"example\.com","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' <<<"$clr_raw"
+    check "clearance: and passes too" test -n "$clr_again" -a "$(clr_n ok)" = "$((${clr_ok0:-0} + 1))"
+    check "clearance: a damaged one is read, and does not" test -z "$clr_dam" -a "$(clr_n bad_sig)" = "$((${clr_bad0:-0} + 1))"
+    check "clearance: none was asked for and not made" test "$(clr_n not_made)" = 0
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
 # One real pair, the daemon's snapshot with it, and TLS handshakes: for the

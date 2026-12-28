@@ -139,10 +139,12 @@ a canary**.
   old one. No CI job runs it: a shared runner's times say nothing.
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.
-- **FFI needs exported symbols.** OpenSSL is static, so `resty.sha256`
-  (cfm_clearance's HMAC backend on this edge) and every `ffi.C` user reach it
+- **FFI needs exported symbols.** OpenSSL is static, so every `ffi.C`
+  user (`resty.sha256`, and CFM's Lua calling `ngx_cfm`'s own functions) reaches it
   only because nginx links with `-Wl,-E`. The smoke test checks `nm -D` and a
-  sha256 vector. If they fail, clearance cookies fail on every node.
+  sha256 vector. `cfm_clear_check_v1` and `cfm_clear_mint_v1` are the only check of
+  CFM's clearance cookie since 2026-12-28 (NATIVE-CLEARANCE.md): without them, or with
+  their meaning changed, whoever solves the challenge meets it again, on every node.
 - **The package never takes the live edge's ports.** The placeholder
   `nginx.conf` listens on 127.0.0.1:9099 only. The unit has no `Conflicts=`
   (a stray start would stop openresty or angie) and is not enabled. Switching
