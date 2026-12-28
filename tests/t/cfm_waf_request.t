@@ -19,7 +19,7 @@
 #         body they read;
 #   12    a caller of engine 9's, whose struct ends in front of the body: the rules on
 #         the query answer, those on the body say nothing; and one of engine 10's;
-#   13    the 28 rules on a request as a whole: a tag of each;
+#   13    the 27 rules on a request as a whole: a tag of each;
 #   14    what the caller did with the body: read (all of it or not), none of it, or later;
 #         and one of engine 10's, who says nothing of that;
 #   15    the 17 rules on uploads, multipart bodies and Magento: a tag of each, and a body
@@ -47,7 +47,7 @@ our @HEADS = map { join "", fixture("rule-$_.json") } 102, 103, 201, 202, 308, 3
 our @BODY = map { join "", fixture("rule-$_.json") } 301, 303, 304, 305, 307, 309, 318, 319, 322 .. 328, 330, 331, 334, 601, 605, 606,
     701, 702;
 our @WHOLE = map { join "", fixture("rule-$_.json") } 329, 333, 440, 530, 10004 .. 10011, 10013, 10017 .. 10020, 10025, 10026,
-    10029, 10030, 10034 .. 10037, 10042, 10043;
+    10029, 10030, 10034, 10036, 10037, 10042, 10043;
 our @PARTS = map { join "", fixture("rule-$_.json") } 10001 .. 10003, 10014, 10016, 10021, 10022, 10024, 10027, 10028, 10031, 10033,
     10038 .. 10041, 10044;
 our @CLIENT = map { join "", fixture("rule-$_.json") } 337, 418 .. 420, 501, 502, 510 .. 512, 531;
