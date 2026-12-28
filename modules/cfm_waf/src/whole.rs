@@ -9,12 +9,20 @@
 //!
 //! One automaton serves all the rules on the raw bytes, one those on parts. Both
 //! are DFAs, so a byte costs one table look-up whatever the needles.
+//!
+//! A condition whose `tf` begins with `base64`, or has it twice, looks in what the values
+//! hold in base64, and in base64 again (engine 17, [`crate::unwrap`]): the decoders hand on
+//! what they make as it comes, to an automaton of its own a layer. A match ends where the
+//! character stands that gave its last byte.
+
+use std::cell::RefCell;
 
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::dfa::DFA;
 use aho_corasick::{Anchored, MatchKind, StartKind};
 
 use crate::rules::{Rule, RuleSet, Target, MAX_KEY};
+use crate::unwrap::{Decoder, Escapes, Mode, Out, Raw};
 
 /// The shortest needle: a shorter one is in every large upload by chance.
 pub(crate) const NEEDLE_MIN: usize = 5;
@@ -30,10 +38,18 @@ pub(crate) const STATE: usize = 1200;
 /// `aaaaa`, `aaaaaa`, ... The raw bytes and the parts have this many each.
 pub(crate) const ENDS: usize = 32;
 /// Targets in a file that search whole bodies: a request holds about 130 bytes
-/// for each.
+/// for each, and as many again for each decoder of those in base64.
 pub(crate) const TARGETS: usize = 1024;
 /// Needles, or lists of them, one condition needs together.
 pub(crate) const TOGETHER: usize = 64;
+/// How many times what a value holds is taken out of base64.
+pub(crate) const LAYERS: usize = 2;
+/// Bytes decoded at a time: a body put back comes in one piece.
+const CHUNK: usize = 4096;
+/// Of a value that comes in pieces smaller than this, so much waits to be decoded at once.
+const WAIT: usize = 512;
+/// A value of fewer characters holds no needle in base64.
+const SHORT: usize = (NEEDLE_MIN * 4).div_ceil(3);
 
 /// What a condition looks for: any needle of a `pm` is one thing found, each
 /// needle of a `pm_all` is one of its own.
@@ -43,6 +59,8 @@ pub(crate) struct Wanted {
     pub needles: Vec<(Vec<u8>, u32)>,
     /// the bits a match has
     pub all: u64,
+    /// how often the value is taken out of base64 first
+    pub layers: usize,
 }
 
 /// A target of a condition: where its needles must all be found in one value.
@@ -51,6 +69,7 @@ struct Slot {
     leg: usize,
     target: usize,
     all: u64,
+    layers: usize,
 }
 
 struct Index {
@@ -62,8 +81,9 @@ struct Index {
 /// Every whole-body needle of a loaded file.
 pub(crate) struct Search {
     slots: Vec<Slot>,
-    raw: Option<Index>,
-    parts: Option<Index>,
+    /// by how often a value is taken out of base64
+    raw: [Option<Index>; LAYERS + 1],
+    parts: [Option<Index>; LAYERS + 1],
 }
 
 /// A needle taken: for how many targets, and how many end where it does.
@@ -76,8 +96,8 @@ struct Room<'r> {
     bytes: usize,
     /// of the memory for the file's automata
     memory: usize,
-    /// on parts and on the raw bytes
-    used: [Vec<Used<'r>>; 2],
+    /// on parts and on the raw bytes, by the layer
+    used: [Vec<Used<'r>>; 2 * (LAYERS + 1)],
 }
 
 impl<'r> Room<'r> {
@@ -104,12 +124,13 @@ impl<'r> Room<'r> {
         if bytes * STATE > self.memory {
             return Err("scope whole: the file's rules leave too little memory".into());
         }
-        let had = [self.used[0].len(), self.used[1].len()];
+        let had = self.used.each_ref().map(Vec::len);
         let mut raised = Vec::new();
         for (_, w, ts) in rule.whole() {
             for raw in [false, true] {
                 let on = ts.iter().filter(|t| t.parts() != raw).count();
-                let used = &mut self.used[usize::from(raw)];
+                let of = 2 * w.layers + usize::from(raw);
+                let used = &mut self.used[of];
                 for (n, _) in w.needles.iter().filter(|_| on > 0) {
                     let (mut ends, mut most) = (on, 0);
                     for (i, (o, times, all)) in used.iter_mut().enumerate() {
@@ -118,16 +139,17 @@ impl<'r> Room<'r> {
                         } else if o.ends_with(n) {
                             *all += on;
                             most = most.max(*all);
-                            raised.push((raw, i, on));
+                            raised.push((of, i, on));
                         }
                     }
                     used.push((n, on, ends));
                     if ends.max(most) > ENDS {
-                        for (raw, i, on) in raised {
-                            self.used[usize::from(raw)][i].2 -= on;
+                        for (of, i, on) in raised {
+                            self.used[of][i].2 -= on;
                         }
-                        self.used[0].truncate(had[0]);
-                        self.used[1].truncate(had[1]);
+                        for (used, had) in self.used.iter_mut().zip(had) {
+                            used.truncate(had);
+                        }
                         return Err(format!(
                             "scope whole: more than {ENDS} needles end at one byte"
                         ));
@@ -189,17 +211,19 @@ impl Search {
     /// From the rules that loaded; None when none of them searches whole bodies.
     pub fn new(set: &RuleSet) -> Result<Option<Search>, String> {
         let mut slots = Vec::new();
-        let (mut raw, mut parts) = (Vec::new(), Vec::new());
+        let mut raw: [Vec<_>; LAYERS + 1] = Default::default();
+        let mut parts: [Vec<_>; LAYERS + 1] = Default::default();
         for (r, rule) in set.rules.iter().enumerate() {
             for (l, w, targets) in rule.whole() {
                 for (t, target) in targets.iter().enumerate() {
                     let on = if target.parts() { &mut parts } else { &mut raw };
-                    on.push((slots.len(), w));
+                    on[w.layers].push((slots.len(), w));
                     slots.push(Slot {
                         rule: r,
                         leg: l,
                         target: t,
                         all: w.all,
+                        layers: w.layers,
                     });
                 }
             }
@@ -207,36 +231,142 @@ impl Search {
         if slots.is_empty() {
             return Ok(None);
         }
-        let (raw, parts) = (index(&raw)?, index(&parts)?);
-        Ok(Some(Search { slots, raw, parts }))
+        let mut search = Search {
+            slots,
+            raw: Default::default(),
+            parts: Default::default(),
+        };
+        for l in 0..=LAYERS {
+            search.raw[l] = index(&raw[l])?;
+            search.parts[l] = index(&parts[l])?;
+        }
+        Ok(Some(search))
     }
 
     #[cfg(test)]
     fn memory(&self) -> usize {
-        let of = |i: &Option<Index>| i.as_ref().map_or(0, |i| i.dfa.memory_usage());
-        of(&self.raw) + of(&self.parts)
+        let all = self.raw.iter().chain(&self.parts).flatten();
+        all.map(|i| i.dfa.memory_usage()).sum()
     }
 }
 
-struct Stream {
-    sid: StateID,
-    /// the value being read, by number, and what of it a slot's condition has
-    value: u64,
-    seen: Vec<(u64, u64)>,
+/// The value being read.
+#[derive(Default)]
+struct Val {
+    /// its number
+    n: u64,
     file: bool,
     class: &'static str,
     key: Option<Vec<u8>>,
 }
 
-impl Stream {
-    fn new(i: &Index, slots: usize) -> Option<Stream> {
-        Some(Stream {
+/// Where a text read stands in its layer's automaton.
+struct State {
+    sid: StateID,
+    /// the last value a slot's condition had something of, and what; empty until one has
+    seen: Vec<(u64, u64)>,
+}
+
+impl State {
+    fn new(i: &Index) -> Option<State> {
+        Some(State {
             sid: i.dfa.start_state(Anchored::No).ok()?,
-            value: 1,
-            seen: vec![(0, 0); slots],
-            file: false,
-            class: "",
-            key: None,
+            seen: Vec::new(),
+        })
+    }
+
+    fn start(&mut self, i: &Index) {
+        if let Ok(sid) = i.dfa.start_state(Anchored::No) {
+            self.sid = sid;
+        }
+    }
+}
+
+/// What the decoders make, for the length of a call: a worker's, not a request's, which may
+/// stay open for minutes.
+#[derive(Default)]
+struct Scratch {
+    /// a raw body without JSON's escapes
+    plain: Out,
+    /// by decoder
+    outs: Vec<Out>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::default();
+}
+
+/// A decoder of a value, and who reads on what it makes.
+struct Decoded {
+    decoder: Decoder,
+    /// the layer below, or the value itself
+    from: Option<usize>,
+    layer: usize,
+    state: Option<State>,
+}
+
+/// One text and what it holds: the raw bytes, or a reading of the parts.
+struct Stream {
+    val: Val,
+    /// None where no rule reads the text as it is
+    state: Option<State>,
+    /// a decoder behind those that feed it
+    decoded: Vec<Decoded>,
+    /// of raw bytes that are JSON
+    escapes: Option<Escapes>,
+    /// of raw bytes whose type does not say so: whether they are is told by the first one
+    sniff: bool,
+    /// of a value that comes in small pieces, what the decoders have still to read
+    waits: Out,
+    /// the decoders have read of this value
+    begun: bool,
+}
+
+impl Stream {
+    /// None where no rule that is for this request reads it: `live` says so by the layer.
+    fn new(
+        by: &[Option<Index>; LAYERS + 1],
+        live: [bool; LAYERS + 1],
+        json: Option<bool>,
+    ) -> Option<Stream> {
+        let state = |l: usize| {
+            let i = by[l].as_ref().filter(|_| live[l])?;
+            State::new(i)
+        };
+        let deep = (0..=LAYERS).rev().find(|&l| live[l] && by[l].is_some())?;
+        let mut decoded: Vec<Decoded> = Vec::new();
+        for layer in 1..=deep {
+            let below: Vec<(Option<usize>, Mode)> = match layer {
+                1 => vec![(None, Mode::Run), (None, Mode::Php)],
+                // a run is read on in runs; the value as PHP reads it both ways
+                _ => (0..decoded.len())
+                    .filter(|&d| decoded[d].layer == layer - 1)
+                    .flat_map(|d| match decoded[d].decoder.mode() {
+                        Mode::Run => vec![(Some(d), Mode::Run)],
+                        Mode::Php => vec![(Some(d), Mode::Run), (Some(d), Mode::Php)],
+                    })
+                    .collect(),
+            };
+            for (from, mode) in below {
+                decoded.push(Decoded {
+                    decoder: Decoder::new(mode),
+                    from,
+                    layer,
+                    state: state(layer),
+                });
+            }
+        }
+        Some(Stream {
+            val: Val {
+                n: 1,
+                ..Val::default()
+            },
+            state: state(0),
+            escapes: (json == Some(true)).then(Escapes::default),
+            sniff: json == Some(false),
+            decoded,
+            waits: Out::default(),
+            begun: false,
         })
     }
 }
@@ -274,18 +404,22 @@ impl<'r> Whole<'r> {
         let on: Vec<bool> = on.iter().map(|&legs| legs != 0).collect();
         // a rule that is not for this request costs it nothing
         let live = |raw: bool| {
-            search
-                .slots
-                .iter()
-                .any(|s| on[s.rule] && set.rules[s.rule].target(s.leg, s.target).parts() != raw)
+            let mut live = [false; LAYERS + 1];
+            for s in search.slots.iter().filter(|s| on[s.rule]) {
+                if set.rules[s.rule].target(s.leg, s.target).parts() != raw {
+                    live[s.layers] = true;
+                }
+            }
+            live
         };
         let n = search.slots.len();
-        let stream = |i: &Option<Index>, raw| {
-            let i = i.as_ref().filter(|_| live(raw))?;
-            Stream::new(i, n)
-        };
-        let raw = stream(&search.raw, true);
-        let parts = [stream(&search.parts, false), stream(&search.parts, false)];
+        let json = headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(b"content-type"))
+            .any(|(_, v)| v.to_ascii_lowercase().windows(4).any(|w| w == b"json"));
+        let raw = Stream::new(&search.raw, live(true), Some(json));
+        let of = live(false);
+        let parts = [(); 2].map(|()| Stream::new(&search.parts, of, None));
         if raw.is_none() && parts[0].is_none() {
             return None;
         }
@@ -309,33 +443,32 @@ impl<'r> Whole<'r> {
     pub fn raw(&mut self, bytes: &[u8]) {
         let at = self.len;
         self.len += bytes.len() as u64;
-        if let (Some(i), Some(s)) = (&self.search.raw, &mut self.raw) {
-            feed(
-                self.set,
-                self.search,
-                i,
-                &self.on,
-                &mut self.found,
-                s,
-                None,
-                at,
-                bytes,
-            );
+        if let Some(s) = &mut self.raw {
+            let mut look = Look {
+                set: self.set,
+                search: self.search,
+                on: &self.on,
+                found: &mut self.found,
+                inside: None,
+            };
+            look.text(&self.search.raw, s, at, bytes);
         }
     }
 
     /// A part or a field PHP registers begins (`cfm_body::Tap::Part`).
     pub fn part(&mut self, inside: bool, file: bool, name: &[u8], class: &'static str) {
-        let (Some(i), Some(s)) = (&self.search.parts, &mut self.parts[usize::from(inside)]) else {
+        self.rest(inside);
+        let Some(s) = &mut self.parts[usize::from(inside)] else {
             return;
         };
-        if let Ok(sid) = i.dfa.start_state(Anchored::No) {
-            s.sid = sid;
+        if let (Some(i), Some(state)) = (&self.search.parts[0], &mut s.state) {
+            state.start(i);
         }
-        s.value += 1;
-        s.file = file;
-        s.class = class;
-        let key = s.key.get_or_insert_default();
+        s.begun = false;
+        s.val.n += 1;
+        s.val.file = file;
+        s.val.class = class;
+        let key = s.val.key.get_or_insert_default();
         key.clear();
         key.extend_from_slice(&name[..name.len().min(MAX_KEY)]);
     }
@@ -343,18 +476,48 @@ impl<'r> Whole<'r> {
     /// The next bytes of its value, the first at raw offset `at`
     /// (`cfm_body::Tap::Bytes`).
     pub fn bytes(&mut self, inside: bool, at: u64, bytes: &[u8]) {
-        if let (Some(i), Some(s)) = (&self.search.parts, &mut self.parts[usize::from(inside)]) {
-            feed(
-                self.set,
-                self.search,
-                i,
-                &self.on,
-                &mut self.found,
-                s,
-                Some(inside),
-                at,
-                bytes,
-            );
+        if let Some(s) = &mut self.parts[usize::from(inside)] {
+            let mut look = Look {
+                set: self.set,
+                search: self.search,
+                on: &self.on,
+                found: &mut self.found,
+                inside: Some(inside),
+            };
+            look.text(&self.search.parts, s, at, bytes);
+        }
+    }
+
+    /// What the decoders have still to read of the value.
+    fn rest(&mut self, inside: bool) {
+        if let Some(s) = &mut self.parts[usize::from(inside)] {
+            if s.begun || s.waits.bytes.len() >= SHORT {
+                let mut look = Look {
+                    set: self.set,
+                    search: self.search,
+                    on: &self.on,
+                    found: &mut self.found,
+                    inside: Some(inside),
+                };
+                look.waiting(&self.search.parts, s);
+            }
+            s.waits.clear();
+        }
+    }
+
+    /// The body is over: before it is asked what was found.
+    pub fn finish(&mut self) {
+        self.rest(false);
+        self.rest(true);
+        if let Some(s) = &mut self.raw {
+            let mut look = Look {
+                set: self.set,
+                search: self.search,
+                on: &self.on,
+                found: &mut self.found,
+                inside: None,
+            };
+            look.waiting(&self.search.raw, s);
         }
     }
 
@@ -380,61 +543,197 @@ impl<'r> Whole<'r> {
     }
 }
 
-/// `inside`: None for the raw bytes.
-#[allow(clippy::too_many_arguments)]
-fn feed(
-    set: &RuleSet,
-    search: &Search,
-    i: &Index,
-    on: &[bool],
-    found: &mut [[Option<Found>; 2]],
-    s: &mut Stream,
+/// The search of one piece of a text.
+struct Look<'a> {
+    set: &'a RuleSet,
+    search: &'a Search,
+    on: &'a [bool],
+    found: &'a mut [[Option<Found>; 2]],
+    /// None for the raw bytes
     inside: Option<bool>,
-    at: u64,
-    bytes: &[u8],
-) {
-    let mut sid = s.sid;
-    for (k, &b) in bytes.iter().enumerate() {
-        sid = i.dfa.next_state(Anchored::No, sid, b);
-        if !i.dfa.is_match(sid) {
-            continue;
+}
+
+impl Look<'_> {
+    fn text(&mut self, by: &[Option<Index>], s: &mut Stream, at: u64, bytes: &[u8]) {
+        if let (Some(i), Some(state)) = (&by[0], &mut s.state) {
+            self.feed(i, &s.val, state, bytes, |k| at + k as u64 + 1);
         }
-        let end = at + k as u64 + 1;
-        let past = end > set.window;
-        for m in 0..i.dfa.match_len(sid) {
-            for &(slot, bit) in &i.uses[i.dfa.match_pattern(sid, m).as_usize()] {
-                let sl = &search.slots[slot];
-                let wanted = on[sl.rule]
-                    && match set.rules[sl.rule].target(sl.leg, sl.target) {
-                        Target::File(f) => s.file && f.of_class(s.class),
-                        Target::Field => !s.file,
-                        _ => true,
-                    };
-                if !wanted {
-                    continue;
+        if s.decoded.is_empty() {
+            return;
+        }
+        if s.sniff {
+            if let Some(b) = bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+                s.sniff = false;
+                s.escapes = b"{[\"".contains(b).then(Escapes::default);
+            }
+        }
+        // small pieces wait for each other: a field comes in one for each of its escapes
+        if s.escapes.is_none() && bytes.len() < WAIT {
+            s.waits.bytes.extend_from_slice(bytes);
+            s.waits.ends.extend((1..=bytes.len() as u64).map(|k| at + k));
+            if s.waits.bytes.len() >= WAIT {
+                self.waiting(by, s);
+            }
+            return;
+        }
+        self.waiting(by, s);
+        for (n, piece) in bytes.chunks(CHUNK).enumerate() {
+            let at = at + (n * CHUNK) as u64;
+            self.decode(by, s, piece, |k| at + k as u64 + 1);
+        }
+    }
+
+    fn waiting(&mut self, by: &[Option<Index>], s: &mut Stream) {
+        if s.waits.bytes.is_empty() {
+            return;
+        }
+        let waits = std::mem::take(&mut s.waits);
+        self.decode(by, s, &waits.bytes, |k| waits.ends[k]);
+        s.waits = waits;
+        s.waits.clear();
+    }
+
+    /// What the piece adds to each decoder's text, the ones below first.
+    fn decode(
+        &mut self,
+        by: &[Option<Index>],
+        s: &mut Stream,
+        bytes: &[u8],
+        end_of: impl Fn(usize) -> u64,
+    ) {
+        SCRATCH.with_borrow_mut(|x| self.decode_into(x, by, s, bytes, end_of));
+    }
+
+    fn decode_into(
+        &mut self,
+        Scratch { plain, outs }: &mut Scratch,
+        by: &[Option<Index>],
+        s: &mut Stream,
+        bytes: &[u8],
+        end_of: impl Fn(usize) -> u64,
+    ) {
+        if outs.len() < s.decoded.len() {
+            outs.resize_with(s.decoded.len(), Out::default);
+        }
+        if !s.begun {
+            s.begun = true;
+            for (d, out) in s.decoded.iter_mut().zip(&mut *outs) {
+                d.decoder.reset(out);
+                // a photo is no value of base64; a file that is text may be
+                let binary = s.val.file && !matches!(s.val.class, "text" | "php");
+                if binary && d.decoder.mode() == Mode::Php && d.from.is_none() {
+                    d.decoder.skip();
                 }
-                let seen = &mut s.seen[slot];
-                if seen.0 != s.value {
-                    *seen = (s.value, 0);
-                }
-                seen.1 |= bit;
-                if seen.1 != sl.all {
-                    continue;
-                }
-                // the first in the body, in whatever order the readings are heard
-                let f = &mut found[slot][usize::from(past)];
-                let inside = inside == Some(true);
-                if f.as_ref().is_none_or(|f| (end, inside) < (f.end, f.inside)) {
-                    *f = Some(Found {
-                        end,
-                        inside,
-                        key: s.key.clone(),
-                    });
+                if let (Some(i), Some(state)) = (&by[d.layer], &mut d.state) {
+                    state.start(i);
                 }
             }
         }
+        if let Some(escapes) = &mut s.escapes {
+            plain.clear();
+            for (k, &b) in bytes.iter().enumerate() {
+                match escapes.read(b) {
+                    Raw::Byte(b) => plain.put(b, end_of(k)),
+                    Raw::Quote => plain.start(),
+                    Raw::Nothing => {}
+                }
+            }
+        }
+        for n in 0..s.decoded.len() {
+            let d = &mut s.decoded[n];
+            let (below, out) = outs.split_at_mut(n);
+            let out = &mut out[0];
+            out.clear();
+            let from = match (d.from, &s.escapes) {
+                (Some(from), _) => Some(&below[from]),
+                (None, Some(_)) => Some(&*plain),
+                (None, None) => None,
+            };
+            match from {
+                None => d
+                    .decoder
+                    .push(bytes, &end_of, out),
+                Some(from) => {
+                    let mut k = 0;
+                    for (start, end) in from.pieces() {
+                        if start {
+                            d.decoder.reset(out);
+                        }
+                        let ends = &from.ends[k..end];
+                        d.decoder.push(&from.bytes[k..end], |k| ends[k], out);
+                        k = end;
+                    }
+                }
+            }
+            let (Some(i), Some(state)) = (&by[d.layer], &mut d.state) else {
+                continue;
+            };
+            let mut k = 0;
+            for (start, end) in out.pieces() {
+                if start {
+                    state.start(i);
+                }
+                let ends = &out.ends[k..end];
+                self.feed(i, &s.val, state, &out.bytes[k..end], |n| ends[n]);
+                k = end;
+            }
+        }
     }
-    s.sid = sid;
+
+    fn feed(
+        &mut self,
+        i: &Index,
+        val: &Val,
+        s: &mut State,
+        bytes: &[u8],
+        end_of: impl Fn(usize) -> u64,
+    ) {
+        let mut sid = s.sid;
+        for (k, &b) in bytes.iter().enumerate() {
+            sid = i.dfa.next_state(Anchored::No, sid, b);
+            if !i.dfa.is_match(sid) {
+                continue;
+            }
+            let end = end_of(k);
+            let past = end > self.set.window;
+            for m in 0..i.dfa.match_len(sid) {
+                for &(slot, bit) in &i.uses[i.dfa.match_pattern(sid, m).as_usize()] {
+                    let sl = &self.search.slots[slot];
+                    let wanted = self.on[sl.rule]
+                        && match self.set.rules[sl.rule].target(sl.leg, sl.target) {
+                            Target::File(f) => val.file && f.of_class(val.class),
+                            Target::Field => !val.file,
+                            _ => true,
+                        };
+                    if !wanted {
+                        continue;
+                    }
+                    if s.seen.is_empty() {
+                        s.seen.resize(self.search.slots.len(), (0, 0));
+                    }
+                    let seen = &mut s.seen[slot];
+                    if seen.0 != val.n {
+                        *seen = (val.n, 0);
+                    }
+                    seen.1 |= bit;
+                    if seen.1 != sl.all {
+                        continue;
+                    }
+                    // the first in the body, in whatever order the readings are heard
+                    let f = &mut self.found[slot][usize::from(past)];
+                    let inside = self.inside == Some(true);
+                    if f.as_ref().is_none_or(|f| (end, inside) < (f.end, f.inside)) {
+                        *f = Some(Found {
+                            end,
+                            inside,
+                            key: val.key.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        s.sid = sid;
+    }
 }
 
 #[cfg(test)]

@@ -82,6 +82,9 @@ fn run_as(set: &RuleSet, ct: &[u8], body: &[u8], n: usize, budget: usize, off: b
         }
     }
     let facts = s.finish();
+    if let Some(w) = &whole {
+        w.borrow_mut().finish();
+    }
     let parts: Vec<Part> = facts
         .ranges
         .iter()
@@ -902,4 +905,321 @@ fn as_a_plain_search_finds_it() {
         near > 10_000 && far > 3_000 && some > 100,
         "{near} {far} {some}"
     );
+}
+
+// `base64` before `lowercase` (engine 17)
+
+fn b64(s: &[u8]) -> Vec<u8> {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    for c in s.chunks(3) {
+        let n = c.iter().fold(0u32, |n, &b| n << 8 | u32::from(b)) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] } else { b'=' });
+        }
+    }
+    out
+}
+
+/// A rule on what `t` holds in base64, `layers` times over.
+fn deep(id: u32, t: &str, layers: usize, ops: &str) -> String {
+    on(id, t, ops).replace(r#"["lowercase"]"#, &format!("[{}\"lowercase\"]", "\"base64\", ".repeat(layers)))
+}
+
+const JSON: &[u8] = b"application/json";
+const NEEDLE: &[u8] = b"<?php system(1);";
+
+fn hits(set: &RuleSet, ct: &[u8], body: &[u8]) -> Vec<(u32, bool, usize)> {
+    tokens(set, ct, body);
+    run(set, ct, body, 1 << 20).hits.iter().map(|h| (h.id, h.past, h.offset)).collect()
+}
+
+#[test]
+fn base64_in_a_value() {
+    let set = load(
+        99,
+        &[
+            &deep(1, r#"{"t": "field"}"#, 1, &pm("<?php")),
+            &deep(2, r#"{"t": "field"}"#, 2, &pm("<?php")),
+            &deep(3, r#"{"t": "file"}"#, 1, &pm("<?php")),
+            &deep(4, r#"{"t": "raw"}"#, 1, &pm("<?php")),
+            &deep(5, r#"{"t": "raw"}"#, 2, &pm("<?php")),
+            &on(6, r#"{"t": "field"}"#, &pm("<?php")),
+        ],
+    );
+    let ids = |ct: &[u8], b: &[u8]| {
+        let mut v: Vec<u32> = hits(&set, ct, b).iter().map(|h| h.0).collect();
+        v.dedup();
+        v
+    };
+    let (once, twice) = (b64(NEEDLE), b64(&b64(NEEDLE)));
+    let form = |v: &[u8]| {
+        let mut b = b"n=x&a=".to_vec();
+        for &c in v {
+            b.extend(format!("%{c:02x}").bytes());
+        }
+        b
+    };
+    assert_eq!(ids(UE, &form(NEEDLE)), [6]);
+    assert_eq!(ids(UE, &form(&once)), [1, 4][..1]);
+    assert_eq!(ids(UE, &form(&twice)), [2]);
+    // three times is not looked into
+    assert_eq!(ids(UE, &form(&b64(&twice))), Vec::<u32>::new());
+    // in code, in a data: URI, in what another layer holds
+    let code = [b"eval(base64_decode('", &once[..], b"'));"].concat();
+    assert_eq!(ids(UE, &form(&code)), [1]);
+    assert_eq!(ids(UE, &form(&b64(&code))), [2]);
+    let inner = [br#"{"cmd":"echo "#, &once[..], br#" | base64 -d > a.php"}"#].concat();
+    assert_eq!(ids(UE, &form(&b64(&inner))), [2]);
+    // what PHP skips
+    let mut junk = once.clone();
+    junk.insert(2, b'!');
+    junk.insert(7, b' ');
+    assert_eq!(ids(UE, &form(&junk)), [1]);
+    assert_eq!(ids(UE, &form(&b64(&junk))), [2]);
+    // a file and a field of a multipart body: the raw bytes hold it as well
+    let mp = |head, v: &[u8]| [part(head, v), b"--b--\r\n".to_vec()].concat();
+    assert_eq!(ids(MP, &mp("name=a", &once)), [1, 4]);
+    assert_eq!(ids(MP, &mp("name=a; filename=b", &once)), [3, 4]);
+    assert_eq!(ids(MP, &mp("name=a", &twice)), [2, 5]);
+    // JSON as PHP writes it, and its other spellings
+    let json = |v: &[u8]| [br#"{"q\"x":1,"a":""#, v, br#""}"#].concat();
+    let esc = |v: &[u8], from: &str, to: &str| String::from_utf8_lossy(v).replace(from, to).into_bytes();
+    let slashed = b64(b"\xff\xff\xff???<?php system(1);");
+    assert!(slashed.contains(&b'/'));
+    assert_eq!(ids(JSON, &json(&once)), [4]);
+    assert_eq!(ids(JSON, &json(&esc(&slashed, "/", "\\/"))), [4]);
+    assert_eq!(ids(JSON, &json(&esc(&slashed, "/", "\\u002f"))), [4]);
+    assert_eq!(ids(JSON, &json(&esc(&once, "w", "\\u0077"))), [4]);
+    assert_eq!(ids(JSON, &json(&junk)), [4]);
+    assert_eq!(ids(JSON, &json(&twice)), [5]);
+    // much of it in front, and in the layer below
+    let junk = [&[b' '; 64][..], &junk, b"!!"].concat();
+    assert_eq!(ids(UE, &form(&junk)), [1]);
+    assert_eq!(ids(UE, &form(&b64(&junk))), [2]);
+    assert_eq!(ids(JSON, &json(&junk)), [4]);
+    // a file that is text, and one that is not
+    let file = |v: &[u8]| mp("name=a; filename=b.txt", v);
+    let mut spaced = once.clone();
+    spaced.insert(9, b'!');
+    assert!(ids(MP, &file(&spaced)).contains(&3));
+    // a text that is no JSON has no strings and no escapes, one that opens as JSON has
+    let quote = [&once[..5], b"\"", &once[5..9], b"\\n", &once[10..]].concat();
+    assert_eq!(ids(b"text/plain", &[&once[..5], b"\"", &once[5..]].concat()), [4]);
+    assert_eq!(ids(b"text/plain", &json(&esc(&once, "w", "\\u0077"))), [4]);
+    // PHP skips the `\\` and reads the `n`
+    assert_eq!(ids(b"text/plain", &quote), [4]);
+    let folded = [&once[..8], b"\\r\\n", &once[8..]].concat();
+    assert_eq!(ids(JSON, &json(&folded)), [4]);
+}
+
+#[test]
+fn base64_past_the_window() {
+    let set = load(200, &[&deep(1, r#"{"t": "field"}"#, 1, &pm("<?php")), &deep(2, r#"{"t": "field"}"#, 2, &pm("<?php"))]);
+    // `<?php` is there with the seventh character
+    let b = [b"a=".to_vec(), b64(NEEDLE), b"&b=".to_vec(), vec![b'.'; 300], b64(NEEDLE)].concat();
+    let at = b.len() - b64(NEEDLE).len();
+    assert_eq!(hits(&set, UE, &b), [(1, false, 9), (1, true, at + 7)]);
+    // megabytes of it, and a chunk that is cut anywhere
+    let b = [b"a=".to_vec(), b64(&vec![b'x'; 300_000]), b64(NEEDLE)].concat();
+    assert_eq!(hits(&set, UE, &b), [(1, true, b.len() - b64(NEEDLE).len() + 7)]);
+}
+
+/// The field a match is in is named, though it is read on only when the next one begins.
+#[test]
+fn base64_names_its_field() {
+    let set = load(99, &[&deep(1, r#"{"t": "field"}"#, 1, &pm("<?php"))]);
+    let b = [b"a=1&hit=".to_vec(), b64(b"<?php"), b"&after=2".to_vec()].concat();
+    assert_eq!(tokens(&set, UE, &b), "1:T1;t=field;k=hit;o=15;past=0");
+    let b = [part("name=hit", &b64(b"<?php")), part("name=f; filename=x", b"2"), b"--b--\r\n".to_vec()].concat();
+    assert_eq!(tokens(&set, MP, &b), format!("1:T1;t=field;k=hit;o={};past=0", end_of(&b, b"PD9waHA")));
+}
+
+/// JSON's strings, against decoding them plainly: each as PHP does, and the runs of the text.
+#[test]
+fn base64_in_json_as_plain_decoding_finds_it() {
+    let any = r#"{"op": "pm", "v": ["abcab", "bcabc"]}"#;
+    let set = load(120, &[&deep(1, r#"{"t": "raw"}"#, 1, any), &deep(2, r#"{"t": "raw"}"#, 2, any)]);
+    let mut r = Rng(0x2545F4914F6CDD1D);
+    let mut some = 0;
+    for _ in 0..10_000 {
+        // the text, and what each of its characters is where it ends
+        let (mut b, mut plain) = (Vec::new(), Text::new());
+        let put = |b: &mut Vec<u8>, plain: &mut Text, s: &[u8], c: u8| {
+            b.extend_from_slice(s);
+            plain.push((c, b.len()));
+        };
+        put(&mut b, &mut plain, b"[", b'[');
+        for _ in 0..1 + r.below(4) {
+            put(&mut b, &mut plain, b"\"", b'"');
+            for _ in 0..r.below(4) {
+                let words = [&b"abcab"[..], b"bcabc", b"?>?>?>", b"....abababcabca"];
+                let mut v = b64(&[words[r.below(4)], words[r.below(4)]].concat());
+                if r.below(3) == 0 {
+                    v = b64(&v);
+                }
+                if r.below(3) == 0 {
+                    v.insert(r.below(v.len()), b"!\n=/ "[r.below(5)]);
+                }
+                for c in v {
+                    match (c, r.below(4)) {
+                        (b'/', 0) => put(&mut b, &mut plain, b"\\/", c),
+                        (b'\n', _) => put(&mut b, &mut plain, b"\\n", c),
+                        (_, 0) if r.below(9) == 0 => put(&mut b, &mut plain, format!("\\u{c:04x}").as_bytes(), c),
+                        _ => put(&mut b, &mut plain, &[c], c),
+                    }
+                }
+            }
+            put(&mut b, &mut plain, b"\"", b'"');
+            put(&mut b, &mut plain, b",", b',');
+        }
+        let strings: Vec<Text> = plain.split(|c| c.0 == b'"').map(<[_]>::to_vec).collect();
+        let mut want: Vec<(u32, bool, usize)> = Vec::new();
+        let mut take = |id: u32, t: &Text| {
+            let v = Val { file: false, class: "", key: vec![], bytes: t.iter().map(|x| x.0).collect(), ends: t.iter().map(|x| x.1).collect() };
+            want.extend(ends(&v, &[&[b"abcab", b"bcabc"]]).into_iter().map(|e| (id, e > 120, e)));
+        };
+        for s in &strings {
+            let (runs, all) = opened(s, true);
+            let all = all.unwrap();
+            runs.iter().chain([&all]).for_each(|t| take(1, t));
+            runs.iter().for_each(|t| opened(t, false).0.iter().for_each(|t| take(2, t)));
+            let (runs, all) = opened(&all, true);
+            runs.iter().chain(&all).for_each(|t| take(2, t));
+        }
+        want.sort_unstable();
+        want.dedup_by_key(|w| (w.0, w.1));
+        let mut got = hits(&set, JSON, &b);
+        got.sort_unstable();
+        assert_eq!(got, want, "{}", String::from_utf8_lossy(&b));
+        some += usize::from(!want.is_empty());
+    }
+    assert!(some > 3000, "{some}");
+}
+
+#[test]
+fn base64_and_what_a_file_may_say() {
+    for (rule, why) in [
+        (deep(1, r#"{"t": "raw"}"#, 3, &pm("<?php")), "at most 2 times"),
+        (on(1, r#"{"t": "raw"}"#, &pm("<?php")).replace(r#"["lowercase"]"#, r#"["lowercase", "base64"]"#), "no other transform but base64 before it"),
+        (r#"{"id": 1, "tag": "X", "where": [{"t": "raw"}], "head": 9, "tf": ["base64"], "match": [{"op": "pm", "v": "abc"}]}"#.into(), "only with scope whole"),
+    ] {
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{rule}]}}"#).as_bytes());
+        assert!(s.not_loaded.len() == 1 && s.not_loaded[0].1.contains(why), "{:?}", s.not_loaded);
+    }
+}
+
+type Text = Vec<(u8, usize)>;
+
+/// What `v` holds in base64: its runs, and all of it as PHP takes it.
+fn opened(v: &Text, whole: bool) -> (Vec<Text>, Option<Text>) {
+    let digit = |c: u8, url: bool| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        b'-' if url => Some(62),
+        b'_' if url => Some(63),
+        _ => None,
+    };
+    let decode = |d: &[(u8, usize)]| -> Text {
+        d.chunks(4)
+            .flat_map(|q| {
+                let n = q.iter().fold(0u32, |n, &(v, _)| n << 6 | u32::from(v)) << (6 * (4 - q.len()));
+                (1..q.len()).map(move |i| ((n >> (24 - 8 * i)) as u8, q[i].1)).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let (mut runs, mut run) = (Vec::new(), Vec::new());
+    for &(c, e) in v {
+        match digit(c, true) {
+            Some(d) => run.push((d, e)),
+            None if b"\r\n\t".contains(&c) && run.len() % 4 == 0 => {}
+            None => runs.push(std::mem::take(&mut run)),
+        }
+    }
+    runs.push(run);
+    let runs = runs.iter().filter(|r| r.len() >= 16).map(|r| decode(r)).collect();
+    let mut all: Text = Vec::new();
+    for &(c, e) in v {
+        all.extend(digit(c, false).map(|d| (d, e)));
+    }
+    (runs, whole.then(|| decode(&all)))
+}
+
+/// Against decoding it all, plainly: random values of base64, of base64 of it, cut and
+/// mixed with what ends a run, what PHP skips and words.
+#[test]
+fn base64_as_plain_decoding_finds_it() {
+    let rules = [
+        deep(1, r#"{"t": "field"}"#, 1, r#"{"op": "pm", "v": ["abcab", "bcabc"]}"#),
+        deep(2, r#"{"t": "field"}"#, 2, r#"{"op": "pm", "v": ["abcab", "bcabc"]}"#),
+        deep(3, r#"{"t": "field"}"#, 1, r#"{"op": "pm_all", "v": ["ababa", "cabca"]}"#),
+    ];
+    let set = load(120, &rules.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut r = Rng(0x9E3779B97F4A7C15);
+    let (mut one, mut two) = (0, 0);
+    for _ in 0..20_000 {
+        let mut b = Vec::new();
+        for f in 0..1 + r.below(3) {
+            b.extend_from_slice(if f == 0 { b"n=" } else { b"&m=" });
+            for _ in 0..r.below(8) {
+                let some = |r: &mut Rng| (0..r.below(30)).map(|_| b"abcABC."[r.below(7)]).collect::<Vec<u8>>();
+                let words = [&b"abcab"[..], b"bcabc", b"xx", b"abababcabca"];
+                let mut v = match r.below(6) {
+                    0 => b64(&some(&mut r)),
+                    1 | 2 => b64(&[&some(&mut r)[..], words[r.below(4)], &some(&mut r)].concat()),
+                    3 => {
+                        let inner = b64(&[&some(&mut r)[..], words[r.below(4)], b"...."].concat());
+                        b64(&[&some(&mut r)[..], &b" ;'!\n"[r.below(5)..][..1], &inner, b"' "].concat())
+                    }
+                    4 => some(&mut r),
+                    _ => (0..r.below(4)).map(|_| b" .!\n\r=-_"[r.below(8)]).collect(),
+                };
+                if r.below(3) == 0 && !v.is_empty() {
+                    v.insert(r.below(v.len()), b"!\n=-/ "[r.below(6)]);
+                }
+                for c in v {
+                    if c.is_ascii_alphanumeric() {
+                        b.push(c)
+                    } else {
+                        b.extend(format!("%{c:02x}").bytes())
+                    }
+                }
+            }
+        }
+        let mut want: Vec<(u32, bool, usize)> = Vec::new();
+        let mut take = |id: u32, t: &Text, groups: &[&[&[u8]]]| {
+            let v = Val { file: false, class: "", key: vec![], bytes: t.iter().map(|x| x.0).collect(), ends: t.iter().map(|x| x.1).collect() };
+            want.extend(ends(&v, groups).into_iter().map(|e| (id, e > 120, e)));
+        };
+        const ANY: &[&[&[u8]]] = &[&[b"abcab", b"bcabc"]];
+        for v in values(UE, &b) {
+            let v: Text = v.bytes.iter().copied().zip(v.ends.iter().copied()).collect();
+            let (runs, all) = opened(&v, true);
+            let all = all.unwrap();
+            for t in runs.iter().chain([&all]) {
+                take(1, t, ANY);
+            }
+            // all the runs of a value are one text to a condition that needs two things
+            let runs_of: Text = runs.iter().flat_map(|r| r.iter().copied().chain([(0, 0)])).collect();
+            for t in [&runs_of, &all] {
+                take(3, t, &[&[b"ababa"], &[b"cabca"]]);
+            }
+            for t in &runs {
+                opened(t, false).0.iter().for_each(|t| take(2, t, ANY));
+            }
+            let (runs, all) = opened(&all, true);
+            runs.iter().chain(&all).for_each(|t| take(2, t, ANY));
+        }
+        want.sort_unstable();
+        want.dedup_by_key(|w| (w.0, w.1));
+        let mut got = hits(&set, UE, &b);
+        got.sort_unstable();
+        assert_eq!(got, want, "{}", String::from_utf8_lossy(&b));
+        one += usize::from(want.iter().any(|w| w.0 == 1));
+        two += usize::from(want.iter().any(|w| w.0 == 2));
+    }
+    assert!(one > 3000 && two > 1000, "{one} {two}");
 }

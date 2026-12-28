@@ -481,8 +481,10 @@ impl Gates {
                 s.no_number |= bit;
             }
         }
-        let same = self.methods.iter().position(|m| m == q.method);
-        s.method = same.map_or(0, |i| 1 << i);
+        // in any case, as the checks compare it; a rule's `when` is exact, and asked later
+        for (i, m) in self.methods.iter().enumerate() {
+            s.method |= u64::from(m.eq_ignore_ascii_case(q.method)) << i;
+        }
         s
     }
 
@@ -789,6 +791,16 @@ mod tests {
             ..Asked::default()
         };
         g.legs(0, &g.look(&q, &Texts::default())) != 0
+    }
+
+    /// nginx takes capitals alone; the checks do not mind, so no gate may.
+    #[test]
+    fn a_method_in_any_case() {
+        let g = one(vec![Need::Method(l(&["POST", "PUT"]))]);
+        for (method, on) in [("POST", true), ("PoST", true), ("put", true), ("GET", false), ("POSTS", false), ("", false)] {
+            let q = Asked { method: method.as_bytes(), ..Asked::default() };
+            assert_eq!(g.legs(0, &g.look(&q, &Texts::default())) != 0, on, "{method}");
+        }
     }
 
     #[test]
