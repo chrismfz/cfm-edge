@@ -299,6 +299,11 @@ made by `ngx_cfm`): done but for the filter on a site's `Set-Cookie`, `NATIVE-CL
 (2026-12-28). The order of what is left of CFM's Lua, up to an edge without LuaJIT, is in CFM's
 `docs/ROADMAP.md` §9f.
 
+**Native tables** (edge bans, client denies, fingerprint policies, vhost lockdown,
+clearances taken back, user-agent rules: one file the CFM daemon writes, instead of five
+Lua modules with a copy each): measured and planned 2026-12-28, `NATIVE-TABLES.md`. Not
+built.
+
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
 cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`

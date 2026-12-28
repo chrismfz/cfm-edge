@@ -1,0 +1,146 @@
+# Bans, denies, lockdown and policies, answered by cfm-edge
+
+**Status, 2026-12-28: measured and planned. Nothing is built.** Piece 4 of the road to an
+edge without Lua (CFM `docs/ROADMAP.md` §9f).
+
+**In one line:** the daemon writes one file with every list the edge now asks it for, and
+`ngx_cfm` answers from it, instead of five Lua modules that each keep a copy of their own.
+
+## What there is today
+
+| List | Lua (lines) | How the edge gets it | Who is checked |
+|---|---|---|---|
+| Edge bans | `cfm_edgeban.lua` (358) | asked every 5 s, changes only, into a shared dict | clients behind a trusted proxy, static files too |
+| Client denies (country, ASN, address) | `cfm_client_deny.lua` (339) | asked every 5 s by each worker | who reaches the daemon's decision, a cleared client, a panel login |
+| Fingerprint policies | `cfm_fppolicy.lua` (297) | one question per new fingerprint, kept 30 s | TLS requests that reach the main flow, panel logins |
+| Vhost lockdown | `cfm_lockdown.lua` (140) | asked every 5 s by each worker | crawlers on the bypass list |
+| Clearances taken back | in `cfm_clearance.lua` (~120) | asked every 5 s, into a shared dict | cleared clients |
+| User-agent emergency rules | `cfm_ua_emergency.lua` (432) | a JSON file, read every 3 s by each worker | every request in the main flow |
+
+About 1,700 lines. The rest of the roadmap's ~2,500 is not a list: the throttle that carries
+out a traffic rule (`cfm_rules.lua`), and the helpers `cfm_selfip.lua`, `cfm_ipkey.lua` and
+`cfm_hostmatch.lua`, which other Lua uses too. **Traffic rules are matched by the daemon, not
+by the edge**, so they move with the main flow (piece 7), not here.
+
+## Measured, 2026-12-28 about 18:05 (Athens), the 8 nodes, read only
+
+| | Whole fleet | The largest node |
+|---|---|---|
+| Requests a second (over each log's last 26 minutes to 4 hours) | ~375 | 88 |
+| Of them behind a trusted proxy | ~15 % | 39 % |
+| Addresses in the edge ban list | 17,360 | 4,493 (119 KB of JSON) |
+| Of them IPv6 /64s | 188 | 62 |
+| Clearances taken back | 23 | 13 |
+| Client denies, lockdowns, user-agent rules | 0 | 0 |
+| Client policies armed (a Challenge, not a Deny) | 1 | |
+
+- **The lists are small.** All of them together fit in about 100 KB on the largest node.
+  The ban list may hold 200,000 (the Lua dict's size); that is a few megabytes.
+- **They change slowly**: one change in 20 seconds on earth, not a stream.
+- **They matter in bursts.** On earth, 17:50 to 18:05, about 24,000 requests of banned
+  clients behind a proxy were refused at the edge, up to 38 a second. An ordinary five
+  minutes there has under 100. CFM's daemon was restarted for an upgrade at 17:52, in the
+  middle of it, and the edge's own copy went on refusing.
+
+**What the Lua costs** (one worker of the current build on a test machine, compiled code, the
+best of five runs; a live request costs more):
+
+| Question | Time |
+|---|---|
+| Is this client banned? (4,560 entries) | 0.3 µs |
+| Does a client deny match? (5 armed) | 0.8 µs; none armed, under 0.05 µs |
+| Fingerprint policy, answer already kept | **5.9 µs** |
+| Was this clearance taken back? | 0.12 µs |
+| Lockdown, user-agent rules (none) | 0.03 µs, 0.09 µs |
+| Load the whole ban list | 1.5 ms, every 10 minutes |
+
+Added up, about a thousandth of one core for the whole fleet (the regular questions to the
+daemon were not measured). **So the reason is not speed.**
+
+## Why do it
+
+1. **No Lua in the end** (the goal, 2026-12-28). These modules stand on Lua's timers,
+   sockets, JSON and shared dicts.
+2. **One copy that is right or absent.** Today there are five ways of asking, three places
+   to keep the answer and five rules for "the daemon does not answer".
+3. **No question to the daemon for a fingerprint.** It is capped at 50 a second for the node,
+   and a client that offers random ciphers can use the cap up. With a table there is nothing
+   to ask.
+4. The file is there before the first request: a reload or a restart of the edge starts with
+   the bans, not with an empty copy.
+
+## The design
+
+**One file, written by the daemon, read as the country table is** (`NATIVE-GEO.md`): a
+header, a checksum, then one part per list, sorted, so a lookup is a binary search. The
+module checks once a second whether the file changed, checks the whole of it, copies it into
+shared memory and changes over in one step. A file that fails a check is refused and the last
+good one stays.
+
+- **A change is written at once**, at most once a second; the whole file each time, since it
+  is small. An unblock then reaches the edge in about 2 seconds instead of 5.
+- **Every entry carries its expiry**, so a ban ends on time with no daemon.
+- **A list the file does not have reads "not reported"**, never "empty". An older CFM and an
+  older cfm-edge each go on with what they have.
+- **The daemon renews the file every minute** even with no change. If 10 minutes pass without
+  it: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
+  and policies are dropped, because nobody could have disarmed them.
+- `cfm disable`, `cfm flush` and a cleared ban store write an empty list, not no list.
+- Readable by root and the edge's group only: it holds visitors' addresses.
+
+**What stays in CFM's daemon:** which bans go into the list (allows, trusted proxies and
+`IGNORE_IPS` are already left out there), arming and disarming, traffic rules, and the
+challenge tiers of the client policies (measured on 2026-12-25 and left for later: CFM
+`docs/challenge-arming.md` §1.11). The large filter for proxied clients stays there too (CFM
+`docs/proxied-ipfilter.md`, "A native copy").
+
+**The rules that must not change**, each with a test of its own:
+
+- fail open: no file, no list, a doubt means "not banned", "no policy";
+- a direct client is never checked against the edge bans (an nft allow wins there);
+- an IPv6 client is matched by its address and by its /64;
+- only the bypass list comes before the ban check;
+- `log` modes count and write, and refuse nobody; one log line per address a minute;
+- the counts still reach the daemon and `edge_health`.
+
+## Two parts that need care
+
+- **The fingerprint's id.** It is the first 4 bytes of a SHA-256 over the handshake's fields
+  without GREASE, and today only the daemon computes it, on purpose. The module would be a
+  second place, so both run one shared file of vectors, as for the clearance cookie, and the
+  log compares the two ids in the shadow step.
+- **The user agent's one form** (`NormalizeUA`): Go and Lua already share
+  `fixtures/ua_norm.txt`; the Rust one joins it. Its throttle also needs a counter shared by
+  the workers.
+
+## Steps
+
+| Step | What | Gate for the next |
+|---|---|---|
+| **T0** | The file: the daemon writes it, `cfm edge` shows what is in it. The edge does not read it | the file agrees with the bridge's lists on all 8 |
+| **T1** | `ngx_cfm` reads it and answers; the Lua decides and counts where the two differ | no difference that is not a list in the middle of changing |
+| **T2** | The module's answer decides for bans, denies, lockdown and clearances taken back; the Lua is behind it | no miss, an unblock seen to work on a node, daemon stopped and started on one node |
+| **T3** | The same for fingerprints and user agents | the same id for every handshake compared |
+| **T4** | The Lua and its bridge routes go, with their record in CFM's `edge-native/`; two shared dicts (68 MB reserved) go with them | |
+
+**The proof need not wait for days.** Only the bans have traffic of their own, so for the
+rest time alone shows nothing. T1 is proven by a replay: every address of a node's list and
+the last hours of its log, put to both by a read-only test program on the node itself (no
+address leaves it), plus one test entry of each kind armed on one node for a test address.
+
+**Turning it off:** a switch per step in `detectors.conf`, which returns the answer to the Lua
+until T4.
+
+## What could go wrong
+
+| | |
+|---|---|
+| A wrong match refuses visitors | shadow first; a lookup answers only for an exact address, a /64 or a listed network; fuzz of the file's reader |
+| An unblock does not arrive | the file is written at the unblock; `edge_health` compares the file's number with the one the edge holds |
+| A damaged file | the checksum; the last good one stays, and `edge_health` says so |
+| The daemon writes too often in an attack | at most once a second, and a few megabytes at the list's limit; to be measured in T0 with 200,000 entries |
+
+## Not in this piece
+
+The main flow (`cfm.lua`) still asks the questions and gives the refusal until piece 7. The
+module can refuse by itself then, without a request reaching Lua.
