@@ -42,8 +42,7 @@ So the gains are the operator's three, plus two concrete ones:
    the WAF does not read stays unread, as today: over
    `waf_body_read_max_cl` in a location that does not buffer it, or a
    streaming location. (A buffered location reads it, and since cfm#2195 the
-   rules enforce on it as on any other; only a node switched back,
-   `body_buffered_enforce = false`, runs it through the burn-in pass.)
+   rules enforce on it as on any other.)
 2. **The WAF's matching leaves LuaJIT** (its VM, its FFI, its memory), the
    part of the edge we do not own or fuzz.
 
@@ -330,14 +329,7 @@ exclusion):
 `cfm_waf.lua` reads `$cfm_waf_hits` once per request, next to
 `$cfm_body_facts`. It turns each hit into the same `record(reason, ttl,
 mode, rule_id)` call the Lua detector makes today, **at that detector's
-position** (early vs late group), and **only in the pass where that detector
-reads the body**: `ctx.body ~= ""` and not `body_deferred`.
-- On a node switched back to burn-in (`body_buffered_enforce = false`;
-  every node before cfm#2195), a body read only because its location buffers
-  it runs `waf.check` twice (`cfm.lua`, the burn-in pass). Its hits are
-  recorded in the second pass, under the burn-in modes
-  (`BURNIN_ENFORCE_IDS`), never at full mode in the first. Elsewhere it runs
-  once, enforced.
+position** (early vs late group), where `ctx.body ~= ""`.
 - The panel ports' `check` (`cfm_panel.lua`, `body_unread`) records none. Excludes, `critical_only`, the push
 cooldown and the headline order then apply unchanged, and the daemon, the
 notifier, `waf_security` and tenants see no difference.
@@ -645,9 +637,7 @@ checks since engine 3; 431 and 436 since engine 4;
     - a body the WAF does not read stays unread;
     - a body read only because its location buffers it (over 1 MB, or without
       a Content-Length, off the path allowlist) is enforced like any other
-      since cfm#2195. Only on a node switched back is it in burn-in, its hits
-      logonly unless the rule is in `BURNIN_ENFORCE_IDS`: each whole-scope
-      rule that goes to block decides that entry in the same change;
+      since cfm#2195;
     - a JSON or percent-encoded spelling needs its own needle on `raw`.
 - **Ranges, not `Facts.parts`.** The facts keep 256 parts and drop plain
   ones past that; 32 KB can hold about 600 parts, and thousands of
@@ -716,8 +706,7 @@ field, a rule that uses it is not loaded:
   `client_host`). The engine only says that the rule matched; the Lua counts,
   with what 501 and 512 use today (`cfm_shdict.incr`, `cfm_selfip.count_key`:
   an IPv6 client is its /64). Shadow counts under keys of its own, or it
-  would feed the live counters. No count runs in the burn-in pass (only a
-  node switched back has one, cfm#2195) or under `critical_only`, as today.
+  would feed the live counters. No count runs under `critical_only`, as today.
 - **`client`:** `country`, `cleared` (it passed a challenge) and `proxied`,
   each with a `not` form; the Lua applies them as a gate on the hit. An
   unknown country matches neither form. `asn` and `goodbot` need a source
@@ -1831,9 +1820,7 @@ goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
 - the deploy test for the rules file (`not_loaded=` fails it), and
   `check_package_proxy_config_deploy.sh`;
 - Lua tests that the twin runs for a resumed POST, a rule not loaded, a
-  foreign `set` and `nr=`;
-- a Lua test that a burn-in body (a node switched back, cfm#2195) records its
-  hits only in the second pass, and any other body its hits once, enforced.
+  foreign `set` and `nr=`.
 
 ## Costs and risks
 
