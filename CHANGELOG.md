@@ -9,10 +9,12 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
-- **`cfm_tables <path>;`: CFM's edge bans, client denies, vhost lockdowns and clearances taken back,
-  answered from the file its daemon writes** (NATIVE-TABLES.md, T1), without a question to the
-  daemon. Each worker keeps its own checked copy, a second behind the file at most. Shadow: CFM's
-  Lua decides and compares. Off unless the config says so (`cfm edge tables on` of the next CFM).
+- **`cfm_tables <path>;`: CFM's edge bans, client denies, vhost lockdowns, clearances taken back,
+  fingerprint policies and user-agent rules, answered from the file its daemon writes**
+  (NATIVE-TABLES.md, T1 to T3), without a question to the daemon. Each worker keeps its own checked
+  copy, a second behind the file at most. The fingerprint's id and the user agent's one form are
+  computed here, as CFM's daemon does. CFM's Lua asks, compares, and with `cfm edge tables native
+  on` takes the answer. Off unless the config says so.
 - **`cfm_clear_guard on;`: a site cannot set or delete the challenge's cookies**
   (NATIVE-CLEARANCE.md, C5), as a cookie-consent plugin that clears unknown cookies did: each of
   its visitors met the challenge again on every page. Off unless the config says so. The next

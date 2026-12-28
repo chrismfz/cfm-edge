@@ -1,5 +1,6 @@
-//! `cfm_tables`: CFM's edge bans, client denies, vhost lockdowns and clearances taken back,
-//! answered from one file the cfm daemon writes (NATIVE-TABLES.md, step T1).
+//! `cfm_tables`: CFM's edge bans, client denies, vhost lockdowns, clearances taken back,
+//! fingerprint policies and user-agent rules, answered from one file the cfm daemon writes
+//! (NATIVE-TABLES.md, steps T1 to T3).
 //!
 //! With `cfm_tables <path>;` in the http block, each worker looks at the file
 //! (`/var/lib/cfm/edge-tables.bin`) every `interval`, and when it is another one reads it into
@@ -21,13 +22,23 @@
 //! int cfm_tables_lockdown_v1(const unsigned char *host, size_t host_len, int64_t now);
 //! int cfm_tables_deny_v1(const unsigned char *ip, size_t ip_len,
 //!                        const unsigned char *country, size_t country_len, int64_t asn, int64_t now);
+//! int cfm_tables_fp_v1(const unsigned char *tuple, size_t tuple_len, int64_t now, unsigned char id[8]);
+//! int cfm_tables_ua_v1(const unsigned char *ua, size_t ua_len, int64_t now,
+//!                      unsigned char *out, size_t cap, size_t *out_len);
 //! ```
 //!
-//! Each: -1 not reported (no directive, no file yet, no such list, one that is off or too old);
+//! The first four: -1 not reported (no directive, no file yet, one written over 10 minutes ago, no
+//! such list, one that is off or too old);
 //! 0 no; 1 yes, only to be logged; 2 yes, enforced; 4 it cannot tell (`deny`: a country or an ASN
 //! it needs was not given). `ban` adds 8 to a yes that is by the client's IPv6 /64. An address
 //! that is none ("unix:") is a no. `country`: two letters, else unknown; `asn`: -1 unknown, 0 no
 //! record. `host`: lower case, without port and last dot. `now`: Unix time.
+//!
+//! `fp`: the policy armed for a `$cfm_tls_tuple`: -1 not reported, 0 none, 1 challenge,
+//! 2 challenge_v2, 3 deny; `id` is the fingerprint's 8 hex digits, for a log, or 8 zero bytes
+//! for a tuple that is none (0 then). `ua`: the emergency rule of a user agent: -1 not reported,
+//! 0 none, 1 throttle, 2 block; with a rule, `out` holds the form the rule names (`out_len`
+//! bytes; none if `cap` is too small).
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
@@ -37,7 +48,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use cfm_tables::{Answer, Mode, Tables, address};
+use cfm_tables::{Answer, BELIEVED, Mode, Tables, address, keys};
 use ngx::ffi::{
     NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_command_t, ngx_conf_t, ngx_cycle_t,
     ngx_event_t, ngx_int_t, ngx_log_t, ngx_msec_t, ngx_parse_size, ngx_parse_time, ngx_str_t,
@@ -326,8 +337,11 @@ fn code(a: Answer) -> c_int {
     }
 }
 
-fn tables() -> Option<&'static Tables> {
-    worker()?.tables.as_ref()
+/// The lists, while the daemon still writes them: it does every minute. From an older file
+/// nothing is reported, for it cannot say what was lifted or disarmed since: the daemon stopped,
+/// or it runs and cannot write.
+fn tables(now: i64) -> Option<&'static Tables> {
+    worker()?.tables.as_ref().filter(|t| now.saturating_sub(t.written()) <= BELIEVED)
 }
 
 /// See the module's text.
@@ -338,7 +352,7 @@ fn tables() -> Option<&'static Tables> {
 pub unsafe extern "C" fn cfm_tables_ban_v1(ip: *const u8, ip_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let ip = address(unsafe { bytes(ip, ip_len) });
-    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.banned(ip, now))))
+    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.banned(ip, now))))
 }
 
 /// See the module's text.
@@ -349,7 +363,7 @@ pub unsafe extern "C" fn cfm_tables_ban_v1(ip: *const u8, ip_len: usize, now: i6
 pub unsafe extern "C" fn cfm_tables_revoked_v1(ip: *const u8, ip_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let ip = address(unsafe { bytes(ip, ip_len) });
-    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.revoked(ip, now))))
+    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.revoked(ip, now))))
 }
 
 /// See the module's text.
@@ -360,7 +374,7 @@ pub unsafe extern "C" fn cfm_tables_revoked_v1(ip: *const u8, ip_len: usize, now
 pub unsafe extern "C" fn cfm_tables_lockdown_v1(host: *const u8, host_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let host = unsafe { bytes(host, host_len) };
-    tables().map_or(-1, |t| code(t.locked_down(host, now)))
+    tables(now).map_or(-1, |t| code(t.locked_down(host, now)))
 }
 
 /// See the module's text.
@@ -379,5 +393,69 @@ pub unsafe extern "C" fn cfm_tables_deny_v1(
     // SAFETY: the caller's strings, used only in this call
     let (ip, cc) = unsafe { (address(bytes(ip, ip_len)), bytes(country, country_len)) };
     let cc = <[u8; 2]>::try_from(cc).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic));
-    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.denied(ip, cc, u32::try_from(asn).ok(), now))))
+    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.denied(ip, cc, u32::try_from(asn).ok(), now))))
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `tuple` is null or readable for its length; `id` is null or writable for 8 bytes. In the
+/// worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_tables_fp_v1(tuple: *const u8, tuple_len: usize, now: i64, id: *mut u8) -> c_int {
+    // SAFETY: the caller's string, used only in this call
+    let n = keys::fingerprint(unsafe { bytes(tuple, tuple_len) }, sha256);
+    if !id.is_null() {
+        let mut hex = [0u8; 8];
+        if let Some(n) = n {
+            for (i, h) in hex.iter_mut().enumerate() {
+                *h = b"0123456789abcdef"[(n >> (28 - 4 * i) & 15) as usize];
+            }
+        }
+        // SAFETY: 8 bytes of the caller's
+        unsafe { ptr::copy_nonoverlapping(hex.as_ptr(), id, 8) };
+    }
+    let Some(t) = tables(now) else { return -1 };
+    match n {
+        Some(n) => t.policy(n, now).map_or(-1, |p| p.map_or(0, |p| p as c_int)),
+        None => 0,
+    }
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `ua` is null or readable for its length, `out` null or writable for `cap` bytes, `out_len`
+/// null or writable. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_tables_ua_v1(
+    ua: *const u8,
+    ua_len: usize,
+    now: i64,
+    out: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> c_int {
+    let put = |n: usize| {
+        if !out_len.is_null() {
+            // SAFETY: the caller's
+            unsafe { *out_len = n };
+        }
+    };
+    put(0);
+    let Some(t) = tables(now) else { return -1 };
+    match t.any_ua() {
+        None => return -1,
+        Some(false) => return 0, // the usual case: the user agent is not looked at
+        Some(true) => (),
+    }
+    // SAFETY: the caller's string, used only in this call
+    let ua = keys::user_agent(unsafe { bytes(ua, ua_len) });
+    let Some(Some(action)) = t.ua_rule(&ua, now) else { return 0 };
+    if !out.is_null() && ua.len() <= cap {
+        // SAFETY: room for it, in the caller's buffer
+        unsafe { ptr::copy_nonoverlapping(ua.as_ptr(), out, ua.len()) };
+        put(ua.len());
+    }
+    action as c_int
 }
