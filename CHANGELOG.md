@@ -21,6 +21,8 @@ Fixed / Hardened / Security / Removed**.
   until the next one. **That one needs this cfm-edge first.**
 - **`cfm_waf_body_v1`: the native WAF reads a POST that was kept during a challenge.** Until
   now only CFM's Lua looked at the body of one. A CFM that does not call it is unaffected.
+- **`make bench-waf` measures requests that a rule hits, and compares the rules on a recorded
+  body too** (handed to the engine with `cfm_waf_body_v1`). BENCHMARKS.md has the readings.
 - **`cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
   by the edge** (NATIVE-CLEARANCE.md). A CFM since the removal of
   its own check (its `edge-native/0006-clearance-cookie`) has only this one: **it needs this
