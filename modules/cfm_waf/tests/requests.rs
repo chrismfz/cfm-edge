@@ -1471,11 +1471,12 @@ fn read(hex: &str) -> Req {
     }
 }
 
-/// A CFM before 2026-12-29 can ask of a body it reads in a second pass (`body_flags` 1).
+/// A CFM before 2026-12-29 can ask of a body it reads in a second pass (`body_flags` 1):
+/// what is not here was not cut. Only a length past what is read says so already.
 #[test]
 fn a_body_that_comes_later() {
     let s = load(&RULES.map(|r| r.1));
-    let of = |uri: &'static str, query: &'static str, length: Option<&'static str>| {
+    let of = |uri: &str, query: &str, length: Option<&str>, later: bool| {
         let headers: Vec<(&[u8], &[u8])> = length.iter().map(|l| (&b"Content-Length"[..], l.as_bytes())).collect();
         told(&s.ask(&Asked {
             method: b"POST",
@@ -1484,15 +1485,22 @@ fn a_body_that_comes_later() {
             query: Some(query.as_bytes()),
             body: Some(b""),
             body_budget: 2048,
-            body_deferred: true,
+            body_deferred: later,
             headers: &headers,
             ..Asked::default()
         }))
     };
-    assert_eq!(of("/", "rest_route=/batch/v1", Some("40000")), "10042=OVERSIZE");
-    assert_eq!(of("/", "rest_route=/batch/v1", Some("4000")), "");
-    assert_eq!(of("/", "rest_route=/batch/v1", None), "");
-    assert_eq!(of("/ajax/render/widget_a", "", Some("40000")), "");
+    for (uri, query, given, later) in [
+        ("/", "rest_route=/batch/v1", "10042=OVERSIZE", "10042=OVERSIZE"),
+        ("/ajax/render/widget_a", "", "10043=OVERSIZE", ""),
+        ("/wp-admin/admin-ajax.php", "action=rocket_beacon", "10034=OVERSIZE", ""),
+        ("/soap/default", "services=quoteGuestCartItemRepositoryV1", "10028=OVERSIZE", ""),
+    ] {
+        assert_eq!(of(uri, query, Some("40000"), false), given, "{uri}");
+        assert_eq!(of(uri, query, Some("40000"), true), later, "{uri}, later");
+        assert_eq!(of(uri, query, Some("4000"), true), "", "{uri}, later and short");
+        assert_eq!(of(uri, query, None, true), "", "{uri}, later and of no length");
+    }
 }
 
 #[test]
