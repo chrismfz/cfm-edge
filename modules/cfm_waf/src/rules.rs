@@ -1494,6 +1494,12 @@ const MODES: &[&str] = &["logonly", "challenge_v2", "block"];
 const DISABLED: &str = "disabled";
 /// At most so many tags have a mode of their own in a rule.
 const MAX_MODES: usize = 64;
+
+/// A tag as CFM reads a hit's: with what its Lua adds behind a `+` or a `:`
+/// (`NO_REFERER+IN_APP`).
+fn is_mode_tag(t: &str) -> bool {
+    (1..=MAX_TAG).contains(&t.len()) && t.split(['+', ':']).all(is_tag)
+}
 /// Fields whose shape is fixed and which no engine reads yet.
 const RESERVED_FIELDS: &[&str] = &["rate", "client"];
 
@@ -1675,7 +1681,7 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         }
         let known: Vec<&str> = of.iter().map(|(k, _)| &k[..]).collect();
         for (tag, mode) in members(of, &known, "modes")? {
-            if !is_tag(tag) {
+            if !is_mode_tag(tag) {
                 return Err("modes: by the tag of a hit".into());
             }
             // a tag is not switched off here: the leg that finds it would still end the
@@ -2165,12 +2171,16 @@ impl RuleSet {
         sha256::hex(&self.sha256[..6])
     }
 
-    /// Whether the engine speaks for this rule: of a disabled one it says that nothing hit.
+    /// Whether the engine runs this rule: not one that is disabled.
     pub fn is_loaded(&self, id: u32) -> bool {
-        self.rules.iter().chain(&self.request).any(|r| r.id == id) || self.disabled.contains(&id)
+        self.rules.iter().chain(&self.request).any(|r| r.id == id)
     }
 
-    /// How many rules it speaks for.
+    pub fn is_disabled(&self, id: u32) -> bool {
+        self.disabled.contains(&id)
+    }
+
+    /// How many rules of the file it took, the disabled ones with them.
     pub fn loaded(&self) -> usize {
         self.rules.len() + self.request.len() + self.disabled.len()
     }

@@ -92,7 +92,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **FFI** (exported, `-Wl,-E`): `int cfm_waf_v1(void)` is the engine
   version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
   unsigned id)` is 1 only for this worker's own set (`set` NULL: whichever it
-  has) and a loaded id. The Lua
+  has) and an id it runs, and 2 for one whose mode is `disabled`. The Lua
   trusts a hit only then, and runs its twin otherwise.
 - **The rules the Lua asks** (`"phase": "request"`, since engine 7,
   [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.

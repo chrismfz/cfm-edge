@@ -33,7 +33,7 @@
 #   48    rule 402's two checks, end to end: code, and text that is none;
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
 #   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
-#   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule.
+#   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule; 57-58 its other cases.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -128,6 +128,11 @@ our $Held = <<'_EOC_';
         local rc, hits, facts = held(body)
         ngx.say("before=", before == "nil" and before or "a line", " ", rc, " ", hits, " facts=", facts and "yes" or "no")
     } }
+    location = /loaded { content_by_lua_block {
+        local C = require("ffi").C
+        ngx.say("416=", C.cfm_waf_loaded_v1(nil, 0, 416), " 90002=", C.cfm_waf_loaded_v1(nil, 0, 90002),
+            " 1=", C.cfm_waf_loaded_v1(nil, 0, 1))
+    } }
     location = /bad { content_by_lua_block {
         local ffi = require "ffi"
         local r, o = require("resty.core.base").get_request(), ffi.new("cfm_waf_lines_t")
@@ -144,6 +149,7 @@ our $HeldInit = <<'_EOC_';
             typedef struct { const unsigned char *data; size_t len; } cfm_waf_str_t;
             typedef struct { uint32_t size; cfm_waf_str_t hits, facts; } cfm_waf_lines_t;
             int cfm_waf_body_v1(void *r, const unsigned char *body, size_t len, cfm_waf_lines_t *out);
+            int cfm_waf_loaded_v1(const unsigned char *set, size_t len, unsigned int id);
         ]]
         local o = ffi.new("cfm_waf_lines_t")
         o.size = ffi.sizeof(o)
@@ -1225,7 +1231,7 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 
 
 
-=== TEST 55: without cfm_body there are no facts; without a rule on a body nothing; a wrong call
+=== TEST 55: without cfm_body there are no facts; a wrong call
 --- http_config eval: $::HttpConfig . $::HeldInit
 --- config eval: $::Held
 --- user_files eval
@@ -1246,10 +1252,42 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 (my $r = $::R416) =~ s/"rev": 1,/"rev": 1, "mode": "disabled", "hold": true,/;
 ">>> rules.json\n" . ::rules($r, $::RMAL)
 --- raw_requests eval
-["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /loaded HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
 --- response_body_like eval
-[qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
+[qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/, qr/^416=2 90002=1 1=0$/]
 --- error_log eval
 qr/cfm_waf_rules \S+: engine=16 .* loaded=2 disabled=416$/m
+--- no_error_log
+[error]
+
+
+
+=== TEST 57: without a rule on a body: the facts alone, or nothing
+--- http_config eval
+"    cfm_waf_rules \$TEST_NGINX_HTML_DIR/rules.json;\n" . $::HeldInit
+--- config
+    location = /on { cfm_body on; content_by_lua_block { local rc, h, f = held("a=1") ngx.say(rc, " ", tostring(h), " ", f and "facts" or "none") } }
+    location = /off { content_by_lua_block { local rc, h, f = held("a=1") ngx.say(rc, " ", tostring(h), " ", f and "facts" or "none") } }
+--- user_files eval
+">>> rules.json\n" . ::rules('{"id": 90012, "tag": "R", "phase": "request", "where": [{"t": "uri"}], "match": [{"op": "eq", "v": ["/none"]}]}')
+--- raw_requests eval
+["GET /on HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /off HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+--- response_body eval
+["0 nil facts\n", "-1 nil none\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 58: the same line with cfm_body off, and of a type named twice
+--- http_config eval: $::HttpConfig . $::HeldInit . "    client_body_buffer_size 1m;\n"
+--- config eval: $::Held
+--- user_files eval
+">>> rules.json\n" . ::rules($::R416, $::R402, $::R415, $::R4names)
+--- raw_requests eval
+[::post("/same", $::PHP), ::post("/same", ::mp(["up", "a.php", "<?php eval(\$_POST[1]);"]), ct => $::MP),
+ ::post("/same", ::mp(["up", "a.php", "<?php eval(\$_POST[1]);"]), ct => "$::MP\r\nContent-Type: text/plain")]
+--- response_body_like eval
+[qr/^same hits=1 facts=\d 416:/, qr/^same hits=1 facts=\d /, qr/^same hits=1 facts=\d /]
 --- no_error_log
 [error]

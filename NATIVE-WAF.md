@@ -1438,18 +1438,19 @@ Lua no longer reads the same bytes. What is found past the old limit starts at l
 
 ### Engine 16
 
-**CFM's fields.** The engine checks their shape, so that a typing error is found at `-t`
-and in CFM's CI, and acts on one word of them:
+**CFM's fields.** The engine checks their shape at `-t`, and acts on one word of them:
 
 | Field | |
 |---|---|
-| `mode` | `disabled`, `logonly`, `challenge_v2` or `block`. A `disabled` rule is read, checked and counted in `loaded=`, listed in `disabled=`, and never run: it costs a request nothing, and its answer is that nothing hit |
-| `modes` | the mode of a hit by its tag, where it is not the rule's: `{"SEF": "logonly"}`. Up to 64, next to a `mode`; none is `disabled`, for the leg that finds the tag would still end the rule in front of the others |
+| `mode` | `disabled`, `logonly`, `challenge_v2` or `block`. A `disabled` rule is read and checked like any other, counted in `loaded=`, listed in `disabled=`, and never run: it costs a request nothing. `cfm_waf_loaded_v1` says 2 of it, not 1, so its Lua twin is asked, which is how a node switches such a rule on for itself. Without the twins (step 4) a node cannot |
+| `modes` | the mode of a hit by its tag, where it is not the rule's: `{"SEF": "logonly"}`, with what CFM's Lua adds to it behind a `+` or a `:` (`NO_REFERER+IN_APP`). Up to 64, next to a `mode`; none is `disabled`, for the leg that finds the tag would still end the rule in front of the others. Whether a tag is one the rule has is CFM's CI to check |
 | `hold` | `true`: a block does not ban |
-| `cfm` | an object with what else CFM needs to keep there. Never read, so a new key needs no new engine |
+| `cfm` | an object with what else CFM needs to keep there. Its content means nothing to the engine, so a new key needs no new one; but it is read with the file, whose limits hold in it: whole numbers only, 16 levels deep at most, or no rule of the file loads |
 
 An older engine leaves out a rule with a field that it does not know. So a rule with one of
-these says `engine_min` 16, and cfm-edge is upgraded in front of CFM.
+these says `engine_min` 16, and cfm-edge is upgraded in front of CFM. Going back to a
+cfm-edge before engine 16 leaves such a file without a rule: the twins decide, as long as
+there are any, and from step 4 on CFM goes back first.
 
 **`cfm_waf_body_v1`** answers, of a body the Lua holds, what `$cfm_waf_hits` and
 `$cfm_body_facts` say of one that came through nginx (`modules/ngx_cfm/src/waf_body.rs`). It

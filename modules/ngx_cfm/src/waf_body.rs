@@ -15,8 +15,8 @@
 //! To be called when the request has the method and the Content-Type that the body goes on
 //! with, and with the whole of it: both are read as they are now. 0: `out` is written; its
 //! memory is this worker's and good until the next call. Less: nothing is reported, and
-//! `out` holds NULLs: -1 there is nothing here to read a body, -2 not a call this engine
-//! knows, -4 it panicked (a line at crit says so).
+//! `out` holds NULLs: -1 there is nothing here to read a body, -4 it panicked (a line at
+//! crit says so); -2 is not a call this engine knows, and `out` may be as it was.
 
 use core::ffi::{c_int, c_void};
 use std::cell::RefCell;
@@ -100,10 +100,9 @@ pub unsafe extern "C" fn cfm_waf_body_v1(
     len: usize,
     out: *mut Lines,
 ) -> c_int {
-    if r.is_null() || out.is_null() || (body.is_null() && len != 0) {
+    if out.is_null() {
         return BAD_CALL;
     }
-    let r = r as *mut ngx_http_request_t;
     // SAFETY: the caller's word (above); `size` is read before anything behind it
     unsafe {
         if ((*out).size as usize) < size_of::<Lines>() {
@@ -111,6 +110,10 @@ pub unsafe extern "C" fn cfm_waf_body_v1(
         }
         (*out).hits = Str::none();
         (*out).facts = Str::none();
+        if r.is_null() || (body.is_null() && len != 0) {
+            return BAD_CALL;
+        }
+        let r = r as *mut ngx_http_request_t;
         let body = match len {
             0 => &[][..],
             _ => core::slice::from_raw_parts(body, len),
