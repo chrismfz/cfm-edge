@@ -451,6 +451,45 @@ if [ "$NGX_CFM" = 1 ]; then
     check "clearance: one with another signature is read, and does not" test -z "$clr_dam" -a "$(clr_n bad_sig)" = "$((${clr_bad0:-0} + 1))"
     check "clearance: nor another visitor's" test -z "$clr_other" -a "$(clr_n ip_mismatch)" = "$((${clr_ip0:-0} + 1))"
     check "clearance: none was asked for and not made" test "$(clr_n not_made)" = 0
+
+    # A site that deletes the cookies it does not know (cfm_clear_guard, C5): an origin of
+    # our own for a moment, whose answer through both of CFM's web servers must keep the
+    # site's cookie and lose the challenge's, and the one the edge renews must stay.
+    mkdir -p "$R/origin/logs"
+    cat >"$R/origin/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/origin/nginx.pid;
+error_log $R/origin/error.log;
+events {}
+http {
+    access_log off;
+    server {
+        listen 127.0.0.1:80;
+        listen 127.0.0.1:443 ssl;
+        ssl_certificate $R/lib/certs/selfsigned/fullchain.pem;
+        ssl_certificate_key $R/lib/certs/selfsigned/privkey.pem;
+        add_header Set-Cookie "PHPSESSID=1; path=/";
+        add_header Set-Cookie "cfm_clearance=deleted; Max-Age=0";
+        add_header Set-Cookie "CFM_OK=; Max-Age=0";
+        location / { return 200 "site\n"; }
+    }
+}
+EOF
+    if "$BIN" -p "$R/origin/" -c "$R/origin/nginx.conf" 2>"$R/origin/start.log"; then
+        gd_get() { curl -sk -o /dev/null -D - --max-time 5 --resolve "example.com:$1:127.0.0.1" "$2://example.com:$1/clr" "${@:3}" | tr -d '\r' | grep -i '^set-cookie:' | sed 's/^[^:]*: *//' || true; }
+        gd_http="$(gd_get 9080 http)"; gd_https="$(gd_get 9043 https)"
+        gd_mine="$(gd_get 9080 http --interface 127.0.0.77 -H "CF-Connecting-IP: $clr_ip" -H "Cookie: cfm_clearance=$clr_c")"
+        "$BIN" -p "$R/origin/" -c "$R/origin/nginx.conf" -s quit 2>/dev/null || true
+        clr_ask
+    else
+        sed 's/^/        /' "$R/origin/start.log"; gd_http="no origin"; gd_https=""; gd_mine=""
+    fi
+    check "clearance guard: a site cannot delete the challenge's cookies (HTTP)" test "$gd_http" = "PHPSESSID=1; path=/"
+    check "clearance guard: nor over HTTPS" test "$gd_https" = "PHPSESSID=1; path=/"
+    check "clearance guard: the renewed clearance stays" \
+        bash -c '[ "$(grep -c "" <<<"$1")" = 2 ] && grep -q "^PHPSESSID=1; path=/$" <<<"$1" && grep -q "^cfm_clearance=[A-Za-z0-9_-]\{100,\}; Path=/; " <<<"$1"' _ "$gd_mine"
+    check "clearance guard: cfm-edge took them out, and left the Lua none" \
+        bash -c 'grep -q "\"clear\":{\"guard\":true}" <<<"$1" && ! grep -q "\"setcookie_lua\":[1-9]" <<<"$1"' _ "$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

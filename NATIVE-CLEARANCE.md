@@ -1,7 +1,8 @@
 # The clearance cookie, checked and made by cfm-edge
 
 **Status, 2026-12-28: cfm-edge checks and makes the cookie on all 8 nodes, and CFM's Lua for
-it is gone (C4).** Left: the filter on a site's `Set-Cookie` (C5).
+it is gone (C4).** The filter on a site's `Set-Cookie` (C5) is written, with CFM's Lua
+behind it for one release.
 
 **In one line:** `ngx_cfm` checks and makes `cfm_clearance`, the cookie that lets a visitor
 who solved the challenge pass, instead of CFM's Lua (`cfm_clearance.lua`).
@@ -48,7 +49,18 @@ move is good after it, and the other way round.
 - **C4, CFM: the Lua's check and mint are gone**, with their HMAC (CFM's
   `edge-native/0006-clearance-cookie`). `edge_health`'s `native-clearance` counts the cookies taken,
   refused by reason, and made.
-- **C5, cfm-edge and CFM:** the filter on the site's `Set-Cookie`.
+- **C5, cfm-edge and CFM: a site may not set or delete the challenge's cookies.** A
+  cookie-consent plugin that deletes every cookie it does not know deleted the clearance, and
+  each visitor of that site met the challenge again on every page. `cfm_clear_guard on;` (http,
+  server, location; off by default, and then nothing is installed) takes those `Set-Cookie`
+  lines out of an answer of the site (`$cfm_upstream`), in front of every other header filter.
+  What the edge itself added (`$cfm_edge_sc`, line by line) stays, as do the challenge server's
+  own answers.
+  - *First release:* CFM's config turns it on, and the Lua that did it alone stays behind it. It
+    runs after, so each line it still finds is one the module missed: counted, and `edge_health`'s
+    `native-clearance` warns.
+  - *Then* the Lua goes. **Gate:** on every node `guard: true`, `setcookie_lua` 0, and lines of the
+    guard's own in the log (`cfm_clear_guard: a site's Set-Cookie`) from more than one site.
 
 **What C4 rested on:** 51,068 cookies and 50,504 new ones on the 8 nodes, 384 of the cookies on
 panel ports, after 788 made there for a test, no difference and no fault; in the
@@ -69,6 +81,10 @@ what parts them in the signed text. No token either side makes is affected.
 
 - `modules/cfm_clear/tests/tokens.txt`: tokens with the answer expected, the same file as CFM's
   `scripts/tests/fixtures/clearance_tokens.txt`, read by the Rust and CFM's Go.
+- `modules/cfm_clear/tests/setcookies.txt`: `Set-Cookie` lines and what becomes of them, the
+  same file as CFM's `scripts/tests/fixtures/clearance_setcookies.txt`, read by the Rust and
+  CFM's Lua. Once, 2026-12-28: 1.2 million made-up lines through both, 57,383 taken out, none
+  differing. `tests/t/cfm_clear_guard.t` in the built edge.
 - `cargo test` (every character of a token changed, its form, RFC 4231), `make fuzz-clear`,
   `tests/t/cfm_clear.t` in the built edge; `tests/cfm-conf.sh` sends a good and a damaged
   cookie through CFM's whole config and reads the counts.

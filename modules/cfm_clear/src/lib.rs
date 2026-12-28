@@ -12,6 +12,8 @@
 //! or `+` and `/` in the base64 is refused): neither side makes such a token, and only the
 //! holder of a good one can write its values that way.
 
+pub mod cookies;
+
 /// More than any token CFM makes: its daemon refuses a Host past 253 bytes at the solve.
 pub const MAX_TOKEN: usize = 4096;
 

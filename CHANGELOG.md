@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_clear_guard on;`: a site cannot set or delete the challenge's cookies**
+  (NATIVE-CLEARANCE.md, C5), as a cookie-consent plugin that clears unknown cookies did: each of
+  its visitors met the challenge again on every page. Off unless the config says so. The next
+  CFM's does, with its Lua behind it, and **needs this cfm-edge**: upgrade cfm-edge before it, or
+  both together.
 - **The native WAF engine, version 16: a rule's mode in the rules file** (NATIVE-WAF.md, "The
   road to no Lua"). `mode` (`disabled`, `logonly`, `challenge_v2`, `block`), `modes` (by what
   the rule found) and `hold` (a block without a ban) are CFM's to act on; the engine checks
