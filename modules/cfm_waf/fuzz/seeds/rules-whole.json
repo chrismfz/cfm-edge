@@ -3,5 +3,9 @@
 {"id": 2, "tag": "RAWALL", "scope": "whole", "where": [{"t": "raw"}], "tf": ["lowercase"], "match": [{"op": "pm_all", "v": ["$_get", "eval(", "=eval"]}]},
 {"id": 3, "tag": "FILE", "scope": "whole", "where": [{"t": "file"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["<?php", "$_get"]}]},
 {"id": 4, "tag": "FIELD", "scope": "whole", "where": [{"t": "field"}], "tf": ["php", "lowercase"], "match": [{"op": "pm_all", "v": ["$_get", "eval("]}]},
-{"id": 5, "tag": "CLASS", "scope": "whole", "where": [{"t": "file", "class_not": ["text", "php"]}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["eval("]}, {"op": "pm", "v": ["$_get", "<?php"]}]}
+{"id": 5, "tag": "CLASS", "scope": "whole", "where": [{"t": "file", "class_not": ["text", "php"]}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["eval("]}, {"op": "pm", "v": ["$_get", "<?php"]}]},
+{"id": 6, "tag": "RAW64", "scope": "whole", "where": [{"t": "raw"}], "tf": ["base64", "lowercase"], "match": [{"op": "pm", "v": ["<?php", "eval("]}]},
+{"id": 7, "tag": "RAW64B", "scope": "whole", "where": [{"t": "raw"}], "tf": ["base64", "base64", "lowercase"], "match": [{"op": "pm", "v": ["<?php", "eval("]}]},
+{"id": 8, "tag": "PART64", "scope": "whole", "where": [{"t": "field"}, {"t": "file"}], "tf": ["base64", "lowercase"], "match": [{"op": "pm", "v": ["<?php", "eval("]}]},
+{"id": 9, "tag": "FIELD64B", "scope": "whole", "where": [{"t": "field"}], "tf": ["base64", "base64", "lowercase"], "match": [{"op": "pm_all", "v": ["$_get", "eval("]}]}
 ]}

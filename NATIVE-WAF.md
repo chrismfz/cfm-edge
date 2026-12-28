@@ -1457,6 +1457,42 @@ there are any, and from step 4 on CFM goes back first.
 is the same code over one buffer: `tests/t/cfm_waf.t` 53 holds the two to one answer. A panic
 costs the answer, not the worker, as for `cfm_waf_request_v1`.
 
+### Engine 17
+
+**`base64` in a search of the whole body.** `"scope": "whole", "tf": ["base64", "lowercase"]`
+looks for its needles in what the raw bytes, a field or a file hold in base64, and
+`["base64", "base64", "lowercase"]` in what that holds in base64 again (`cfm_waf/src/unwrap.rs`).
+Everything else is as "As built (PR 5)" says: needles of 5 bytes or more, nothing kept, the
+same limits a file, a layer counted apart.
+
+- **Two decoders read each value,** for nobody says where its base64 stands. One takes every
+  run of 16 or more of its characters (either alphabet; a line end behind a whole group does
+  not end it): code around it, a `data:` URI, a JSON string. The other reads the value from
+  its start as PHP's `base64_decode` does, which skips all else, so a `!` in the middle or a
+  hundred in front hide nothing. The second layer reads on from both. Of an uploaded file only
+  one that is text is read the second way: a photo is no value of base64.
+- **Of the raw bytes a JSON body** (its type says so, or it opens with `{`, `[` or `"`) is read with
+  its escapes undone (`\/`, `\n`, `\u002b`), and each `"` begins another value. Any other is one
+  value from its first byte.
+- **A `pm_all`** needs all of its needles in what one decoder makes of one value; of raw bytes
+  the body is that value.
+- **`o=`** is the raw offset of the character that gave the match its last byte. In the window
+  or past it goes by that.
+- **Memory:** what the decoders make is the worker's, for the length of a call. A request in
+  flight holds up to 512 bytes of a value that comes in small pieces, and where each ends.
+- **What it does not see:** a third layer, another encoding between the two (`gzdeflate`,
+  `str_rot13`, a key), a run that begins behind characters that are base64's too
+  (`xPD9w…`), junk in base64 that stands in the middle of a value (in code, in XML, in a file
+  that is not text), archives.
+- A rule that does not say `base64` costs what it did. What one costs: BENCHMARKS.md.
+- **The tests** compare it with decoding it all, plainly, on random values
+  (`tests/whole.rs`), and with itself however the body is cut (`fuzz-waf`, `parts`).
+
+**`challenge_click`** is a fourth word for `mode` and `modes`: a challenge that ends with the
+button's click. CFM acts on it, the engine only checks the word.
+
+A rule with either says `engine_min` 17.
+
 ## libinjection in shadow: `cfm_sqli_v1` (plan, 2026-12-22)
 
 SQL tokenizing for query values, per value, **recorded in a log line and

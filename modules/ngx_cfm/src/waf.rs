@@ -284,6 +284,9 @@ impl Capture {
         // the Lua changed it since: the origin reads another body than the
         // scanner did
         let same = *ct == *self.ct;
+        if let Some(w) = &self.whole {
+            w.borrow_mut().finish();
+        }
         let whole = self.whole.as_ref().map(|w| w.borrow());
         let req = Request {
             method,

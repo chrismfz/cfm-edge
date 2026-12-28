@@ -14,6 +14,11 @@ Fixed / Hardened / Security / Removed**.
   its visitors met the challenge again on every page. Off unless the config says so. The next
   CFM's does, with its Lua behind it, and **needs this cfm-edge**: upgrade cfm-edge before it, or
   both together.
+- **The native WAF engine, version 17: base64 opened in the whole body** (NATIVE-WAF.md,
+  "Engine 17"). A rule can look for its words in what a field, a file or a JSON body holds in
+  base64, and in base64 again, however large it is, without keeping the body. And
+  `challenge_click`, a mode that asks for the button's click. No rule of today's CFM uses
+  either: nothing changes until the next one. **That one needs this cfm-edge first.**
 - **The native WAF engine, version 16: a rule's mode in the rules file** (NATIVE-WAF.md, "The
   road to no Lua"). `mode` (`disabled`, `logonly`, `challenge_v2`, `block`), `modes` (by what
   the rule found) and `hold` (a block without a ban) are CFM's to act on; the engine checks
@@ -282,6 +287,9 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **The native WAF asks its rules about a method in any case.** Its first look left out the
+  rules of logins and XML-RPC (501, 502, 510 to 512) for a `PoST`, which they take for a POST.
+  nginx refuses such a request, so nothing was missed. The fuzzer found it.
 - **A test no longer fails for a bug of its client.** `tests/t/cfm_tls_tuple.t` 3 sends
   two HTTP/3 requests on one connection. Debian 13's curl at times never sends what
   the second one refers to, and waits for ever, with nginx.org's own nginx too. The
