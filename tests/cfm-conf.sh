@@ -101,7 +101,7 @@ sed -e "s#/etc/cfm-edge/#$R/conf/#g" \
     -e "s#/usr/local/openresty/nginx/logs/#$R/logs/#g" \
     -e "s#/usr/local/openresty/nginx/lua/#$R/lua-legacy/#g" \
     -e "s#/var/lib/cfm/#$R/lib/#g" \
-    -e "s#/run/cfm/#$R/run/#g" \
+    -e "s#/run/cfm/#$R/spare/#g" \
     -e "s#/var/cache/nginx/#$R/cache/#g" \
     -e "s#^user cfm;#user nobody $NOBODY_GROUP;#" \
     "$CONF_SRC" >"$R/conf/nginx.conf"
@@ -234,7 +234,7 @@ EOF
     # The edge tables (NATIVE-TABLES.md): the file both repositories' tests have, and
     # a second, newer one for the place of the spare.
     TAB=""
-    if grep -qE "^[[:space:]]*cfm_tables[[:space:]]+$R/lib/edge-tables\.bin[[:space:]]+spare=$R/run/edge-tables\.bin;" "$R/conf/nginx.conf"; then
+    if grep -qE "^[[:space:]]*cfm_tables[[:space:]]+$R/lib/edge-tables\.bin[[:space:]]+spare=$R/spare/edge-tables\.bin;" "$R/conf/nginx.conf"; then
         tab_file="$CFM/scripts/tests/fixtures/edge_tables.bin"
         if [ -f "$tab_file" ]; then
             # tab_at SECONDS FILE: written then. The 8 bytes at 32, and the checksum at 40
@@ -247,7 +247,7 @@ EOF
                 { head -c 40 "$2.new"; openssl dgst -sha256 -binary "$2.new"; tail -c +73 "$2.new"; } >"$2.tmp"
                 rm -f "$2.new"; chmod 0644 "$2.tmp"; mv "$2.tmp" "$2"
             }
-            mkdir -p "$R/run"; chmod 0755 "$R/run"
+            mkdir -p "$R/spare"; chmod 0755 "$R/spare"
             tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
             TAB=1
             ok "ngx_cfm: the edge tables are in place (CFM's file)"
@@ -546,10 +546,10 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
     check "edge tables: counted" bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"yes\":3[,}]"' _ "$tab_st"
-    rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/run/edge-tables.bin"
+    rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/spare/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     check "edge tables: from the spare alone" test "$(tab_banned)" = 403403403
-    rm -f "$R/run/edge-tables.bin"
+    rm -f "$R/spare/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     check "edge tables: no file, nobody refused" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"

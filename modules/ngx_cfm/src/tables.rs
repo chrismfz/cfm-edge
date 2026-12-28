@@ -192,7 +192,9 @@ impl Source {
             Ok(m) => file_id(&m),
             Err(e) => {
                 self.tried = [0; ID_LEN]; // whatever comes back is read
-                if self.spare && e.kind() == std::io::ErrorKind::NotFound {
+                // (the daemon's start makes /run/cfm, and lets the workers in a moment later)
+                use std::io::ErrorKind::{NotFound, PermissionDenied};
+                if self.spare && matches!(e.kind(), NotFound | PermissionDenied) {
                     self.trouble.clear();
                 } else {
                     self.say(log, &e.to_string());
@@ -315,7 +317,8 @@ impl Worker {
             let f = &mut self.files[i];
             let Some(t) = f.look(log, self.owner, self.max) else { continue };
             // (its own file always goes on, even if the clock went back)
-            if i != self.from && self.tables.as_ref().is_some_and(|had| t.written() <= had.written()) {
+            // At a tie the first file: the daemon goes back to it.
+            if i != self.from && self.tables.as_ref().is_some_and(|had| t.written() < had.written() + i as i64) {
                 continue;
             }
             if self.tables.is_none() || i != self.from {
