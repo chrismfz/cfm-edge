@@ -40,6 +40,10 @@
 //! behind `$cfm_geo_cc` and `$cfm_asn`. It decides nothing; without the
 //! directive there is no zone and no timer, and both variables are not found.
 //!
+//! `cfm_tables <path>;` (http block) reads CFM's edge bans, client denies, vhost lockdowns and
+//! clearances taken back (`tables.rs`, NATIVE-TABLES.md) for CFM's Lua to ask. It decides
+//! nothing; without the directive there is no timer, and nothing is reported.
+//!
 //! `cfm_fp off;` (http block) turns off the TLS ClientHello's fingerprints
 //! (`fp.rs`, NATIVE-FP.md): `$cfm_ja4`, `$cfm_ja4n`, `$cfm_qtp` and
 //! `$cfm_tls_tuple`, on by default. CFM logs the first three and compares the
@@ -64,6 +68,7 @@ mod geo;
 mod guard;
 mod shared;
 mod status;
+mod tables;
 mod waf;
 mod waf_body;
 mod waf_rate;
@@ -320,7 +325,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 8] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 9] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -361,6 +366,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 8] = [
         name: ngx_string!("cfm_geo_table"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(geo::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_tables"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(tables::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -526,6 +539,25 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
                 log,
                 "ngx_cfm: cfm_geo_table not set: no country and ASN table"
             );
+        }
+    }
+    match mcf {
+        Some(m) if tables::configured(Some(m)) => {
+            if worker {
+                // SAFETY: a worker with its live cycle
+                unsafe { tables::init_worker(cycle, &m.tables) };
+            } else if unsafe { ngx::ffi::ngx_process == ngx::ffi::NGX_PROCESS_SINGLE as ngx_uint_t }
+            {
+                // a reload would leave the timer with the old cycle's log
+                ngx_log_error!(
+                    ngx::ffi::NGX_LOG_WARN,
+                    log,
+                    "ngx_cfm: cfm_tables: not started with master_process off"
+                );
+            }
+        }
+        _ => {
+            ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_tables not set: no list of CFM's is answered");
         }
     }
     // on unless the configuration says off; without an http block, nothing
