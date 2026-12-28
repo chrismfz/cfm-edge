@@ -118,7 +118,8 @@ checks.rule_401 = kind(det.detect_upload_filename, "UPLOAD_FNAME_")
 checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
 -- rules 104, 336, 410, 413, 602 and 612 (tests/request.rs) on a request without its
 -- body: method, path, host and then each header's name and value, its length and a :
--- in front of each
+-- in front of each. CFM has these no more: frozen_request.lua
+local frozen = dofile(arg[0]:match("^(.*/)") .. "frozen_request.lua")
 local function asked(f)
   return function(s)
     local v, at = {}, 1
@@ -139,18 +140,18 @@ local function asked(f)
     return f(v[1], v[2], v[3], h) or "nil"
   end
 end
-checks.rule_104 = asked(function(m, uri, host) return det.detect_secret_file_path(m:lower(), uri, host) end)
-checks.rule_336 = asked(function(_, _, _, h) return det.detect_scanner_ua(h) end)
+checks.rule_104 = asked(function(m, uri, host) return frozen.detect_secret_file_path(m:lower(), uri, host) end)
+checks.rule_336 = asked(function(_, _, _, h) return frozen.detect_scanner_ua(h) end)
 checks.rule_410 = asked(function(_, uri)
-  local tag, known = det.detect_webshell_path(uri)
+  local tag, known = frozen.detect_webshell_path(uri)
   return not known and tag
 end)
 checks.rule_413 = asked(function(_, uri)
-  local tag, known = det.detect_webshell_path(uri)
+  local tag, known = frozen.detect_webshell_path(uri)
   return known and tag
 end)
-checks.rule_602 = asked(function(_, _, _, h) return det.detect_ip_host(u.header_string(h.host)) and "IP_HOST" end)
-checks.rule_612 = asked(function(m, uri, _, h) return det.detect_fetch_metadata_missing(h, m, uri) end)
+checks.rule_602 = asked(function(_, _, _, h) return frozen.detect_ip_host(u.header_string(h.host)) and "IP_HOST" end)
+checks.rule_612 = asked(function(m, uri, _, h) return frozen.detect_fetch_metadata_missing(h, m, uri) end)
 -- the rest of phase 3's step A (tests/heads.rs): method, path, the path as sent, query,
 -- then the headers, read as above
 local function headed(f)
