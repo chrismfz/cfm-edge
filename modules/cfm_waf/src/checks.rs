@@ -202,6 +202,7 @@ pub fn lookup(name: &str) -> Option<Check> {
         "ip_host" => (|b| plain(client::ip_host(b)), 2, false, &[]),
         "ua_fetch_metadata" => (|b| plain(client::ua_fetch_metadata(b)), 2, false, &[]),
         FAULT => (|b| plain(client::fault(b)), 1, false, &[]),
+        "test_fault_held" => (|b| plain(client::fault_held(b)), 1, false, &[]),
         _ => return None,
     };
     names::ready();

@@ -34,7 +34,7 @@
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
 #   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
 #   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule; 57-58 its other cases; 59
-#         cfm_waf_loaded_v1 of a disabled rule.
+#         cfm_waf_loaded_v1 of a disabled rule; 60 a panic in cfm_waf_body_v1.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -1316,3 +1316,34 @@ GET /loaded
 416=2 90002=1 1=0
 --- no_error_log
 [error]
+
+
+
+=== TEST 60: cfm_waf_body_v1: a rule that panics costs that body's answer, not the worker
+--- http_config eval: $::HttpConfig . $::HeldInit
+--- config
+    location = /t {
+        cfm_body on;
+        content_by_lua_block {
+            ngx.req.read_body()
+            for _, body in ipairs{"a", "fault", "a", "fault", "<?php a"} do
+                local rc, hits, facts = held(body)
+                ngx.say(rc, " ", hits and hits:match("done=1.*") or "nil", " ", facts and "facts" or "nil")
+            end
+        }
+    }
+--- user_files eval
+">>> rules.json\n" . ::rules($::R416, '{"id": 90013, "tag": "F", "phase": "body", "when": {}, "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "check", "v": "test_fault_held"}]}')
+--- raw_requests eval
+["POST /t HTTP/1.1\r\nHost: t\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: close\r\n\r\nfault"]
+--- response_body
+0 done=1 facts
+-4 nil nil
+0 done=1 facts
+-4 nil nil
+0 done=1 416:PHP_FILE;t=raw_head;o=0;past=0 facts
+--- grep_error_log: a body put back panicked: not reported for this request
+--- grep_error_log_out
+a body put back panicked: not reported for this request
+a body put back panicked: not reported for this request
+--- expects_crit

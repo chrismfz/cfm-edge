@@ -96,3 +96,18 @@ pub fn fault(s: &[u8]) -> bool {
     assert!(s != b"fault", "cfm_waf: a fault on purpose (test_fault)");
     false
 }
+
+thread_local! {
+    static CAUGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a panic from here on is caught: said by the caller that catches it.
+pub fn caught(on: bool) {
+    CAUGHT.set(on);
+}
+
+/// [`fault`] for a rule on a body, which may panic only where that is caught (a body the
+/// Lua hands over): nginx's own body filter would take the worker with it.
+pub fn fault_held(s: &[u8]) -> bool {
+    CAUGHT.get() && fault(s)
+}

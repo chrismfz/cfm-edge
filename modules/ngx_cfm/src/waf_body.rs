@@ -118,7 +118,10 @@ pub unsafe extern "C" fn cfm_waf_body_v1(
             0 => &[][..],
             _ => core::slice::from_raw_parts(body, len),
         };
-        match catch_unwind(AssertUnwindSafe(|| read(r, body))) {
+        cfm_waf::client::caught(true);
+        let read = catch_unwind(AssertUnwindSafe(|| read(r, body)));
+        cfm_waf::client::caught(false);
+        match read {
             Ok(None) => NOTHING,
             Ok(Some(lines)) => HELD.with_borrow_mut(|h| {
                 *h = lines;
