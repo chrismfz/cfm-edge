@@ -91,11 +91,11 @@ it.
 - **Every entry carries its expiry**, so a ban ends on time with no daemon.
 - **A list the file does not have reads "not reported"**, never "empty". An older CFM and an
   older cfm-edge each go on with what they have.
-- **A file written over 10 minutes ago is not answered from** (T2): the daemon stopped, or runs and
-  cannot write (a full disk), and the file cannot say which. The Lua behind it still knows. Before
-  T4, which removes that Lua, the two must be told apart: a stopped daemon's bans should stay.
+- **A daemon that cannot write the file** (a full disk) writes a second one in `/run`, which is
+  memory (`spare=`, T4), and removes it once the first works again. The newer of the two counts, so an
+  unblock always reaches the edge. In T2 and T3 the Lua behind it covered this.
 - **The daemon renews the file every minute** even with no change, and says for each list when
-  it last had it itself. 10 minutes after that, by the plan: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
+  it last had it itself. 10 minutes after that: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
   and policies are dropped, because nobody could have disarmed them.
 - `cfm disable`, `cfm flush` and a cleared ban store write an empty list, not no list.
 - Readable by root and the edge's group only: it holds visitors' addresses.

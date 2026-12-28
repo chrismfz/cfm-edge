@@ -101,6 +101,7 @@ sed -e "s#/etc/cfm-edge/#$R/conf/#g" \
     -e "s#/usr/local/openresty/nginx/logs/#$R/logs/#g" \
     -e "s#/usr/local/openresty/nginx/lua/#$R/lua-legacy/#g" \
     -e "s#/var/lib/cfm/#$R/lib/#g" \
+    -e "s#/run/cfm/#$R/run/#g" \
     -e "s#/var/cache/nginx/#$R/cache/#g" \
     -e "s#^user cfm;#user nobody $NOBODY_GROUP;#" \
     "$CONF_SRC" >"$R/conf/nginx.conf"
@@ -230,28 +231,31 @@ EOF
     else
         echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-geo.con[f] (an older CFM): the table not tried"
     fi
-    # The edge tables (NATIVE-TABLES.md): CFM's drop-in as `cfm edge tables on`
-    # writes it, on the file both repositories' tests have. Asked below through
-    # CFM's Lua, whose own lists are empty here (there is no daemon).
+    # The edge tables (NATIVE-TABLES.md): the file both repositories' tests have, and
+    # a second, newer one for the place of the spare.
     TAB=""
-    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-tables\.con\[f\];" "$R/conf/nginx.conf"; then
+    if grep -qE "^[[:space:]]*cfm_tables[[:space:]]+$R/lib/edge-tables\.bin[[:space:]]+spare=$R/run/edge-tables\.bin;" "$R/conf/nginx.conf"; then
         tab_file="$CFM/scripts/tests/fixtures/edge_tables.bin"
         if [ -f "$tab_file" ]; then
-            # written now (an old file is not answered from): the 8 bytes at 32, and the
-            # checksum at 40 over the file with its own 32 bytes zero
-            tab_le="$(printf '%016x' "$(date +%s)" | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\\x\8\\x\7\\x\6\\x\5\\x\4\\x\3\\x\2\\x\1/')"
-            # shellcheck disable=SC2059  # the escapes are the point
-            { head -c 32 "$tab_file"; printf "$tab_le"; head -c 32 /dev/zero; tail -c +73 "$tab_file"; } >"$R/lib/edge-tables.new"
-            { head -c 40 "$R/lib/edge-tables.new"; openssl dgst -sha256 -binary "$R/lib/edge-tables.new"; tail -c +73 "$R/lib/edge-tables.new"; } >"$R/lib/edge-tables.bin"
-            rm -f "$R/lib/edge-tables.new"; chmod 0644 "$R/lib/edge-tables.bin"
-            printf 'cfm_tables %s;\n' "$R/lib/edge-tables.bin" >"$R/conf/cfm-tables.conf"
+            # tab_at SECONDS FILE: written then. The 8 bytes at 32, and the checksum at 40
+            # over the file with its own 32 bytes zero
+            tab_at() {
+                local le
+                le="$(printf '%016x' "$1" | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\\x\8\\x\7\\x\6\\x\5\\x\4\\x\3\\x\2\\x\1/')"
+                # shellcheck disable=SC2059  # the escapes are the point
+                { head -c 32 "$tab_file"; printf "$le"; head -c 32 /dev/zero; tail -c +73 "$tab_file"; } >"$2.new"
+                { head -c 40 "$2.new"; openssl dgst -sha256 -binary "$2.new"; tail -c +73 "$2.new"; } >"$2.tmp"
+                rm -f "$2.new"; chmod 0644 "$2.tmp"; mv "$2.tmp" "$2"
+            }
+            mkdir -p "$R/run"; chmod 0755 "$R/run"
+            tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
             TAB=1
-            ok "ngx_cfm: the edge tables' drop-in is in place (cfm-tables.con[f], CFM's file)"
+            ok "ngx_cfm: the edge tables are in place (CFM's file)"
         else
             bad "ngx_cfm: CFM reads the edge tables, but has no scripts/tests/fixtures/edge_tables.bin"
         fi
     else
-        echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-tables.con[f] (an older CFM): the edge tables not tried"
+        bad "ngx_cfm: CFM's config does not have cfm_tables with its spare (NATIVE-TABLES.md, T4)"
     fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
@@ -519,15 +523,16 @@ EOF
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
-# The edge tables in shadow: a client behind the trusted proxy that only the
-# file bans is let through (the Lua decides, and has no list here), and counted
-# as a difference; both listeners ask.
+# The edge tables: a client behind the trusted proxy that the file bans is
+# refused, on both listeners, and nobody else; then with the spare alone, and with
+# no file at all.
 if [ -n "${TAB:-}" ]; then
     tab_tok="edge-tables-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$tab_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     tab_get() { curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $2" -H 'Host: example.com' "$1://127.0.0.1:$3/" || true; }
-    tab_http="$(tab_get http 203.0.113.10 9080)"; tab_https="$(tab_get https 203.0.113.11 9043)"
-    tab_ban="$(tab_get https 2001:db8::77 9043)"
+    tab_banned() { echo "$(tab_get http 203.0.113.10 9080)$(tab_get https 203.0.113.10 9043)$(tab_get https 2001:db8::77 9043)"; }
+    tab_http="$(tab_get http 203.0.113.11 9080)"; tab_https="$(tab_get https 203.0.113.11 9043)"
+    tab_ban="$(tab_banned)"
     # (a worker keeps the token before this one for up to 10 s)
     for _ in $(seq 30); do
         tab_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
@@ -537,21 +542,16 @@ if [ -n "${TAB:-}" ]; then
     echo "  $(grep -o '"tables[a-z_]*":{[^{}]*\({[^{}]*}[^{}]*\)*}' <<<"$tab_st" | tr '\n' ' ')"
     check "edge tables: cfm-edge has CFM's file (native-stats)" \
         bash -c 'grep -q "\"tables\":{" <<<"$1" && grep -q "\"seq\":7[,}]" <<<"$1"' _ "$tab_st"
-    check "edge tables: a client only the file bans is asked about, on both listeners, and differs" \
-        bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"once\":2[,}]"' _ "$tab_st"
-    check "edge tables: and nobody is refused for it (the Lua decides)" \
-        bash -c '[ "$1" = "$2" ] && [ "$3" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https" "$tab_ban"
-    # `cfm edge tables native on`: the same clients, and now cfm-edge decides
-    # shellcheck disable=SC2016  # nginx's variable
-    printf 'cfm_tables %s;\nmap 1 $cfm_tables_native { default on; }\n' "$R/lib/edge-tables.bin" >"$R/conf/cfm-tables.conf"
+    check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
+    check "edge tables: and nobody else ($tab_http $tab_https)" \
+        bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
+    check "edge tables: counted" bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"yes\":3[,}]"' _ "$tab_st"
+    rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/run/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    tab_no="$(tab_get https 203.0.113.11 9043)"
-    check "edge tables, native on: the client the file bans is refused, on both listeners, by its address and by its /64" \
-        bash -c '[ "$1$2$3" = 403403403 ]' _ "$(tab_get http 203.0.113.10 9080)" "$(tab_get https 203.0.113.10 9043)" "$(tab_get https 2001:db8::77 9043)"
-    check "edge tables, native on: and nobody else ($tab_no)" bash -c '[ "$1" = "$2" ]' _ "$tab_no" "$tab_https"
-    mv "$R/lib/edge-tables.bin" "$R/lib/edge-tables.away"
+    check "edge tables: from the spare alone" test "$(tab_banned)" = 403403403
+    rm -f "$R/run/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    check "edge tables, native on, no file: the Lua decides" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
+    check "edge tables: no file, nobody refused" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

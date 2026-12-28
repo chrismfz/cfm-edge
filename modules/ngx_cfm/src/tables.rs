@@ -27,8 +27,8 @@
 //!                      unsigned char *out, size_t cap, size_t *out_len);
 //! ```
 //!
-//! The first four: -1 not reported (no directive, no file yet, one written over 10 minutes ago, no
-//! such list, one that is off or too old);
+//! The first four: -1 not reported (no directive, no file yet, no such list, one
+//! that is off, a deny or a policy the daemon has not confirmed for 10 minutes);
 //! 0 no; 1 yes, only to be logged; 2 yes, enforced; 4 it cannot tell (`deny`: a country or an ASN
 //! it needs was not given). `ban` adds 8 to a yes that is by the client's IPv6 /64. An address
 //! that is none ("unix:") is a no. `country`: two letters, else unknown; `asn`: -1 unknown, 0 no
@@ -48,7 +48,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use cfm_tables::{Answer, BELIEVED, Mode, Tables, address, keys};
+use cfm_tables::{Answer, Mode, Tables, address, keys};
 use ngx::ffi::{
     NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_command_t, ngx_conf_t, ngx_cycle_t,
     ngx_event_t, ngx_int_t, ngx_log_t, ngx_msec_t, ngx_parse_size, ngx_parse_time, ngx_str_t,
@@ -73,6 +73,8 @@ const SAY_AGAIN_SECS: u64 = 3600;
 #[repr(C)]
 pub struct Conf {
     path: ngx_str_t,
+    /// `spare=`; null: none
+    spare: ngx_str_t,
     max: usize,
     interval: ngx_msec_t,
     owner: u32,
@@ -80,13 +82,14 @@ pub struct Conf {
 
 impl Default for Conf {
     fn default() -> Self {
-        Conf { path: ngx_str_t { len: 0, data: ptr::null_mut() }, max: 0, interval: 0, owner: 0 }
+        let none = || ngx_str_t { len: 0, data: ptr::null_mut() };
+        Conf { path: none(), spare: none(), max: 0, interval: 0, owner: 0 }
     }
 }
 
 const _: () = assert!(core::mem::align_of::<Conf>() <= 8);
 
-/// `cfm_tables <path> [max=<size>] [interval=<time>] [owner=<uid>];`
+/// `cfm_tables <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];`
 ///
 /// # Safety
 /// nginx calls it with the configuration being parsed and this module's main conf.
@@ -107,6 +110,7 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
             return no(c"needs an absolute path");
         }
         let (mut max, mut interval, mut owner) = (MAX_DEFAULT, INTERVAL_DEFAULT, 0);
+        let mut spare = Conf::default().spare;
         for i in 2..(*args).nelts {
             let a = *v.add(i);
             let s = str_of(&a);
@@ -123,16 +127,21 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
                     return no(c"has an invalid interval= (100ms or more)");
                 }
                 interval = ms as ngx_msec_t;
+            } else if let Some(rest) = s.strip_prefix(b"spare=") {
+                if rest.first() != Some(&b'/') || rest == str_of(&path) {
+                    return no(c"has an invalid spare= (another absolute path)");
+                }
+                spare = text(rest);
             } else if let Some(rest) = s.strip_prefix(b"owner=") {
                 match core::str::from_utf8(rest).ok().and_then(|x| x.parse().ok()) {
                     Some(u) => owner = u,
                     None => return no(c"has an invalid owner= (a numeric uid)"),
                 }
             } else {
-                return no(c"has an unknown parameter (max=, interval=, owner=)");
+                return no(c"has an unknown parameter (spare=, max=, interval=, owner=)");
             }
         }
-        *c = Conf { path, max, interval, owner };
+        *c = Conf { path, spare, max, interval, owner };
         ptr::null_mut()
     }
 }
@@ -140,18 +149,102 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
 /// A worker's own copy. A worker is one thread.
 struct Worker {
     ev: ngx_event_t,
-    path: PathBuf,
-    shown: String,
     interval: ngx_msec_t,
     owner: u32,
     max: usize,
+    /// the daemon's file, then `spare=`
+    files: Vec<Source>,
+    tables: Option<Tables>,
+    /// which of them it is from
+    from: usize,
+    loaded_at: i64,
+}
+
+struct Source {
+    path: PathBuf,
+    shown: String,
+    /// not being there is no trouble
+    spare: bool,
     /// the last file dealt with, whether it was taken or refused
     tried: [u64; ID_LEN],
-    tables: Option<Tables>,
-    loaded_at: i64,
     /// the trouble that stands, and when it was last said
     trouble: String,
     said_at: u64,
+}
+
+impl Source {
+    fn new(path: &ngx_str_t, spare: bool) -> Self {
+        let raw = str_of(path);
+        Source {
+            path: PathBuf::from(OsStr::from_bytes(raw)),
+            shown: safe(raw),
+            spare,
+            tried: [0; ID_LEN],
+            trouble: String::new(),
+            said_at: 0,
+        }
+    }
+
+    /// The file's lists, if it is another one than last time and a good one.
+    fn look(&mut self, log: *mut ngx_log_t, owner: u32, max: usize) -> Option<Tables> {
+        // lstat: a link is another file, and is refused at the open
+        let id = match std::fs::symlink_metadata(&self.path) {
+            Ok(m) => file_id(&m),
+            Err(e) => {
+                self.tried = [0; ID_LEN]; // whatever comes back is read
+                if self.spare && e.kind() == std::io::ErrorKind::NotFound {
+                    self.trouble.clear();
+                } else {
+                    self.say(log, &e.to_string());
+                }
+                return None;
+            }
+        };
+        if id == self.tried {
+            if !self.trouble.is_empty() {
+                let still = self.trouble.clone();
+                self.say(log, &still);
+            }
+            return None;
+        }
+        let read = open_dir(&self.path, owner)
+            .and_then(|(d, name)| read_at(owner, &d, &name, Some(id), max as u64));
+        match read.map(|b| Tables::open(b, sha256)) {
+            Ok(Ok(t)) => {
+                self.tried = id;
+                self.trouble.clear();
+                return Some(t);
+            }
+            Ok(Err(why)) => {
+                self.tried = id;
+                self.say(log, &why);
+            }
+            Err(ReadErr::Refused(id, why)) => {
+                self.tried = id;
+                self.say(log, &why);
+            }
+            Err(ReadErr::Io(why)) => self.say(log, &why),
+            // replaced meanwhile: read at the next tick
+            Err(ReadErr::Moved | ReadErr::Absent) => (),
+        }
+        None
+    }
+
+    /// Trouble with the file: when it is new, then hourly. Every worker meets it; the first
+    /// one says it where a node logs, the others at info.
+    fn say(&mut self, log: *mut ngx_log_t, why: &str) {
+        let now = mono_secs();
+        if self.trouble == why && now.saturating_sub(self.said_at) < SAY_AGAIN_SECS {
+            return;
+        }
+        if self.trouble != why {
+            self.trouble = why.to_owned();
+        }
+        self.said_at = now;
+        // SAFETY: nginx's number of this worker, set before init_process
+        let level = if unsafe { ngx_worker } == 0 { NGX_LOG_WARN } else { NGX_LOG_INFO };
+        ngx_log_error!(level, log, "ngx_cfm: cfm_tables: {} not loaded: {} (kept what is loaded)", self.shown, why);
+    }
 }
 
 static mut WORKER: *mut Worker = ptr::null_mut();
@@ -176,26 +269,26 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
     // SAFETY: as above; the Worker lives as long as the process
     unsafe {
         let log = (*cycle).log;
-        let raw = str_of(&c.path);
+        let mut files = vec![Source::new(&c.path, false)];
+        if !c.spare.data.is_null() {
+            files.push(Source::new(&c.spare, true));
+        }
+        ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_tables: watching {} every {}ms", files[0].shown, c.interval);
         let w = Box::into_raw(Box::new(Worker {
             ev: core::mem::zeroed(),
-            path: PathBuf::from(OsStr::from_bytes(raw)),
-            shown: safe(raw),
             interval: c.interval,
             owner: c.owner,
             max: c.max,
-            tried: [0; ID_LEN],
+            files,
             tables: None,
+            from: 0,
             loaded_at: 0,
-            trouble: String::new(),
-            said_at: 0,
         }));
         (*w).ev.handler = Some(tick);
         (*w).ev.data = w as *mut c_void;
         (*w).ev.log = log;
         // a pending tick never keeps a worker that is shutting down alive
         (*w).ev.set_cancelable(1);
-        ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_tables: watching {} every {}ms", (*w).shown, (*w).interval);
         (*w).look(log);
         WORKER = w;
         ON.store(true, Ordering::Relaxed);
@@ -215,74 +308,33 @@ unsafe extern "C" fn tick(ev: *mut ngx_event_t) {
 }
 
 impl Worker {
-    /// Reads the file if it is another one.
+    /// Reads each file that is another one than before. The spare counts only while it is the
+    /// newer: the daemon writes there what it cannot write to the first (a full disk).
     fn look(&mut self, log: *mut ngx_log_t) {
-        // lstat: a link is another file, and is refused at the open
-        let id = match std::fs::symlink_metadata(&self.path) {
-            Ok(m) => file_id(&m),
-            Err(e) => {
-                self.tried = [0; ID_LEN]; // whatever comes back is read
-                return self.say(log, &e.to_string());
+        for i in 0..self.files.len() {
+            let f = &mut self.files[i];
+            let Some(t) = f.look(log, self.owner, self.max) else { continue };
+            // (its own file always goes on, even if the clock went back)
+            if i != self.from && self.tables.as_ref().is_some_and(|had| t.written() <= had.written()) {
+                continue;
             }
-        };
-        if id == self.tried {
-            if !self.trouble.is_empty() {
-                let still = self.trouble.clone();
-                self.say(log, &still);
+            if self.tables.is_none() || i != self.from {
+                ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_tables: loaded, content {} of {}", t.seq(), f.shown);
             }
-            return;
+            self.from = i;
+            self.loaded_at = unix_secs();
+            self.tables = Some(t);
         }
-        let read = open_dir(&self.path, self.owner)
-            .and_then(|(d, name)| read_at(self.owner, &d, &name, Some(id), self.max as u64));
-        match read.map(|b| Tables::open(b, sha256)) {
-            Ok(Ok(t)) => {
-                self.tried = id;
-                self.loaded_at = unix_secs();
-                let first = self.tables.is_none() || !self.trouble.is_empty();
-                self.trouble.clear();
-                if first {
-                    ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_tables: loaded, content {}", t.seq());
-                }
-                self.tables = Some(t);
-            }
-            Ok(Err(why)) => {
-                self.tried = id;
-                self.say(log, &why);
-            }
-            Err(ReadErr::Refused(id, why)) => {
-                self.tried = id;
-                self.say(log, &why);
-            }
-            Err(ReadErr::Io(why)) => self.say(log, &why),
-            // replaced meanwhile: read at the next tick
-            Err(ReadErr::Moved | ReadErr::Absent) => (),
-        }
-    }
-
-    /// Trouble with the file: when it is new, then hourly. Every worker meets it; the first
-    /// one says it where a node logs, the others at info.
-    fn say(&mut self, log: *mut ngx_log_t, why: &str) {
-        let now = mono_secs();
-        if self.trouble == why && now.saturating_sub(self.said_at) < SAY_AGAIN_SECS {
-            return;
-        }
-        if self.trouble != why {
-            self.trouble = why.to_owned();
-        }
-        self.said_at = now;
-        // SAFETY: nginx's number of this worker, set before init_process
-        let level = if unsafe { ngx_worker } == 0 { NGX_LOG_WARN } else { NGX_LOG_INFO };
-        ngx_log_error!(level, log, "ngx_cfm: cfm_tables: {} not loaded: {} (kept what is loaded)", self.shown, why);
     }
 
     fn status(&self, o: &mut String) {
         o.push_str(r#"{"state":"on","path":"#);
-        crate::status::text(o, &self.shown);
+        crate::status::text(o, &self.files[0].shown);
         o.push_str(r#","loaded":"#);
         match &self.tables {
             None => o.push_str("null"),
             Some(t) => {
-                let _ = write!(o, r#"{{"seq":{},"written":{},"at":{}"#, t.seq(), t.written(), self.loaded_at);
+                let _ = write!(o, r#"{{"seq":{},"written":{},"at":{},"spare":{}"#, t.seq(), t.written(), self.loaded_at, self.from > 0);
                 let names = ["bans", "denies", "policies", "lockdowns", "revoked", "ua"];
                 for (name, n) in names.iter().zip(t.counts()) {
                     match n {
@@ -294,10 +346,9 @@ impl Worker {
             }
         }
         o.push_str(r#","trouble":"#);
-        if self.trouble.is_empty() {
-            o.push_str("null");
-        } else {
-            crate::status::text(o, &self.trouble);
+        match self.files.iter().find(|f| !f.trouble.is_empty()) {
+            None => o.push_str("null"),
+            Some(f) => crate::status::text(o, &f.trouble),
         }
         o.push('}');
     }
@@ -337,11 +388,11 @@ fn code(a: Answer) -> c_int {
     }
 }
 
-/// The lists, while the daemon still writes them: it does every minute. From an older file
-/// nothing is reported, for it cannot say what was lifted or disarmed since: the daemon stopped,
-/// or it runs and cannot write.
-fn tables(now: i64) -> Option<&'static Tables> {
-    worker()?.tables.as_ref().filter(|t| now.saturating_sub(t.written()) <= BELIEVED)
+/// The lists. Each entry has its own end; a deny or a policy also counts only while the daemon
+/// confirms it (the crate's `BELIEVED`), so a daemon that stopped leaves the bans and takes no
+/// arm further than ten minutes.
+fn tables() -> Option<&'static Tables> {
+    worker()?.tables.as_ref()
 }
 
 /// See the module's text.
@@ -352,7 +403,7 @@ fn tables(now: i64) -> Option<&'static Tables> {
 pub unsafe extern "C" fn cfm_tables_ban_v1(ip: *const u8, ip_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let ip = address(unsafe { bytes(ip, ip_len) });
-    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.banned(ip, now))))
+    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.banned(ip, now))))
 }
 
 /// See the module's text.
@@ -363,7 +414,7 @@ pub unsafe extern "C" fn cfm_tables_ban_v1(ip: *const u8, ip_len: usize, now: i6
 pub unsafe extern "C" fn cfm_tables_revoked_v1(ip: *const u8, ip_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let ip = address(unsafe { bytes(ip, ip_len) });
-    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.revoked(ip, now))))
+    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.revoked(ip, now))))
 }
 
 /// See the module's text.
@@ -374,7 +425,7 @@ pub unsafe extern "C" fn cfm_tables_revoked_v1(ip: *const u8, ip_len: usize, now
 pub unsafe extern "C" fn cfm_tables_lockdown_v1(host: *const u8, host_len: usize, now: i64) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let host = unsafe { bytes(host, host_len) };
-    tables(now).map_or(-1, |t| code(t.locked_down(host, now)))
+    tables().map_or(-1, |t| code(t.locked_down(host, now)))
 }
 
 /// See the module's text.
@@ -393,7 +444,7 @@ pub unsafe extern "C" fn cfm_tables_deny_v1(
     // SAFETY: the caller's strings, used only in this call
     let (ip, cc) = unsafe { (address(bytes(ip, ip_len)), bytes(country, country_len)) };
     let cc = <[u8; 2]>::try_from(cc).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic));
-    tables(now).map_or(-1, |t| ip.map_or(0, |ip| code(t.denied(ip, cc, u32::try_from(asn).ok(), now))))
+    tables().map_or(-1, |t| ip.map_or(0, |ip| code(t.denied(ip, cc, u32::try_from(asn).ok(), now))))
 }
 
 /// See the module's text.
@@ -415,7 +466,7 @@ pub unsafe extern "C" fn cfm_tables_fp_v1(tuple: *const u8, tuple_len: usize, no
         // SAFETY: 8 bytes of the caller's
         unsafe { ptr::copy_nonoverlapping(hex.as_ptr(), id, 8) };
     }
-    let Some(t) = tables(now) else { return -1 };
+    let Some(t) = tables() else { return -1 };
     match n {
         Some(n) => t.policy(n, now).map_or(-1, |p| p.map_or(0, |p| p as c_int)),
         None => 0,
@@ -443,7 +494,7 @@ pub unsafe extern "C" fn cfm_tables_ua_v1(
         }
     };
     put(0);
-    let Some(t) = tables(now) else { return -1 };
+    let Some(t) = tables() else { return -1 };
     match t.any_ua() {
         None => return -1,
         Some(false) => return 0, // the usual case: the user agent is not looked at
