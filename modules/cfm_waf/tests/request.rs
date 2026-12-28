@@ -1,8 +1,8 @@
 //! The rules on a request without its body (`src/request.rs`): 104, 336, 410, 413,
 //! 602 and 612 by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua
-//! they are twins of, on made-up requests, and `fixtures/request.tsv` (its answers,
-//! recorded; `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies); what a
-//! rule may read, tags by string, the budget, and a rule that panics.
+//! they were twins of (`frozen_request.lua`: CFM took it out), on made-up requests, and
+//! `fixtures/request.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1` writes it anew) and
+//! `fixtures/request_cfm.tsv` (the cases of CFM's own tests of that Lua); what a rule may read, tags by string, the budget, and a rule that panics.
 use cfm_waf::{Answer, Asked, Request, RuleSet};
 use lua::Gen;
 use std::collections::BTreeMap;
@@ -199,14 +199,12 @@ fn page_views_without_fetch_metadata() {
 
 /// The strings a rule's twin has in its source: one the rule lacks shows too.
 fn lua_strings(id: u32) -> Vec<String> {
-    let Ok(cfm) = std::env::var("CFM_WAF_LUA") else { return Vec::new() };
-    let f = format!("{cfm}/configs/lua/cfm_waf_detectors.lua");
-    let src = std::fs::read_to_string(&f).expect(&f);
+    let src = include_str!("frozen_request.lua");
     let (from, to) = match id {
         104 => ("_M.detect_secret_file_path = (function()", "\nend)()"),
         336 => ("local SCANNER_UA = {", "\nend"),
         410 | 413 => ("local WEBSHELL_NAMES_KNOWN = {", "\nend"),
-        612 => ("local CRAWLER_UA_TOKENS = {", "-- [top-8]"),
+        612 => ("local CRAWLER_UA_TOKENS = {", "function _M.detect_ip_host"),
         _ => return Vec::new(),
     };
     let at = src.find(from).unwrap_or_else(|| panic!("{id}: no {from}"));
@@ -381,7 +379,7 @@ fn recorded() {
     let s = all();
     let mut n = BTreeMap::new();
     let lines = include_str!("fixtures/request.tsv").lines();
-    for l in lines.filter(|l| !l.starts_with('#')) {
+    for l in lines.chain(include_str!("fixtures/request_cfm.tsv").lines()).filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = l.split('\t').collect();
         let v = lua::unhex(f[1]);
         let mut parts: Vec<&[u8]> = Vec::new();
