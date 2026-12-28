@@ -137,6 +137,52 @@ same `make bench-waf` on the same machine, before (145 rules, above) and after:
   moved both ways with the machine (a plain GET took 64 µs in the Lua and 27 µs native).
 - **The same verdict:** 15,433 requests with all 133 rules at `native`: 0 differ, 0 errors.
 
+## 2026-12-28: the engine decides the hits too
+
+Until now a request that some rule of a request hit had every Lua check run beside the
+engine, which was dearer than the Lua alone. With CFM's change the engine's hit is the
+rule's, and its Lua runs only where the engine has no answer, and on 1 request with a hit in
+16. `make bench-waf` before and after, the same day and machine, 133 rules, engine 16:
+
+| Request | Hit by | lua | native, before | native, after | against Lua |
+|---|---|---:|---:|---:|---:|
+| GET, a file of secrets | 104 | 59 µs | 83 µs | 36 µs | +48 → −39 % |
+| GET, 980 headers | 609 | 142 µs | 323 µs | 92 µs | +54 → −35 % |
+| login, 100 bytes | 501 | 228 µs | 278 µs | 96 µs | +22 → −58 % |
+| XML-RPC call, small | 512 | 177 µs | 194 µs | 67 µs | +13 → −62 % |
+| POST, a bot of no name | 201 | 1.45 ms | 1.40 ms | 153 µs | −10 → −89 % |
+| GET | - | 66 µs | 33 µs | 26 µs | −55 → −61 % |
+| form, 36 KB | - | 13.51 ms | 940 µs | 957 µs | −93 → −93 % |
+
+- No request of the table costs more than with the Lua alone any more. One request in seven
+  on the fleet has a hit (the table above: 82 to 99 % are clean), most of them 201's.
+- What no rule hits costs what it did; the machine was some 10 % slower in the first run (the
+  Lua's own column moved from 74 to 66 µs on a GET), so read each run's percentages.
+- **The same verdict:** 35,452 requests, 24,817 of them with a hit that the engine decided,
+  and 9,490 bodies handed to it as a POST put back after a challenge: 0 differ, 0 errors. Apart
+  from 12, meant: a file part that PHP does not store (an empty name, or behind a header that
+  stops PHP's reader), which only the Lua reads as a file.
+
+## 2026-12-28: plain words in the whole body (rules 427, 428)
+
+108 needles on the raw bytes, 76 on form fields, beside 426's two. The search runs as the body
+comes in, not in the WAF's check, so it is timed alone: `cfm_waf_body_v1` on a body in one
+piece, the best of 25, twice each, one core at 2.6 GHz. Without and with the two rules:
+
+| Body | 133 rules | 135 rules |
+|---|---:|---:|
+| a login, 23 bytes | 12 µs | 14 µs |
+| a form, 4 KB | 85 µs | 107 µs |
+| JSON, 1 MB | 8.4 ms | 10.5 ms |
+| JSON, 1 MB of what nearly matches | 8.3 ms | 13.6 ms |
+| a form, 1 MB of 175,000 fields | 27.1 ms | 39.6 ms |
+| a form, 1 MB of `%CE%B1` | 16.6 ms | 26.2 ms |
+| a text field, a text file or a photo, 1 MB of multipart | 10.6 to 11.0 ms | 10.7 to 11.8 ms |
+
+- `waf.check()` itself costs what it did (the same requests as above, within the noise).
+- One figure is left out: a 1 MB form of one field read 15.0 ms without and 9.8 ms with them,
+  which can only be the machine.
+
 ## Earlier readings
 
 | Date | What | Result |

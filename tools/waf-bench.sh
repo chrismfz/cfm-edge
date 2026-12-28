@@ -11,7 +11,7 @@
 #
 # Each configuration is an edge of its own, one worker, with CFM's Lua and rules
 # file as the checkout has them and one line of cfm_waf_config.lua: native_source
-# "lua", none (as shipped) or every rule at "native". No CFM daemon, no origin: a
+# "lua", every rule at "shadow" or at "native". No CFM daemon, no origin: a
 # location runs waf.check() and answers with what it took and said.
 #
 # ONLY='GET;login'  speed: only the requests with one of these in their name
@@ -43,7 +43,7 @@ trap 'stop_all || true' EXIT
 affinity="" pin=()
 if [ "$(nproc)" -ge 3 ]; then affinity="worker_cpu_affinity 0100;"; pin=(taskset -c 1); fi
 
-# edge NAME PORT SOURCE MODES: an edge in $T/NAME. SOURCE: lua | shipped | native;
+# edge NAME PORT SOURCE MODES: an edge in $T/NAME. SOURCE: lua | shadow | native;
 # MODES: shipped | logonly (every rule only logs, so no hit ends the check).
 edge() {
     local port="$2" source="$3" modes="$4" r="$T/$1"
@@ -52,10 +52,10 @@ edge() {
     rm -f "$r/lua/cfm_waf_config.lua"
     case "$source" in
     lua)    echo 'return { native_source = "lua" }' >"$r/lua/cfm_waf_config.lua" ;;
-    native) python3 - "$CFM/configs/cfm-waf.rules" >"$r/lua/cfm_waf_config.lua" <<'P'
+    *) python3 - "$CFM/configs/cfm-waf.rules" "$source" >"$r/lua/cfm_waf_config.lua" <<'P'
 import json, sys
 ids = [r["id"] for r in json.load(open(sys.argv[1]))["rules"]]
-print("return { native_source = {", ", ".join('[%d] = "native"' % i for i in ids), "} }")
+print("return { native_source = {", ", ".join('[%d] = "%s"' % (i, sys.argv[2]) for i in ids), "} }")
 P
     ;;
     esac
@@ -70,14 +70,19 @@ http {
   init_by_lua_block {
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
     ov = {}   -- what the driver says of the next request's client and body
+    replays = 0  -- bodies the engine was handed, and read
     ffi.cdef[[struct bench_ts { long s; long n; }; int clock_gettime(int, struct bench_ts *);]]
     local ts = ffi.new("struct bench_ts")
     -- CLOCK_THREAD_CPUTIME_ID, in microseconds: the worker's own time, not the clock's.
     function cpu() ffi.C.clock_gettime(3, ts); return tonumber(ts.s) * 1e6 + tonumber(ts.n) / 1e3 end
     local sip = require "cfm_selfip"
     sip.is_trusted_proxy = function(ip) return ov.proxy == ip:lower() end
+    -- the rules only the engine has: the Lua alone cannot say the same
+    if "$WHAT" == "verdict" then
+      for _, id in ipairs(waf.NATIVE_ALONE or {}) do waf.set_rule(require("cfm_waf_modes")[id].name, "disabled") end
+    end
     if "$modes" == "logonly" then
-      for k in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "logonly") end end
+      for k, v in pairs(waf.get_config()) do if k:find("^rule_") and not (v == "disabled" and "$WHAT" == "verdict") then waf.set_rule(k, "logonly") end end
     end
   }
   server {
@@ -91,18 +96,28 @@ http {
       local s, n, all = waf.get_config().native_source, 0, 0
       if type(s) == "table" then for _, v in pairs(s) do all = all + 1; if v == "native" then n = n + 1 end end end
       local ok, q = pcall(require, "cfm_waf_native_request"); q = ok and type(q) == "table" and q._sum or {}
-      ngx.say(n, " ", all, " ", q.asked or 0, " ", q.spared or 0, " ", q.error or 0)
+      ngx.say(n, " ", all, " ", q.asked or 0, " ", q.spared or 0, " ", q.error or 0, " ", q.decided or 0, " ", replays)
     } }
     location / { content_by_lua_block {
-      -- A recorded body is told, not sent: the engine then has none to read, and the
-      -- rules on a body are the Lua's alone, as on an edge without the scanner.
-      if not ov.body then ngx.req.read_body() end
+      -- A recorded body is told, not sent: handed to the engine as cfm.lua does with a POST
+      -- it puts back after a challenge (cfm_waf_body_v1). A CFM from before that, or a body
+      -- that check() is told of as unread or as the second pass's: the Lua alone.
+      local facts
+      if ov.body then
+        ngx.ctx.cfm_resumed_post = true
+        if waf.native_replay and not (ov.later or ov.unread or ov.burnin) then
+          facts = waf.native_replay(ov.body)
+          if ngx.ctx.cfm_waf_replay then replays = replays + 1 end
+        end
+      else
+        ngx.req.read_body()
+      end
       local c = { uri = ngx.var.uri, args = ngx.var.args or "", raw_uri = ngx.var.request_uri,
         method = ngx.req.get_method(), host = ngx.var.host, cookie = ngx.var.http_cookie or "",
         ip = ov.ip or "194.36.27.9", peer = ov.peer or "194.36.27.9", shdict = ngx.shared.cfm_waf,
         body = ov.body or (ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
         body_deferred = ov.later, body_unread = ov.unread, no_body_length = ov.unmeasured, burnin_pass = ov.burnin }
-      local line = ov.line or ngx.var.cfm_body_facts
+      local line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
       if line then c.body_facts_line, c.body_facts = line, waf.parse_body_facts(line) end
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
@@ -121,7 +136,7 @@ echo "cfm-edge: $("$BIN" -v 2>&1 | head -1); $(grep -m1 '^model name' /proc/cpui
 rc=0 engine=""
 if [ "$WHAT" = speed ]; then
     edge lua 9601 lua shipped
-    edge shadow 9602 shipped shipped
+    edge shadow 9602 shadow shipped
     edge native 9603 native shipped
     echo "the engine: $engine"
     "${pin[@]}" python3 "$HERE/waf-speed.py" 9601 9602 9603 || rc=1
