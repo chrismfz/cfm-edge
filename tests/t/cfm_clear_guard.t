@@ -256,7 +256,7 @@ GET /t
 --- response_body
 1 {"guard":false}
 --- error_log
-cfm_clear_guard off everywhere: nothing installed
+cfm_clear_guard off everywhere: no header filter
 --- no_error_log
 [error]
 filter installed

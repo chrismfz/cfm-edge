@@ -109,7 +109,7 @@ pub fn start(on: bool, log: *mut ngx_log_t) {
         NGX_LOG_INFO,
         log,
         "ngx_cfm: cfm_clear_guard {}",
-        if on { "on: header filter installed" } else { "off everywhere: nothing installed" }
+        if on { "on: header filter installed" } else { "off everywhere: no header filter" }
     );
 }
 
