@@ -434,7 +434,10 @@ if [ "$NGX_CFM" = 1 ]; then
         [ -n "$clr_new" ] && grep -q '"made":[1-9]' <<<"$clr_st" && break
         sleep 0.2
     done
-    # by now the edge has the secret
+    # each worker reads the secret in its own time (cfm_bridge_cfg.lua keeps the last one, a
+    # test's before this, for 10 s): by now one has it, after this all of them
+    sleep 11
+    clr_new="$(clr_get "$clr_c")"
     clr_ask; clr_bad0="$(clr_n bad_sig)"; clr_ok0="$(clr_n ok)"; clr_ip0="$(clr_n ip_mismatch)"
     # whole cookies, each wrong in one thing: its signature, and whose it is
     clr_dam="$(clr_get "$(clr_make "$clr_ip" "$(tr 0-9a-f 1-9a-f0 <<<"$clr_mac")")")"
