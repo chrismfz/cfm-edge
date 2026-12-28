@@ -1,1 +1,0 @@
-{"id": 10035, "name": "rule_cve_wp_rocket_beacon_unseen", "description": "WP Rocket: a beacon that could not be read to its end (CVE-2026-125812)", "rev": 1, "tag": "WP_ROCKET", "tags": ["WAF_CVE", "CVE-2026-125812"], "engine_min": 11, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "rocket_beacon_unseen"}]}

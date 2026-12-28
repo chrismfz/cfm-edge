@@ -23,8 +23,8 @@ impl Gen {
 macro_rules! rules {
     ($($id:literal)*) => { [$(($id, include_str!(concat!("fixtures/rule-", $id, ".json")))),*] };
 }
-const RULES: [(u32, &str); 46] = rules!(329 333 440 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
-    10013 10014 10016 10017 10018 10019 10020 10021 10022 10024 10025 10026 10027 10028 10029 10030 10031 10033 10034 10035
+const RULES: [(u32, &str); 45] = rules!(329 333 440 530 10001 10002 10003 10004 10005 10006 10007 10008 10009 10010 10011
+    10013 10014 10016 10017 10018 10019 10020 10021 10022 10024 10025 10026 10027 10028 10029 10030 10031 10033 10034
     10036 10037 10038 10039 10040 10041 10042 10043 10044 338 10045);
 
 fn load(rules: &[&str]) -> RuleSet {
@@ -1019,7 +1019,7 @@ fn drupal(g: &Gen) -> Req {
     r
 }
 
-fn beacon(g: &Gen, unseen: bool) -> Req {
+fn beacon(g: &Gen) -> Req {
     let mut r = req(g, &["POST"], "/wp-admin/admin-ajax.php");
     let origin = mostly(g, &["https://a.gr/x", "https://a.gr:x", "https://a.gr/\"><script>", "x", "https://%3cscript", "https://a b/c", "https://[a]", "http://a%2fb", "https://a@b"],
         &["https://a.gr", "https://a.gr/", "https://a.gr:80", "null", "", "https://[::1]:8", "https://a_b.gr", "https://%C3%A9", "https://%20a"]);
@@ -1035,7 +1035,7 @@ fn beacon(g: &Gen, unseen: bool) -> Req {
         _ => format!("\"preconnect_external_domain\":[],\"preload_fonts\":[\"{font}\"]"),
     };
     let mut json = format!("{{\"lcp\":[{{\"type\":\"img\"}}],{sp}{list}}}");
-    if g.next(if unseen { 2 } else { 8 }) == 0 {
+    if g.next(5) == 0 {
         match g.next(7) {
             6 => json = format!("{sp}{}{sp}", pick(g, &["\"preconnect\"", "\"\\u0070reload\"", "\"x\"", "12", "null", "true"])),
             0 => json.push('x'),
@@ -1327,8 +1327,7 @@ fn made(g: &Gen, id: u32) -> Req {
         10026 => session(g),
         10029 => fabrik(g),
         10030 => drupal(g),
-        10034 => beacon(g, false),
-        10035 => beacon(g, true),
+        10034 => beacon(g),
         10036 => sneeit(g),
         10037 => joomla(g),
         10027 | 10028 | 10038 => magento(g, id),
@@ -1433,8 +1432,6 @@ fn by_hand() {
         (Req { headers: vec![("Accept", b"*/*".to_vec())], ..post("/administrator/", "p=customizer", "") }, "10045=TOKEN"),
         (Req { headers: vec![("Cookie", b"joomla_user_state=logged_in".to_vec())], ..post("/", "p=customizer", "") }, ""),
         (post("/wp-admin/admin.php", "p=customizer", ""), ""),
-        // JSON that is no list and no object
-        (post("/", "", "action=rocket_beacon&results=%22preconnect%22"), "10035=UNPARSED!22707265636f6e6e65637422"),
         // the quote that closes a key opens the next
         (post("/wp-json/batch/v1", "", "{\"path\"path\":\"//:\"}"), "10011=PATH_CONFUSION"),
         (post("/wp-json/batch/v1", "", "{\"requests\"requests\":[{\"requests\"requests\":["), "10011=NESTED"),
@@ -1628,7 +1625,7 @@ fn all_rules() -> RuleSet {
     let files = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "json"));
     let files: Vec<String> = files.map(|f| std::fs::read_to_string(f).unwrap()).filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = load(&files.iter().map(|r| &r[..]).collect::<Vec<_>>());
-    assert!(s.request.len() >= 116, "{}", s.summary());
+    assert!(s.request.len() >= 115, "{}", s.summary());
     s
 }
 

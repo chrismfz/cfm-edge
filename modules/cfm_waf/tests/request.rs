@@ -52,7 +52,7 @@ fn ask(s: &RuleSet, (method, uri, host, headers): &Req) -> Answer {
 fn tags(a: &Answer) -> BTreeMap<u32, String> {
     assert!(a.unread.is_empty() && a.faults.is_empty(), "{a:?}");
     let tag = |h: &cfm_waf::Hit| match h.id {
-        410 | 413 => format!("PATH:{}", String::from_utf8_lossy(&h.value)),
+        410 | 413 => format!("{}:{}", h.tag, String::from_utf8_lossy(&h.value)),
         _ => h.tag.clone(),
     };
     a.hits.iter().map(|h| (h.id, tag(h))).collect()
@@ -127,6 +127,7 @@ fn names_and_hosts() {
     assert_eq!(path(410, b"/shell.php?a=/b"), "PATH:shell.php");
     assert_eq!(path(410, b"/shell.php#x"), "PATH:shell.php");
     assert_eq!(path(410, b"?/shell.php"), "PATH:shell.php");
+    assert_eq!(path(410, b"/a/Adminer.php"), "TOOL:adminer.php");
     assert_eq!(path(410, b"/shell.php/x"), "nil");
     for (host, hit) in [
         ("1.2.3.4", true),
@@ -361,7 +362,7 @@ fn as_the_lua_says() {
             // 410's and 413's answer is the file's name: a line for each
             let most = match a.as_str() {
                 "nil" => 80,
-                a if a.starts_with("PATH:") => 3,
+                a if a.starts_with("PATH:") || a.starts_with("TOOL:") => 3,
                 "IP_HOST" => 60,
                 _ => 15,
             };

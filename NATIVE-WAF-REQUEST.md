@@ -55,7 +55,7 @@ can only add**: the Lua still runs all of it.
 8. **Richer answers:** a score (201), a second value (410 / 413 "known", 10018 /
    10020 "logged in", 511 "a real pingback"), evidence (10034, 10036), and
    detectors that feed several rules: 311 to 317, 329 / 333, 410 / 413,
-   510 / 511, 10011 / 10042, 10018 / 10020, 10027 / 10028, 10034 / 10035,
+   510 / 511, 10011 / 10042, 10018 / 10020, 10027 / 10028,
    10039 / 10040 / 10041.
 9. **Counters** (501, 512, one check of 502).
 10. **What only the host knows:** trusted proxies, Jetpack's networks, the
@@ -251,7 +251,7 @@ the nodes for a day without a crash or an unexplained difference.
 | **A. URL and headers** (engines 7 and 8) | 102 103 104 201 202 308 321 336 410 411 413 602 603 604 607 608 609 610 612 613 10012 10023 10032 | the entry with its body flags, the Lua's new way to ask, plain targets, headers |
 | **B. Query** (engine 9) | 101 302 306 310 312 313 314 315 316 317 320 332 335 801 | the query texts |
 | **C. Query and body** (engine 10) | 301 303 304 305 307 309 318 319 322 323 324 325 326 327 328 330 331 334 601 605 606 611 701 702 | the body texts, the SQL texts, the SQLi and XSS checks |
-| **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10035 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
+| **D. PHP fields** (engine 11) | 329 333 440 503 530 10004 10005 10006 10007 10008 10009 10010 10011 10013 10017 10018 10019 10020 10025 10026 10029 10030 10034 10036 10037 10042 10043 | the reader (a PR of its own first), cookies by name |
 | **E. PHP's multipart, uploads, Magento** (engine 12) | 10001 10002 10003 10014 10016 10021 10022 10024 10027 10028 10031 10033 10038 10039 10040 10041 10044 | the structure of a body |
 | **Between E and F** (engine 13) | 338 339 10045 | base64 inside base64 and a reader of the JSON that YOOtheme's customizer sends, for three rules CFM got on 2026-12-27 |
 | **F. Counters and the rest** (engine 14) | 337 418 419 420 501 502 510 511 512, and 531 (CFM's since) | the counter, the body facts read in the engine |
@@ -529,13 +529,13 @@ rules alone, in `tests/requests.rs`.
   as it goes (`Req::pay`); where the budget does not pay, it reads nothing and the rule is
   not reported.
 - **The call says what became of a body it does not give** (`body_flags`): 1, the caller
-  asks about it in a second pass (CFM's body burn-in); 2, it was not read. 10042, 10034,
-  10035 and 10043 turn on it. And how much of one the caller reads (`body_read`), which is
+  asks about it in a second pass (CFM's body burn-in); 2, it was not read. 10042, 10034
+  and 10043 turn on it. And how much of one the caller reads (`body_read`), which is
   where a body was cut. An older caller's struct ends in front of them.
 - **What stays in the Lua's translator:** 10011 gives its hit the number 1 where the Lua
   looks for that mark only once 10042 has said no; 530 gives it where the browser is inside
   an app, which the Lua never blocks. 503's tag is the Lua's with `_` for its `:`, and the
-  screen it came from is the value. 329 and 333, 10018 and 10020, 10034 and 10035 are pairs
+  screen it came from is the value. 329 and 333, 10018 and 10020 are pairs
   with one detector in the Lua; here each rule asks for its own half.
 - **`gate.rs` knows "one of these"** (`Need::Any`): most of the 28 need a word of theirs in
   the query or the body, or a request too long to say. None of them ran on any of the 44

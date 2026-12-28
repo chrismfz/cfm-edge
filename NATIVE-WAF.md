@@ -780,7 +780,7 @@ become targets, or gates in the Lua until phase 4:
    `cfm_waf_rate_v1`, which the Lua calls with its own window; `rate` as data waits
    for a rule that needs it.
 3. **A body that was not read, was cut, or is too big.** 10022, 10028, 10034,
-   10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
+   10038, 10039, 10042, 501, 510 and 511 decide on that. They need
    `body_len` and an `unread` status, read in the phase-3 variable after the
    Lua has decided whether to read the body.
 4. **A POST put back by a challenge resume** (above): `cfm_waf_body_v1` since engine 16.

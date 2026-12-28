@@ -674,41 +674,24 @@ fn beacon_cut(r: &Req) -> bool {
     })
 }
 
-/// `detect_cve_wp_rocket_beacon`: 10034 (`exploit`) or 10035. The value: the entry.
-pub fn beacon(r: &Req, exploit: bool) -> Option<Said> {
+/// `detect_cve_wp_rocket_beacon`. The value: the entry.
+pub fn beacon(r: &Req) -> Option<Said> {
     if !r.is_post() || r.q.body_deferred || r.q.body_unread {
         return None;
     }
     if !r.may_have("rocket_beacon", true) || !any(r, "action", |v| v == b"rocket_beacon") {
         return None;
     }
-    let mut unparsed = None;
     for (_, v) in r.field("results") {
         let v = plain(&v);
         if !r.pay(4 * v.len()) {
             return None;
         }
-        match Beacon::read(&v) {
-            Some(Some(s)) => return exploit.then_some(s),
-            Some(None) => {}
-            None if unparsed.is_some() => {}
-            None => {
-                let low = v.to_ascii_lowercase();
-                let at = |s: &[u8], n: &str| memchr::memmem::find(s, n.as_bytes());
-                let at = at(&low, "preconnect").or(at(&low, "preload")).or(at(&v, "\\u"));
-                // from a little in front of what made it suspect
-                unparsed = at.map(|p| v[if p > 19 { p - 20 } else { 0 }..].to_vec());
-            }
+        if let Some(Some(s)) = Beacon::read(&v) {
+            return Some(s);
         }
     }
-    if r.body_cut() {
-        return match beacon_cut(r) {
-            true => (!exploit).then(|| Said::tag("OVERSIZE_RESULTS")),
-            false => exploit.then(|| Said::tag("OVERSIZE")),
-        };
-    }
-    let value = unparsed.filter(|_| !exploit)?;
-    Some(Said { value: Some(value), ..Said::tag("UNPARSED") })
+    (r.body_cut() && !beacon_cut(r)).then(|| Said::tag("OVERSIZE"))
 }
 
 /// `strip_comments`: a PHP comment goes; behind a dot it leaves one, which joins.
