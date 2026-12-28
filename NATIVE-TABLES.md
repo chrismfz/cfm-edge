@@ -1,6 +1,9 @@
 # Bans, denies, lockdown and policies, answered by cfm-edge
 
-**Status, 2026-12-28: measured and planned. Nothing is built.** Piece 4 of the road to an
+**Status, 2026-12-28: T0 runs on all 8 nodes** (the daemon writes the file; read by a program
+of its own, its 17,369 bans and 22 clearances taken back were the bridge's, none different).
+**T1 is built:** cfm-edge answers from it for the bans, denies, lockdowns and clearances, in
+shadow, off unless `cfm edge tables on`. Piece 4 of the road to an
 edge without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** the daemon writes one file with every list the edge now asks it for, and
@@ -71,19 +74,24 @@ daemon were not measured). **So the reason is not speed.**
 
 ## The design
 
-**One file, written by the daemon, read as the country table is** (`NATIVE-GEO.md`): a
-header, a checksum, then one part per list, sorted, so a lookup is a binary search. The
-module checks once a second whether the file changed, checks the whole of it, copies it into
-shared memory and changes over in one step. A file that fails a check is refused and the last
-good one stays.
+**One file, written by the daemon**: a header, a checksum, then one part per list, sorted, so a
+lookup is a binary search. Each worker looks once a second whether the file changed, reads it
+into its own memory, checks the whole of it and changes over in one step. A file that fails a
+check is refused and the last good one stays.
+
+**No shared memory** (the plan had it, as for the country table). That table is 12 MB; this
+file is under 40 KB on every node, and a copy per worker needs no zone, no lock and no reader
+slots. At the list's limit, 200,000 bans, a copy is 1.6 MB of IPv4 (4.8 MB if all were IPv6):
+115 to 345 MB on the node with 72 workers. No such list exists today, and `max=` (8 MB) bounds
+it.
 
 - **A change is written at once**, at most once a second; the whole file each time, since it
   is small. An unblock then reaches the edge in about 2 seconds instead of 5.
 - **Every entry carries its expiry**, so a ban ends on time with no daemon.
 - **A list the file does not have reads "not reported"**, never "empty". An older CFM and an
   older cfm-edge each go on with what they have.
-- **The daemon renews the file every minute** even with no change. If 10 minutes pass without
-  it: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
+- **The daemon renews the file every minute** even with no change, and says for each list when
+  it last had it itself. 10 minutes after that: bans, lockdowns and clearances taken back stay until their own expiry, as now; denies
   and policies are dropped, because nobody could have disarmed them.
 - `cfm disable`, `cfm flush` and a cleared ban store write an empty list, not no list.
 - Readable by root and the edge's group only: it holds visitors' addresses.
@@ -102,6 +110,16 @@ challenge tiers of the client policies (measured on 2026-12-25 and left for late
 - only the bypass list comes before the ban check;
 - `log` modes count and write, and refuse nobody; one log line per address a minute;
 - the counts still reach the daemon and `edge_health`.
+
+## How T1 compares
+
+CFM's `cfm_tables.lua` asks cfm-edge wherever the Lua has just answered. The two copies are not
+of one moment (the Lua asks the daemon every 5 seconds, and only while there are requests), so a
+difference counts only when the same client still differs 15 seconds later and the two did not
+agree on it in between; the first time is counted apart. Past about 83,000 bans, what the Lua's
+64 MB dict takes, each one it had to leave out would differ for good: the file takes 200,000. `edge_health` `native-tables` shows both, and whether cfm-edge's copy is as new
+as the daemon's file. The fingerprints and the user agents are in the file and not asked yet
+(T3).
 
 ## Two parts that need care
 

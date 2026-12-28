@@ -204,6 +204,28 @@ twice in base64); a request in flight held 3 to 7 KB and holds 9 to 22.
   cheaper: whole groups of four at a time, short values never decoded, the small pieces of a
   form decoded together, and no reading of a photo as if all of it were base64.
 
+## 2026-12-28: bans, denies and lockdowns, Lua against native
+
+**What:** one question to the list, answered by CFM's Lua (its shared dict or its worker's table)
+and by `cfm_tables` (NATIVE-TABLES.md, T1), through LuaJIT's FFI. 4,560 bans, 60 of them IPv6
+/64s; 5 client denies.
+
+**Where:** cfm-edge 1.31.11, one worker on a shared machine (Xeon at 2.6 GHz), thread CPU clock,
+the best of five loops. The Lua's figures are of the build before, without the comparison.
+
+| Question | Lua | Native |
+|---|---|---|
+| Is this client banned? (no) | 295 ns | 71 ns |
+| The same, an IPv6 client | not measured | 0.14 µs |
+| Does a client deny match? (no) | 755 to 795 ns | 120 ns |
+| Was this clearance taken back? (no) | 123 ns | 38 ns |
+| Is the vhost in lockdown? (none is) | 27 ns | 16 ns |
+
+While the two are compared, a question costs 0.35 to 0.6 µs more than the Lua's alone.
+
+**What it does not show:** a gain anybody would notice. All of it together is about a thousandth of
+one core for the fleet; the reason for the move is an edge without Lua.
+
 ## Earlier readings
 
 | Date | What | Result |

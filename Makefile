@@ -36,6 +36,7 @@
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
 #   make fuzz-geo     the same on cfm_geo (the country and ASN table)
 #   make fuzz-clear   the same on cfm_clear (the clearance cookie)
+#   make fuzz-tables  the same on cfm_tables (the edge bans, denies and lockdowns)
 #   make fuzz-fp      the same on cfm_fp (the ClientHello's fingerprints)
 #   make fuzz-syn     the SYN parser of patches/nginx/0004, under ASan (FUZZ_SECONDS=)
 #   make fuzz-waf     the same on cfm_waf (the native WAF's rules reader and matcher)
@@ -147,12 +148,12 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
-	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs, cfm_clear, cfm_fp, cfm_geo and cfm_waf crates it builds on).
+	@# it is in this checkout (ngx_cfm + the cfm_body, cfm_certs, cfm_clear, cfm_fp, cfm_geo, cfm_tables and cfm_waf crates it builds on).
 	cp -p SOURCES/rust-$(RUST_VERSION)-x86_64-unknown-linux-gnu.tar.xz SOURCES/ngx_cfm-vendor.tar.gz $(TOPDIR)/SOURCES/
 	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	    --exclude=modules/cfm_certs/fuzz --exclude=modules/cfm_certs/tools --exclude=modules/cfm_certs/examples \
-	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz --exclude=modules/cfm_fp/fuzz --exclude=modules/cfm_clear/fuzz \
-	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_clear modules/cfm_fp modules/cfm_geo modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
+	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz --exclude=modules/cfm_fp/fuzz --exclude=modules/cfm_clear/fuzz --exclude=modules/cfm_tables/fuzz \
+	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_certs modules/cfm_clear modules/cfm_fp modules/cfm_geo modules/cfm_tables modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec
@@ -323,6 +324,10 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cmp modules/cfm_clear/tests/tokens.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_tokens.txt"
 	cmp modules/cfm_clear/tests/setcookies.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_setcookies.txt"
 	cd modules/cfm_clear && cargo test --locked --release
+	cmp modules/cfm_tables/tests/tables.bin "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_tables.bin"
+	cmp modules/cfm_tables/tests/tables.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_tables.txt"
+	cmp modules/cfm_tables/tests/ipkey.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/ipkey.txt"
+	cd modules/cfm_tables && cargo test --locked --release
 	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 
 fuzz-body: sources ## libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS per target, default 300)
@@ -333,6 +338,9 @@ fuzz-certs: sources ## libFuzzer + ASan on cfm_certs (the cert store's dump read
 
 fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's check and lookup; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
+
+fuzz-tables: sources ## libFuzzer + ASan on cfm_tables (the edge tables' check and lookups; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_tables/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-tables}" tools/fuzz-body.sh
 
 fuzz-clear: sources ## libFuzzer + ASan on cfm_clear (the clearance cookie; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_clear/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-token cookies}" tools/fuzz-body.sh

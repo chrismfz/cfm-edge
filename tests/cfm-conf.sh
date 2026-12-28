@@ -230,6 +230,23 @@ EOF
     else
         echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-geo.con[f] (an older CFM): the table not tried"
     fi
+    # The edge tables (NATIVE-TABLES.md): CFM's drop-in as `cfm edge tables on`
+    # writes it, on the file both repositories' tests have. Asked below through
+    # CFM's Lua, whose own lists are empty here (there is no daemon).
+    TAB=""
+    if grep -qE "^[[:space:]]*include[[:space:]]+$R/conf/cfm-tables\.con\[f\];" "$R/conf/nginx.conf"; then
+        tab_file="$CFM/scripts/tests/fixtures/edge_tables.bin"
+        if [ -f "$tab_file" ]; then
+            install -m 0644 "$tab_file" "$R/lib/edge-tables.bin"
+            printf 'cfm_tables %s;\n' "$R/lib/edge-tables.bin" >"$R/conf/cfm-tables.conf"
+            TAB=1
+            ok "ngx_cfm: the edge tables' drop-in is in place (cfm-tables.con[f], CFM's file)"
+        else
+            bad "ngx_cfm: CFM reads the edge tables, but has no scripts/tests/fixtures/edge_tables.bin"
+        fi
+    else
+        echo "  note: CFM's config has no include of /etc/cfm-edge/cfm-tables.con[f] (an older CFM): the edge tables not tried"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -493,6 +510,31 @@ EOF
         bash -c '[ "$(grep -c "" <<<"$1")" = 2 ] && grep -q "^PHPSESSID=1; path=/$" <<<"$1" && grep -q "^cfm_clearance=[A-Za-z0-9_-]\{100,\}; Path=/; " <<<"$1"' _ "$gd_mine"
     check "clearance guard: cfm-edge took them out, and left the Lua none" \
         bash -c 'grep -q "\"clear\":{\"guard\":true}" <<<"$1" && ! grep -q "\"setcookie_missed\":[1-9]" <<<"$1"' _ "$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
+
+# The edge tables in shadow: a client behind the trusted proxy that only the
+# file bans is let through (the Lua decides, and has no list here), and counted
+# as a difference; both listeners ask.
+if [ -n "${TAB:-}" ]; then
+    tab_tok="edge-tables-check-of-this-run-only-0123456789"
+    printf 'return "%s"\n' "$tab_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    tab_get() { curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $2" -H 'Host: example.com' "$1://127.0.0.1:$3/" || true; }
+    tab_http="$(tab_get http 203.0.113.10 9080)"; tab_https="$(tab_get https 203.0.113.11 9043)"
+    tab_ban="$(tab_get https 2001:db8::77 9043)"
+    # (a worker keeps the token before this one for up to 10 s)
+    for _ in $(seq 30); do
+        tab_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
+        grep -q '"tables"' <<<"$tab_st" && break
+        sleep 0.5
+    done
+    echo "  $(grep -o '"tables[a-z_]*":{[^{}]*\({[^{}]*}[^{}]*\)*}' <<<"$tab_st" | tr '\n' ' ')"
+    check "edge tables: cfm-edge has CFM's file (native-stats)" \
+        bash -c 'grep -q "\"tables\":{" <<<"$1" && grep -q "\"seq\":7[,}]" <<<"$1"' _ "$tab_st"
+    check "edge tables: a client only the file bans is asked about, on both listeners, and differs" \
+        bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"once\":2[,}]"' _ "$tab_st"
+    check "edge tables: and nobody is refused for it (the Lua decides)" \
+        bash -c '[ "$1" = "$2" ] && [ "$3" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https" "$tab_ban"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
