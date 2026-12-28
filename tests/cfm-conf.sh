@@ -451,8 +451,9 @@ if [ "$NGX_CFM" = 1 ]; then
     clr_own=0
     for _ in 1 2 3; do
         clr_new="$(clr_get "$clr_c" | grep -i '^set-cookie: cfm_clearance=' | sed 's/^[^=]*=//; s/;.*//' || true)"
-        ! tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null \
-            | grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"[^"]*","host":"[^"]*","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' || clr_own=$((clr_own + 1))
+        # an older base64 reads a token, which has no padding, and says it failed
+        clr_raw="$(tr -- -_ +/ <<<"$clr_new" | base64 -d 2>/dev/null || true)"
+        ! grep -qE '^\{"v":"1","exp":[0-9]+,"ip":"[^"]*","host":"[^"]*","scope":"web","nonce":"[A-Za-z0-9_-]{22}","' <<<"$clr_raw" || clr_own=$((clr_own + 1))
     done
     clr_ask; clr_before="$(clr_same)"
     clr_dam="$(clr_get "${clr_c%??????}" | grep -ic '^set-cookie: cfm_clearance=' || true)"
