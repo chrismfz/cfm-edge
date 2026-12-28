@@ -11,7 +11,10 @@
 #
 # Each configuration is an edge of its own, one worker, with CFM's Lua and rules
 # file as the checkout has them and one line of cfm_waf_config.lua: native_source
-# "lua", every rule at "shadow" or at "native". No CFM daemon, no origin: a
+# "lua", every rule at "shadow" or at "native". A rule whose Lua CFM has taken out
+# (cfm_waf_native_request.lua ALONE) is the engine's in all of them: its cost is in the "Lua
+# alone" figure too, and the verdicts leave it out. Older sections of BENCHMARKS.md are
+# of a CFM that still had it. No CFM daemon, no origin: a
 # location runs waf.check() and answers with what it took and said.
 #
 # ONLY='GET;login'  speed: only the requests with one of these in their name
@@ -79,7 +82,10 @@ http {
     sip.is_trusted_proxy = function(ip) return ov.proxy == ip:lower() end
     -- the rules only the engine has: the Lua alone cannot say the same
     if "$WHAT" == "verdict" then
-      for _, id in ipairs(waf.NATIVE_ALONE or {}) do waf.set_rule(require("cfm_waf_modes")[id].name, "disabled") end
+      local alone, modes = {}, require("cfm_waf_modes")
+      for _, id in ipairs(waf.NATIVE_ALONE or {}) do alone[id] = true end
+      for id in pairs(require("cfm_waf_native_request").ALONE or {}) do alone[id] = true end
+      for id in pairs(alone) do waf.set_rule(modes[id].name, "disabled") end
     end
     if "$modes" == "logonly" then
       for k, v in pairs(waf.get_config()) do if k:find("^rule_") and not (v == "disabled" and "$WHAT" == "verdict") then waf.set_rule(k, "logonly") end end

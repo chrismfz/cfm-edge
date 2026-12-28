@@ -8,7 +8,7 @@ tests recorded (scripts/tests/fixtures/waf_native_*.tsv), then random mixes of w
 look for, sent with their bodies (SEED, SECS). A recorded body is told, and handed to the engine as a POST
 that is put back after a challenge.
 Compared: the rule, the reason, the time and the action of every hit. Not of the rules that
-only the engine has (CFM's NATIVE_ALONE), which are off here.
+only the engine has (CFM's NATIVE_ALONE, and ALONE: those whose Lua is gone), which are off here.
 Fails on a difference, and when nothing was compared.
 """
 import base64
