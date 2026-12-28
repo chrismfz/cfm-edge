@@ -181,7 +181,7 @@ def recorded(e, fixtures):
             if p[3] and b"?" not in url:
                 url += b"?" + esc(p[3])
             about = {"body": first[-1]}
-            if lead > 1 and first[0] in (b"later", b"unread", b"unmeasured"):
+            if lead > 1 and first[0] in (b"unread", b"unmeasured"):
                 about[first[0].decode()] = True
             if lead == 6:
                 about.update({k: v for k, v in (("ip", first[1]), ("peer", first[2]), ("line", first[4])) if v})
@@ -189,8 +189,6 @@ def recorded(e, fixtures):
                     about["proxy"] = first[1].lower()
             raw = wire(p[0] or b"GET", url, headers)
             e.compare(name, raw, about)
-            if "later" in about:
-                e.compare("burn-in", raw, {"body": first[-1], "burnin": True})
 
 
 def mixed(e, seed, secs):

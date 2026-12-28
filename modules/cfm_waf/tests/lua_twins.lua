@@ -328,7 +328,7 @@ function checks.requests(s)
   end
   return headed(function(h, method, uri, raw, query)
     local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
-                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_deferred = is == "later", body_unread = is == "unread",
+                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_unread = is == "unread",
                 no_body_length = is == "unmeasured" }
     local _, _, _, _, hits = waf.check(c)
     local out = {}

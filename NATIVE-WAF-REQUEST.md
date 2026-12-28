@@ -74,8 +74,7 @@ start of `waf.check()`, not a second nginx variable:
 - **The flags say what the body is** (point 6), from the first step on.
 - **What the host knows stays a Lua gate** (point 10), asked only when the engine
   has a hit, never worked out for every GET.
-- **It is called again** where `waf.check()` runs again (the burn-in pass), and
-  from the panel ports with "body not read".
+- **It is called** from the panel ports too, with "body not read".
 - **It solves the resumed POST too.** A body the Lua put back never passed the
   body filter, so today every rule on it is the Lua's. The same call, given that
   body, runs the body rules on it. Stage 4 of the first 26 needs exactly this
@@ -230,8 +229,7 @@ counts it: `cfm_waf_rate_v1(rule, kind, client, window)` returns the count.
   module counts what was pushed out.
 - **It survives a reload, and starts empty after a hot upgrade or a restart**, as
   the Lua's dictionary does today. The windows are 20 to 60 seconds.
-- **What counts stays as today:** nothing in the burn-in pass or under
-  `critical_only`; a vhost that excludes the rule still counts; 512 does not when
+- **What counts stays as today:** nothing under `critical_only`; a vhost that excludes the rule still counts; 512 does not when
   511 has already banned; the panel ports share the counter.
 - **The switch differs from other rules.** A counter whose twin is spared no
   longer counts. So for these three the Lua goes on counting until its code goes:
@@ -529,7 +527,7 @@ rules alone, in `tests/requests.rs`.
   as it goes (`Req::pay`); where the budget does not pay, it reads nothing and the rule is
   not reported.
 - **The call says what became of a body it does not give** (`body_flags`): 1, the caller
-  asks about it in a second pass (CFM's body burn-in); 2, it was not read. 10042, 10034
+  asks about it in a second pass (a CFM from before 2026-12-29 can); 2, it was not read. 10042, 10034
   and 10043 turn on it. And how much of one the caller reads (`body_read`), which is
   where a body was cut. An older caller's struct ends in front of them.
 - **What stays in the Lua's translator:** 10011 gives its hit the number 1 where the Lua

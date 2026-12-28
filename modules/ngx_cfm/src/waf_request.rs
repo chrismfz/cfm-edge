@@ -120,6 +120,7 @@ const SECOND_IN: usize = core::mem::offset_of!(In, body_flags);
 const THIRD_IN: usize = core::mem::offset_of!(In, client);
 /// and engine 14's (its last field is 4 bytes)
 const FOURTH_IN: usize = core::mem::offset_of!(In, reserved2) + 4;
+/// Only a CFM from before 2026-12-29 can say this one.
 const BODY_LATER: u32 = 1;
 const BODY_UNREAD: u32 = 2;
 const BODY_UNMEASURED: u32 = 4;

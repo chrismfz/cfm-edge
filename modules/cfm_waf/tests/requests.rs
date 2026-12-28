@@ -38,7 +38,6 @@ fn load(rules: &[&str]) -> RuleSet {
 enum Body {
     #[default]
     Given,
-    Later,
     Unread,
     /// it has one, of a length the request does not say
     Unmeasured,
@@ -98,7 +97,6 @@ fn ask(s: &RuleSet, r: &Req) -> Answer {
         cookie,
         body: Some(&r.body),
         body_budget: budget(&r.headers),
-        body_deferred: r.is == Body::Later,
         body_unread: r.is == Body::Unread,
         body_unmeasured: r.is == Body::Unmeasured,
         headers: &headers,
@@ -131,7 +129,6 @@ fn told(a: &Answer) -> String {
 fn sent(r: &Req) -> Vec<u8> {
     let is: &[u8] = match r.is {
         Body::Given => b"",
-        Body::Later => b"later",
         Body::Unread => b"unread",
         Body::Unmeasured => b"unmeasured",
     };
@@ -522,7 +519,7 @@ fn endless(g: &Gen) -> Req {
     let mut r = req(g, &["POST"], "/");
     let ct = mostly(g, &["multipart/form-data; boundary=x", "Multipart/Form-Data"], &[FORM, "multipart/form-data-x", "text/plain; multipart/form-data", "", "multipart/mixed"]);
     r.headers.push(("Content-Type", ct.into()));
-    r.is = if g.next(8) == 0 { [Body::Given, Body::Later, Body::Unread][g.next(3)] } else { Body::Unmeasured };
+    r.is = if g.next(8) == 0 { [Body::Given, Body::Unread][g.next(2)] } else { Body::Unmeasured };
     if g.next(2) == 0 {
         r.headers.push(("Transfer-Encoding", "chunked".into()));
     }
@@ -642,7 +639,7 @@ fn magento(g: &Gen, id: u32) -> Req {
         }
     }
     if g.next(16) == 0 {
-        r.is = [Body::Later, Body::Unread][g.next(2)];
+        r.is = Body::Unread;
         r.body.clear();
     }
     r
@@ -667,7 +664,7 @@ fn address(g: &Gen, id: u32) -> Req {
         r.body.clear();
     }
     if g.next(12) == 0 {
-        r.is = [Body::Later, Body::Unread][g.next(2)];
+        r.is = Body::Unread;
         r.body.clear();
     }
     r
@@ -807,7 +804,7 @@ fn cut(g: &Gen, r: &mut Req, one_in: usize) {
             return;
         }
         2 => {
-            r.is = [Body::Later, Body::Unread][g.next(2)];
+            r.is = Body::Unread;
             r.body.clear();
             [40_000, 32_768, 32_769, 10][g.next(4)]
         }
@@ -1462,7 +1459,6 @@ fn read(hex: &str) -> Req {
     Req {
         is: match &parts[0][..] {
             b"" => Body::Given,
-            b"later" => Body::Later,
             b"unmeasured" => Body::Unmeasured,
             _ => Body::Unread,
         },
@@ -1472,6 +1468,38 @@ fn read(hex: &str) -> Req {
         raw: Some(parts[4].clone()),
         query: parts[5].clone(),
         headers: parts[6..].chunks(2).map(|h| (known(&NAMES, &h[0]), h[1].clone())).collect(),
+    }
+}
+
+/// A CFM before 2026-12-29 can ask of a body it reads in a second pass (`body_flags` 1):
+/// what is not here was not cut. Only a length past what is read says so already.
+#[test]
+fn a_body_that_comes_later() {
+    let s = load(&RULES.map(|r| r.1));
+    let of = |uri: &str, query: &str, length: Option<&str>, later: bool| {
+        let headers: Vec<(&[u8], &[u8])> = length.iter().map(|l| (&b"Content-Length"[..], l.as_bytes())).collect();
+        told(&s.ask(&Asked {
+            method: b"POST",
+            uri: Some(uri.as_bytes()),
+            raw_uri: Some(uri.as_bytes()),
+            query: Some(query.as_bytes()),
+            body: Some(b""),
+            body_budget: 2048,
+            body_deferred: later,
+            headers: &headers,
+            ..Asked::default()
+        }))
+    };
+    for (uri, query, given, later) in [
+        ("/", "rest_route=/batch/v1", "10042=OVERSIZE", "10042=OVERSIZE"),
+        ("/ajax/render/widget_a", "", "10043=OVERSIZE", ""),
+        ("/wp-admin/admin-ajax.php", "action=rocket_beacon", "10034=OVERSIZE", ""),
+        ("/soap/default", "services=quoteGuestCartItemRepositoryV1", "10028=OVERSIZE", ""),
+    ] {
+        assert_eq!(of(uri, query, Some("40000"), false), given, "{uri}");
+        assert_eq!(of(uri, query, Some("40000"), true), later, "{uri}, later");
+        assert_eq!(of(uri, query, Some("4000"), true), "", "{uri}, later and short");
+        assert_eq!(of(uri, query, None, true), "", "{uri}, later and of no length");
     }
 }
 
