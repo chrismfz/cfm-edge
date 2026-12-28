@@ -262,3 +262,26 @@ one core for the fleet; the reason for the move is an edge without Lua.
   form on an ordinary path: 91 %.
 - **Measure the hostile case, not only the ordinary one.** A pattern that is fine on a page
   can take seconds on 32 KB written for it; each rule has a budget and a timing test.
+
+## 2026-12-29: the first six rules without their Lua
+
+**What:** the CPU time of one `waf.check()` with every rule at `native`, before and after CFM took
+out the Lua of rules 104, 336, 410, 413, 602 and 612. As in "2026-12-27", in one run: three
+edges with one cfm-edge (1.31.11, engine 18), one with CFM's Lua before the change and two with it after.
+
+| Request | Before | After | After, again |
+|---|---:|---:|---:|
+| GET, short query | 24 µs | 23 µs | 24 µs |
+| GET, 190-byte query | 29 µs | 28 µs | 28 µs |
+| GET, a bot of no name | 25 µs | 24 µs | 25 µs |
+| GET, a file of secrets (104) | 29 µs | 30 µs | 30 µs |
+| JSON, 7 bytes | 46 µs | 47 µs | 47 µs |
+| XML-RPC call, small | 50 µs | 51 µs | 52 µs |
+| POST, a bot of no name | 132 µs | 135 µs | 132 µs |
+
+**No change**, as expected: at `native` that Lua ran on one clean request in 64. A first version
+cost 2 µs on every GET, for one function call on the path of each request, and was changed for
+it. The gain comes when the last rule's Lua goes, and with it the texts it prepares.
+
+From here on the column "lua" of `make bench-waf` is no longer the Lua alone: these six rules
+are the engine's there too.
