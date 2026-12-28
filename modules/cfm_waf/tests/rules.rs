@@ -312,7 +312,60 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=15 sha256="));
+    assert!(set.summary().starts_with("engine=16 sha256="));
+}
+
+/// `mode` and `hold` are CFM's; a rule at `disabled` is read like any other, and not run.
+#[test]
+fn modes() {
+    let rule = |id: u32, more: &str| {
+        format!(r#"{{"id": {id}, "tag": "T", "where": [{{"t": "header", "key": "x-a"}}], {more} "match": [{{"op": "eq", "v": "x"}}]}}"#)
+    };
+    let load = |rules: &[String]| RuleSet::load(file(&rules.iter().map(|r| &r[..]).collect::<Vec<_>>()).as_bytes());
+    let hs: &[(&[u8], &[u8])] = &[(b"X-A", b"x")];
+    let ids = |set: &RuleSet| -> Vec<u32> {
+        let q = Request {
+            method: b"GET",
+            headers: hs,
+            raw: b"",
+            body_len: 0,
+            body: Body::Other,
+            body_status: BodyStatus::Ok,
+            whole: None,
+        };
+        set.eval(&q).0.iter().map(|h| h.id).collect()
+    };
+    for m in ["logonly", "challenge_v2", "block"] {
+        let set = load(&[rule(1, &format!(r#""mode": "{m}", "hold": true,"#)), rule(2, r#""hold": false,"#)]);
+        assert_eq!(ids(&set), [1, 2], "{}", set.summary());
+        assert!(!set.summary().contains("disabled"));
+    }
+    let more = r#""mode": "block", "modes": {"T": "logonly", "U_1+V:W": "challenge_v2"}, "cfm": {"reason": ["x", 1, null]},"#;
+    assert_eq!(ids(&load(&[rule(1, more)])), [1]);
+    let off = r#""mode": "disabled","#;
+    let set = load(&[rule(1, off), rule(2, ""), rule(3, &format!(r#""phase": "request", {off}"#))]);
+    assert_eq!(ids(&set), [2]);
+    assert!(set.request.is_empty() && set.disabled == [1, 3] && set.loaded() == 3);
+    assert!([1, 3].iter().all(|&i| set.is_disabled(i) && !set.is_loaded(i)) && set.is_loaded(2) && !set.is_disabled(2));
+    assert!(set.summary().ends_with(" loaded=3 disabled=1,3"), "{}", set.summary());
+    // read before it is left out: an error in it is said, and its id is its own
+    let set = load(&[rule(1, r#""mode": "disabled", "rev": "x","#), rule(2, off), rule(2, "")]);
+    assert_eq!(set.not_loaded.len(), 2, "{}", set.summary());
+    for (more, why) in [
+        (r#""mode": "challenge","#, "mode: unknown challenge"),
+        (r#""mode": true,"#, "mode: expected a string, not bool"),
+        (r#""hold": "yes","#, "hold: expected true or false"),
+        (r#""cfm": [],"#, "cfm: expected an object"),
+        (r#""modes": {"A": "block"},"#, "modes: 1 to 64 tags, next to a mode"),
+        (r#""mode": "block", "modes": {},"#, "modes: 1 to 64 tags, next to a mode"),
+        (r#""mode": "block", "modes": {"a": "block"},"#, "modes: by the tag of a hit"),
+        (r#""mode": "block", "modes": {"A+": "block"},"#, "modes: by the tag of a hit"),
+        (r#""mode": "block", "modes": {"A": "disabled"},"#, "modes: A: logonly, challenge_v2 or block"),
+        (r#""mode": "block", "modes": {"A": "block", "A": "logonly"},"#, "modes: repeated field A"),
+    ] {
+        let set = load(&[rule(1, more)]);
+        assert_eq!(set.not_loaded, [("1".to_string(), why.to_string())]);
+    }
 }
 
 #[test]

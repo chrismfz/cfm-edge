@@ -115,7 +115,7 @@ pub unsafe extern "C" fn directive(
 pub fn loaded(mcf: Option<&crate::certs::MainConf>) -> Option<(usize, String)> {
     // SAFETY: as in `active`
     let s = unsafe { mcf?.waf.as_ref() }?;
-    let n = s.rules.len() + s.request.len();
+    let n = s.loaded();
     (n > 0).then(|| (n, s.set_id().to_string()))
 }
 
@@ -361,9 +361,11 @@ pub extern "C" fn cfm_waf_v1() -> c_int {
 }
 
 /// Whether this worker's own set is `set` (the 12 hex digits of a
-/// `$cfm_waf_hits` line) and loaded rule `id`: 1 yes; 0 no, another set,
-/// without `cfm_waf_rules`, or outside a worker. A hit is trusted only for a
-/// rule this answers 1 for; otherwise the Lua twin decides.
+/// `$cfm_waf_hits` line) and runs rule `id`: 1 yes; 2 it has the rule and does
+/// not run it, for its mode is `disabled` (since engine 16); 0 no, another set,
+/// without `cfm_waf_rules`, or outside a worker. An answer is trusted, a hit or none, only
+/// for a rule this answers 1 for; otherwise the Lua twin decides. So a node that switches
+/// a disabled rule on in its own configuration still has it.
 ///
 /// `set` null: whichever set this worker has. `cfm_waf_request_v1` names none,
 /// and its "none hit" is of the rules that loaded: the Lua asks this once per
@@ -387,5 +389,8 @@ pub unsafe extern "C" fn cfm_waf_loaded_v1(set: *const u8, set_len: usize, id: u
             return 0;
         }
     }
-    c_int::from(s.is_loaded(id))
+    match s.is_disabled(id) {
+        true => 2,
+        false => c_int::from(s.is_loaded(id)),
+    }
 }

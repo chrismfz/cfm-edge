@@ -99,6 +99,14 @@
 //! Since engine 15, of `phase: request`: an address a server is made to ask, less what
 //! ordinary content carries ([`crate::ssrf`]).
 //!
+//! Since engine 16, CFM's own fields, one place for what its Lua and its daemon do with a
+//! hit. The engine checks their shape and reads one word of them:
+//! - `mode`: `disabled` (the rule is known and never run), `logonly`, `challenge_v2`,
+//!   `block`;
+//! - `modes`: a hit's mode by its tag, where it is not the rule's (`{"SEF": "logonly"}`);
+//! - `hold`: a block does not ban;
+//! - `cfm`: an object with whatever else CFM keeps there; never read.
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -129,7 +137,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 15;
+pub const ENGINE: i64 = 16;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -761,6 +769,8 @@ pub struct Rule {
     when: When,
     /// `phase: request`
     request: bool,
+    /// `mode: disabled`
+    disabled: bool,
 }
 
 /// Every string some rule's `when.ct` looks for, searched once per request.
@@ -777,6 +787,9 @@ pub struct RuleSet {
     pub rules: Vec<Rule>,
     /// The rules on a request ([`RuleSet::ask`]), and which of them faulted.
     pub request: Vec<Rule>,
+    /// The rules whose mode is `disabled`: read and checked like the others, and then
+    /// not kept, so that they cost a request nothing.
+    pub disabled: Vec<u32>,
     pub(crate) dropped: Dropped,
     /// how many places [`Run::made`] has
     made: usize,
@@ -1470,7 +1483,23 @@ const RULE_FIELDS: &[&str] = &[
     "scope",
     "budget",
     "weight",
+    "mode",
+    "modes",
+    "hold",
+    "cfm",
 ];
+/// What CFM does with a rule's hit. The engine reads one of them: a `disabled` rule
+/// is known, and never run.
+const MODES: &[&str] = &["logonly", "challenge_v2", "block"];
+const DISABLED: &str = "disabled";
+/// At most so many tags have a mode of their own in a rule.
+const MAX_MODES: usize = 64;
+
+/// A tag as CFM reads a hit's: with what its Lua adds behind a `+` or a `:`
+/// (`NO_REFERER+IN_APP`).
+fn is_mode_tag(t: &str) -> bool {
+    (1..=MAX_TAG).contains(&t.len()) && t.split(['+', ':']).all(is_tag)
+}
 /// Fields whose shape is fixed and which no engine reads yet.
 const RESERVED_FIELDS: &[&str] = &["rate", "client"];
 
@@ -1637,6 +1666,37 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         Some(Value::Int(_)) => return Err("weight: not in this engine".into()),
         Some(_) => return Err("weight: expected an integer".into()),
     }
+    let disabled = match get(&m, "mode") {
+        None => false,
+        Some(v) => match string(v, "mode")? {
+            DISABLED => true,
+            o if MODES.contains(&o) => false,
+            o => return Err(format!("mode: unknown {o}")),
+        },
+    };
+    if let Some(v) = get(&m, "modes") {
+        let of = obj(v, "modes")?;
+        if get(&m, "mode").is_none() || of.is_empty() || of.len() > MAX_MODES {
+            return Err(format!("modes: 1 to {MAX_MODES} tags, next to a mode"));
+        }
+        let known: Vec<&str> = of.iter().map(|(k, _)| &k[..]).collect();
+        for (tag, mode) in members(of, &known, "modes")? {
+            if !is_mode_tag(tag) {
+                return Err("modes: by the tag of a hit".into());
+            }
+            // a tag is not switched off here: the leg that finds it would still end the
+            // rule in front of the others
+            if !MODES.contains(&string(mode, "modes")?) {
+                return Err(format!("modes: {tag}: logonly, challenge_v2 or block"));
+            }
+        }
+    }
+    if get(&m, "cfm").is_some_and(|c| !matches!(c, Value::Obj(_))) {
+        return Err("cfm: expected an object".into());
+    }
+    if get(&m, "hold").is_some_and(|h| !matches!(h, Value::Bool(_))) {
+        return Err("hold: expected true or false".into());
+    }
     let legs = match get(&m, "legs") {
         None => vec![Leg {
             tag: None,
@@ -1730,6 +1790,7 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
         all_of,
         when: get(&m, "when").map_or(Ok(When::default()), |w| when(w, env))?,
         request,
+        disabled,
     })
 }
 
@@ -1740,6 +1801,7 @@ impl RuleSet {
             window: WINDOW_DEFAULT,
             rules: Vec::new(),
             request: Vec::new(),
+            disabled: Vec::new(),
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -1812,6 +1874,7 @@ impl RuleSet {
             window,
             rules: Vec::new(),
             request: Vec::new(),
+            disabled: Vec::new(),
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -1863,7 +1926,9 @@ impl RuleSet {
                 }
             }
         }
-        // only the rules that are left take of what all of them share
+        set.disabled = set.rules.iter().filter(|r| r.disabled).map(|r| r.id).collect();
+        set.rules.retain(|r| !r.disabled);
+        // only the rules that are left take of what the search of the whole body has for all
         for (id, why) in whole::too_much(&set.rules, env.automata.get()) {
             set.rules.retain(|r| r.id != id);
             set.not_loaded.push((id.to_string(), why));
@@ -2106,8 +2171,18 @@ impl RuleSet {
         sha256::hex(&self.sha256[..6])
     }
 
+    /// Whether the engine runs this rule: not one that is disabled.
     pub fn is_loaded(&self, id: u32) -> bool {
         self.rules.iter().chain(&self.request).any(|r| r.id == id)
+    }
+
+    pub fn is_disabled(&self, id: u32) -> bool {
+        self.disabled.contains(&id)
+    }
+
+    /// How many rules of the file it took, the disabled ones with them.
+    pub fn loaded(&self) -> usize {
+        self.rules.len() + self.request.len() + self.disabled.len()
     }
 
     /// The load line's text (the module logs it at warn, so `-t` prints it):
@@ -2119,8 +2194,13 @@ impl RuleSet {
             sha256::hex(&self.sha256),
             self.set_id(),
             self.window,
-            self.rules.len() + self.request.len()
+            self.loaded()
         );
+        if !self.disabled.is_empty() {
+            let ids: Vec<String> = self.disabled.iter().map(u32::to_string).collect();
+            s.push_str(" disabled=");
+            s.push_str(&ids.join(","));
+        }
         if let Some(e) = &self.error {
             s.push_str(" error=");
             s.push_str(&escape(e.as_bytes()));

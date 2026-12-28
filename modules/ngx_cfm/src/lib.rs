@@ -48,8 +48,9 @@
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
 //! never unwinds through nginx: every function it calls is `extern "C"`, which
-//! aborts there, so a bug kills one worker (the master starts another). Only the
-//! rules of `cfm_waf_request_v1` are caught before that (`waf_request.rs`).
+//! aborts there, so a bug kills one worker (the master starts another). Only what the
+//! WAF answers the Lua is caught before that: the rules of `cfm_waf_request_v1`
+//! (`waf_request.rs`), and the body of `cfm_waf_body_v1` (`waf_body.rs`).
 
 use core::ffi::{c_char, c_void};
 
@@ -60,6 +61,7 @@ mod geo;
 mod shared;
 mod status;
 mod waf;
+mod waf_body;
 mod waf_rate;
 mod waf_request;
 use core::ptr;
@@ -550,28 +552,49 @@ impl Ctx {
             w.facts(&mut facts);
         }
         self.us += t.elapsed().as_micros() as u64;
-        let mut line = String::new();
-        if partial {
-            line.push_str("partial=1 ");
-        }
-        // a body of many parts would make a log line of tens of KB: drop whole
-        // parts, plain fields first, the files PHP reads with evidence last
-        // (`drop=` / `hidden=` say what went; cfm_body Part::rank). Cutting
-        // the line at 4 KB instead let ~100 padding fields push a shell out
-        // of the facts CFM's rules read.
-        line.push_str(&facts.summary_max(LINE_MAX - line.len()));
-        // only a head longer than the whole budget is still cut (cut=1)
-        if line.len() > LINE_MAX {
-            let mut cut = LINE_MAX;
-            while !line.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            line.truncate(cut);
-            line.push_str(" cut=1");
-        }
-        line.push_str(&format!(" us={}", self.us));
-        self.line = line.into_bytes();
+        self.line = facts_line(&facts, partial, self.us);
     }
+}
+
+/// `$cfm_body_facts` of a body, read in `us` microseconds.
+fn facts_line(facts: &cfm_body::Facts, partial: bool, us: u64) -> Vec<u8> {
+    let mut line = String::new();
+    if partial {
+        line.push_str("partial=1 ");
+    }
+    // a body of many parts would make a log line of tens of KB: drop whole
+    // parts, plain fields first, the files PHP reads with evidence last
+    // (`drop=` / `hidden=` say what went; cfm_body Part::rank). Cutting
+    // the line at 4 KB instead let ~100 padding fields push a shell out
+    // of the facts CFM's rules read.
+    line.push_str(&facts.summary_max(LINE_MAX - line.len()));
+    // only a head longer than the whole budget is still cut (cut=1)
+    if line.len() > LINE_MAX {
+        let mut cut = LINE_MAX;
+        while !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        line.truncate(cut);
+        line.push_str(" cut=1");
+    }
+    line.push_str(&format!(" us={us}"));
+    line.into_bytes()
+}
+
+/// The scan of a body of this Content-Type, for a WAF that keeps `waf` of it.
+fn scanner(ct: &[u8], max_uploads: Option<ngx_int_t>, waf: Option<&waf::Capture>) -> Box<Scanner<'static>> {
+    let limits = Limits {
+        php_max_file_uploads: max_uploads
+            .filter(|&n| (1..=MAX_UPLOADS_MAX).contains(&n))
+            .map_or(Limits::ALL_FILES, |n| n as u32),
+        ..Limits::default()
+    };
+    let s = Scanner::new(needles(), ct, limits, Policy::default());
+    let s = s.with_ranges(waf.map_or(0, |w| w.ranges()));
+    Box::new(match waf.and_then(|w| w.tap()) {
+        Some(tap) => s.with_tap(tap),
+        None => s,
+    })
 }
 
 /// The pool cleanup that drops a Ctx. Its address also marks the Ctx's
@@ -693,26 +716,13 @@ unsafe extern "C" fn body_filter(r: *mut ngx_http_request_t, cl: *mut ngx_chain_
         let on = lcf.is_some_and(|c| c.body == 1);
         let set = waf::active(Module::main_conf(&*main));
         if on || set.is_some() {
-            let limits = Limits {
-                php_max_file_uploads: lcf
-                    .map(|c| c.max_uploads)
-                    .filter(|&n| (1..=MAX_UPLOADS_MAX).contains(&n))
-                    .map_or(Limits::ALL_FILES, |n| n as u32),
-                ..Limits::default()
-            };
             let mut ctx = ctx_of(main);
             if ctx.is_null() {
                 let t = Instant::now();
                 let waf = set.map(|s| Box::new(waf::Capture::new(s, main)));
-                let upto = waf.as_ref().map_or(0, |w| w.ranges());
                 let scan = on.then(|| {
                     let ct = content_type((*main).headers_in.content_type);
-                    let s = Scanner::new(needles(), &ct, limits, Policy::default());
-                    let s = s.with_ranges(upto);
-                    Box::new(match waf.as_ref().and_then(|w| w.tap()) {
-                        Some(tap) => s.with_tap(tap),
-                        None => s,
-                    })
+                    scanner(&ct, lcf.map(|c| c.max_uploads), waf.as_deref())
                 });
                 let c = Ctx {
                     scan,

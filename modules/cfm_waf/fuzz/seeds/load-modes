@@ -1,0 +1,4 @@
+{"version": 1, "rules": [
+ {"id": 1, "tag": "A", "mode": "disabled", "engine_min": 16, "where": [{"t": "header", "key": "x-a"}], "match": [{"op": "eq", "v": "x"}]},
+ {"id": 2, "tag": "B", "mode": "block", "modes": {"B": "logonly", "C_1": "challenge_v2"}, "hold": true, "cfm": {"reason": "WAF_X", "n": [1, null, {}]}, "where": [{"t": "header", "key": "x-a"}], "match": [{"op": "eq", "v": "x"}]},
+ {"id": 3, "tag": "C", "phase": "request", "mode": "disabled", "where": [{"t": "uri"}], "match": [{"op": "eq", "v": "/"}]}]}

@@ -756,7 +756,8 @@ Until all of these hold, every rule in the file has a Lua twin, and CFM's CI
 refuses one without:
 
 - CFM has a reader for such rules: mode, family, position, early or late;
-- the resumed body is scanned too (an FFI call on the Lua's buffer);
+- the resumed body is scanned too (an FFI call on the Lua's buffer: `cfm_waf_body_v1`,
+  engine 16);
 - `nr=` for such a rule is an event of its own, never silence;
 - `edge_health` names a node that did not load it.
 
@@ -782,7 +783,7 @@ become targets, or gates in the Lua until phase 4:
    10035, 10038, 10039, 10042, 501, 510 and 511 decide on that. They need
    `body_len` and an `unread` status, read in the phase-3 variable after the
    Lua has decided whether to read the body.
-4. **A POST put back by a challenge resume** (above).
+4. **A POST put back by a challenge resume** (above): `cfm_waf_body_v1` since engine 16.
 5. **Another rule's answer or mode:** 417 runs when 404 did not hit; 512 reads
    511's mode and excludes. The Lua keeps the order.
 6. **What only CFM or the host knows:** 337's trusted proxies and peer, the
@@ -1411,6 +1412,50 @@ The CLAUDE.md gates in both repos, and:
 - the `NATIVE:` note, the doc's stage and the `edge-native/README.md` row;
 - the adversarial and independent reviews of each PR;
 - a canary, with the scanner's `us=` and the workers' RSS before and after.
+
+## The road to no Lua (operator, 2026-12-28)
+
+Every rule has run at `native` on all 8 nodes since the night of 2026-12-28. What is left
+is where a rule's mode is written, who decides a hit, and what happens when the engine does
+not answer. In this order:
+
+1. **cfm-edge, engine 16** ("Engine 16" below): the modes in the rules file, and the lines
+   of a body the Lua puts back.
+2. **CFM: the rules file is the one place for a mode.** Its Lua and its daemon take each
+   rule's mode, the modes by tag and the held ban from it, instead of a copy each with a
+   test that compares them. A node still overrides in `cfm_waf_config.lua`. The changes
+   approved in CFM's `docs/waf-rules-ledger.md` come after it, written once.
+3. **CFM: native decides a hit too.** The Lua keeps the gates that only the host can answer,
+   and a rule that the engine did not report (`nr=`, an error, no engine) has an answer of
+   its own.
+4. **CFM: the Lua goes, a group of rules at a time**, each with its record in `edge-native/`.
+
+**The limits** (32 KB of a body, 8 KB of a query) are the Lua's, kept so that the two could
+be compared. A rule made of strings can search the whole body today (`"scope": "whole"`),
+with its twin still there: a match past the window is marked (`past=1`) and is no
+disagreement. The rules on a request read what the Lua gives them, so theirs grow once the
+Lua no longer reads the same bytes. What is found past the old limit starts at logonly.
+
+### Engine 16
+
+**CFM's fields.** The engine checks their shape at `-t`, and acts on one word of them:
+
+| Field | |
+|---|---|
+| `mode` | `disabled`, `logonly`, `challenge_v2` or `block`. A `disabled` rule is read and checked like any other, counted in `loaded=`, listed in `disabled=`, and never run: it costs a request nothing. `cfm_waf_loaded_v1` says 2 of it, not 1, so its Lua twin is asked, which is how a node switches such a rule on for itself. Without the twins (step 4) a node cannot |
+| `modes` | the mode of a hit by its tag, where it is not the rule's: `{"SEF": "logonly"}`, with what CFM's Lua adds to it behind a `+` or a `:` (`NO_REFERER+IN_APP`). Up to 64, next to a `mode`; none is `disabled`, for the leg that finds the tag would still end the rule in front of the others. Whether a tag is one the rule has is CFM's CI to check |
+| `hold` | `true`: a block does not ban |
+| `cfm` | an object with what else CFM needs to keep there. Its content means nothing to the engine, so a new key needs no new one; but it is read with the file, whose limits hold in it: whole numbers only, 16 levels deep at most, or no rule of the file loads |
+
+An older engine leaves out a rule with a field that it does not know. So a rule with one of
+these says `engine_min` 16, and cfm-edge is upgraded in front of CFM. Going back to a
+cfm-edge before engine 16 leaves such a file without a rule: the twins decide, as long as
+there are any, and from step 4 on CFM goes back first.
+
+**`cfm_waf_body_v1`** answers, of a body the Lua holds, what `$cfm_waf_hits` and
+`$cfm_body_facts` say of one that came through nginx (`modules/ngx_cfm/src/waf_body.rs`). It
+is the same code over one buffer: `tests/t/cfm_waf.t` 53 holds the two to one answer. A panic
+costs the answer, not the worker, as for `cfm_waf_request_v1`.
 
 ## libinjection in shadow: `cfm_sqli_v1` (plan, 2026-12-22)
 

@@ -9,6 +9,13 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **The native WAF engine, version 16: a rule's mode in the rules file** (NATIVE-WAF.md, "The
+  road to no Lua"). `mode` (`disabled`, `logonly`, `challenge_v2`, `block`), `modes` (by what
+  the rule found) and `hold` (a block without a ban) are CFM's to act on; the engine checks
+  them and never runs a `disabled` rule. Today's CFM uses none of them, so nothing changes
+  until the next one. **That one needs this cfm-edge first.**
+- **`cfm_waf_body_v1`: the native WAF reads a POST that was kept during a challenge.** Until
+  now only CFM's Lua looked at the body of one. A CFM that does not call it is unaffected.
 - **`cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
   by the edge** (NATIVE-CLEARANCE.md). Shadow: a CFM of the same day compares them with its
   Lua, which decides (`edge_health`, `native-clearance`); an older one never calls them.
