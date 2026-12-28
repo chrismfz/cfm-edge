@@ -115,7 +115,7 @@ pub unsafe extern "C" fn directive(
 pub fn loaded(mcf: Option<&crate::certs::MainConf>) -> Option<(usize, String)> {
     // SAFETY: as in `active`
     let s = unsafe { mcf?.waf.as_ref() }?;
-    let n = s.rules.len() + s.request.len();
+    let n = s.loaded();
     (n > 0).then(|| (n, s.set_id().to_string()))
 }
 

@@ -99,8 +99,9 @@ a canary**.
   `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
-  built to unwind for one reason: a rule on a request asked by the Lua
-  (`cfm_waf_request_v1`) that panics costs its own answer, not the worker.
+  built to unwind for one reason: a WAF question asked by the Lua (a rule of
+  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`) that panics costs its own
+  answer, not the worker.
   Everywhere else a panic still ends the worker, so nothing else may count on
   being caught, and a panic is a bug to fix wherever it is. `cfm_certs_shadow` (the certificate store,
   `NATIVE-CERTS.md`) is off unless set, like `cfm_body`, and answers handshakes

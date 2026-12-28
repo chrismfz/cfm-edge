@@ -33,6 +33,7 @@
 #   48    rule 402's two checks, end to end: code, and text that is none;
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
 #   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
+#   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -103,6 +104,57 @@ our $Config = <<'_EOC_';
     }
 _EOC_
 
+our $RWHOLE = '{"id": 90011, "tag": "WHOLE", "where": [{"t": "file"}], "tf": ["lowercase"], "scope": "whole", "match": [{"op": "pm", "v": ["far-marker"]}]}';
+# cfm_waf_body_v1 on a body the Lua holds: /same, next to the variables of one that came;
+# /back, of a GET that is made the POST; /bad, calls it refuses
+our $Held = <<'_EOC_';
+    location = /same { content_by_lua_block {
+        ngx.req.read_body()
+        local rc, hits, facts = held(ngx.req.get_body_data() or "")
+        if not ngx.req.get_body_data() then return ngx.say("none: ", rc, " ", tostring(hits)) end
+        local sent = (ngx.var.cfm_body_facts or "nil"):gsub(" us=%d+$", "")
+        ngx.say("same hits=", hits == ngx.var.cfm_waf_hits and 1 or 0, " facts=",
+            (facts or ""):gsub(" us=%d+$", "") == sent and 1 or 0, " ", (hits or "nil"):match("done=1 (.+)") or "-")
+    } }
+    location = /back { content_by_lua_block {
+        local b = { raw = { "application/octet-stream", "<?php system($_GET[1]);" },
+            form = { "application/x-www-form-urlencoded", "a=1&b=2" }, none = { "a/b", "" } }
+        local ct, body = unpack(b[ngx.var.arg_a])
+        ngx.req.read_body()
+        local before = tostring(ngx.var.cfm_waf_hits)
+        ngx.req.set_method(ngx.HTTP_POST)
+        ngx.req.set_header("Content-Type", ct)
+        ngx.req.set_body_data(body)
+        local rc, hits, facts = held(body)
+        ngx.say("before=", before == "nil" and before or "a line", " ", rc, " ", hits, " facts=", facts and "yes" or "no")
+    } }
+    location = /bad { content_by_lua_block {
+        local ffi = require "ffi"
+        local r, o = require("resty.core.base").get_request(), ffi.new("cfm_waf_lines_t")
+        o.size = 8
+        local a = ffi.C.cfm_waf_body_v1(r, "x", 1, o)
+        o.size = ffi.sizeof(o)
+        ngx.say(a, " ", ffi.C.cfm_waf_body_v1(r, nil, 1, o), " ", ffi.C.cfm_waf_body_v1(nil, "x", 1, o))
+    } }
+_EOC_
+our $HeldInit = <<'_EOC_';
+    init_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef[[
+            typedef struct { const unsigned char *data; size_t len; } cfm_waf_str_t;
+            typedef struct { uint32_t size; cfm_waf_str_t hits, facts; } cfm_waf_lines_t;
+            int cfm_waf_body_v1(void *r, const unsigned char *body, size_t len, cfm_waf_lines_t *out);
+        ]]
+        local o = ffi.new("cfm_waf_lines_t")
+        o.size = ffi.sizeof(o)
+        function held(body)
+            local rc = ffi.C.cfm_waf_body_v1(require("resty.core.base").get_request(), body, #body, o)
+            local function of(s) return s.data ~= nil and ffi.string(s.data, s.len) or nil end
+            return rc, of(o.hits), of(o.facts)
+        end
+    }
+_EOC_
+
 sub post { my ($path, $body, %h) = @_;
     my $ct = $h{ct} // "application/octet-stream";
     "POST $path HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Type: $ct\r\n"
@@ -151,7 +203,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=15 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=16 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -247,7 +299,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=15 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=16 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -264,7 +316,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=15 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=16 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -310,7 +362,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=15 416=1 402=0 other=0 short=0
+v1=16 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1134,5 +1186,70 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
  qr/ done=1 414:ZIP_PHTML;t=raw;\S+\]$/,
  qr/ done=1\]$/,
  qr/ done=1\]$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 53: cfm_waf_body_v1: of a body the Lua holds, what the two variables say of one that came
+--- http_config eval: $::BodyOn . $::HeldInit . "    client_body_buffer_size 1m;\n"
+--- config eval: $::Held
+--- user_files eval
+">>> rules.json\n" . ::rules($::R416, $::R402, $::R415, $::R43x, $::R40x, $::R4names, $::RWHOLE)
+--- raw_requests eval
+[::post("/same", $::PHP), ::post("/same", "a=1", ct => "application/x-www-form-urlencoded"),
+ ::post("/same", ::mp(["up", "a.php", "<?php eval(\$_POST[1]);"]), ct => $::MP),
+ ::post("/same", ::mp(["p", undef, "p" x 40_000], ["up", "a.jpg", "far-marker"]), ct => $::MP),
+ ::post("/same", ::mp(["up", "a.jpg", "x"]), ct => "multipart/form-data"), ::post("/same", "")]
+--- response_body_like eval
+[qr/^same hits=1 facts=1 416:/, qr/^same hits=1 facts=1 -$/, qr/^same hits=1 facts=1 .*402:/,
+ qr/^same hits=1 facts=1 .*90011:WHOLE;\S*past=1/, qr/^same hits=1 facts=1 /, qr/^none: 0 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 54: a GET that becomes the POST it was before the challenge
+--- http_config eval: $::BodyOn . $::HeldInit
+--- config eval: $::Held
+--- user_files eval
+">>> rules.json\n" . ::rules($::R416, $::R402)
+--- raw_requests eval
+["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /back?a=form HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+ "GET /back?a=none HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+--- response_body_like eval
+[qr/^before=nil 0 v=1 set=\w{12} done=1 416:PHP_FILE;\S+ facts=yes$/, qr/^before=nil 0 v=1 set=\w{12} done=1 facts=yes$/,
+ qr/^before=nil 0 v=1 set=\w{12} done=1 facts=yes$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 55: without cfm_body there are no facts; without a rule on a body nothing; a wrong call
+--- http_config eval: $::HttpConfig . $::HeldInit
+--- config eval: $::Held
+--- user_files eval
+">>> rules.json\n" . ::rules($::R416)
+--- raw_requests eval
+["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /bad HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+--- response_body_like eval
+[qr/^before=nil 0 v=1 set=\w{12} done=1 416:PHP_FILE;\S+ facts=no$/, qr/^-2 -2 -2$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 56: a rule whose mode is disabled is known, and never hits
+--- http_config eval: $::HttpConfig . $::HeldInit
+--- config eval: $::Held
+--- user_files eval
+(my $r = $::R416) =~ s/"rev": 1,/"rev": 1, "mode": "disabled", "hold": true,/;
+">>> rules.json\n" . ::rules($r, $::RMAL)
+--- raw_requests eval
+["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+--- response_body_like eval
+[qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
+--- error_log eval
+qr/cfm_waf_rules \S+: engine=16 .* loaded=2 disabled=416$/m
 --- no_error_log
 [error]

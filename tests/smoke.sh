@@ -52,6 +52,7 @@ check "exports cfm_clear_check_v1 for FFI" bash -c "nm -D --defined-only '$BIN' 
 check "exports cfm_clear_mint_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_clear_mint_v1"
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
+check "exports cfm_waf_body_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_body_v1"
 check "exports cfm_waf_rate_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_rate_v1"
 check "exports cfm_waf_loaded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_loaded_v1"
 check "exports cfm_certs_blob_v1 (reads blob=)" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_certs_blob_v1"

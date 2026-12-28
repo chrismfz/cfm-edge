@@ -57,7 +57,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   master (the workers inherit it; a reload reads it again), and freed with
   its cycle. One line at `warn` (nginx copies only warn and above to the
   stderr of `-t`, where CFM reads it) says
-  `engine=15 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then
+  `engine=16 sha256=<file> set=<12 hex> window=<n> loaded=<n>`, then `disabled=<id>,…`
+  (rules whose mode it is: counted in `loaded=`, never run),
   `error=` (nothing loaded) or `not_loaded=<id>:<reason>,…` (percent-escaped).
   CFM's deploy reads it from `cfm-edge -t`.
 - **Never breaks an edge.** A missing file, a file that is not JSON, an
@@ -126,6 +127,11 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   same way. For this the module is built to
   unwind. Everywhere else a panic ends the worker, as before: every function nginx
   calls is `extern "C"`, which lets none through.
+- **A body the Lua holds.** `int cfm_waf_body_v1(void *r, const unsigned char *body, size_t
+  len, cfm_waf_lines_t *out)` (since engine 16; `src/waf_body.rs`) answers with the two lines,
+  `$cfm_waf_hits` and `$cfm_body_facts`, of a POST that CFM kept during a challenge and puts
+  back, which never passes the body filter. Called with the method and the Content-Type
+  already the POST's.
 - **Off costs nothing.** Without the directive nothing of it runs; each
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).
@@ -148,9 +154,10 @@ with `negate`, `multi`
 (what each means: NATIVE-WAF.md, "As built (PR 4)"), `"scope": "whole"` ("As
 built (PR 5)"), and `all_of`, `when` (`method`, `ct`, `media`, `media_not`; for a rule or one leg), `engine_min`, `head`. A rule's `name`
 (its nickname, CFM's CFG key) and `description` are read and checked, for
-excludes, searches and the CLI, never matched on. The rest of the
+excludes, searches and the CLI, never matched on. `mode`, `modes`, `hold` and `cfm` (since
+engine 16) are CFM's, checked and not acted on, but for `"mode": "disabled"`. The rest of the
 schema is reserved: a rule that uses it is left out. It says
-`engine=15`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
+`engine=16`. For a request's rules it has the targets `uri`, `raw_uri`, `query`,
 `host`, `cookie`, `method`, `content_type` (every line of it, as PHP joins them),
 `header` and `request` (all of it, for a check that reads that), `when.header_absent`
 and `when.header_present`, the operator `lines` (so many lines of a header), the

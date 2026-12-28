@@ -73,8 +73,12 @@ pub struct Str {
 }
 
 impl Str {
-    fn of(s: &[u8]) -> Str {
+    pub(crate) fn of(s: &[u8]) -> Str {
         Str { data: s.as_ptr(), len: s.len() }
+    }
+
+    pub(crate) fn none() -> Str {
+        Str { data: core::ptr::null(), len: 0 }
     }
 
     /// # Safety

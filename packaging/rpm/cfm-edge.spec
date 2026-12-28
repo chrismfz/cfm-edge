@@ -367,6 +367,7 @@ done
 nm -D --defined-only "$bin" | grep -qw cfm_waf_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_request_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_rate_v1
+nm -D --defined-only "$bin" | grep -qw cfm_waf_body_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
