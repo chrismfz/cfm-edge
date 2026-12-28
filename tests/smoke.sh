@@ -318,7 +318,6 @@ $RUSTCONF
             }
         }
         location = /hello { return 200 "hello\n"; }
-        location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
         location = /syn { return 200 "syn=[\$cfm_syn]\n"; }
         location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
         location = /ja4 { return 200 "ja4=[\$cfm_ja4] ja4n=[\$cfm_ja4n] qtp=[\$cfm_qtp]\n"; }
@@ -366,7 +365,6 @@ $RUSTCONF
         $WAFLOC
         location = /h2fp { return 200 "h2fp=[\$cfm_h2fp]\n"; }
         location = /tlsrtt { return 200 "rtt=[\$cfm_tls_rtt]\n"; }
-        location = /tcpfp { return 200 "tcpfp=[\$cfm_tcpfp]\n"; }
         location = /syn { return 200 "syn=[\$cfm_syn]\n"; }
         location = /hdrnames { return 200 "names=[\$cfm_hdr_names]\n"; }
         location = /ja4 { return 200 "ja4=[\$cfm_ja4] ja4n=[\$cfm_ja4n] qtp=[\$cfm_qtp]\n"; }
@@ -425,19 +423,14 @@ tlsrtt_resumed() {
         && grep -qE '^rtt=\[[0-9]+/[0-9]+/[0-9]+/[0-9]+\]$' "$P/res12"
 }
 check "\$cfm_tls_rtt on a TLS 1.2 resumption" tlsrtt_resumed
-# \$cfm_syn (patches/nginx/0004): the client's SYN on plain HTTP and TLS, and
-# \$cfm_tcpfp, the same in the older layout. curl's SYN on loopback carries MSS,
-# SACK, timestamps, NOP and window scale, so the option list is never empty;
-# empty here means the listening socket lost TCP_SAVE_SYN (or this glibc has no
+# \$cfm_syn (patches/nginx/0004): the client's SYN on plain HTTP and TLS.
+# curl's SYN on loopback carries MSS, SACK, timestamps, NOP and window scale, so
+# the option list is never empty; empty here means the listening socket lost TCP_SAVE_SYN (or this glibc has no
 # TCP_SAVED_SYN).
 check "\$cfm_syn on HTTP/1.1" bash -c \
     "curl -fsS http://127.0.0.1:9099/syn | grep -qE '^syn=\\[([mstnwz]|x[0-9]+)+(/[0-9]+){4}/(d|e|de|-)\\]\$'"
 check "\$cfm_syn on HTTP/2" bash -c \
     "curl -fsSk --http2 https://127.0.0.1:9443/syn | grep -qE '^syn=\\[([mstnwz]|x[0-9]+)+(/[0-9]+){4}/(d|e|de|-)\\]\$'"
-check "\$cfm_tcpfp on HTTP/1.1" bash -c \
-    "curl -fsS http://127.0.0.1:9099/tcpfp | grep -qE '^tcpfp=\\[[0-9]+_[0-9]+(-[0-9]+)+_[0-9]+_[0-9]+\\|[0-9]+\\|[de-]+\\]\$'"
-check "\$cfm_tcpfp on HTTP/2" bash -c \
-    "curl -fsSk --http2 https://127.0.0.1:9443/tcpfp | grep -qE '^tcpfp=\\[[0-9]+_[0-9]+(-[0-9]+)+_[0-9]+_[0-9]+\\|[0-9]+\\|[de-]+\\]\$'"
 # \$cfm_hdr_names (patches/nginx/0007): the header names in arrival order,
 # lower-cased, joined by ":"; CFM's header-order reading moves onto it.
 check "\$cfm_hdr_names on HTTP/1.1" bash -c \
