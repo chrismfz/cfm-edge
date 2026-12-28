@@ -45,6 +45,9 @@
 //! `$cfm_tls_tuple`, on by default. CFM logs the first three and compares the
 //! last with its Lua's; nothing decides from them.
 //!
+//! `cfm_clear_guard on;` (`guard.rs`, NATIVE-CLEARANCE.md) takes the challenge's cookies out
+//! of a site's own `Set-Cookie` lines. Off, and without a filter, by default.
+//!
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
 //! never unwinds through nginx: every function it calls is `extern "C"`, which
@@ -58,6 +61,7 @@ mod certs;
 mod clear;
 mod fp;
 mod geo;
+mod guard;
 mod shared;
 mod status;
 mod waf;
@@ -111,6 +115,8 @@ pub struct LocConf {
     /// PHP saves and the scanner skipped would have no facts. Set it only
     /// where no PHP takes more.
     max_uploads: ngx_int_t,
+    /// `cfm_clear_guard on|off`, default off (guard.rs).
+    guard: guard::Conf,
 }
 
 impl Default for LocConf {
@@ -118,6 +124,7 @@ impl Default for LocConf {
         LocConf {
             body: UNSET,
             max_uploads: UNSET as ngx_int_t,
+            guard: guard::Conf::default(),
         }
     }
 }
@@ -186,6 +193,7 @@ impl Merge for LocConf {
         if self.body == 1 {
             ANY_ON.store(true, Ordering::Relaxed);
         }
+        self.guard.merge(&prev.guard);
         Ok(())
     }
 }
@@ -204,6 +212,7 @@ impl HttpModule for Module {
         ANY_ON.store(false, Ordering::Relaxed);
         INSTALLED.store(false, Ordering::Relaxed);
         waf::ANY.store(false, Ordering::Relaxed);
+        guard::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(
             *mut ngx_http_request_t,
             *mut ngx_http_variable_value_t,
@@ -248,6 +257,16 @@ impl HttpModule for Module {
         unsafe {
             if Module::main_conf(&*cf).is_some_and(|m| m.own) {
                 certs::callback::take_over(cf);
+            }
+        }
+        if guard::ANY.load(Ordering::Relaxed) {
+            // SAFETY: the configuration being finished: this module's filter goes in once,
+            // in front of the ones already there
+            unsafe {
+                if let Some(m) = Module::main_conf_mut(&*cf) {
+                    m.guard = true;
+                }
+                guard::install();
             }
         }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
@@ -301,7 +320,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 7] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 8] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -352,6 +371,15 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 7] = [
         set: Some(ngx_conf_set_flag_slot),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: core::mem::offset_of!(certs::MainConf, fp),
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_clear_guard"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
+            as ngx_uint_t,
+        set: Some(guard::directive),
+        conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
         post: ptr::null_mut(),
     },
     ngx_command_t::empty(),
@@ -503,6 +531,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection
     unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };
+    guard::start(mcf.is_some_and(|m| m.guard), log);
     if worker {
         status::READY.store(true, Ordering::Relaxed);
     }

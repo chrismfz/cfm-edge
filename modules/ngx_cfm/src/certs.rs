@@ -171,6 +171,9 @@ pub struct MainConf {
     pub geo: crate::geo::Conf,
     /// `cfm_fp on|off` (fp.rs), unset (on) when absent
     pub fp: ngx::ffi::ngx_flag_t,
+    /// some location has `cfm_clear_guard on` (guard.rs): set at the end of the
+    /// configuration, so a process knows it of the one it runs
+    pub guard: bool,
 }
 
 impl Default for MainConf {
@@ -194,6 +197,7 @@ impl Default for MainConf {
             waf_rates: ptr::null_mut(),
             geo: Default::default(),
             fp: -1,
+            guard: false,
         }
     }
 }

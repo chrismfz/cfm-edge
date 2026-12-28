@@ -84,7 +84,8 @@ a canary**.
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, a `cfm_fp` change `make fuzz-fp`, and a
   `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
-  `scripts/tests/fixtures/clearance_tokens.txt`: change both). A
+  `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
+  `clearance_setcookies.txt`: change both). A
   change to the SYN parser (`patches/nginx/0004`) runs `make fuzz-syn`.
   `cfm_fp` (the ClientHello's fingerprints, NATIVE-FP.md) is the one part that is
   ON unless the config says `cfm_fp off;`. Its hook

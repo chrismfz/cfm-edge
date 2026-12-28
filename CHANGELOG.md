@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_clear_guard on;`: a site cannot set or delete the challenge's cookies**
+  (NATIVE-CLEARANCE.md, C5), as a cookie-consent plugin that clears unknown cookies did: each of
+  its visitors met the challenge again on every page. Off unless the config says so. The next
+  CFM's does, with its Lua behind it, and **needs this cfm-edge**: upgrade cfm-edge before it, or
+  both together.
 - **The native WAF engine, version 17: base64 opened in the whole body** (NATIVE-WAF.md,
   "Engine 17"). A rule can look for its words in what a field, a file or a JSON body holds in
   base64, and in base64 again, however large it is, without keeping the body. And

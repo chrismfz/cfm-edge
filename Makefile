@@ -321,6 +321,7 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cd modules/cfm_certs && cargo test --locked --release
 	cd modules/cfm_geo && cargo test --locked --release
 	cmp modules/cfm_clear/tests/tokens.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_tokens.txt"
+	cmp modules/cfm_clear/tests/setcookies.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_setcookies.txt"
 	cd modules/cfm_clear && cargo test --locked --release
 	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 
@@ -334,7 +335,7 @@ fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's ch
 	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
 
 fuzz-clear: sources ## libFuzzer + ASan on cfm_clear (the clearance cookie; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_clear/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-token}" tools/fuzz-body.sh
+	FUZZ_DIR=$(CURDIR)/modules/cfm_clear/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-token cookies}" tools/fuzz-body.sh
 
 fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints, the tls_fp tuple; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello tuple}" tools/fuzz-body.sh
