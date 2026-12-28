@@ -48,8 +48,9 @@
 //! Safety: everything here that touches nginx is `unsafe` FFI. The scanner
 //! itself (`cfm_body`) is safe Rust that does not panic on any input. A panic
 //! never unwinds through nginx: every function it calls is `extern "C"`, which
-//! aborts there, so a bug kills one worker (the master starts another). Only the
-//! rules of `cfm_waf_request_v1` are caught before that (`waf_request.rs`).
+//! aborts there, so a bug kills one worker (the master starts another). Only what the
+//! WAF answers the Lua is caught before that: the rules of `cfm_waf_request_v1`
+//! (`waf_request.rs`), and the body of `cfm_waf_body_v1` (`waf_body.rs`).
 
 use core::ffi::{c_char, c_void};
 

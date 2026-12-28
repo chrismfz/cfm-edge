@@ -1928,7 +1928,7 @@ impl RuleSet {
         }
         set.disabled = set.rules.iter().filter(|r| r.disabled).map(|r| r.id).collect();
         set.rules.retain(|r| !r.disabled);
-        // only the rules that are left take of what all of them share
+        // only the rules that are left take of what the search of the whole body has for all
         for (id, why) in whole::too_much(&set.rules, env.automata.get()) {
             set.rules.retain(|r| r.id != id);
             set.not_loaded.push((id.to_string(), why));

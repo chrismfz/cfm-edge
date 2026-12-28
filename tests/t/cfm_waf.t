@@ -114,7 +114,7 @@ our $Held = <<'_EOC_';
         local rc, hits, facts = held(ngx.req.get_body_data() or "")
         if not ngx.req.get_body_data() then return ngx.say("none: ", rc, " ", tostring(hits)) end
         local sent = (ngx.var.cfm_body_facts or "nil"):gsub(" us=%d+$", "")
-        ngx.say("same hits=", hits == ngx.var.cfm_waf_hits and 1 or 0, " facts=",
+        ngx.say("same hits=", rc == 0 and hits and hits == ngx.var.cfm_waf_hits and 1 or 0, " facts=",
             (facts or ""):gsub(" us=%d+$", "") == sent and 1 or 0, " ", (hits or "nil"):match("done=1 (.+)") or "-")
     } }
     location = /back { content_by_lua_block {
@@ -139,8 +139,17 @@ our $Held = <<'_EOC_';
         local r, o = require("resty.core.base").get_request(), ffi.new("cfm_waf_lines_t")
         o.size = 8
         local a = ffi.C.cfm_waf_body_v1(r, "x", 1, o)
+        -- an answer first: a refused call leaves none of it
+        local function refused(...)
+            local rc = held("x") == 0 and ffi.C.cfm_waf_body_v1(...)
+            return rc, (o.hits.data == nil and o.facts.data == nil) and "empty" or "stale"
+        end
         o.size = ffi.sizeof(o)
-        ngx.say(a, " ", ffi.C.cfm_waf_body_v1(r, nil, 1, o), " ", ffi.C.cfm_waf_body_v1(nil, "x", 1, o))
+        ffi.C.cfm_waf_body_v1(r, "x", 1, o)
+        local b, was = refused(r, nil, 1, o)
+        ffi.C.cfm_waf_body_v1(r, "x", 1, o)
+        local c, too = refused(nil, "x", 1, o)
+        ngx.say(a, " ", b, " ", was, " ", c, " ", too)
     } }
 _EOC_
 our $HeldInit = <<'_EOC_';
@@ -1240,7 +1249,7 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 --- raw_requests eval
 ["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /bad HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
 --- response_body_like eval
-[qr/^before=nil 0 v=1 set=\w{12} done=1 416:PHP_FILE;\S+ facts=no$/, qr/^-2 -2 -2$/]
+[qr/^before=nil 0 v=1 set=\w{12} done=1 416:PHP_FILE;\S+ facts=no$/, qr/^-2 -2 empty -2 empty$/]
 --- no_error_log
 [error]
 

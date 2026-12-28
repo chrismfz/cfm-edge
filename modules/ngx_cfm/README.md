@@ -125,13 +125,13 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   a worker that rule is not run there again. A panic in what they share, before
   the first of them, leaves that request's rules all unreported, and counts the
   same way. For this the module is built to
-  unwind. Everywhere else a panic ends the worker, as before: every function nginx
+  unwind. But for `cfm_waf_body_v1` (next), everywhere else a panic ends the worker: every function nginx
   calls is `extern "C"`, which lets none through.
 - **A body the Lua holds.** `int cfm_waf_body_v1(void *r, const unsigned char *body, size_t
   len, cfm_waf_lines_t *out)` (since engine 16; `src/waf_body.rs`) answers with the two lines,
   `$cfm_waf_hits` and `$cfm_body_facts`, of a POST that CFM kept during a challenge and puts
   back, which never passes the body filter. Called with the method and the Content-Type
-  already the POST's.
+  already the POST's. A panic in it costs that answer (-4, and a `[crit]` line), not the worker.
 - **Off costs nothing.** Without the directive nothing of it runs; each
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).
