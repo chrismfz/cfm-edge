@@ -127,7 +127,8 @@ class Edges:
             return None
         parts, out = body.split(delimiter[0]), []
         for p in parts[1:]:
-            head = re.split(rb"\r?\n\r?\n", p, maxsplit=1)[0]
+            # PHP reads a header line to its NUL
+            head = re.sub(rb"\0[^\r\n]*", b"", re.split(rb"\r?\n\r?\n", p, maxsplit=1)[0])
             if p[:2] != b"--" and not re.search(rb"[; ]name=", head):
                 break
             if not re.search(rb"filename=(\"\"|'')", head):
