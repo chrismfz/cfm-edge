@@ -107,11 +107,14 @@
 //! - `hold`: a block does not ban;
 //! - `cfm`: an object with whatever else CFM keeps there; never read.
 //!
+//! Since engine 17: `base64` in front of `lowercase` in the `tf` of a search of the whole
+//! body, once or twice ([`crate::unwrap`]), and the mode `challenge_click`.
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
 //! `args args_get args_post json xml`, `not`, the transforms
-//! `base64 json_unescape`, the operators `sqli xss`, `phase:
+//! `json_unescape`, the operators `sqli xss`, `phase:
 //! headers|response`, `when.class` / `when.class_not`, `rate`,
 //! `client`, a non-null `budget`, a non-zero `weight`.
 
@@ -137,7 +140,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 16;
+pub const ENGINE: i64 = 17;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -898,7 +901,7 @@ const RESERVED_TARGETS: &[&str] = &[
     "json",
     "xml",
 ];
-const RESERVED_TF: &[&str] = &["base64", "json_unescape"];
+const RESERVED_TF: &[&str] = &["json_unescape"];
 const RESERVED_OPS: &[&str] = &["sqli", "xss"];
 
 fn classes(v: &Value, what: &str) -> R<Vec<String>> {
@@ -1291,10 +1294,18 @@ fn wanted(ms: &[Value], targets: &[Target], tf: &[Tf], env: &Env) -> R<Wanted> {
     {
         return Err("scope whole: no where.ct and no where.ext".into());
     }
-    if !tf.contains(&Tf::Lowercase) || tf.iter().any(|t| !matches!(t, Tf::Php | Tf::Lowercase)) {
-        return Err("scope whole: needs lowercase, and no other transform".into());
+    let layers = tf.iter().take_while(|t| **t == Tf::Base64).count();
+    if layers > whole::LAYERS {
+        return Err(format!("scope whole: base64 at most {} times", whole::LAYERS));
     }
-    let mut w = Wanted::default();
+    let tf = &tf[layers..];
+    if !tf.contains(&Tf::Lowercase) || tf.iter().any(|t| !matches!(t, Tf::Php | Tf::Lowercase)) {
+        return Err("scope whole: needs lowercase, and no other transform but base64 before it".into());
+    }
+    let mut w = Wanted {
+        layers,
+        ..Wanted::default()
+    };
     let mut bits = 0usize;
     for v in ms {
         let m = members(obj(v, "match")?, &["op", "v", "negate"], "match")?;
@@ -1381,6 +1392,9 @@ fn cond(m: &[(&str, &Value)], env: &Env) -> R<Cond> {
         parts_upto = n as usize;
     }
     let tf = tfs(get(m, "tf"))?;
+    if !whole && tf.contains(&Tf::Base64) {
+        return Err("tf base64: only with scope whole".into());
+    }
     let Value::Arr(ms) = get(m, "match").ok_or("no match")? else {
         return Err("match: expected an array".into());
     };
@@ -1490,7 +1504,7 @@ const RULE_FIELDS: &[&str] = &[
 ];
 /// What CFM does with a rule's hit. The engine reads one of them: a `disabled` rule
 /// is known, and never run.
-const MODES: &[&str] = &["logonly", "challenge_v2", "block"];
+const MODES: &[&str] = &["logonly", "challenge_v2", "challenge_click", "block"];
 const DISABLED: &str = "disabled";
 /// At most so many tags have a mode of their own in a rule.
 const MAX_MODES: usize = 64;
@@ -1687,7 +1701,7 @@ fn rule(v: &Value, env: &Env) -> R<Rule> {
             // a tag is not switched off here: the leg that finds it would still end the
             // rule in front of the others
             if !MODES.contains(&string(mode, "modes")?) {
-                return Err(format!("modes: {tag}: logonly, challenge_v2 or block"));
+                return Err(format!("modes: {tag}: logonly, challenge_v2, challenge_click or block"));
             }
         }
     }

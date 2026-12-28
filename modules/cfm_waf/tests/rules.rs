@@ -146,7 +146,7 @@ fn not_loaded_per_rule() {
         ),
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "tf": ["base64"], "match": [{"op": "pm", "v": "a"}]}"#,
-            "not in this engine",
+            "tf base64: only with scope whole",
         ),
         (
             r#"{"id": 9, "tag": "X", "where": [{"t": "raw_head"}], "match": [{"op": "pm", "v": "a"}], "zzz": 1}"#,
@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=16 sha256="));
+    assert!(set.summary().starts_with("engine=17 sha256="));
 }
 
 /// `mode` and `hold` are CFM's; a rule at `disabled` is read like any other, and not run.
@@ -335,7 +335,7 @@ fn modes() {
         };
         set.eval(&q).0.iter().map(|h| h.id).collect()
     };
-    for m in ["logonly", "challenge_v2", "block"] {
+    for m in ["logonly", "challenge_v2", "challenge_click", "block"] {
         let set = load(&[rule(1, &format!(r#""mode": "{m}", "hold": true,"#)), rule(2, r#""hold": false,"#)]);
         assert_eq!(ids(&set), [1, 2], "{}", set.summary());
         assert!(!set.summary().contains("disabled"));
@@ -360,7 +360,7 @@ fn modes() {
         (r#""mode": "block", "modes": {},"#, "modes: 1 to 64 tags, next to a mode"),
         (r#""mode": "block", "modes": {"a": "block"},"#, "modes: by the tag of a hit"),
         (r#""mode": "block", "modes": {"A+": "block"},"#, "modes: by the tag of a hit"),
-        (r#""mode": "block", "modes": {"A": "disabled"},"#, "modes: A: logonly, challenge_v2 or block"),
+        (r#""mode": "block", "modes": {"A": "disabled"},"#, "modes: A: logonly, challenge_v2, challenge_click or block"),
         (r#""mode": "block", "modes": {"A": "block", "A": "logonly"},"#, "modes: repeated field A"),
     ] {
         let set = load(&[rule(1, more)]);

@@ -183,6 +183,27 @@ piece, the best of 25, twice each, one core at 2.6 GHz. Without and with the two
 - One figure is left out: a 1 MB form of one field read 15.0 ms without and 9.8 ms with them,
   which can only be the machine.
 
+## 2026-12-28: base64 opened in the whole body (engine 17, rules 441 to 443)
+
+The scanner and the search alone, a body in 16 KB pieces, the best of 7 (300 for the two small
+ones), one core at 2.6 GHz. Without and with the three rules (504 needles in 42 legs, once and
+twice in base64); a request in flight held 3 to 7 KB and holds 9 to 22.
+
+| Body | 135 rules | 138 rules |
+|---|---:|---:|
+| a login, 23 bytes | 9 µs | 12 µs |
+| a form, 4 KB | 75 µs | 114 µs |
+| a form, 1 MB of words | 11.3 ms | 21.1 ms |
+| a form, 1 MB of base64 | 13.4 ms | 38.7 ms |
+| JSON, 1 MB of words | 5.9 ms | 19.5 ms |
+| JSON, 1 MB of base64 | 6.6 ms | 31.5 ms |
+| a photo, 1 MB | 7.2 ms | 13.2 ms |
+| a text file, 1 MB | 9.1 ms | 17.1 ms |
+
+- **The first form took 40 ms a MB on everything,** a photo too. What made it 3 to 8 times
+  cheaper: whole groups of four at a time, short values never decoded, the small pieces of a
+  form decoded together, and no reading of a photo as if all of it were base64.
+
 ## Earlier readings
 
 | Date | What | Result |

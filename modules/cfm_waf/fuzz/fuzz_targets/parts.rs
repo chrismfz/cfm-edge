@@ -7,7 +7,8 @@
 // rule's strings (src/present.rs) changes none.
 //
 // And the rules that search the whole body as it streams past: the same however
-// it is cut, and what a plain search of the values finds.
+// it is cut, and what a plain search of the values finds. (Those in base64 are the
+// same however cut, too; tests/whole.rs compares them with plain decoding.)
 use cfm_body::markers::Needles;
 use cfm_body::{Encoding, Facts, Limits, Policy, Range, Scanner, Tap};
 use cfm_waf::{form, Body, BodyStatus, Hit, Part, Request, RuleSet, Whole};
@@ -81,6 +82,7 @@ fn search(ct: &[u8], body: &[u8], n: usize) -> (Hits, Vec<u32>, Facts, u64) {
         w.borrow_mut().raw(c);
     }
     let f = s.finish();
+    w.borrow_mut().finish();
     let w = w.borrow();
     let (hits, nr) = set.eval(&Request {
         method: b"POST",
@@ -113,6 +115,7 @@ fn whole(ct: &[u8], body: &[u8], n: usize) {
     let (hits, nr, f, told) = search(ct, body, body.len().max(1));
     let (cut, cut_nr, ..) = search(ct, body, n);
     assert_eq!((&cut, &cut_nr), (&hits, &nr));
+    assert!(hits.iter().all(|h| h.2 <= body.len()));
     // the values: (file, class, name, bytes, where each ends)
     let mut vals = vec![(None, "", None, body.to_vec(), (1..=body.len()).collect::<Vec<_>>())];
     let key = |n: &[u8]| Some(n[..n.len().min(64)].to_vec());

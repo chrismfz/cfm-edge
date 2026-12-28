@@ -23,6 +23,8 @@ pub enum Tf {
     /// As PHP reads it: every target already is.
     Php,
     Lowercase,
+    /// What the value holds in base64: only of a search of the whole body ([`crate::unwrap`]).
+    Base64,
     LuaNormalize,
     LuaBase64,
     JsonUnescapeAscii,
@@ -59,6 +61,7 @@ pub fn lookup(name: &str) -> Option<Tf> {
         "php" => Tf::Php,
         "lowercase" => Tf::Lowercase,
         "lua_normalize" => Tf::LuaNormalize,
+        "base64" => Tf::Base64,
         "lua_base64" => Tf::LuaBase64,
         "json_unescape_ascii" => Tf::JsonUnescapeAscii,
         "json_doc_unescape_ascii" => Tf::JsonDocUnescapeAscii,
@@ -92,7 +95,8 @@ impl Tf {
         let done = |v: Vec<u8>| if v == s { Out::Same } else { Out::New(v) };
         let has = |c: u8| s.contains(&c);
         match self {
-            Tf::Php => Out::Same,
+            // a rule that has it here does not load
+            Tf::Php | Tf::Base64 => Out::Same,
             Tf::Lowercase if !s.iter().any(u8::is_ascii_uppercase) => Out::Same,
             Tf::Lowercase => Out::New(s.to_ascii_lowercase()),
             Tf::LuaNormalize => done(lua_normalize(s)),

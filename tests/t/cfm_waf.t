@@ -34,7 +34,8 @@
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
 #   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
 #   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule; 57-58 its other cases; 59
-#         cfm_waf_loaded_v1 of a disabled rule; 60 a panic in cfm_waf_body_v1.
+#         cfm_waf_loaded_v1 of a disabled rule; 60 a panic in cfm_waf_body_v1; 61
+#         base64 opened in the whole body.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -219,7 +220,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=16 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=17 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -315,7 +316,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=16 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=17 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -332,7 +333,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=16 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=17 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -378,7 +379,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=16 416=1 402=0 other=0 short=0
+v1=17 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1266,7 +1267,7 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 --- response_body_like eval
 [qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
 --- error_log eval
-qr/cfm_waf_rules \S+: engine=16 .* loaded=2 disabled=416$/m
+qr/cfm_waf_rules \S+: engine=17 .* loaded=2 disabled=416$/m
 --- no_error_log
 [error]
 
@@ -1347,3 +1348,25 @@ GET /loaded
 a body put back panicked: not reported for this request
 a body put back panicked: not reported for this request
 --- expects_crit
+
+
+
+=== TEST 61: base64, once and twice, past the window: a field, JSON, and a body the Lua holds
+--- http_config eval: $::HttpConfig . $::HeldInit . "    client_body_buffer_size 4k; cfm_body on;\n"
+--- config eval: $::Held . $::Config
+--- user_files eval
+">>> rules.json\n" . ::rules(
+ '{"id": 90014, "tag": "FIELD", "when": {}, "where": [{"t": "field"}], "tf": ["base64", "lowercase"], "scope": "whole", "match": [{"op": "pm", "v": ["<?php"]}]}',
+ '{"id": 90015, "tag": "TWICE", "when": {}, "where": [{"t": "field"}], "tf": ["base64", "base64", "lowercase"], "scope": "whole", "match": [{"op": "pm", "v": ["<?php"]}]}',
+ '{"id": 90016, "tag": "JSON", "when": {"media": ["application/json"]}, "where": [{"t": "raw"}], "tf": ["base64", "lowercase"], "scope": "whole", "match": [{"op": "pm", "v": ["<?php"]}]}')
+--- raw_requests eval
+my $once = "PD9waHAgc3lzdGVtKDEpOw"; my $twice = "UEQ5d2FIQWdjM2x6ZEdWdEtERXBPdw"; my $pad = "lorem+ipsum+" x 4000;
+my $form = "application/x-www-form-urlencoded";
+[::post("/up", "a=$pad&b=$once", ct => $form), ::post("/up", "a=$pad&b=$twice", ct => $form),
+ ::post("/up", "{\"a\":\"$pad\",\"b\":\"$once\"}", ct => "application/json"), ::post("/up", "a=$pad&b=c", ct => $form),
+ ::post("/same", "a=1&b=$once", ct => $form)]
+--- response_body_like eval
+[qr/done=1 90014:FIELD;t=field;k=b;o=48012;past=1/, qr/done=1 90015:TWICE;t=field;k=b;o=\d+;past=1/, qr/done=1 90016:JSON;t=raw;o=48020;past=1/,
+ qr/done=1\]$/, qr/^same hits=1 facts=\d 90014:FIELD;t=field;k=b;o=13;past=0/]
+--- no_error_log
+[error]
