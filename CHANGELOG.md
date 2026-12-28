@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_tables`: `spare=<path>`**, a second file for a daemon that cannot write the first (a full
+  disk); the newer of the two is used. An old file is answered from again: a stopped daemon's bans
+  stay until each one's end, its denies and policies for ten minutes. The next CFM, whose Lua no
+  longer keeps these lists (NATIVE-TABLES.md, T4), **needs this cfm-edge**: upgrade cfm-edge
+  before it, or both together.
 - **`cfm_tables <path>;`: CFM's edge bans, client denies, vhost lockdowns, clearances taken back,
   fingerprint policies and user-agent rules, answered from the file its daemon writes**
   (NATIVE-TABLES.md, T1 to T3), without a question to the daemon. Each worker keeps its own checked

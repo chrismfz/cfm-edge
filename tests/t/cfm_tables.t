@@ -311,7 +311,7 @@ on true 7 1700000005 true
 
 
 
-=== TEST 9: a file the daemon has not written for over ten minutes is not answered from
+=== TEST 9: a daemon that stopped: its bans stay, its arms do not
 --- http_config
     cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
 --- user_files eval: ::files(["t.bin", $::GOOD])
@@ -323,13 +323,47 @@ on true 7 1700000005 true
 })
 --- response_body
 2 0 0 -1 0
--1 -1 -1 -1 -1
+2 0 0 -1 0
 --- no_error_log
 [error]
 
 
 
-=== TEST 10: the fingerprints' ids and policies: CFM's own
+=== TEST 10: spare=: the newer of the two files, whichever it is
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin spare=$TEST_NGINX_HTML_DIR/s.bin interval=100ms;
+--- user_files eval
+sub at { my ($seq, $written) = @_; my $b = $::GOOD; substr($b, 24, 16) = pack("Q< Q<", $seq, $written); ::seal($b) }
+::files(["t.bin", $::GOOD], ["s8", at(8, 1700000006)], ["t9", at(9, 1700000007)], ["s10", at(10, 1700000006)], ["t11", at(11, 1600000000)])
+--- config eval
+::t(q{
+        local function put(from, to)
+            assert(os.rename(g.dir .. from, g.dir .. to))
+            ngx.sleep(0.35)
+            local s = g.status()
+            ngx.say(s.loaded.seq, " ", s.loaded.spare, " ", s.trouble)
+        end
+        local s = g.status()
+        ngx.say(s.loaded.seq, " ", s.loaded.spare, " ", s.trouble) -- no spare: no trouble
+        put("s8", "s.bin")
+        put("t9", "t.bin")
+        put("s10", "s.bin") -- older than what is there
+        put("t11", "t.bin") -- its own file always counts
+        ngx.say(g.ban("203.0.113.10", 1700000001))
+})
+--- response_body
+7 false null
+8 true null
+9 false null
+9 false null
+11 false null
+2
+--- no_error_log
+[error]
+
+
+
+=== TEST 11: the fingerprints' ids and policies: CFM's own
 --- http_config
     cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
 --- user_files eval
@@ -360,7 +394,7 @@ on true 7 1700000005 true
 
 
 
-=== TEST 11: the user agents' rules
+=== TEST 12: the user agents' rules
 --- http_config
     cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
 --- user_files eval: ::files(["t.bin", $::GOOD])
@@ -385,7 +419,7 @@ on true 7 1700000005 true
 
 
 
-=== TEST 12: a relative path
+=== TEST 13: a relative path
 --- must_die
 --- http_config
     cfm_tables t.bin;
@@ -394,7 +428,7 @@ on true 7 1700000005 true
 
 
 
-=== TEST 13: parameters it does not take
+=== TEST 14: parameters it does not take
 --- must_die
 --- http_config
     cfm_tables /t.bin max=1k;
@@ -403,7 +437,7 @@ has an invalid max=
 
 
 
-=== TEST 14: another
+=== TEST 15: another
 --- must_die
 --- http_config
     cfm_tables /t.bin interval=1ms;
@@ -412,7 +446,7 @@ has an invalid interval=
 
 
 
-=== TEST 15: twice
+=== TEST 16: twice
 --- must_die
 --- http_config
     cfm_tables /t.bin;
