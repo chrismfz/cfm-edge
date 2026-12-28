@@ -59,7 +59,7 @@ move is good after it, and the other way round.
   - *First release:* CFM's config turns it on, and the Lua that did it alone stays behind it. It
     runs after, so each line it still finds is one the module missed: counted, and `edge_health`'s
     `native-clearance` warns.
-  - *Then* the Lua goes. **Gate:** on every node `guard: true`, `setcookie_lua` 0, and lines of the
+  - *Then* the Lua goes. **Gate:** on every node `guard: true`, `setcookie_missed` 0, and lines of the
     guard's own in the log (`cfm_clear_guard: a site's Set-Cookie`) from more than one site.
 
 **What C4 rested on:** 51,068 cookies and 50,504 new ones on the 8 nodes, 384 of the cookies on

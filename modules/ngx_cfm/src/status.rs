@@ -51,7 +51,7 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     crate::geo::status(&mut o);
     o.push_str(r#","fp":"#);
     crate::fp::status(&mut o);
-    let _ = write!(o, r#","clear":{{"guard":{}}}"#, crate::guard::ANY.load(Ordering::Relaxed));
+    let _ = write!(o, r#","clear":{{"guard":{}}}"#, crate::guard::ON.load(Ordering::Relaxed));
     if let Some(n) = crate::waf_rate::lost() {
         let _ = write!(o, r#","waf":{{"rate_lost":{n}}}"#);
     }

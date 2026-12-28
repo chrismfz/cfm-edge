@@ -377,8 +377,8 @@ deleting the challenge's cookies: `cfm_clearance`, `cfm_clearance_p<port>`, `cfm
 CFM's config, and needs two variables of it, or `-t` fails: `$cfm_upstream`, which is
 `cfm_apache`, `cfm_apache_static` or `cfm_apache_micro` where the site answered, and
 `$cfm_edge_sc`, the `Set-Cookie` lines the edge itself added, one to a line. It runs in front of
-every other header filter, the Lua's too. The log has one warning for a host in ten minutes, 50
-at most for a worker. An older cfm-edge refuses the directive at `-t`.
+every other header filter, the Lua's too. In each worker the log
+has one warning for a host in ten minutes, and 50 at most. An older cfm-edge refuses the directive at `-t`.
 
 ## The ClientHello's fingerprints (`cfm_fp`)
 

@@ -10,7 +10,8 @@
 #   4     an answer from nginx's cache;
 #   5, 6  the log: one line for a host, no Host in it as it came, and 50 for a worker;
 #   7     off everywhere: no filter; the status says so;
-#   8, 9  -t: the variables it needs, a value it does not know.
+#   8, 9  -t: the variables it needs, a value it does not know;
+#   10    a refused reload, then a new worker: the filter and what is said of it stay.
 use Test::Nginx::Socket 'no_plan';
 use Cwd 'abs_path';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
@@ -283,3 +284,40 @@ qr/unknown "cfm_(upstream|edge_sc)" variable/
 "cfm_clear_guard" directive must be on or off
 --- no_error_log
 [alert]
+
+
+
+=== TEST 10: a refused reload, then a new worker
+--- http_config eval: ::http("", "cfm_clear_guard on;")
+--- config
+    location = /pid { content_by_lua_block { ngx.print(ngx.worker.pid()) } }
+    location = /t { content_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef "int cfm_native_status_v1(unsigned char *out, size_t cap); int kill(int pid, int sig);"
+        local conf = ngx.config.prefix() .. "conf/nginx.conf"
+        local f = io.open(conf); local good = f:read("*a"); f:close()
+        f = io.open(conf, "w"); f:write(good, "\nno_such_directive;\n"); f:close()
+        local master = tonumber(io.open("/proc/self/stat"):read("*a"):match("^%d+ %b() %S (%d+)"))
+        ffi.C.kill(master, 1)
+        for _ = 1, 60 do
+            ngx.sleep(0.05)
+            if io.open(ngx.config.prefix() .. "logs/error.log"):read("*a"):find("no_such_directive", 1, true) then break end
+        end
+        f = io.open(conf, "w"); f:write(good); f:close()
+        ngx.say("ok")
+        ngx.eof()
+        ngx.timer.at(0, function() ffi.C.kill(ngx.worker.pid(), 15) end)
+    } }
+    location = /after { content_by_lua_block {
+        lines = { "cfm_clearance=deleted" }
+        local ffi = require "ffi"
+        pcall(ffi.cdef, "int cfm_native_status_v1(unsigned char *out, size_t cap);")
+        local b = ffi.new("unsigned char[4096]")
+        local st = ffi.string(b, ffi.C.cfm_native_status_v1(b, 4096))
+        ngx.say(#ask("/"), " ", st:match('"clear":(%b{})'))
+    } }
+--- request eval
+["GET /t", "GET /after"]
+--- response_body eval
+["ok\n", "0 {\"guard\":true}\n"]
+--- wait: 1

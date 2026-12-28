@@ -262,7 +262,12 @@ impl HttpModule for Module {
         if guard::ANY.load(Ordering::Relaxed) {
             // SAFETY: the configuration being finished: this module's filter goes in once,
             // in front of the ones already there
-            unsafe { guard::install() };
+            unsafe {
+                if let Some(m) = Module::main_conf_mut(&*cf) {
+                    m.guard = true;
+                }
+                guard::install();
+            }
         }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
@@ -526,7 +531,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection
     unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };
-    guard::say(log);
+    guard::start(mcf.is_some_and(|m| m.guard), log);
     if worker {
         status::READY.store(true, Ordering::Relaxed);
     }

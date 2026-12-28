@@ -31,8 +31,12 @@ use crate::{LocConf, Module, UNSET};
 /// page cache.
 const SITE: [&[u8]; 3] = [b"cfm_apache", b"cfm_apache_static", b"cfm_apache_micro"];
 
-/// Whether any location of the configuration has it on: lib.rs `ANY_ON`.
+/// Whether any location of the configuration being read has it on: lib.rs `ANY_ON`. Not what
+/// a process runs: a configuration that is refused has cleared it.
 pub static ANY: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process' configuration has it on.
+pub static ON: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 pub struct Conf {
@@ -98,9 +102,9 @@ pub unsafe fn install() {
     }
 }
 
-/// One line per process, as `cfm_body`'s.
-pub fn say(log: *mut ngx_log_t) {
-    let on = ANY.load(Ordering::Relaxed);
+/// In a new process, `on` of the configuration it runs. One line, as `cfm_body`'s.
+pub fn start(on: bool, log: *mut ngx_log_t) {
+    ON.store(on, Ordering::Relaxed);
     ngx_log_error!(
         NGX_LOG_INFO,
         log,
@@ -185,7 +189,7 @@ unsafe fn bytes<'a>(s: ngx_str_t) -> &'a [u8] {
     unsafe { core::slice::from_raw_parts(s.data, s.len) }
 }
 
-/// One line for a host in ten minutes, and 50 for a worker: a site that does this does it on
+/// In each worker one line for a host in ten minutes, and 50 in all: a site that does this does it on
 /// every page, and the host is the client's to choose.
 const EVERY: Duration = Duration::from_secs(600);
 const MOST: usize = 50;
