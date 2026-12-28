@@ -101,11 +101,11 @@ http {
     location / { content_by_lua_block {
       -- A recorded body is told, not sent: handed to the engine as cfm.lua does with a POST
       -- it puts back after a challenge (cfm_waf_body_v1). A CFM from before that, or a body
-      -- that check() is told of as unread or as the second pass's: the Lua alone.
+      -- that check() is told of as unread: the Lua alone.
       local facts
       if ov.body then
         ngx.ctx.cfm_resumed_post = true
-        if waf.native_replay and not (ov.later or ov.unread or ov.burnin) then
+        if waf.native_replay and not ov.unread then
           facts = waf.native_replay(ov.body)
           if ngx.ctx.cfm_waf_replay then replays = replays + 1 end
         end
@@ -116,7 +116,7 @@ http {
         method = ngx.req.get_method(), host = ngx.var.host, cookie = ngx.var.http_cookie or "",
         ip = ov.ip or "194.36.27.9", peer = ov.peer or "194.36.27.9", shdict = ngx.shared.cfm_waf,
         body = ov.body or (ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
-        body_deferred = ov.later, body_unread = ov.unread, no_body_length = ov.unmeasured, burnin_pass = ov.burnin }
+        body_unread = ov.unread, no_body_length = ov.unmeasured }
       local line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
       if line then c.body_facts_line, c.body_facts = line, waf.parse_body_facts(line) end
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
