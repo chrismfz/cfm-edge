@@ -472,8 +472,7 @@ fn of_whole(name: &str) -> Option<Check> {
             ),
             &[],
         ),
-        "rocket_beacon" => (|r, _| posted::beacon(r, true), BEACON, &[]),
-        "rocket_beacon_unseen" => (|r, _| posted::beacon(r, false), BEACON, &[]),
+        "rocket_beacon" => (|r, _| posted::beacon(r), BEACON, &[]),
         "sneeit_callback" => (posted::sneeit, Field(&["sneeit_"], true), &[("functions", false), ("hooks", false)]),
         "joomla_public" => (
             |r, _| posted::joomla_public(r),

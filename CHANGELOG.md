@@ -60,6 +60,9 @@ Fixed / Hardened / Security / Removed**.
   scanner hold is bounded, and lower than before (12 MB for the worst body known, was 19).
 
 ### Removed
+- **The check of a rule CFM removed leaves the engine** (`rocket_beacon_unseen`, rule 10035). An
+  older CFM's file that still names it has that rule left out, and its Lua decides, so the two
+  can be installed in either order.
 - **`$cfm_tcpfp`, the older layout of the client's SYN** (`patches/nginx/0004`): `$cfm_syn`
   has the same reading. Upgrade CFM before, or together with, this one: an older CFM
   reads only the old variable, so it has no SYN until it is upgraded (`os_lie`

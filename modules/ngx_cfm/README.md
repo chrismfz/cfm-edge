@@ -184,7 +184,7 @@ rules, on the target `request`: `php_object`, `php_object_login`, `plugin_droppe
 `fusion_builder`, `kirki_password`, `gf_uploader`, `batch_route`, `batch_oversize`,
 `gravity_smtp`, `pys_cookie`, `pys_session`, `pagename_traversal`, `reset_preview`,
 `reset_preview_login`, `translation_ids`, `fabrik_eval`, `drupal_render`, `rocket_beacon`,
-`rocket_beacon_unseen`, `sneeit_callback`, `joomla_public` and `vb_runmaths`; since engine 12 one for each of 17 more
+`sneeit_callback`, `joomla_public` and `vb_runmaths`; since engine 12 one for each of 17 more
 (`upload.rs`, `magento.rs`); since engine 13 `b64_nested` (`nested.rs`), `yootheme_customizer`
 (`customizer.rs`) and, on a text of the query, `query_shell_redirect`; since engine 14
 `login_sent`, `wp_login_probe`, `xmlrpc_multicall`, `xmlrpc_pingback`, `xmlrpc_post` (`login.rs`),

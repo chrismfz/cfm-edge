@@ -294,10 +294,10 @@ local function whole_rules()
   plain(10026, "cve_pixelyoursite_session_xss", "cve_pixelyoursite_session_xss")
   plain(10029, "cve_fabrik_listfilter_eval", "cve_fabrik_listfilter_eval")
   plain(10030, "cve_drupal_render_callback", "cve_drupal_render_callback")
-  on("cve_wp_rocket_beacon", 10034) on("cve_wp_rocket_beacon_unseen", 10035)
-  hear("detect_cve_wp_rocket_beacon", function(tag, _, ev)
+  on("cve_wp_rocket_beacon", 10034)
+  hear("detect_cve_wp_rocket_beacon", function(tag, ev)
     local v = ev and ev ~= "" and "!" .. tohex(ev:sub(1, 128)) or ""
-    heard[10034], heard[10035] = tag .. v, tag .. v
+    heard[10034] = tag .. v
   end)
   on("cve_sneeit_callback", 10036)
   hear("detect_cve_sneeit_callback", function(tag, _, name) heard[10036] = tag .. "!" .. tohex(name:sub(1, 128)) end)
