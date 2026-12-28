@@ -33,7 +33,8 @@
 #   48    rule 402's two checks, end to end: code, and text that is none;
 #   49    rule 415: code in a file of the body's first 16 KB, and chance bytes;
 #   50    rules 431 and 436: PHP that hides what it calls, in the first 2 KB.
-#   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule; 57-58 its other cases.
+#   53-55 cfm_waf_body_v1: the two lines of a body the Lua holds; 56: a disabled rule; 57-58 its other cases; 59
+#         cfm_waf_loaded_v1 of a disabled rule.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -1252,9 +1253,9 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 (my $r = $::R416) =~ s/"rev": 1,/"rev": 1, "mode": "disabled", "hold": true,/;
 ">>> rules.json\n" . ::rules($r, $::RMAL)
 --- raw_requests eval
-["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", "GET /loaded HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
+["GET /back?a=raw HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"]
 --- response_body_like eval
-[qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/, qr/^416=2 90002=1 1=0$/]
+[qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
 --- error_log eval
 qr/cfm_waf_rules \S+: engine=16 .* loaded=2 disabled=416$/m
 --- no_error_log
@@ -1289,5 +1290,20 @@ qr/cfm_waf_rules \S+: engine=16 .* loaded=2 disabled=416$/m
  ::post("/same", ::mp(["up", "a.php", "<?php eval(\$_POST[1]);"]), ct => "$::MP\r\nContent-Type: text/plain")]
 --- response_body_like eval
 [qr/^same hits=1 facts=\d 416:/, qr/^same hits=1 facts=\d /, qr/^same hits=1 facts=\d /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 59: and the Lua is told apart that it is disabled, not loaded
+--- http_config eval: $::HttpConfig . $::HeldInit
+--- config eval: $::Held
+--- user_files eval
+(my $r = $::R416) =~ s/"rev": 1,/"rev": 1, "mode": "disabled",/;
+">>> rules.json\n" . ::rules($r, $::RMAL)
+--- request
+GET /loaded
+--- response_body
+416=2 90002=1 1=0
 --- no_error_log
 [error]
