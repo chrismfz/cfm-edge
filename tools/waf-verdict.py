@@ -194,7 +194,8 @@ def recorded(e, fixtures):
 
 def mixed(e, seed, secs):
     r = random.Random(seed)
-    end = time.time() + secs
+    start = time.time()
+    end = start + secs
     while time.time() < end:
         headers = []
         if r.random() < .97:
@@ -214,7 +215,10 @@ def mixed(e, seed, secs):
             if r.random() < .3:
                 body = b'--a\r\nContent-Disposition: form-data; name="f"; filename="a.%s"\r\n\r\n' % r.choice(
                     [b"jpg", b"php", b"zip"]) + body + b"\r\n--a--\r\n"
-        e.compare("random", wire(method, esc(url), headers, body), {})
+        # Another client every 10 s: the rules that count do so on each side by itself, and a
+        # window that ends between the two asks is no difference between them.
+        client = b"194.36.27.%d" % (10 + int(time.time() - start) // 10 % 200)
+        e.compare("random", wire(method, esc(url), headers, body), {"ip": client, "peer": client})
 
 
 def main():
