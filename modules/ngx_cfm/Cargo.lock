@@ -93,6 +93,10 @@ name = "cfm-geo"
 version = "0.1.0"
 
 [[package]]
+name = "cfm-tables"
+version = "0.1.0"
+
+[[package]]
 name = "cfm-waf"
 version = "0.1.0"
 dependencies = [
@@ -233,6 +237,7 @@ dependencies = [
  "cfm-clear",
  "cfm-fp",
  "cfm-geo",
+ "cfm-tables",
  "cfm-waf",
  "ngx",
 ]

@@ -169,6 +169,7 @@ pub struct MainConf {
     pub waf_rates: *mut ngx_shm_zone_t,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
+    pub tables: crate::tables::Conf,
     /// `cfm_fp on|off` (fp.rs), unset (on) when absent
     pub fp: ngx::ffi::ngx_flag_t,
     /// some location has `cfm_clear_guard on` (guard.rs): set at the end of the
@@ -196,6 +197,7 @@ impl Default for MainConf {
             waf: ptr::null_mut(),
             waf_rates: ptr::null_mut(),
             geo: Default::default(),
+            tables: Default::default(),
             fp: -1,
             guard: false,
         }

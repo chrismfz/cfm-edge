@@ -1,0 +1,335 @@
+# ngx_cfm (modules/ngx_cfm/src/tables.rs): cfm_tables and what CFM's Lua asks of it
+# (NATIVE-TABLES.md):
+#   - not set: no timer, one info line, every answer "not reported" (-1);
+#   - the answers are the shared ones (modules/cfm_tables/tests/tables.txt, which CFM's own
+#     tests run on the same file);
+#   - each worker has the file before it takes a connection, and another one within its
+#     interval; a damaged, foreign or missing one leaves what it has;
+#   - a reload, and a file that comes later;
+#   - the directive refuses what it cannot use;
+#   - the status says all of it.
+# The file's own rules are cfm_tables' tests (cargo test) and its fuzzer's.
+use Test::Nginx::Socket 'no_plan';
+use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
+use FindBin;
+use Digest::SHA qw(sha256);
+
+master_on();
+workers(2);
+no_shuffle();
+repeat_each(1);
+no_long_string();
+$ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
+our $FIX = "$FindBin::Bin/../../modules/cfm_tables/tests";
+
+sub slurp { my ($p) = @_; open(my $f, '<:raw', $p) or die "$p: $!"; local $/; my $b = <$f>; close $f; $b }
+our $GOOD = slurp("$FIX/tables.bin");
+sub seal { my ($b) = @_; substr($b, 16, 8) = pack("Q<", length $b); substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b }
+# one banned address and nothing else
+sub ban { my ($ip, $seq) = @_;
+    my $b = "CFMTAB01" . pack("V V Q< Q< Q<", 512, 0, 0, $seq, 1700000000);
+    $b .= "\0" x (72 - length $b) . pack("C C x6 Q< V x12", 1, 2, 1700000000, 1);
+    $b .= "\0" x (512 - length $b) . pack("V V", unpack("N", pack("C4", split /\./, $ip)), 0);
+    seal($b) }
+
+our $HTTP = q{
+    init_by_lua_block {
+        package.preload["tab"] = function()
+            local ffi = require "ffi"
+            ffi.cdef [[
+                int chmod(const char *path, unsigned int mode);
+                int chown(const char *path, unsigned int owner, unsigned int group);
+                int kill(int pid, int sig);
+                int symlink(const char *target, const char *linkpath);
+                int cfm_native_status_v1(unsigned char *out, size_t cap);
+                int cfm_tables_ban_v1(const unsigned char *ip, size_t ip_len, int64_t now);
+                int cfm_tables_revoked_v1(const unsigned char *ip, size_t ip_len, int64_t now);
+                int cfm_tables_lockdown_v1(const unsigned char *host, size_t host_len, int64_t now);
+                int cfm_tables_deny_v1(const unsigned char *ip, size_t ip_len,
+                    const unsigned char *country, size_t country_len, int64_t asn, int64_t now);
+            ]]
+            local C = ffi.C
+            local M = { C = C, dir = ngx.config.prefix() .. "html/" }
+            function M.reload()
+                local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid"))
+                local pid = tonumber(f:read("*l"))
+                f:close()
+                assert(C.kill(pid, 1) == 0)
+            end
+            function M.put(from, mode)
+                assert(C.chmod(M.dir .. from, mode or 420) == 0)
+                assert(os.rename(M.dir .. from, M.dir .. "t.bin"))
+            end
+            function M.ban(ip, now) return C.cfm_tables_ban_v1(ip, #ip, now or 1700000050) end
+            function M.revoked(ip, now) return C.cfm_tables_revoked_v1(ip, #ip, now) end
+            function M.lockdown(h, now) return C.cfm_tables_lockdown_v1(h, #h, now) end
+            function M.deny(ip, cc, asn, now) return C.cfm_tables_deny_v1(ip, #ip, cc, cc and #cc or 0, asn or -1, now) end
+            function M.status()
+                local b = ffi.new("unsigned char[4096]")
+                return require("cjson").decode(ffi.string(b, C.cfm_native_status_v1(b, 4096))).tables
+            end
+            -- what both workers say of an address, by pid
+            function M.all(ip)
+                local seen, n = {}, 0
+                for _ = 1, 200 do
+                    local s = assert(ngx.socket.tcp())
+                    assert(s:connect("127.0.0.1", ngx.var.server_port))
+                    assert(s:send("GET /ban?" .. ip .. " HTTP/1.0\r\n\r\n"))
+                    local pid, v = assert(s:receive("*a")):match("(%d+) (%-?%d+)\n$")
+                    s:close()
+                    if not seen[pid] then n = n + 1 end
+                    seen[pid] = v
+                    if n == 2 then break end
+                end
+                local out = {}
+                for _, v in pairs(seen) do out[#out + 1] = v end
+                table.sort(out)
+                return table.concat(out, " ")
+            end
+            return M
+        end
+    }
+};
+our $BAN = q{
+    location = /ban { content_by_lua_block { ngx.say(ngx.worker.pid(), " ", require("tab").ban(ngx.var.args)) } }
+};
+sub files { [map { [$_->[0], $_->[1]] } @_] }
+sub t { my ($lua) = @_;
+    "location = /t { content_by_lua_block {
+        local g = require 'tab'
+        $lua
+    } }" }
+
+add_block_preprocessor(sub {
+    my $b = shift;
+    $b->set_value("request", "GET /t");
+    if (defined $b->must_die) {
+        $b->set_value("config", "") unless defined $b->config;
+        return;
+    }
+    $b->set_value("http_config", $::HTTP . ($b->http_config // ""));
+    $b->set_value("config", $::BAN . ($b->config // ""));
+    $b->set_value("timeout", 15);
+});
+
+run_tests();
+
+__DATA__
+
+=== TEST 1: not set: nothing is reported, and the status says off
+--- config eval
+::t(q{
+        ngx.say(g.ban("203.0.113.9"), g.revoked("192.0.2.4", 7), g.lockdown("example.com", 8), g.deny("1.2.3.4", "GR", 1, 2))
+        ngx.say(g.status().state)
+})
+--- response_body
+-1-1-1-1
+off
+--- error_log
+ngx_cfm: cfm_tables not set
+--- no_error_log
+[error]
+
+
+
+=== TEST 2: the shared questions
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", $::GOOD])
+--- config eval
+::t(qq{
+        local name = { [-1] = "none", [0] = "no", "log", "enforce", nil, "unsure" }
+        name[9], name[10] = "log/64", "enforce/64"
+        local n, bad = 0, 0
+        for l in io.lines("$::FIX/tables.txt") do
+            if l:sub(1, 1) ~= "#" then
+                local f = {}
+                for x in l:gmatch("%S+") do f[#f + 1] = x end
+                local now, v = tonumber(f[2])
+                if f[1] == "ban" then v = g.ban(f[3], now)
+                elseif f[1] == "revoked" then v = g.revoked(f[3], now)
+                elseif f[1] == "lockdown" then v = g.lockdown(f[3], now)
+                else v = g.deny(f[3], f[4] ~= "-" and f[4] or nil, f[5] ~= "-" and tonumber(f[5]) or nil, now) end
+                n = n + 1
+                if name[v] ~= f[#f] then
+                    bad = bad + 1
+                    ngx.log(ngx.ERR, l, ": ", v)
+                end
+            end
+        end
+        ngx.say(n > 45 and bad == 0 and "all" or bad .. " of " .. n)
+})
+--- response_body
+all
+--- no_error_log
+[error]
+
+
+
+=== TEST 3: what is no address, no host, no country
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", $::GOOD])
+--- config eval
+::t(q{
+        ngx.say(g.ban("unix:"), " ", g.ban(""), " ", g.C.cfm_tables_ban_v1(nil, 9, 0), " ", g.revoked("unix:", 7), " ", g.lockdown("", 8), " ", g.C.cfm_tables_lockdown_v1(nil, 9, 8))
+        ngx.say(g.deny("unix:", "GR", 1, 2), " ", g.deny("8.8.8.8", "--", 1, 2), " ", g.deny("8.8.8.8", "GRC", 1, 2), " ", g.deny("8.8.8.8", "GR", 4294967296, 2))
+})
+--- response_body
+0 0 0 0 0 0
+0 4 4 4
+--- no_error_log
+[error]
+
+
+
+=== TEST 4: every worker has the file from its start, and another one within a second
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", ::ban("192.0.2.1", 1)], ["n.bin", ::ban("192.0.2.2", 2)])
+--- config eval
+::t(q{
+        ngx.say(g.all("192.0.2.1"), " ", g.all("192.0.2.2"))
+        g.put("n.bin")
+        ngx.sleep(1.3)
+        ngx.say(g.all("192.0.2.1"), " ", g.all("192.0.2.2"))
+})
+--- response_body
+2 2 0 0
+0 0 2 2
+--- no_error_log
+[error]
+[warn]
+
+
+
+=== TEST 5: a damaged file, one others can write, one of another owner, a link, none at all: the list in place stays, and the good one after them is taken
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin interval=200ms;
+--- user_files eval
+::files(["t.bin", ::ban("192.0.2.1", 1)], ["cut", substr(::ban("192.0.2.9", 2), 0, 515)],
+    ["bit", do { my $b = ::ban("192.0.2.9", 2); substr($b, 512, 1) = "\0"; $b }],
+    ["open", ::ban("192.0.2.9", 2)], ["own", ::ban("192.0.2.9", 2)], ["far", ::ban("192.0.2.9", 2)], ["n.bin", ::ban("192.0.2.2", 3)])
+--- config eval
+::t(q{
+        local function is(what)
+            ngx.sleep(0.5)
+            ngx.say(what, ": ", g.all("192.0.2.1"), " ", g.all("192.0.2.9"), " ", tostring(g.status().trouble))
+        end
+        g.put("cut"); is("cut")
+        g.put("bit"); is("bit")
+        g.put("open", 438); is("open")
+        assert(g.C.chown(g.dir .. "own", 1, 0) == 0)
+        g.put("own"); is("own")
+        os.remove(g.dir .. "t.bin"); is("gone")
+        assert(g.C.symlink(g.dir .. "far", g.dir .. "t.bin") == 0); is("link")
+        os.remove(g.dir .. "t.bin")
+        g.put("n.bin")
+        ngx.sleep(0.5)
+        ngx.say(g.all("192.0.2.1"), " ", g.all("192.0.2.2"), " ", g.status().trouble == require("cjson").null)
+})
+--- response_body
+cut: 2 2 0 0 a length of 520 in a file of 515 bytes
+bit: 2 2 0 0 damaged: the checksum does not match
+open: 2 2 0 0 owned by uid 0 mode 666, not uid 0 and writable by its owner only
+own: 2 2 0 0 owned by uid 1 mode 644, not uid 0 and writable by its owner only
+gone: 2 2 0 0 No such file or directory (os error 2)
+link: 2 2 0 0 a symlink, not followed
+0 0 2 2 true
+--- grep_error_log eval: qr/\[warn\].*?cfm_tables: \S+ not loaded: [a-z]+/
+--- grep_error_log_out eval
+qr/^(?:\[warn\][^\n]*\n){5,6}$/
+--- no_error_log
+[error]
+
+
+
+=== TEST 6: no file at the start holds nobody up; it is taken when it comes, and kept over a reload
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin interval=200ms;
+--- user_files eval: ::files(["n.bin", ::ban("192.0.2.1", 1)])
+--- config eval
+::t(q{
+        ngx.say(g.all("192.0.2.1"), " ", g.status().loaded == require("cjson").null)
+        g.put("n.bin")
+        ngx.sleep(0.5)
+        ngx.say(g.all("192.0.2.1"))
+        g.reload()
+        ngx.sleep(1)
+        ngx.say(g.all("192.0.2.1"))
+})
+--- response_body
+-1 -1 true
+2 2
+2 2
+--- no_error_log
+[error]
+
+
+
+=== TEST 7: the status
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
+--- user_files eval: ::files(["t.bin", $::GOOD])
+--- config eval
+::t(q{
+        local s = g.status()
+        local l = s.loaded
+        ngx.say(s.state, " ", s.path == g.dir .. "t.bin", " ", l.seq, " ", l.written, " ", math.abs(l.at - ngx.time()) < 5)
+        ngx.say(l.bans, " ", l.denies, " ", l.policies, " ", l.lockdowns, " ", l.revoked, " ", l.ua)
+})
+--- response_body
+on true 7 1700000005 true
+5 8 2 2 1 2
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: a file over max= is refused
+--- http_config
+    cfm_tables $TEST_NGINX_HTML_DIR/t.bin max=64k;
+--- user_files eval: ::files(["t.bin", $::GOOD . ("\0" x 65536)])
+--- config eval
+::t(q{ ngx.say(g.ban("203.0.113.10"), " ", g.status().trouble) })
+--- response_body
+-1 66352 bytes, over 65536
+--- no_error_log
+[error]
+
+
+
+=== TEST 9: a relative path
+--- must_die
+--- http_config
+    cfm_tables t.bin;
+--- error_log
+"cfm_tables" directive needs an absolute path
+
+
+
+=== TEST 10: parameters it does not take
+--- must_die
+--- http_config
+    cfm_tables /t.bin max=1k;
+--- error_log
+has an invalid max=
+
+
+
+=== TEST 11: another
+--- must_die
+--- http_config
+    cfm_tables /t.bin interval=1ms;
+--- error_log
+has an invalid interval=
+
+
+
+=== TEST 12: twice
+--- must_die
+--- http_config
+    cfm_tables /t.bin;
+    cfm_tables /t.bin;
+--- error_log
+"cfm_tables" directive is duplicate
