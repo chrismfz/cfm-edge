@@ -193,7 +193,7 @@ pub fn check_summary_max(f: &cfm_body::Facts, max: usize) {
     let dropped_ev = f.parts.iter().zip(&kept).filter(|(p, k)| k.is_none() && p.evidence()).count() as u64;
     assert_eq!(hidden, dropped_ev + f.unkept_evidence);
     let room = max.saturating_sub(head_len + " drop= hidden=".len() + 2 * 20);
-    // every rank-0 token in the line, read back as CFM's parse_body_facts
+    // every rank-0 token in the line, read back as the WAF engine (cfm_waf's facts.rs)
     // reads it (class, extension, ~mm, content markers), still satisfies
     // rule 419: a compact token must not drop what the rule decides on
     for (p, k) in f.parts.iter().zip(&kept) {

@@ -116,26 +116,7 @@ class Edges:
                 pass
         return got
 
-    @staticmethod
-    def stored(body):
-        """The multipart body without the parts that PHP does not store: a file with an empty
-        name, and all from a part on whose header has no name. The engine reads an upload as
-        PHP stores it, the Lua's rules on uploaded files these too: the one difference that is
-        meant. None: there is no such part."""
-        delimiter = re.match(rb"--[^\r\n]*", body)
-        if not delimiter:
-            return None
-        parts, out = body.split(delimiter[0]), []
-        for p in parts[1:]:
-            # PHP reads a header line to its NUL
-            head = re.sub(rb"\0[^\r\n]*", b"", re.split(rb"\r?\n\r?\n", p, maxsplit=1)[0])
-            if p[:2] != b"--" and not re.search(rb"[; ]name=", head):
-                break
-            if not re.search(rb"filename=(\"\"|'')", head):
-                out.append(p)
-        return None if len(out) == len(parts) - 1 else delimiter[0] + delimiter[0].join(out)
-
-    def compare(self, what, raw, about, again=False):
+    def compare(self, what, raw, about):
         self.say(about)
         got = [self.ask(p, raw) for p in self.ports]
         if not all(g.startswith(b"HTTP/1.1 200") for g in got):
@@ -150,18 +131,6 @@ class Edges:
         self.count[what, "compared"] += 1
         differ = [(what, raw[:200], (about.get("body") or b"")[:400], said[lua][:400], said[native][:400])
                   for lua, native in ((0, 2), (1, 3)) if said[lua] != said[native]]
-        lua, native = (x.split(b"\n")[0].split(b"|")[5:] for x in (said[1], said[3]))
-        only = [h.split(b"=")[0] for h in lua if h not in native]
-        if (only and not again and set(only) <= {b"402", b"403", b"412", b"415", b"426"}
-                and [h for h in lua if h in native] == native
-                and (body := self.stored(about.get("body") or b""))):
-            # excused only if both sides agree on what PHP does store
-            n = len(self.differ)
-            self.compare(what, raw, {**about, "body": body}, True)
-            self.count[what, "compared"] -= 1
-            if len(self.differ) == n:
-                self.count[what, "a file PHP does not store, the Lua alone"] += 1
-                return
         self.differ += differ
         self.rules.update(h.split(b"=")[0] for h in said[1].split(b"|")[5:])
 

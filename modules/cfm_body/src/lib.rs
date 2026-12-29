@@ -729,12 +729,12 @@ fn ct_tok(ct: &str) -> String {
     tok_n(ct.as_bytes(), 60)
 }
 
-/// CFM's rule 419 (`cfm_waf_detectors.lua` `detect_body_facts_disguise`) on
+/// CFM's rule 419 (`cfm_waf`'s `facts_disguise`) on
 /// one file part, given what its facts token says: DISGUISE, `~mm` on a
 /// script extension; POLYGLOT, a binary format (CFM `BF_BINARY_CLASS`)
 /// carrying PHP context (not the short tag; `<?=` only next to a call or a
-/// superglobal) or a call next to a superglobal. A copy of the Lua: both
-/// run `tests/fixtures/rule419.txt` (CFM keeps the same file), so a change
+/// superglobal) or a call next to a superglobal. A copy of it: both
+/// run `tests/fixtures/rule419.txt`, so a change
 /// to one fails the other's test until both agree.
 pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) -> bool {
     if mismatch && ext.and_then(magic::ext_group) == Some(magic::Group::Script) {

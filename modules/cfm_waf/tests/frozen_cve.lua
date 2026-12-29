@@ -4,8 +4,8 @@
 -- tests/requests.rs and heads.rs compare the engine with them. A rule that is changed on purpose
 -- leaves this file, and its line in `check` below and the test; its cases by hand stay.
 -- The readers of a form and of a multipart body are a copy too (tests/fields.rs compares the
--- engine's with the ones CFM has). `det`: rules 401, 402 and 414's detectors, which some of these
--- ask. The limits as CFM ships them.
+-- engine's with the ones CFM has). `det`: frozen_upload.lua, whose detectors of rules 401, 402 and
+-- 414 some of these ask. The limits as CFM ships them.
 local det = ...
 local util = require("cfm_waf_util")
 local has, header_string, lower, cap, normalize = util.has, util.header_string, util.lower, util.cap, util.normalize

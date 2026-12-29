@@ -61,7 +61,7 @@ fn part(t: &[u8]) -> Option<Part<'_>> {
     Some(p)
 }
 
-/// `parse_body_facts`; None: not reported.
+/// The line as `$cfm_body_facts` has it; None: not reported.
 fn read(line: &[u8]) -> Option<Facts<'_>> {
     let blank = |c: &u8| crate::tf::lua_space(*c);
     let mut f = Facts::default();
