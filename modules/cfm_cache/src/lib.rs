@@ -136,8 +136,9 @@ const AUTH_STARTS: [&str; 16] = [
 ];
 const AUTH_ENDS: [&str; 2] = ["_session", "_sid"];
 const AUTH_HAS: [&str; 2] = ["csrf", "xsrf"];
-/// WooCommerce Order Attribution's: set for everyone, read by no page.
-const AUTH_NOT: &str = "sbjs_session";
+/// WooCommerce Order Attribution's, and PixelYourSite's mark that a visit has begun (`true`, from its script in
+/// the browser): set for everyone, read by no page.
+const AUTH_NOT: [&str; 2] = ["sbjs_session", "pys_start_session"];
 
 /// What a site with `strict` still lets by.
 const IGNORED: [&str; 6] = ["_ga", "_gid", "_fbp", "_gat", "euconsent", "euconsent-v2"];
@@ -180,7 +181,7 @@ fn contains(k: &[u8], any: &[&str]) -> bool {
 }
 
 fn session(k: &[u8]) -> bool {
-    k != AUTH_NOT.as_bytes() && (is(k, &AUTH) || contains(k, &AUTH_HAS) || starts(k, &AUTH_STARTS) || ends(k))
+    !is(k, &AUTH_NOT) && (is(k, &AUTH) || contains(k, &AUTH_HAS) || starts(k, &AUTH_STARTS) || ends(k))
 }
 
 /// A cookie's name as PHP has it, in lower case: `%xx` and `+` read, up to a zero byte, no

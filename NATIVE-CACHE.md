@@ -127,6 +127,9 @@ When a visitor did agree, ads' and statistics' cookies that the site takes back 
 visitor (a `Set-Cookie` with `Max-Age=0` of a known name, `SHREDDED`); any other such line keeps the page out, as ever. `a cmplz_*` in a site's policy keeps the consent a session's; a name in another
 spelling, or with a session's word, always is one.
 
+Two names end like a session's and are none (`AUTH_NOT`): WooCommerce's `sbjs_session` and PixelYourSite's `pys_start_session`. Their
+scripts set them in every browser, and no page is made by them.
+
 WHMCS' session cookie is named `WHMCS` and what the install drew: a prefix on both lists. When a list changes,
 the copies stored before still hold the lines that were tracking then, so with `strip` a stored copy loses the
 site's lines as well (`cfm_cache_answer_v1`): they are another visitor's.
