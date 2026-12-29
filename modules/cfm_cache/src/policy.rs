@@ -5,6 +5,9 @@
 //! h <host> <version> <static files: 0 or 1> <page lifetime in s, or -> <strict: 0 or 1>
 //! a <a cookie of a session, for the host above>
 //! t <a tracking cookie, or the start of one and *>
+//! o <how long after that a page's old copy may still be given while a new one is fetched, in s>
+//! v <the version of its pages, when that is another than the host's>
+//! p <version> <a path that was purged, %XX for a byte that is not plain, or the start of one and *>
 //! end <how many hosts>
 //! ```
 //!
@@ -19,17 +22,53 @@ use std::collections::HashMap;
 /// A site's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// part of the key: a purge is another one
+    /// part of the key: a purge of the whole site is another one ([`Policy::version_of`])
     pub version: u64,
     /// static files are cached
     pub asset: bool,
     /// pages are, for this long; 0: the daemon was given no time
     pub page: Option<u64>,
+    /// and an old copy for this long after, while a new one is fetched
+    pub old: u64,
     pub strict: bool,
+    /// the pages' version, 0: the host's
+    pages: u64,
     /// names in the form of [`crate::key`]
     pub(crate) auth: Vec<Vec<u8>>,
     pub(crate) tracking: Vec<Vec<u8>>,
     pub(crate) tracking_starts: Vec<Vec<u8>>,
+    /// what was purged apart: the path, whether all that starts with it, the version since
+    purged: Vec<(Vec<u8>, bool, u64)>,
+}
+
+impl Policy {
+    /// The version of a path (`$uri`): the site's, or that of the last purge it was in. Versions
+    /// only go up, all sites' together, so the greatest is the last.
+    pub fn version_of(&self, path: &[u8]) -> u64 {
+        let of = |(p, starts, v): &(Vec<u8>, bool, u64)| (p == path || *starts && path.starts_with(p)).then_some(*v);
+        self.purged.iter().filter_map(of).fold(self.version, u64::max)
+    }
+
+    /// The same of a page: a site's pages may have been purged without its static files.
+    pub fn page_version_of(&self, path: &[u8]) -> u64 {
+        self.version_of(path).max(self.pages)
+    }
+}
+
+/// `%XX` read; None for a half one.
+pub(crate) fn path(s: &[u8]) -> Option<Vec<u8>> {
+    let hex = |c: &u8| (*c as char).to_digit(16).map(|d| d as u8);
+    let (mut out, mut i) = (Vec::with_capacity(s.len()), 0);
+    while let Some(&c) = s.get(i) {
+        if c == b'%' {
+            out.push(hex(s.get(i + 1)?)? << 4 | hex(s.get(i + 2)?)?);
+            i += 3;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    Some(out)
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +156,15 @@ impl Policies {
                         None if crate::plain(name) => policy.tracking.push(name.to_vec()),
                         _ => known = false,
                     },
+                    b'o' | b'v' => match core::str::from_utf8(name).ok().and_then(number) {
+                        Some(n) if kind == b'o' => policy.old = n.min(86400),
+                        Some(n) => policy.pages = n,
+                        None => known = false,
+                    },
+                    b'p' => match purged(name) {
+                        Some(p) => policy.purged.push(p),
+                        None => known = false,
+                    },
                     _ => known = false,
                 }
             }
@@ -152,9 +200,10 @@ impl Policies {
         })
     }
 
-    /// The policy with this version: the one an answer's request was let in by.
+    /// The policy with this version, its site's or a path's: the one an answer's request was let in
+    /// by.
     pub fn version(&self, v: u64) -> Option<&Policy> {
-        self.hosts.values().find(|p| p.version == v)
+        self.hosts.values().find(|p| p.version == v || p.pages == v && v != 0 || p.purged.iter().any(|q| q.2 == v))
     }
 
     pub fn seq(&self) -> u64 {
@@ -172,6 +221,15 @@ impl Policies {
         let n = |f: fn(&Policy) -> bool| self.hosts.values().filter(|p| f(p)).count();
         [n(|p| p.asset), n(|p| p.page.is_some()), n(|p| !p.asset && p.page.is_none()), self.frozen]
     }
+}
+
+/// `<version> <path>`
+fn purged(line: &[u8]) -> Option<(Vec<u8>, bool, u64)> {
+    let at = line.iter().position(|&c| c == b' ')?;
+    let version = number(core::str::from_utf8(&line[..at]).ok()?)?;
+    let raw = &line[at + 1..];
+    let (raw, starts) = raw.strip_suffix(b"*").map_or((raw, false), |r| (r, true));
+    path(raw).filter(|p| p.first() == Some(&b'/')).map(|p| (p, starts, version))
 }
 
 fn host_line(line: &[u8]) -> Option<(Vec<u8>, Policy)> {

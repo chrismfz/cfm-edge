@@ -2,7 +2,7 @@
 //! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
 //! that is fit for a log; and what may never be stored is not, whatever stands around it.
 #![no_main]
-use cfm_cache::{key, page, set_cookie, store, Answer, Line, Policies, Request};
+use cfm_cache::{key, page, set_cookie, store, wrote, Answer, Done, Line, Policies, Request, Wrote};
 use libfuzzer_sys::fuzz_target;
 
 fn sum(_: &[u8]) -> Option<[u8; 32]> {
@@ -28,6 +28,9 @@ fuzz_target!(|d: &[u8]| {
     let f: Vec<&[u8]> = d.split(|&c| c == b'\n').collect();
     let at = |i: usize| f.get(i).copied().unwrap_or_default();
     let name = at(0);
+    let d = Done { method: b"POST", path: at(1), args: at(2), cookie: at(4), authorization: at(5), status: 200, location: at(6) };
+    let _ = wrote(&d);
+    assert!(wrote(&Done { method: b"GET", ..d }) == Wrote::No && wrote(&Done { status: 403, ..d }) == Wrote::No);
     let file = [&b"h a.test 7 1 30 1\na "[..], name, b"\nt ", name, b"*\nend 1\n"].concat();
     let plain = open(b"h a.test 7 1 30 0\nend 1\n").unwrap();
     let own = open(&file).unwrap_or_default();

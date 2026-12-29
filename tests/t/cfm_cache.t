@@ -6,6 +6,7 @@
 #   - an answer of the site's: its own headers, its Set-Cookie lines, the edge's, `strip`;
 #   - a purge: the new version for the next request, the old one for the answer under way;
 #   - a damaged file leaves what the worker has; the directive refuses what it cannot use.
+#   - the copy: how long nginx takes it for good (keep), and an old one that goes (drop).
 # The rules are cfm_cache's tests (modules/cfm_cache/tests/cases.txt, CFM's file too).
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
@@ -29,10 +30,13 @@ our $HTTP = q{
             ffi.cdef [[
                 int chmod(const char *path, unsigned int mode);
                 int cfm_native_status_v1(unsigned char *out, size_t cap);
-                typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t site; uint32_t why_len; unsigned char why[144]; } cfm_cache_v1_t;
+                typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t site; uint32_t why_len; unsigned char why[144]; uint32_t old; } cfm_cache_v1_t;
                 int cfm_cache_page_v1(void *r, cfm_cache_v1_t *out);
                 int cfm_cache_asset_v1(void *r, cfm_cache_v1_t *out);
                 int cfm_cache_answer_v1(void *r, int64_t version, const unsigned char *edge, size_t edge_len, int strip, cfm_cache_v1_t *out);
+                int cfm_cache_keep_v1(void *r, int64_t secs);
+                int cfm_cache_drop_v1(void *r);
+                int cfm_cache_old_v1(void *r, int64_t secs);
             ]]
             local C, o = ffi.C, ffi.new("cfm_cache_v1_t")
             local M = { dir = ngx.config.prefix() .. "html/" }
@@ -45,6 +49,10 @@ our $HTTP = q{
             function M.answer(version, edge, strip)
                 return say(C.cfm_cache_answer_v1(base.get_request(), version, edge, #edge, strip, o))
             end
+            function M.keep(secs) return C.cfm_cache_keep_v1(base.get_request(), secs) end
+            function M.old(secs) return C.cfm_cache_old_v1(base.get_request(), secs) end
+            function M.window() return M.page() .. " old=" .. o.old end
+            function M.drop() return C.cfm_cache_drop_v1(base.get_request()) end
             function M.null() return C.cfm_cache_page_v1(nil, o), C.cfm_cache_answer_v1(base.get_request(), 1, nil, 0, 0, nil) end
             function M.status()
                 local b = ffi.new("unsigned char[4096]")
@@ -200,9 +208,9 @@ on 1 2 2 0 0 true
 0 11 60 0 path
 0 11 60 0 path
 1 11 60 0
-0 12 5 0 strict:foo
-1 12 5 0
-1 11 60 0|1 13 0 0|0 12 5 0 unarmed|0 13 0 0 panel|2
+0 12 7 0 strict:foo
+1 12 7 0
+1 11 60 0|1 13 0 0|0 12 7 0 unarmed|0 13 0 0 panel|2
 
 
 
@@ -296,3 +304,310 @@ true damaged: the checksum does not match
 --- must_die
 --- error_log
 "cfm_cache_policy" directive is duplicate
+
+
+
+=== TEST 8: how long a copy is good: the module's word, not proxy_cache_valid's
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z8 keys_zone=z8:1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z8;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 2s;
+        header_filter_by_lua_block {
+            local n = tonumber(ngx.var.arg_keep)
+            ngx.header["X-Did"] = n and require("c").keep(n) or "-"
+            ngx.header["X-Cache"] = ngx.var.upstream_cache_status
+        }
+    }
+} . ::t(q{
+        local function get(p) local h = c.ask("GET " .. p, "Host: a.test\r\n") return h:match("X%-Cache: (%u+)") .. "/" .. h:match("X%-Did: (%S+)") end
+        ngx.say(get("/c/long?keep=60"), " ", get("/c/short?keep=1"), " ", get("/c/conf"), " ", get("/c/none?keep=0"))
+        ngx.say(get("/c/long?keep=60"), " ", get("/c/short?keep=9"), " ", get("/c/conf"), " ", get("/c/none"))
+        ngx.sleep(2.1) -- (nginx counts whole seconds: 1 s may be nearly 2)
+        ngx.say(get("/c/short?keep=9"))
+        ngx.sleep(1.1)
+        ngx.say(get("/c/long?keep=1"), " ", get("/c/short"), " ", get("/c/conf"), " ", get("/c/none"))
+        ngx.say(c.keep(5), " ", c.drop()) -- a request without a cache
+})
+--- response_body
+MISS/1 MISS/1 MISS/- MISS/0
+HIT/0 HIT/0 HIT/- HIT/-
+EXPIRED/1
+HIT/0 HIT/- EXPIRED/- EXPIRED/-
+0 0
+
+
+
+=== TEST 9: an old copy whose page may not be stored any more goes, and it can be stored again
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z9 keys_zone=z9:1m;
+    lua_shared_dict st 1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z9;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        proxy_cache_lock on;
+        proxy_no_cache $arg_no;
+        proxy_cache_use_stale updating;
+        header_filter_by_lua_block {
+            ngx.header["X-Did"] = ngx.var.arg_drop and require("c").drop() or "-"
+            ngx.header["X-Cache"] = ngx.var.upstream_cache_status
+        }
+    }
+} . ::t(q{
+        local function get(a, enc) local h = c.ask("GET /c/x?h_vary=Accept-Encoding&" .. a, "Host: a.test\r\n" .. (enc and "Accept-Encoding: " .. enc .. "\r\n" or "")) return h:match("X%-Cache: (%u+)") .. "/" .. h:match("X%-Did: (%S+)") end
+        local function files() local p = io.popen("find " .. c.dir .. "z9 -type f | wc -l") local n = p:read("*n") p:close() return n end
+        ngx.say(get("a=1", "gzip"), " ", get("a=1", "br"), " ", get("a=1", "gzip"), " ", get("drop=1", "br"), " ", files())
+        ngx.sleep(2.1)
+        -- not dropped: whoever comes while it is fetched gets the old one, again and again
+        ngx.say(get("no=1", "gzip"), " ", get("no=1", "gzip"), " ", files())
+        -- dropped: gone. The other variant is there, but nginx finds it by the first one: it is
+        -- fetched too
+        ngx.say(get("no=1&drop=1", "gzip"), " ", get("no=1&drop=1", "gzip"), " ", files())
+        ngx.say(get("no=1", "br"))
+        -- while it is fetched the old one is still given, and after it none
+        ngx.say(get("a=1", "gzip"), " ", get("a=1", "gzip"), " ", files())
+        ngx.sleep(2.1)
+        local slow = ngx.thread.spawn(get, "no=1&drop=1&sleep=0.6", "gzip")
+        ngx.sleep(0.2)
+        local during = get("a=1", "gzip")
+        local _, s = ngx.thread.wait(slow)
+        ngx.say(during, " ", s, " ", get("no=1", "gzip"), " ", files())
+        for _ = 1, 50 do get("a=1", "gzip") end
+        ngx.say(get("a=1", "gzip"), " ", files())
+})
+--- response_body
+MISS/- MISS/- HIT/- HIT/0 2
+EXPIRED/- EXPIRED/- 2
+EXPIRED/1 MISS/0 1
+MISS/-
+MISS/- HIT/- 2
+UPDATING/- EXPIRED/1 MISS/- 1
+HIT/- 2
+--- timeout: 20
+
+
+
+=== TEST 10: without cfm_cache_keep they do nothing, and the status says so
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z10 keys_zone=z10:1m;
+--- user_files eval
+::p(["one", $::ONE])
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z10;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        header_filter_by_lua_block { ngx.header["X-Did"] = require("c").keep(60) .. require("c").drop() .. ngx.var.upstream_cache_status }
+    }
+} . ::t(q{
+        local function get() local h = c.ask("GET /c/x", "Host: a.test\r\n") return h:match("X%-Did: (%S+)") end
+        ngx.print(get(), " ") ngx.sleep(2.1)
+        ngx.say(get(), " ", tostring(c.status().keep), " ", c.status().state)
+})
+--- response_body
+00MISS 00EXPIRED false on
+
+
+
+=== TEST 11: a purged path has its own version, for the request and for its answer
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+--- user_files eval
+::p(["one", ::file(1, "h a.test 11 1 3600 0\np 15 /shop/*\np 14 /as%73et\nend 1\n")])
+--- config eval
+::t(q{
+        local H = "Host: a.test\r\n"
+        ngx.say(body("GET /page", H), "|", body("GET /shop/x?y", H), "|", body("GET /%73hop//x", H), "|", body("GET /asset", H))
+        ngx.say((answer("version=15")), "|", (answer("version=11")), "|", (answer("version=9")))
+})
+--- response_body
+1 11 3600 0|1 15 3600 0|1 15 3600 0|1 14 3600 0
+1 15 3600 0|1 11 3600 0|1 11 3600 0
+
+
+
+=== TEST 12: an old copy at once, for as long as the site says, and the new one behind it
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z12 keys_zone=z12:1m;
+    lua_shared_dict seen 1m;
+--- user_files eval
+::p(["one", ::file(1, "h a.test 11 1 1 0\no 2\nv 12\nend 1\n")])
+--- config eval
+q{
+    location = /window { content_by_lua_block { ngx.print(require("c").window(), "|", require("c").asset()) } }
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z12;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        proxy_cache_lock on;
+        proxy_no_cache $arg_no;
+        proxy_cache_use_stale updating;
+        proxy_cache_background_update off;
+        header_filter_by_lua_block {
+            local v, c = ngx.var, require("c")
+            -- what the fetch behind says is not in its visitor's answer: noted here
+            local s = v.upstream_cache_status
+            if v.arg_old then c.old(tonumber(v.arg_old)) end
+            if v.arg_drop then s = s .. c.drop() end
+            ngx.shared.seen:rpush("s", (ngx.is_subrequest and "behind:" or "") .. s)
+        }
+    }
+} . ::t(q{
+        local q = ngx.shared.seen
+        -- until the page is there: nginx closes the connection when the fetch behind it ends
+        local function get(a)
+            local s, t = assert(ngx.socket.tcp()), ngx.now()
+            s:settimeout(5000)
+            assert(s:connect("127.0.0.1", ngx.var.server_port))
+            assert(s:send("GET /c/x?" .. a .. " HTTP/1.0\r\nHost: a.test\r\n\r\n"))
+            assert(s:receiveuntil("\r\n\r\nsite")())
+            ngx.update_time()
+            s:close()
+            return ngx.now() - t < 0.4 and "at once" or "waits"
+        end
+        local function seen() local all = {}; while true do local s = q:lpop("s"); if not s then break end; all[#all + 1] = s end; return table.concat(all, " ") end
+        ngx.say((body("GET /window", "Host: a.test\r\n")))
+        get("old=3") ngx.sleep(2.1)
+        ngx.say(get("old=3&sleep=0.5"), ": ", seen())
+        ngx.sleep(0.2)
+        ngx.say(get("old=3"), ": ", seen())                        -- still fetched
+        ngx.sleep(0.6)
+        ngx.say(get("old=3"), ": ", seen())                        -- the new one
+        -- past its time, and with none: the one who fetches waits
+        ngx.sleep(5.2)
+        ngx.say(get("sleep=0.5"), ": ", seen())
+        ngx.sleep(2.1)
+        ngx.say(get("old=9&sleep=0.5"), ": ", seen())
+        ngx.sleep(2.1)
+        -- the page may not be stored any more: the old copy is given once, and gone
+        ngx.say(get("no=1&drop=1"), ": ", seen())
+        ngx.sleep(0.2)
+        ngx.say(get("no=1"), ": ", seen())
+})
+--- response_body
+1 12 5 0 old=2|1 11 5 0
+at once: MISS STALE
+at once: UPDATING
+at once: behind:EXPIRED HIT
+waits: EXPIRED
+waits: EXPIRED
+at once: STALE0
+at once: behind:EXPIRED1 MISS
+--- timeout: 25
+
+
+
+=== TEST 13: a visitor who reads slowly does not keep the page old for the others
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z15 keys_zone=z15:1m;
+    lua_shared_dict seen 1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z15;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        proxy_no_cache $arg_no;
+        proxy_cache_use_stale updating;
+        proxy_cache_background_update off;
+        header_filter_by_lua_block {
+            require("c").old(60)
+            ngx.shared.seen:rpush("s", (ngx.is_subrequest and "behind:" or "") .. ngx.var.upstream_cache_status)
+        }
+    }
+} . ::t(q{
+        local q = ngx.shared.seen
+        local function seen() local all = {}; while true do local s = q:lpop("s"); if not s then break end; all[#all + 1] = s end; return table.concat(all, " ") end
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n")
+        ngx.sleep(2.1)
+        local slow = assert(ngx.socket.tcp())
+        assert(slow:connect("127.0.0.1", ngx.var.server_port))
+        assert(slow:setoption("rcvbuf", 4096))
+        assert(slow:send("GET /c/x?big=1&no=1 HTTP/1.0\r\nHost: a.test\r\n\r\n"))
+        assert(slow:receive(10))
+        ngx.sleep(0.5)
+        ngx.say(seen())
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n") ngx.sleep(0.3)
+        ngx.say(seen())
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n")
+        ngx.say(seen())
+        slow:close()
+})
+--- response_body
+MISS STALE behind:EXPIRED
+STALE behind:EXPIRED
+HIT
+--- timeout: 20
+
+
+
+=== TEST 14: what changed a site, for the log
+--- http_config
+    lua_shared_dict seen 1m;
+--- config eval
+q{
+    location /w/ {
+        rewrite ^/w(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        log_by_lua_block { ngx.shared.seen:rpush("s", ngx.var.cfm_cache_wrote or "-") }
+    }
+} . ::t(q{
+        local IN = "Host: a.test\r\nCookie: a=1\r\nCookie: wordpress_logged_in_x=1\r\nContent-Length: 0\r\n"
+        c.ask("POST /w/wp-admin/post.php?status=302&h_Location=/wp-admin/post.php%3Fpost=1", IN)
+        c.ask("POST /w/wp-admin/post.php?status=302&h_Location=http://a.test/wp-login.php", IN)
+        c.ask("GET /w/wp-admin/post.php", IN)
+        c.ask("POST /w/wp-admin/post.php?status=403", IN)
+        c.ask("PUT /w/wp-json/wc/v3/products/1", "Host: a.test\r\nAuthorization: Basic x\r\nContent-Length: 0\r\n")
+        c.ask("POST /w/?wc-ajax=checkout", "Host: a.test\r\nCookie: wp_woocommerce_session_1=x\r\nContent-Length: 0\r\n")
+        ngx.sleep(0.1)
+        local all = {}
+        while true do local s = ngx.shared.seen:lpop("s"); if not s then break end; all[#all + 1] = s end
+        ngx.say(table.concat(all, " "))
+})
+--- response_body
+1 - - - 1 2
+
+
+
+=== TEST 15: an answer that went on elsewhere: nginx let the entry go, and nothing is done to it
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z14 keys_zone=z14:1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z14;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+    }
+    location @on { return 200 "elsewhere"; }
+    header_filter_by_lua_block {
+        if ngx.var.arg_do then ngx.header["X-Did"] = ngx.var.upstream_cache_status .. require("c").keep(9) .. require("c").drop() end
+    }
+} . ::t(q{
+        local function get(a) local h, b = c.ask("GET /c/x?" .. a, "Host: a.test\r\n") return (h:match("X%-Did: (%S+)") or "-") .. "/" .. #b end
+        ngx.print(get("do=1&h_X-Accel-Redirect=@on"), " ", get("a=1"), " ")
+        ngx.sleep(2.1)
+        ngx.say(get("do=1&h_X-Accel-Redirect=@on"), " ", get("do=1&h_X-Accel-Redirect=@none"):match("^[^/]*"), " ", get("do=1"))
+})
+--- response_body
+MISS00/9 -/4 EXPIRED00/9 EXPIRED00 EXPIRED11/4
