@@ -260,10 +260,10 @@ EOF
     # The Site Cache's policies (NATIVE-CACHE.md): one host with both tiers on.
     SC=""
     if grep -qE "^[[:space:]]*cfm_cache_policy[[:space:]]+$R/lib/site-cache\.policy[[:space:]]+spare=$R/spare/site-cache\.policy;" "$R/conf/nginx.conf"; then
-        # sc_put NUMBER VERSION
+        # sc_put NUMBER VERSION [LIFETIME [A PURGED PATH'S LINE]]
         sc_put() {
             local about rows
-            about="$1 $(date +%s)"; rows="$(printf 'h example.com %s 1 60 0\nend 1' "$2")"
+            about="$1 $(date +%s)"; rows="$(printf 'h example.com %s 1 %s 0\n%send 1' "$2" "${3:-60}" "${4:+$4$'\n'}")"
             printf 'CFMCACHE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$R/lib/site-cache.new"
             chmod 0644 "$R/lib/site-cache.new"; mv "$R/lib/site-cache.new" "$R/lib/site-cache.policy"
         }
@@ -593,6 +593,7 @@ http {
         location / { return 200 "\$request_id\n"; }
         location /ad { add_header Set-Cookie "_ga=1; path=/"; return 200 "\$request_id\n"; }
         location /own { add_header Set-Cookie "PHPSESSID=1; path=/"; return 200 "\$request_id\n"; }
+        location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
     }
 }
@@ -613,6 +614,19 @@ EOF
         # (a static file is stored at its second request)
         sc_get /a.css >/dev/null; sc_css="$(sc_two /a.css)"
         sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
+        # a lifetime of 7 s, which no location of the configuration has; /shop/ purged alone; and a page
+        # that begins to set a cookie: its old copy goes
+        sc_put 3 1758585600002 7; sleep 1.5
+        sc_shop="$(sc_get /shop/a)"; sc_b1="$(sc_get /b)"; sc_get /turn >/dev/null
+        sc_turn() { { grep -rlaE '^KEY: .*/turn$' "$R/cache/cfm_micro_60s" || true; } | wc -l; }
+        sc_turn1="$(sc_turn)"
+        sc_put 4 1758585600002 7 'p 1758585600003 /shop/*'; sleep 1.5
+        [ "$(sc_get /shop/a)" = "$sc_shop" ] && sc_one=kept || sc_one=gone
+        [ "$(sc_get /b)" = "$sc_b1" ] && sc_one="$sc_one/kept" || sc_one="$sc_one/gone"
+        sleep 4.2; [ "$(sc_get /b)" = "$sc_b1" ] && sc_life=kept || sc_life=gone
+        touch "$R/origin2/turned"
+        sleep 2.6; [ "$(sc_get /b)" = "$sc_b1" ] && sc_life="$sc_life/kept" || sc_life="$sc_life/gone"
+        sc_turned="$(sc_two /turn)/$sc_turn1/$(sc_turn)"
         sc_st="$(sc_seen)"
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
         rm -f "$R/lib/lua/cfm_bridge_config.lua"
@@ -620,7 +634,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""; sc_one=""; sc_life=""; sc_turned=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: the Lua decides by default, and has no policy ($sc_lua)" test "$sc_lua" = site
@@ -632,6 +646,9 @@ EOF
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
     check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"
+    check "site cache: a purge of /shop/* takes that and nothing else ($sc_one)" test "$sc_one" = gone/kept
+    check "site cache: a page is good for its site's 7 s ($sc_life)" test "$sc_life" = kept/gone
+    check "site cache: the old copy of a page that sets a cookie now is gone ($sc_turned)" test "$sc_turned" = site/1/0
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

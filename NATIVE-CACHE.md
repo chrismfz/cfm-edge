@@ -1,7 +1,7 @@
 # Site Cache, decided by cfm-edge
 
-**Status, 2026-12-29: measured and planned; S1 and S2 are built, for one deploy.** The module compares
-itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S3 to S5 are not built. Piece 3 of the road to an edge
+**Status, 2026-12-29: S1 and S2 run on all 8 nodes, compared; S3 is built.** The module compares
+itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S4 and S5 are not built. Piece 3 of the road to an edge
 without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** nginx keeps storing and serving the copies, as today; `ngx_cfm` decides, instead of
@@ -85,11 +85,10 @@ auto-purge). An existing site keeps its lifetime and gets none of this until som
 - **The answer side** is a header filter: the Set-Cookie rule, what may be stored, and the lifetime.
   No nginx patch: `ngx_http_upstream_send_response()` sends the headers before it works out how long the copy is
   valid, and keeps a `valid_sec` that is already set (read in 1.31.11; proven by a test first).
-  So seven locations and zones become one.
+  So seven locations and zones become four (S3 as built, below).
 - **Old copy while fetching.** CFM keeps nginx's background refresh off for pages for a reason: when the new answer may
   not be stored (the page now sets a cookie, or is gone), the old copy would be served for as long as someone
-  asks. Here such an answer moves that URL's version, so its old copy is never found again. Until
-  that has a test, the window stays 0.
+  asks. Here such an answer takes the old copy out (S3, `cfm_cache_drop_v1`).
 - **Purge is still a version in the key**, never a walk over the disk: one per site, and one per purged URL
   or prefix, kept as long as a copy may live.
 - **Auto-purge.** A POST, PUT, PATCH or DELETE to the admin or REST write paths of an app that is
@@ -107,9 +106,9 @@ auto-purge). An existing site keeps its lifetime and gets none of this until som
 |---|---|---|
 | **S1** | The crate and the policy file; the module answers next to the Lua, which decides | the same decision, reason and lifetime for every request compared on 8 nodes, and the same "may be stored" for every answer |
 | **S2** | The module decides, the Lua is behind it | hits and reasons as before; no page of a logged-in visitor in the cache (a test on a site of ours) |
-| **S3** | One zone, any lifetime, purge in seconds, one URL | the same settings give the same hits; a purge test on every node |
+| **S3** | Any lifetime, four zones, purge in seconds, one URL | the same settings give the same hits; a purge test on every node |
 | **S4** | Old copy while fetching, auto-purge, presets, one row per site, the new numbers | a canary on 2 to 3 sites, chosen by the operator, for a few ordinary days |
-| **S5** | The Lua goes (~1,000 lines, two shared dicts, six zones), with its record in CFM's `edge-native/` | |
+| **S5** | The Lua goes (~1,000 lines, two shared dicts), with its record in CFM's `edge-native/` | |
 
 S1 and S2 are one deploy with a switch between them, S3 and S4 another.
 
@@ -127,6 +126,22 @@ have another policy for a moment (the Lua asks the daemon once a minute, the mod
 file in a second) that is counted apart from a difference, and a worker whose Lua has no fresh
 policies does not compare. An answer is judged by the side that has the policy its request was let
 in by, and a cookie of the site's keeps it out whatever other reason comes first.
+
+**S3 as built.** CFM's Lua, whichever side decides, says for each stored page how long it is good for
+(`cfm_cache_keep_v1`: 5 s to 24 h, no steps), and takes an old copy out when its page may not be
+stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble take nothing out.
+- **Four zones, not one,** by the longest lifetime in them: 1 minute, 5 minutes, 1 hour, 1 day. While a page is
+  fetched again, others are given the old copy *however old it is*. Only a zone's `inactive` bounds
+  that, and a 5 s page must not share it with a 1 day one.
+- **A purge of one path** (`/news/`) or all that starts with one (`/shop/*`), with any query: a version of its
+  own in the policy file (`p`), at most 64: the next purges the site. No end by time: a copy from
+  before may outlive any, as each start of the edge counts its `inactive` anew.
+- **Another lifetime empties the site's cache**: a stored page keeps the one it was stored with.
+- **A cfm-edge from before S3** refuses the new configuration (`cfm_cache_keep`), so the old one stays,
+  and caches nothing for a site with a purged path: **cfm-edge first**, or both together.
+- **Two things the first proof showed:** nginx finds the other variants of a page (`Vary`) by the first stored,
+  so with that one gone they are fetched again too; and it looks at `proxy_cache_valid` in whole
+  seconds.
 
 ## What could go wrong
 
