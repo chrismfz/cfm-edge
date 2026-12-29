@@ -638,7 +638,7 @@ true absent 0
         ngx.say(g.status_text())
 })
 --- response_body
-{"v":1,"geo":{"state":"off"},"fp":{"state":"on","tuple":true},"clear":{"guard":false},"tables":{"state":"off"},"cache":{"state":"off","keep":false}}
+{"v":1,"geo":{"state":"off"},"fp":{"state":"on","tuple":true},"clear":{"guard":false},"tables":{"state":"off"},"cache":{"state":"off","keep":false,"hide_consent":false}}
 --- no_error_log
 [error]
 

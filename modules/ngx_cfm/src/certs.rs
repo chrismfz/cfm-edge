@@ -173,6 +173,8 @@ pub struct MainConf {
     pub cache: crate::watch::Conf,
     /// `cfm_cache_keep on|off`, unset (off) when absent
     pub cache_keep: ngx::ffi::ngx_flag_t,
+    /// `cfm_cache_hide_consent on|off`, unset (off) when absent
+    pub cache_hide: ngx::ffi::ngx_flag_t,
     /// `cfm_fp on|off` (fp.rs), unset (on) when absent
     pub fp: ngx::ffi::ngx_flag_t,
     /// some location has `cfm_clear_guard on` (guard.rs): set at the end of the
@@ -203,6 +205,7 @@ impl Default for MainConf {
             tables: Default::default(),
             cache: Default::default(),
             cache_keep: crate::UNSET,
+            cache_hide: crate::UNSET,
             fp: -1,
             guard: false,
         }
