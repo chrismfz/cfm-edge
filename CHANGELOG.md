@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **The page cache knows WHMCS' session cookie** (`WHMCS<random>`, NATIVE-CACHE.md): a request that carries one is never
+  served from a stored page, an answer that sets one is never stored, and no site can list it as a tracking cookie.
+- **A stored page gives nobody another visitor's cookie, whatever the rules were when it was stored**: the site's `Set-Cookie`
+  lines are taken out of a copy like the tracking ones (the edge's own for this visitor stay). Until now a name that stopped counting as
+  tracking came back out of the copies stored before, until they ended.
 - **The page cache lets Complianz' consent cookies (`cmplz_*`) by for a site that lists them** (NATIVE-CACHE.md):
   by default a visitor who answered the banner still passes by it. For the request only; an answer that sets one is not
   stored. Needs the CFM that accepts them in a site's list.

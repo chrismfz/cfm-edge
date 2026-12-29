@@ -123,6 +123,10 @@ decide the other reasons not to store an answer; the module's word on them is co
 One consent family a site may let by, `cmplz_*` (Complianz), when its own list has it: `consent` in the crate,
 `consent_name` in the Lua. For the request only.
 
+WHMCS' session cookie is named `WHMCS` and what the install drew: a prefix on both lists. When a list changes,
+the copies stored before still hold the lines that were tracking then, so with `strip` a stored copy loses the
+site's lines as well (`cfm_cache_answer_v1`): they are another visitor's.
+
 Before any node: 2.25 million random questions, cookies most of all, to the Lua and the crate, none
 answered differently; 566 of them are both repositories' test (`tests/cases.txt`). Where the two
 have another policy for a moment (the Lua asks the daemon once a minute, the module sees the
