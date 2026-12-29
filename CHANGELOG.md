@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **A site's page cache on trial** (NATIVE-CACHE.md; the policy file's `m 1`): cfm-edge says of each page whether it could have
+  been a copy, or which cookie or header keeps it out, and never lets one be stored or served from a copy. The status counts such sites (`trial`).
+  Nothing changes until CFM's daemon writes the line. An older cfm-edge caches nothing for such a site, its static files included, so **upgrade
+  cfm-edge before you start a trial**.
 - **`make waf-corpus`: what CFM's WAF catches of labelled attacks, and what it holds up that is none.** It sends
   BlazeHTTP's and GoTestWAF's requests (34,697) to a running edge; `BASE_DIR=` or `BASE_BIN=` names the ones whose
   answer a change changed. It took the place of CFM's own runner, which went with the last rule's Lua. Nothing in

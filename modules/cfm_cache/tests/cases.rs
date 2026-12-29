@@ -122,7 +122,7 @@ fn hosts() {
     // a line this build does not know: the host keeps its version and caches nothing
     let new = p.of(b"new.example.com").unwrap();
     assert!(!new.asset && new.page.is_none() && new.version == 5);
-    assert_eq!(p.counts(), [2, 2, 2, 1]);
+    assert_eq!(p.counts(), [2, 2, 2, 1, 0]);
     assert_eq!((p.seq(), p.written(), p.version(2).unwrap().page), (3, 1_700_000_000, Some(60)));
 }
 
@@ -138,7 +138,7 @@ fn as_the_daemon() {
         let (host, rest) = l.split_once('\t').unwrap();
         let (path, want) = rest.split_once('\t').unwrap();
         let got = p.of(host.as_bytes()).map_or("none".into(), |p| {
-            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()), p.old, p.page_version_of(&dec(path)))
+            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| format!("{}{t}", if p.trial { "trial:" } else { "" })), p.old, p.page_version_of(&dec(path)))
         });
         assert_eq!(got, want, "{host} {path}");
         n += 1;
@@ -255,4 +255,24 @@ fn what_changes_a_site() {
         };
         assert_eq!(got, want, "{d:?}");
     }
+}
+
+#[test]
+fn a_trial() {
+    let p = open(b"h a.test 10 1 3600 0\nm 1\na mine\nh b.test 9 1 60 0\nm 0\nh c.test 8 1 60 0\nend 3\n").unwrap();
+    let a = p.of(b"a.test").unwrap();
+    let ask = |cookie: &str, method: &str| {
+        page(a, &Request { method: method.as_bytes(), path: b"/x", host: b"a.test", cookie: cookie.as_bytes(), ..Default::default() })
+    };
+    // never yes, whatever is asked; what keeps a page out has its own name
+    assert_eq!(ask("", "GET"), Err("trial".into()));
+    assert_eq!(ask("_ga=1", "HEAD"), Err("trial".into()));
+    assert_eq!(ask("PHPSESSID=1", "GET"), Err("auth:PHPSESSID".into()));
+    assert_eq!(ask("mine=1", "GET"), Err("auth:mine".into()));
+    assert_eq!(ask("", "POST"), Err("method".into()));
+    assert!(a.asset, "its static files are cached as ever");
+    // another word than 1 is a newer daemon's: nothing is cached
+    let b = p.of(b"b.test").unwrap();
+    assert!(!b.trial && b.page.is_none() && !b.asset);
+    assert_eq!(p.counts(), [2, 1, 1, 1, 1]);
 }
