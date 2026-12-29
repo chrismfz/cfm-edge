@@ -1,9 +1,8 @@
 # The native WAF engine, phase 3: the rest of the rules (plan)
 
 **Status: plan, 2026-12-25, reviewed once by a fresh reader against the code
-(what that changed is in the text). Steps A (engines 7 and 8), B (engine 9) and C (engine 10) are in
-cfm-edge ("As built" at the end); which of its rules CFM asks in shadow is in its
-`docs/waf.md`.** The engine, the rules file and
+(what that changed is in the text). Done: "As built" at the end says what each engine brought, and since
+2026-12-29 no rule has a Lua any more (`NATIVE-WAF.md`, "How it ended").** The engine, the rules file and
 how a rule moves are in `NATIVE-WAF.md`; this file adds only what the
 remaining rules need.
 

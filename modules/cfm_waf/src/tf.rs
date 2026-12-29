@@ -2,9 +2,8 @@
 //! lists them.
 //!
 //! Two kinds, and the name says which:
-//! - **twins of CFM's Lua**, byte for byte, so that a rule and its Lua twin read
-//!   the same value: `lua_normalize`, `json_unescape_ascii`,
-//!   `remove_sql_comments` (`cfm_waf_util.lua`) and `lua_base64`
+//! - **as CFM's Lua read a value** when the rules were Lua, byte for byte: `lua_normalize`, `json_unescape_ascii`,
+//!   `remove_sql_comments` (`tests/frozen_util.lua`) and `lua_base64`
 //!   (`ngx.decode_base64`). `tests/transforms.rs` runs them against the Lua, and
 //!   `tests/score.rs` the two that `detect_php_webshell_body` has inside it:
 //!   `json_doc_unescape_ascii` and `plus_to_space`. `cut_query`, `basename` and

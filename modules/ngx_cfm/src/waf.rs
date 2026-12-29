@@ -367,8 +367,7 @@ pub extern "C" fn cfm_waf_v1() -> c_int {
 /// `$cfm_waf_hits` line) and runs rule `id`: 1 yes; 2 it has the rule and does
 /// not run it, for its mode is `disabled` (since engine 16); 0 no, another set,
 /// without `cfm_waf_rules`, or outside a worker. An answer is trusted, a hit or none, only
-/// for a rule this answers 1 for; otherwise CFM's Lua twin decides, where the
-/// rule still has one.
+/// for a rule this answers 1 for; of any other nobody says anything.
 ///
 /// `set` null: whichever set this worker has. `cfm_waf_request_v1` names none,
 /// and its "none hit" is of the rules that loaded: the Lua asks this once per

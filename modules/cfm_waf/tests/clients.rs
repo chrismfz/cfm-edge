@@ -384,6 +384,10 @@ fn by_hand() {
         (Req { unread: true, ..post("/wp-login.php", FORM, &"x".repeat(32_768)) }, ""),
         (post("/wp-login.php", FORM, &"x".repeat(32_768)), "501=AUTH_WP_LOGIN"),
         (post("/administrator/index.php", FORM, &"x".repeat(32_768)), ""),
+        (Req { query: b"route=%20common%2Flogin.login".to_vec(), ..post("/admin/index.php", FORM, &"x".repeat(32_768)) }, "501=AUTH_OPENCART_ADMIN"),
+        (Req { query: b"route=common/filemanager.upload".to_vec(), ..post("/admin/index.php", FORM, &"x".repeat(32_768)) }, ""),
+        (post("/admin/catalog/product/save/", FORM, &"x".repeat(32_768)), ""),
+        (post("/xmlrpc.php", "text/xml", &"x".repeat(32_768)), "510=AUTH_WP_XMLRPC_HIDDEN_METHOD 512=AUTH_WP_XMLRPC_POST_BURST"),
         (post("/admin/x/", FORM, "login[username]=a&login[password]=b"), "501=AUTH_MAGENTO_ADMIN"),
         (post("/admin/x/", FORM, "login=a"), ""),
         (post("/api/login", JSON, "{\"p\\u0061ssword\" : \"x\"}"), "501=AUTH_LOGIN_POST"),
@@ -425,6 +429,26 @@ fn recorded() {
         want.split(' ').for_each(|w| *n.entry(w).or_default() += 1);
     }
     assert!(n.len() > 40, "{} {n:?}", n.len());
+}
+
+/// What CFM's own tests asked of these rules while they had a Lua.
+#[test]
+fn what_cfm_asked() {
+    let s = load(&RULES.map(|r| r.1));
+    let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut asked, mut said) = (Vec::new(), Vec::new());
+    for l in include_str!("fixtures/login_cfm.tsv").lines().filter(|l| !l.starts_with('#')) {
+        let (hex, want) = l.split_once('\t').unwrap();
+        let r = read(hex);
+        assert_eq!(told(&s, &r), want, "{r:?}");
+        want.split(' ').for_each(|w| *n.entry(w).or_default() += 1);
+        asked.push(("clients", lua::unhex(hex)));
+        said.push(want);
+    }
+    assert!(asked.len() > 500 && n.len() >= 19, "{} {n:?}", asked.len());
+    // and the Lua still says so
+    let Some(lua) = lua::ask(&asked) else { return };
+    assert!(lua.iter().eq(said), "tests/frozen_login.lua is not what it was");
 }
 
 #[test]

@@ -6,16 +6,15 @@
 -- leaves this file, and its line in lua_twins.lua and the test; its cases by hand stay. (Names
 -- of sites in its comments are left out.)
 -- `det`: what they share with rules that still have a Lua; `inner`: a local function that one
--- of its functions calls. The limits as CFM ships them.
-local det, inner = ...
+-- of its functions calls; `login`: frozen_login.lua. The limits as CFM ships them.
+local det, inner, login = ...
 local util = require("cfm_waf_util")
 local u = util
 local lower, has, cap, normalize, header_string = u.lower, u.has, u.cap, u.normalize, u.header_string
 local scan_str, strip_sql_comments, url_decode_once = u.scan_str, u.strip_sql_comments, u.url_decode_once
 local each_request_field = inner(det.php_request_fields, "each_request_field")
 local php_content_type, php_media_type = inner(each_request_field, "php_content_type"), inner(each_request_field, "php_media_type")
-local body_was_cut = inner(det.detect_auth_burst, "body_was_cut")
-local is_known_legit_xmlrpc = det.is_known_legit_xmlrpc
+local body_was_cut, is_known_legit_xmlrpc = login.body_was_cut, login.is_known_legit_xmlrpc
 local CFG = { uri_scan_len = 8192, max_scan_len = 2048 }
 local _M = { php_request_fields = det.php_request_fields }
 

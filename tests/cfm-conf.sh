@@ -412,8 +412,12 @@ if [ -n "${WAF_RULES:-}" ]; then
     check "native WAF: the plain body hit nothing (done=1, no hit)" \
         grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' "$R/logs/waf_hits.log"
     check "native WAF: CFM refuses the one and not the other" bash -c '[[ "$1" =~ ^\ 403\ 50[0-9]\  ]]' _ "$waf_codes"
-    check "native WAF: no rule that still has its Lua differs from it (no kind=waf_parity)" \
-        bash -c "! grep -h 'kind=waf_parity ' '$R'/logs/*.log"
+    # what a worker says at its first request: it runs the rules on a request, all of them
+    # (not_run=), and nothing it was asked went without an answer
+    check "native WAF: every rule on a request runs (kind=waf_request_native)" \
+        bash -c "grep -hq 'kind=waf_request_native ' '$R'/logs/*.log && ! grep -h 'kind=waf_request_native .*not_run=[0-9]' '$R'/logs/*.log"
+    check "native WAF: no question without an answer (no kind=waf_no_answer, no waf_request_error)" \
+        bash -c "! grep -hE 'kind=waf_(no_answer|request_error|parity) ' '$R'/logs/*.log"
 fi
 
 if [ -n "${GEO:-}" ]; then

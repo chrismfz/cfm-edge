@@ -9,11 +9,12 @@ worth comparing over time, or telling somebody, is written here too.
 versions ran, where, what the number is of, and what it does not show. Public repo: no
 customer site, no address, no recipe for a gap.
 
-**Doing it again:** `make package deb bench-waf` (docker, and CFM's checkout next to this one or
-`CFM_DIR=`), on a machine with nothing else to do. It takes about three minutes: first that
-the native side says what the Lua says (`tools/waf-verdict.py`), then the table below as it stands
-there (`tools/waf-speed.py`, which also holds the requests). Compare the columns of one run; the
-microseconds are of the machine it ran on.
+**Doing it again:** `make package deb bench-waf BASE_DIR=` (docker, CFM's checkout next to this one
+or `CFM_DIR=`, and another one as it was before the change), on a machine with nothing else to do.
+It takes about three minutes: first that the WAF says what it said (`tools/waf-verdict.py`), then what
+a check costs, now and before (`tools/waf-speed.py`, which also holds the requests). Compare the
+columns of one run; the microseconds are of the machine it ran on. The sections up to 2026-12-29
+have the Lua in a column: no rule has one any more, so the tools do not compare with it either.
 
 ## 2026-12-27: the whole WAF, Lua against native
 

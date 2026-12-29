@@ -2,9 +2,8 @@
 //!
 //! Strict on purpose: any syntax error, invalid UTF-8, a lone surrogate, a
 //! control character in a string, a non-integer number, or a limit passed
-//! rejects the whole document. A rejected file loads no rule, so every rule
-//! stays with its Lua twin: stricter than CFM's Go writer is safe, looser would
-//! not be. Nothing here panics: every byte is read with `get`, and every limit
+//! rejects the whole document. A rejected file loads no rule, so there is
+//! no WAF: CFM's tests hold the file it ships to the same schema. Nothing here panics: every byte is read with `get`, and every limit
 //! is checked before it is passed.
 //!
 //! Numbers: only integers that fit an `i64` (the schema has no other kind).

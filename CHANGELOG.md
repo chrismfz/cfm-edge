@@ -288,6 +288,9 @@ Fixed / Hardened / Security / Removed**.
   node: no rule in CFM's file uses this yet, and rule 416 answers as before.
 
 ### Changed
+- **No WAF rule of CFM has a Lua behind it any more** (its `edge-native/0014`): what the engine does not run, nobody
+  does. Nothing changes in the engine. `make bench-waf` compares two checkouts of CFM (`BASE_DIR=`) or two builds
+  (`BASE_BIN=`), no longer the engine with the Lua.
 - **`make test-nginx` runs its cases side by side.** Nearly all of the suite
   was waiting, one case after the other: about 13 minutes, now about one on a
   4-CPU host. `TEST_NGINX_JOBS=` sets how many at a time. A run also fails now
