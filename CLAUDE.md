@@ -83,8 +83,8 @@ a canary**.
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, a `cfm_fp` change `make fuzz-fp`, a
-  `cfm_tables` change `make fuzz-tables` (the files in its `tests/` are CFM's fixtures too:
-  change them there first), and a `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
+  `cfm_tables` change `make fuzz-tables` and a `cfm_cache` change `make fuzz-cache` (the files in
+  their `tests/` are CFM's fixtures too: change them there first), and a `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
   `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
   `clearance_setcookies.txt`: change both). A
   change to the SYN parser (`patches/nginx/0004`) runs `make fuzz-syn`.
@@ -112,7 +112,7 @@ a canary**.
   failsafe, which acts on `cfm_certs_own_v1`; so that answer never says "cannot
   serve" for one name. The switches of the phases before it (`serve=`, `parse=`,
   `callback=`, `alone=`) stay accepted and ignored: a node's old drop-in must
-  not fail `-t`. No exported name hands out a certificate or a key. `cfm_tables` (CFM's bans, denies, lockdowns, NATIVE-TABLES.md) is off unless set and decides nothing; a list the file does not have is "not reported", never "not listed". `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
+  not fail `-t`. No exported name hands out a certificate or a key. `cfm_tables` (CFM's bans, denies, lockdowns, NATIVE-TABLES.md) is off unless set and decides nothing; a list the file does not have is "not reported", never "not listed". `cfm_cache_policy` (the Site Cache's rules, NATIVE-CACHE.md) is off unless set and stores nothing itself; in doubt its answer is "do not store", for one visitor's page shown to another cannot be taken back. `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
   unless set and decides nothing; "no record" and "not reported" stay two
   answers. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most

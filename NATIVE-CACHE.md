@@ -1,6 +1,7 @@
 # Site Cache, decided by cfm-edge
 
-**Status, 2026-12-29: measured and planned. Nothing is built.** Piece 3 of the road to an edge
+**Status, 2026-12-29: measured and planned; S1 and S2 are built, for one deploy.** The module compares
+itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S3 to S5 are not built. Piece 3 of the road to an edge
 without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** nginx keeps storing and serving the copies, as today; `ngx_cfm` decides, instead of
@@ -111,6 +112,21 @@ auto-purge). An existing site keeps its lifetime and gets none of this until som
 | **S5** | The Lua goes (~1,000 lines, two shared dicts, six zones), with its record in CFM's `edge-native/` | |
 
 S1 and S2 are one deploy with a switch between them, S3 and S4 another.
+
+**S1 and S2 as built.** `modules/cfm_cache` has the rules, `cfm_cache_policy <path> spare=<path>;` the
+policies (a text file; `cfm_cache::policy` says its lines), read as `cfm_tables` reads its own
+(`src/watch.rs`, moved out of `src/tables.rs`). CFM's Lua asks `cfm_cache_page_v1`, `cfm_cache_asset_v1`
+and `cfm_cache_answer_v1` (`src/cache.rs`); with the switch on they decide the request side and the
+Set-Cookie rule. **Still the Lua's:** the marks of pages that could not be stored, the counts, the
+choice of location, the debug stamp, and both kill switches. The maps of CFM's configuration still
+decide the other reasons not to store an answer; the module's word on them is compared.
+
+Before any node: 2.25 million random questions, cookies most of all, to the Lua and the crate, none
+answered differently; 566 of them are both repositories' test (`tests/cases.txt`). Where the two
+have another policy for a moment (the Lua asks the daemon once a minute, the module sees the
+file in a second) that is counted apart from a difference, and a worker whose Lua has no fresh
+policies does not compare. An answer is judged by the side that has the policy its request was let
+in by, and a cookie of the site's keeps it out whatever other reason comes first.
 
 ## What could go wrong
 
