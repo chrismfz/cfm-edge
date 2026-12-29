@@ -179,3 +179,64 @@ until T4.
 
 The main flow (`cfm.lua`) still asks the questions and gives the refusal until piece 7. The
 module can refuse by itself then, without a request reaching Lua.
+
+# The addresses left alone, and a client's key (plan, 2026-12-29)
+
+**Status: a plan, nothing built.** The next piece of the road to an edge without Lua: CFM's
+`cfm_selfip.lua` (359 lines) and `cfm_ipkey.lua` (117). They answer four questions about an address:
+
+| Question | Asked by | Where the answer is today |
+|---|---|---|
+| Does CFM leave this client alone? The node's own addresses, loopback, `IGNORE_IPS`, `IGNORE_NETS` | the main flow, the panel ports, the Site Cache's stamp | two Lua files the daemon writes, read again every 30 s by each worker |
+| Under which key is it counted? An IPv6 client by its /64, unless that /64 holds an address left alone | the WAF's counters, the traffic rules' throttle, the main flow | the same two files, and code |
+| Which client is this, for a ban? (its /64) | edge bans, the purge | code |
+| Is this peer a trusted proxy? | the WAF | nginx's own `trusted_proxies.conf`, read again every 60 s |
+
+## Measured, 2026-12-29 about 21:00 (Athens), the last 120,000 requests of each of the 8 nodes, read only
+
+| | Whole fleet | From node to node |
+|---|---|---|
+| Requests of clients left alone | 8.0 % | 1.1 to 20.5 % |
+| of them loopback / own addresses / `IGNORE` | 6.4 / 1.1 / 0.4 % | |
+| Requests over IPv6 | 5.5 % | 0 to 12.2 % |
+| Requests through a trusted proxy | 15 % | 0 to 33.8 % |
+| Own addresses | | 3 to 15 |
+| `IGNORE_IPS`, `IGNORE_NETS` | | 0 to 3, 3 to 13; no IPv6 network anywhere |
+| Clients in a /64 that holds an address left alone | 0 on the 4 nodes looked at | |
+
+| One question, Lua (best of five runs, compiled, on a test machine) | IPv4 | IPv6 |
+|---|---|---|
+| Left alone? | 0.7 µs | 3.5 µs |
+| The counter's key | 0.01 µs | 6.6 µs |
+| A trusted proxy? | 0.3 µs | 3.0 µs |
+
+At the fleet's ~520 requests a second that is about a thousandth of one core: **the reason is not
+speed**, but that nearly every piece still to move asks one of these.
+
+## The design
+
+- **Two more lists in the daemon's file**: `alone` (own addresses and `IGNORE`, as prefixes: an address is a
+  /32 or a /128) and `proxies` (the ranges of `trusted_proxies.conf`, which the daemon reads already). They have no
+  expiry and are believed as long as the file is: an operator's address does not become a visitor
+  because the daemon stopped.
+- **An older cfm-edge refuses a file with lists it does not know, and keeps the last one it had.** So cfm-edge is
+  upgraded before CFM, or both together, as before. A newer cfm-edge with an older file says "not reported".
+- **Compiled in, whatever the file says:** loopback and 169.254/16 are left alone, `fe80::/10` never is
+  (a neighbour on the same network can pick any such address), nor is what does not parse.
+- **An IPv4 client written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 client**, as in the daemon. The Lua compares it with neither
+  the IPv4 networks nor the addresses.
+- The key is CFM's `internal/ipkey`, a third copy held to the same `ipkey.txt`.
+- **No list, no exemption:** without the file only loopback is left alone. The daemon knows a client left alone too, and
+  bans none; what such a client could meet meanwhile is a challenge.
+
+| Phase | What | The Lua |
+|---|---|---|
+| A1 | the lists in the file, cfm-edge answers, `cfm edge tables` and `edge_health` show them | decides, and compares every answer |
+| A2 | cfm-edge decides | goes, with its record in CFM's `edge-native/` |
+
+Before A1 leaves: every address of the shared cases, and a few million made-up ones, through the Lua and through
+cfm-edge with the same lists. What differs is either the IPv4-as-IPv6 rule above or a bug.
+
+**Next to it, the traffic rules' throttle** (CFM's `cfm_rules.lua`, 199 lines, and the user agents' in
+`cfm_ua_emergency.lua`, 141): the daemon says which rule applies, the edge only counts. What it needs from
+cfm-edge is one thing it does not have, a counter all workers share, under the key above. It can ship with A1.
