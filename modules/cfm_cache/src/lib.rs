@@ -121,14 +121,15 @@ fn path_blocked(path: &[u8]) -> bool {
 
 // ---- cookies ----------------------------------------------------------------------------
 
-/// Names of sessions, logins, and of what a site shows differently: in the form of [`key`].
-const AUTH: [&str; 32] = [
+/// Names of sessions, logins, and of what a site shows differently: in the form of [`key`]. `pys_advanced_form_data` is
+/// a visitor's name, email and phone, which PixelYourSite printed into the page up to 11.4.1 (Pro: 12.6.6 does, 12.6.8 does not).
+const AUTH: [&str; 33] = [
     "phpsessid", "cpsession", "whmsession", "roundcube_sessid", "roundcube_sessauth", "laravel_session",
     "ci_session", "xsrf-token", "horde", "ocsessid", "frontend", "private_content_version", "moodlesession",
     "edd_items_in_cart", "sid", "token", "auth", "_csrf", "csrftoken", "wp-wpml_current_language",
     "_icl_current_language", "wmc_current_currency", "woocs_current_currency", "aelia_cs_selected_currency",
     "cookie_notice_accepted", "hu-consent", "viewed_cookie_policy", "moove_gdpr_popup", "jsessionid",
-    "asp_net_sessionid", "connect_sid", "sessionid",
+    "asp_net_sessionid", "connect_sid", "sessionid", "pys_advanced_form_data",
 ];
 const AUTH_STARTS: [&str; 16] = [
     "wordpress_logged_in_", "wordpress_sec_", "wp-postpass_", "comment_author_", "woocommerce_",
@@ -137,8 +138,9 @@ const AUTH_STARTS: [&str; 16] = [
 ];
 const AUTH_ENDS: [&str; 2] = ["_session", "_sid"];
 const AUTH_HAS: [&str; 2] = ["csrf", "xsrf"];
-/// WooCommerce Order Attribution's: set for everyone, read by no page.
-const AUTH_NOT: &str = "sbjs_session";
+/// WooCommerce Order Attribution's, and PixelYourSite's mark that a visit has begun (`true`): written by their scripts
+/// in the browser, read by no page.
+const AUTH_NOT: [&str; 2] = ["sbjs_session", "pys_start_session"];
 
 /// What a site with `strict` still lets by.
 const IGNORED: [&str; 6] = ["_ga", "_gid", "_fbp", "_gat", "euconsent", "euconsent-v2"];
@@ -181,7 +183,7 @@ fn contains(k: &[u8], any: &[&str]) -> bool {
 }
 
 fn session(k: &[u8]) -> bool {
-    k != AUTH_NOT.as_bytes() && (is(k, &AUTH) || contains(k, &AUTH_HAS) || starts(k, &AUTH_STARTS) || ends(k))
+    !is(k, &AUTH_NOT) && (is(k, &AUTH) || contains(k, &AUTH_HAS) || starts(k, &AUTH_STARTS) || ends(k))
 }
 
 /// A cookie's name as PHP has it, in lower case: `%xx` and `+` read, up to a zero byte, no
