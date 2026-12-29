@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`make waf-corpus`: what CFM's WAF catches of labelled attacks, and what it holds up that is none.** It sends
+  BlazeHTTP's and GoTestWAF's requests (34,697) to a running edge; `BASE_DIR=` or `BASE_BIN=` names the ones whose
+  answer a change changed. It took the place of CFM's own runner, which went with the last rule's Lua. Nothing in
+  the package changes.
 - **The page cache lets Complianz' consent cookies (`cmplz_*`) by for a site that lists them** (NATIVE-CACHE.md):
   by default a visitor who answered the banner still passes by it. For the request only; an answer that sets one is not
   stored. Needs the CFM that accepts them in a site's list.

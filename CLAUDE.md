@@ -140,6 +140,11 @@ a canary**.
   compares the two: the verdicts, then the CPU of the whole check. Run it when rules, the
   engine (`BASE_BIN=` the binary before) or CFM's `check()` change. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
   old one. No CI job runs it: a shared runner's times say nothing.
+- **A rule change has its numbers before the merge.** `make waf-corpus` (after `make package deb`) sends
+  BlazeHTTP's and GoTestWAF's labelled requests to a running edge with CFM's WAF: what is caught, and what is
+  held up that is no attack; `BASE_DIR=` (CFM as it was) or `BASE_BIN=` names every request whose answer
+  changed. The corpora are fetched at pinned commits, never put into this repository (BlazeHTTP is GPL-3.0).
+  They do not decide: the fleet's hits do. The numbers stand in cfm's `docs/waf.md`.
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.
 - **FFI needs exported symbols.** OpenSSL is static, so every `ffi.C`
