@@ -5,6 +5,7 @@
 //! - a list of bans made of the input: each of its addresses is found, and one next to it is
 //!   only where it is listed too.
 #![no_main]
+use cfm_tables::uploads;
 use cfm_tables::{address, client, keys, Answer, Tables, HEADER};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use libfuzzer_sys::fuzz_target;
@@ -24,6 +25,15 @@ fn seal(b: &mut [u8]) {
 
 fuzz_target!(|d: &[u8]| {
     address(d);
+    // what cfm_uploads reads of a visitor's body
+    let name = uploads::label(d);
+    assert!(name.is_empty() || uploads::after_filename(d).is_some());
+    let mut note = Vec::new();
+    uploads::json(&mut note, "filename", name);
+    assert!(!note.iter().any(|&c| c < 0x20));
+    if let Ok(s) = core::str::from_utf8(d) {
+        uploads::policy(s, b"a.test");
+    }
     let ua = keys::user_agent(d);
     assert!(!ua.is_empty() && ua == ua.to_ascii_lowercase() && ua.len() <= d.len().max(1));
     keys::fingerprint(d, sum);

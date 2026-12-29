@@ -68,6 +68,7 @@ mod geo;
 mod guard;
 mod shared;
 mod status;
+mod uploads;
 mod cache;
 mod tables;
 mod watch;
@@ -88,7 +89,7 @@ use ngx::ffi::{
     NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
-    ngx_conf_set_flag_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
+    ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
     ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
     ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_request_body_filter_pt, ngx_http_request_t,
     ngx_http_top_request_body_filter, ngx_http_variable_value_t, ngx_int_t, ngx_module_t,
@@ -329,7 +330,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 13] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 14] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -404,6 +405,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 13] = [
         set: Some(waf_rate::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_uploads"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(ngx_conf_set_str_slot),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: core::mem::offset_of!(certs::MainConf, uploads),
         post: ptr::null_mut(),
     },
     ngx_command_t {
@@ -747,9 +756,11 @@ unsafe fn ctx_of(r: *mut ngx_http_request_t) -> *mut Ctx {
     unsafe {
         let r = (*r).main;
         let slot = (*r).ctx.add(Module::module().ctx_index);
-        if !(*slot).is_null() || ((*r).internal() == 0 && (*r).filter_finalize() == 0) {
+        if !(*slot).is_null() {
             return *slot as *mut Ctx;
         }
+        // (realip asks `internal` and `filter_finalize` first; the bindings place them wrong:
+        // CLAUDE.md, "a request's bits". The list is short)
         let mut cln = (*(*r).pool).cleanup;
         while !cln.is_null() {
             let ours: unsafe extern "C" fn(*mut c_void) = ctx_drop;
