@@ -322,6 +322,40 @@ What a large body costs in `check()` now is the rules on uploads and whole bodie
 25,000 more with another `body_scan_budget`), these rules by the Lua on one side and by the engine on the
 other: the same, but for one request with a lookup in each of two headers, of which 328 may name either.
 
+## 2026-12-29: the 43 CVE rules without their Lua
+
+**What:** as the sections above, for the rules 10001 to 10045 (CFM's `edge-native/0013-waf-cve-rules`):
+one cfm-edge (1.31.11, engine 18), every rule at `native`, one edge with CFM's Lua before the change
+and two with it after. A second run repeated most rows.
+
+| Request | Before | After | After, again | Second run |
+|---|---:|---:|---:|---|
+| GET | 20 µs | 20 µs | 18 µs | 20 → 18, 20 µs |
+| GET, short query | 22 µs | 22 µs | 20 µs | 21 → 19, 20 µs |
+| GET, 190-byte query | 28 µs | 26 µs | 24 µs | 27 → 25, 26 µs |
+| GET, 8 KB query | 491 µs | 493 µs | 486 µs | 498 → 489, 482 µs |
+| GET, a bot of no name | 23 µs | 22 µs | 20 µs | 20 → 19, 20 µs |
+| GET, 980 headers | 95 µs | 91 µs | 88 µs | 83 → 77, 78 µs |
+| login, 100 bytes | 89 µs | 83 µs | 70 µs | 68 → 62, 64 µs |
+| XML-RPC call, small | 68 µs | 65 µs | 65 µs | |
+| JSON, 7 bytes | 50 µs | 49 µs | 49 µs | |
+| Magento cart JSON | 64 µs | 59 µs | 64 µs | 57 → 54, 57 µs |
+| form, 2 KB | 103 µs | 104 µs | 102 µs | 137 → 130, 133 µs |
+| form, 36 KB | 702 µs | 698 µs | 703 µs | 725 → 700, 702 µs |
+| form, 1000 fields | 305 µs | 303 µs | 312 µs | 330 → 310, 304 µs |
+| form, 32 KB base64 | 1.25 ms | 1.29 ms | 1.28 ms | 1.24 → 1.21, 1.22 ms |
+| JSON, 38 KB | 522 µs | 514 µs | 524 µs | 550 → 517, 515 µs |
+| Magento REST, 32 KB | 541 µs | 538 µs | 538 µs | 527 → 507, 499 µs |
+| upload, 9 parts | 108 µs | 104 µs | 103 µs | |
+| multipart, 300 parts | 497 µs | 506 µs | 502 µs | 548 → 520, 520 µs |
+| photo, 200 KB | 486 µs | 493 µs | 496 µs | 517 → 506, 494 µs |
+
+**1 to 2 µs less on a GET, for the rules' modes that are not read any more; on a POST nothing that can be
+told apart.** Their Lua had not run on a clean request since they were at `native`, but on one in 64.
+**The verdicts:** 194,000 requests (CFM's recorded ones, changed copies of them with their bodies sent whole,
+chunked and handed over, and random mixes; four seeds; and 19,000 more with another
+`body_scan_budget`), these rules by the Lua on one side and by the engine on the other: the same.
+
 ## Earlier readings
 
 | Date | What | Result |
