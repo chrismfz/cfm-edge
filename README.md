@@ -1,35 +1,10 @@
 # cfm-edge
 
-CFM's own in-path hardened edge proxy
+CFM's own in-path hardened edge
 
 
 ## A hardened edge
 
-**Against what the fleet ran before** (measured 2026-11-23):
-
-| | OpenResty / WebShield, as packaged | cfm-edge |
-|---|---|---|
-| Inputs | the vendor's | nginx sha256 + PGP, OpenSSL sha256, git tags pinned to commits (`versions.env`) |
-| `systemd-analyze security` | 9.2 UNSAFE (`openresty.service`, rigel), 9.6 UNSAFE (`imunify360-webshield`, titan) | 4.3 (EL8) / 4.2 (EL9+) OK |
-| Filesystem | writable wherever root can write | read-only but the 5 measured write paths; `/home` hidden; `/run` read-only, so a compromised root master cannot write a unit into `/run/systemd/system` |
-| Workers | the vendor's user | `cfm` (`/sbin/nologin`), `NoNewPrivileges`, 6 capabilities in the bounding set (no `CAP_NET_BIND_SERVICE`: every listener is above 1024); `/proc` shows them only their own processes |
-| Logs | the vendor's modes (cfm-edge's own were 0644 until round 2: on virgo, 352 shell accounts could read them) | 0640 (`UMask=0027`, logrotate `create 0640`) |
-| Modules | the vendor's set | 12 modules and `stub_status`, threads, file AIO left out; without `mirror` and `ssi` the CVE-2026-123634 path does not exist |
-| OpenSSL | the vendor's build | built with the stack protector, FORTIFY and CET flags; `%check` fails a build whose ELFs lack PIE, RELRO, BIND_NOW or a non-exec stack |
-| An upgrade | restarts in the path | `%posttrans` takes a running edge out of CFM's DNAT, `-t`s the new binary, restarts, puts it back; a failed start leaves the origin serving |
-
-**What it does not cover** (ROADMAP.md §2, "Decided"):
-- The workers, as `cfm`, still read what `cfm` reads (CFM's state, the
-  `root:cfm 0640` Lua token files) and reach CFM's sockets.
-- The master stays root: a non-root master guards only against a master
-  compromise, which needs a worker RCE and then an escalation, and it
-  coupled the two repos at too many places (measured, 2026-11-23).
-- No `SystemCallFilter=` and no `MemoryDenyWriteExecute=` (LuaJIT's JIT
-  writes code at run time).
-
-Every sandbox line was measured live on a canary before it went into the
-unit (the recipe: ROADMAP.md §2); a missing write path does not stop the
-edge, it fails a large upload later.
 
 ## What is built
 
@@ -98,15 +73,7 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
 Installing the rpm never takes the live edge's ports. Switching a node over
 is the job of CFM's `install-edge.sh`.
 
-**`ngx_cfm`, off by default** (`modules/ngx_cfm`), cfm-edge's own nginx
-module in Rust on nginx's official bindings (ngx-rust), in every build.
-Today it does one thing: `cfm_body on;` reads every request body, whole,
-through the `modules/cfm_body` scanner as nginx receives it, and logs the
-facts in `$cfm_body_facts` (shadow; it decides nothing). With `cfm_body` off
-in every location it installs no body filter and no log handler. The
-toolchain is rust.org's pinned tarball (sha256 + `keys/rust/`), the crates
-are vendored from `Cargo.lock`, and the build is offline. See
-`modules/ngx_cfm/README.md`.
+
 
 ## Build
 
@@ -230,54 +197,8 @@ even when another pin is behind: never "no advisory".
 limit: a Rust point release that fixes a std or toolchain CVE is only the
 `newer (manual)` note (OSV has no crates.io entry for std): read its notes.
 
-## Release flow
 
-On the devbox (AlmaLinux 10 + podman; EL8 is only the container image):
 
-```sh
-make check                              # what is behind upstream (changes nothing)
-make update                             # rewrite versions.env; review git diff
-ENGINE=podman make package test-all     # build on EL8, test on EL8/9/10 + Debian/Ubuntu
-make sync                               # upload to repo.nixpal.com (like cfm)
-```
-
-The usual way in is the check-deps PR (CI green, then merge); `make update`
-does the same locally when you won't wait for it.
-
-`make sync` uploads, together, `cfm-edge-<v>-<r>.x86_64.rpm` (no debuginfo
-or src) to `chris@repo.nixpal.com:~/packages/rpm` and its
-`cfm-edge_<v>-<r>_amd64.deb` to `~/packages/deb`, plus
-`~/packages/cfm-edge-checksums.txt` (both sums). It never touches cfm's
-`checksums.txt`. It **refuses**:
-
-- a package whose exact bytes did not pass `make test-all`
-  (`dist/el8/.tested`, `dist/deb/.tested`);
-- a .deb that is not the rpm's repack (another version);
-- a filename the repo already has, in `~/packages/rpm` / `~/packages/deb`, or
-  under `https://repo.nixpal.com/el/` / `/debian/pool/main/c/cfm-edge/`.
-  Every build has its own timestamp, so this catches only a `BUILD_STAMP=`
-  reuse that would silently change a published package.
-
-`FORCE=1` overrides those checks, knowingly.
-
-Publishing is the same as for cfm. As root on repo.nixpal.com, run
-`/root/repos-update.sh`. It signs the rpm with the NixPal key, runs
-createrepo into `/el/` and signs the repomd (`gpgcheck=1`), and adds the
-newest .deb of each package to the `/debian/` repo with reprepro (signed
-Release). `--rpm-only` / `--deb-only` publish one side.
-
-Then **canary** on one host (qualityweb) and keep `edge_health` clean for N
-hours before any other node upgrades. The rpm never restarts blindly
-(`%systemd_postun`, not `_with_restart`): `%posttrans` runs
-`upgrade-restart.sh`, which restarts only a running edge, after the new
-binary passes `-t`, and out of CFM's DNAT (`cfm edge off` → restart → check
-→ `cfm edge on`). When the unit is the one the running edge started with,
-it replaces the binary in place instead (nginx's USR2 / QUIT: the DNAT never
-moves, the old workers drain in the background), and falls back to that
-restart on any failure. `/etc/cfm-edge/no-upgrade-restart` opts a node out;
-`/etc/cfm-edge/no-hot-upgrade` keeps only the restart. Today `/el/` is a single channel
-for every nixpal package. A separate `cfm-edge-testing` channel is an open
-decision (HANDOFF.md).
 
 **Versioning, like cfm's packages:** Version is the nginx version and
 Release is the build time in UTC, e.g. `cfm-edge-1.31.9-20261119.182233`.
