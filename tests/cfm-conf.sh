@@ -573,6 +573,14 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
+    # the addresses: cfm-edge's answers next to the Lua's, in the same requests (a CFM from before them has no
+    # `addr_seen`); and a rule that throttles is counted by cfm-edge
+    if grep -qE '^[[:space:]]*cfm_throttle[[:space:]]+on;' "$R/conf/nginx.conf"; then
+        check "edge tables: the clients left alone and the trusted proxies are in it" \
+            bash -c 'grep -q "\"alone\":10[,}]" <<<"$1" && grep -q "\"proxies\":2[,}]" <<<"$1" && grep -q "\"throttle\":{\"lost\":0}" <<<"$1"' _ "$tab_st"
+        check "edge tables: the Lua asks cfm-edge about addresses too ($(grep -o '"addr_seen":{[^}]*}' <<<"$tab_st"))" \
+            bash -c 'grep -q "\"addr\":true" <<<"$1" && grep -o "\"addr_seen\":{[^}]*}" <<<"$1" | grep -q "\"differ\":0[,}]"' _ "$tab_st"
+    fi
     check "edge tables: counted" bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"yes\":3[,}]"' _ "$tab_st"
     rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/spare/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5

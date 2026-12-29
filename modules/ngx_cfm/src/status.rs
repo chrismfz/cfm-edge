@@ -59,9 +59,12 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     if o.pop() == Some('}') {
         let _ = write!(o, r#","keep":{},"hide_consent":{}}}"#, crate::cache::keeps(), crate::cache::hides());
     }
-    if let Some(n) = crate::waf_rate::lost() {
+    if let Some(n) = crate::waf_rate::WAF.lost() {
         let _ = write!(o, r#","waf":{{"rate_lost":{n}}}"#);
     }
+    // null: no `cfm_throttle on`
+    let lost = crate::waf_rate::THROTTLE.lost().map_or("null".into(), |n| n.to_string());
+    let _ = write!(o, r#","throttle":{{"lost":{lost}}}"#);
     o.push('}');
     if !out.is_null() && o.len() <= cap {
         // SAFETY: the caller's buffer, large enough
