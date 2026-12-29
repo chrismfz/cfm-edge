@@ -2,7 +2,7 @@
 -- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs, tests/body.rs,
 -- tests/body_cfm.rs, tests/requests.rs and tests/clients.rs: CFM's own functions, for the
 -- transforms and checks that are twins of them, or what they were (frozen_request.lua,
--- frozen_body.lua). Run by them with LuaJIT:
+-- frozen_body.lua, frozen_cve.lua). Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
@@ -124,6 +124,8 @@ local here = arg[0]:match("^(.*/)")
 local frozen = dofile(here .. "frozen_request.lua")
 -- and those on the start of a body: `gone.` below
 local gone = assert(loadfile(here .. "frozen_body.lua"))(det, inner)
+-- and the CVE rules
+local cves = assert(loadfile(here .. "frozen_cve.lua"))(det)
 local function asked(f)
   return function(s)
     local v, at = {}, 1
@@ -190,9 +192,9 @@ checks.rule_607 = headed(function(_, m) return (select(2, frozen.detect_exploit_
 checks.rule_608 = headed(frozen.detect_smuggling_cl)
 checks.rule_609 = headed(frozen.detect_header_flood)
 checks.rule_613 = headed(function(h) return frozen.detect_content_type_repeated(h) and "CT_REPEATED" end)
-checks.rule_10012 = headed(det.detect_cve_woocommerce_payments)
-checks.rule_10023 = headed(det.detect_cve_php2shell_tool)
-checks.rule_10032 = headed(det.detect_cve_php_oversized_auth)
+checks.rule_10012 = headed(cves.detect_cve_woocommerce_payments)
+checks.rule_10023 = headed(cves.detect_cve_php2shell_tool)
+checks.rule_10032 = headed(cves.detect_cve_php_oversized_auth)
 -- step B, on the query (tests/query.rs): each as CFM's check() calls it
 local det_cap = 2048
 local function args2k(q) return u.normalize(u.cap(q, det_cap)) end
@@ -248,11 +250,6 @@ function checks.step_c(s)
     return table.concat(out, " ")
   end)(rest)
 end
--- tests/requests.rs: CFM's own check() with these rules alone, every mode the one that ends
--- nothing (329, 333, 338 and 440 as step C). Of each hit the detector's own
--- tag, `/1` where it says one thing more of it, and in hex the value a rule reports.
-local waf = require("cfm_waf")
-local whole, heard
 -- 530 and 531 as CFM's check() called them
 local function crawl(h, method, query, field)
   local tag, in_app = frozen.detect_wc_cart_get_crawl(method:lower(), query, h, u.header_string(h.cookie), "example.gr",
@@ -267,106 +264,56 @@ checks.rule_531 = headed(function(h, m, _, _, q)
   local tag, app = crawl(h, m, q, "add_to_wishlist")
   return tag and tag .. (app and "/1" or "")
 end)
-local ends = {}
 local function tohex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
-local function whole_rules()
-  whole = {}
-  for k in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "disabled") end end
-  local function on(name, id)
-    waf.set_rule("rule_" .. name, "challenge_v2")
-    assert(waf.rule_id_for("rule_" .. name) == id, name)
-    whole[id] = true
-  end
-  -- what a detector answers, by the rule it answers for
-  local function hear(name, f)
-    local run = assert(det[name], name)
-    det[name] = function(...)
-      local a, b, c = run(...)
-      if a then f(a, b, c) end
-      return a, b, c
+-- tests/requests.rs: every CVE rule, 329, 333, 338, 440 and 530 on a request with its body. Of each
+-- hit the detector's own tag, `/1` where it says one thing more of it, and in hex the value that a
+-- rule reports.
+local function said_of(id, tag, ev)
+  if id == 10011 or id == 10042 then return (tag:gsub(":", "_")) end
+  if id == 10034 then return tag .. (ev and ev ~= "" and "!" .. tohex(ev:sub(1, 128)) or "") end
+  if id == 10036 then return tag .. "!" .. tohex(ev:sub(1, 128)) end
+  return (tag:gsub(":rest=trunc$", "_TRUNC"):gsub(":rest=", "/"))
+end
+-- What `requests` reads: how much of the body the edge had, the body, then as `headed`. f gets it as
+-- CFM's check() did, and a list for `<id>=<tag>`.
+local function request_of(f)
+  return function(s)
+    local v, at = {}, 1
+    for i = 1, 2 do
+      local n, e = s:match("^(%d+):()", at)
+      v[i], at = s:sub(e, e + n - 1), e + n
     end
-  end
-  local function plain(id, rule, name)
-    on(rule, id)
-    hear("detect_" .. name, function(tag) heard[id] = tag end)
-  end
-  plain(10004, "cve_litespeed_hash_privesc", "cve_litespeed_privesc")
-  plain(10005, "cve_revslider", "cve_revslider")
-  plain(10006, "cve_w3tc", "cve_w3tc")
-  plain(10007, "cve_post_smtp", "cve_post_smtp")
-  plain(10008, "cve_fusion_builder", "cve_fusion_builder")
-  plain(10009, "cve_kirki_forgot_password", "cve_kirki_forgot_password")
-  plain(10010, "cve_gf_multi_uploader", "cve_gf_multi_uploader")
-  -- these two from their reasons
-  on("cve_wp2shell", 10011) on("cve_wp2shell_oversize", 10042)
-  plain(10013, "cve_gravity_smtp", "cve_gravity_smtp")
-  plain(10017, "cve_wp_pagename_traversal", "cve_wp_pagename_traversal")
-  on("cve_translatepress_reset_preview", 10018) on("cve_translatepress_reset_preview_authed", 10020)
-  hear("detect_cve_translatepress_reset_preview", function(tag) heard[10018], heard[10020] = tag, tag end)
-  plain(10019, "cve_translatepress_id_lookup", "cve_translatepress_id_lookup")
-  plain(10025, "cve_pixelyoursite_xss", "cve_pixelyoursite_xss")
-  plain(10026, "cve_pixelyoursite_session_xss", "cve_pixelyoursite_session_xss")
-  plain(10029, "cve_fabrik_listfilter_eval", "cve_fabrik_listfilter_eval")
-  plain(10030, "cve_drupal_render_callback", "cve_drupal_render_callback")
-  on("cve_wp_rocket_beacon", 10034)
-  hear("detect_cve_wp_rocket_beacon", function(tag, ev)
-    local v = ev and ev ~= "" and "!" .. tohex(ev:sub(1, 128)) or ""
-    heard[10034] = tag .. v
-  end)
-  on("cve_sneeit_callback", 10036)
-  hear("detect_cve_sneeit_callback", function(tag, _, name) heard[10036] = tag .. "!" .. tohex(name:sub(1, 128)) end)
-  plain(10037, "cve_joomla_api_public", "cve_joomla_api_public")
-  plain(10043, "cve_vbulletin_runmaths", "cve_vbulletin_runmaths")
-  -- of these the tag is the end of the reason
-  for id, name in pairs({
-    [10001] = "simple_file_list_upload", [10002] = "joomla_jce_profile_import", [10003] = "ninja_forms_fu_upload",
-    [10014] = "sppagebuilder_upload", [10016] = "elementor_pro_form_upload", [10021] = "php_multipart_oom",
-    [10022] = "php_multipart_no_length", [10024] = "php_upload_progress", [10027] = "magento_polyshell",
-    [10028] = "magento_polyshell_unseen", [10031] = "php_fpm_smuggle", [10033] = "php_multipart_desync",
-    [10038] = "magento_cosmicsting", [10039] = "magento_sessionreaper", [10040] = "magento_sessionreaper_elsewhere",
-    [10041] = "magento_sessionreaper_held", [10044] = "tatsu_font_upload",
-    [10045] = "yootheme_customizer",
-  }) do
-    on("cve_" .. name, id)
-    ends[id] = true
+    local is, body = v[1], v[2]
+    return headed(function(h, method, uri, raw, query)
+      local out = {}
+      f({ method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
+          ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_unread = is == "unread",
+          no_body_length = is == "unmeasured" }, out)
+      table.sort(out)
+      return table.concat(out, " ")
+    end)(s:sub(at))
   end
 end
-function checks.requests(s)
-  if not whole then whole_rules() end
-  heard = {}
-  local at, is, body = 1, nil, nil
-  for i = 1, 2 do
-    local n, e = s:match("^(%d+):()", at)
-    at = e + n
-    if i == 1 then is = s:sub(e, at - 1) else body = s:sub(e, at - 1) end
+checks.requests = request_of(function(c, out)
+  -- without 10012, 10023 and 10032, which heads.rs asks
+  local tags, ev = cves.check(c)
+  for id, tag in pairs(tags) do
+    if id ~= 10012 and id ~= 10023 and id ~= 10032 then out[#out + 1] = id .. "=" .. said_of(id, tag, ev[id]) end
   end
-  return headed(function(h, method, uri, raw, query)
-    local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
-                ip = "192.0.2.1", cookie = u.header_string(h.cookie), body_unread = is == "unread",
-                no_body_length = is == "unmeasured" }
-    local _, _, _, _, hits = waf.check(c)
-    local out = {}
-    for _, x in ipairs(hits or {}) do
-      local id = x.waf_rule_id
-      assert(whole[id], id)
-      if id == 10011 or id == 10042 then heard[id] = x.reason:match(":BATCH_(.*)$"):gsub(":", "_") end
-      -- a rule asked in two ways (10028) can say two things: the first is its answer
-      local said = heard[id]
-      if ends[id] and not said then
-        heard[id] = x.reason:match("^WAF_CVE:CVE_[%d_]+:[%u_]+:(.*)$"):gsub(":rest=trunc$", "_TRUNC"):gsub(":rest=", "/")
-      end
-      if not (ends[id] and said) then out[#out + 1] = id .. "=" .. heard[id] end
-    end
-    local others = gone.check(c)
-    for _, id in ipairs({ 329, 333, 338, 440 }) do
-      if others[id] then out[#out + 1] = id .. "=" .. others[id] end
-    end
-    local cart, app = crawl(h, method, query)
-    if cart then out[#out + 1] = "530=" .. cart .. (app and "/1" or "") end
-    table.sort(out)
-    return table.concat(out, " ")
-  end)(s:sub(at))
-end
+  local others = gone.check(c)
+  for _, id in ipairs({ 329, 333, 338, 440 }) do
+    if others[id] then out[#out + 1] = id .. "=" .. others[id] end
+  end
+  local cart, app = crawl(c.headers, c.method, c.args)
+  if cart then out[#out + 1] = "530=" .. cart .. (app and "/1" or "") end
+end)
+-- tests/cve_cfm.rs: the same, of the CVE rules alone and all of them
+checks.cve_cfm = request_of(function(c, out)
+  local tags, ev = cves.check(c)
+  for id, tag in pairs(tags) do
+    out[#out + 1] = id .. "=" .. (id == 10032 and tag:gsub(":len=", "/") or said_of(id, tag, ev[id]))
+  end
+end)
 -- tests/body_cfm.rs: a request as `requests` reads it, and what all of frozen_body.lua says of it
 -- before CFM's own gates; of 510 and 511 the number the engine has (1: the call WordPress
 -- makes, 2: it says it is Jetpack's)

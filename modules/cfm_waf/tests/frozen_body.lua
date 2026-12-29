@@ -14,7 +14,7 @@ local lower, has, cap, normalize, header_string = u.lower, u.has, u.cap, u.norma
 local scan_str, strip_sql_comments, url_decode_once = u.scan_str, u.strip_sql_comments, u.url_decode_once
 local each_request_field = inner(det.php_request_fields, "each_request_field")
 local php_content_type, php_media_type = inner(each_request_field, "php_content_type"), inner(each_request_field, "php_media_type")
-local body_was_cut = inner(det.detect_cve_php_multipart_desync, "body_was_cut")
+local body_was_cut = inner(det.detect_auth_burst, "body_was_cut")
 local is_known_legit_xmlrpc = det.is_known_legit_xmlrpc
 local CFG = { uri_scan_len = 8192, max_scan_len = 2048 }
 local _M = { php_request_fields = det.php_request_fields }

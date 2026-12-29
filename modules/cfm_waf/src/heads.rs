@@ -1,6 +1,6 @@
 //! Checks of the request line and the headers: rules 102, 103, 201, 308, 604, 608,
-//! 609, 10023 and 10032, each the twin of the function of CFM's
-//! (`cfm_waf_detectors.lua`) that its text names. What is a list there stands in the
+//! 609, 10023 and 10032, each once the function of CFM's Lua that its text names
+//! (its `edge-native/0010` and `0013` say why each part is there). What is a list there stands in the
 //! rules file, where its rule needs one ([`List`]).
 
 use std::borrow::Cow;
