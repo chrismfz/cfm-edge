@@ -253,6 +253,9 @@ fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
         if session(&k) || p.auth.contains(&k) {
             return Err(token("auth:", name, 64));
         }
+        if hidden && consent_elsewhere(&k) {
+            continue;
+        }
         if p.strict && !is(&k, &IGNORED) && !starts(&k, &IGNORED_STARTS) && !(plain(name) && tracking(name, p)) {
             return Err(token("strict:", name, 64));
         }
@@ -265,6 +268,10 @@ fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
 /// them may be good for this visitor alone. Hidden from the site ([`without_consent`]) the page is
 /// the one of a visitor who did not answer, good for everyone.
 const CONSENT: &str = "cmplz_";
+/// The same answer for other plugins to read: WP Consent API's, WP Go Maps', WP DoNotTrack's. They never kept
+/// a request out, and are hidden with it.
+const CONSENT_ELSEWHERE: &str = "wp_consent_";
+const CONSENT_TOO: [&str; 2] = ["wpgmza-api-consent-given", "dont_track_me"];
 /// In a site's list of sessions: its pages do differ by the answer.
 const CONSENT_ALL: &[u8] = b"cmplz_*";
 
@@ -284,10 +291,20 @@ fn consent(name: &[u8], k: &Vec<u8>, p: &Policy, hidden: bool) -> bool {
     consent_name(name, k) && (hidden || listed()) && !p.auth.iter().any(|a| a == k || a == CONSENT_ALL)
 }
 
+/// In any spelling that PHP reads as one of them.
+fn consent_elsewhere(k: &[u8]) -> bool {
+    k.starts_with(CONSENT_ELSEWHERE.as_bytes()) || is(k, &CONSENT_TOO)
+}
+
 /// A request's cookies without those of the consent, as they go to the site for a page that is
 /// stored; None when there is none of them.
 pub fn without_consent(header: &[u8]) -> Option<Vec<u8>> {
-    let ours = |pair: &&[u8]| name_of(pair).is_some_and(|n| consent_name(n, &key(n)));
+    let ours = |pair: &&[u8]| {
+        name_of(pair).is_some_and(|n| {
+            let k = key(n);
+            consent_name(n, &k) || consent_elsewhere(&k)
+        })
+    };
     let pairs = || header.split(|&c| c == b';');
     if !pairs().any(|p| ours(&p)) {
         return None;
@@ -296,16 +313,28 @@ pub fn without_consent(header: &[u8]) -> Option<Vec<u8>> {
     Some(left.join(&b"; "[..]))
 }
 
-/// Does this line of an answer take a cookie back, one of no session? Complianz does that to ads'
-/// and statistics' when it sees no consent.
+/// Did the visitor agree to more than what a site needs?
+pub fn agreed(header: &[u8]) -> bool {
+    header.split(|&c| c == b';').any(|pair| {
+        name_of(pair).is_some_and(|n| matches!(n, b"cmplz_marketing" | b"cmplz_statistics" | b"cmplz_preferences"))
+            && pair.splitn(2, |&c| c == b'=').nth(1).is_some_and(|v| v.trim_ascii() == b"allow")
+    })
+}
+
+/// Cookies of ads and statistics that only scripts in the browser read, by their start; next to [`TRACKING`].
+const SHREDDED: [&str; 12] = [
+    "_clck", "_clsk", "_hjsession", "__gads", "__gpi", "__hstc", "__hssc", "__hssrc", "_ym_", "_scid", "_rdt_uuid",
+    "li_fat_id",
+];
+
+/// Does this line of an answer take one of them back? Complianz does when it sees no consent.
 fn takes_back(line: &[u8], name: &[u8]) -> bool {
     let k = key(name);
     let gone = |a: &[u8]| {
         let a = a.trim_ascii().to_ascii_lowercase();
         a.strip_prefix(b"max-age=").is_some_and(|v| v == b"0" || v.first() == Some(&b'-'))
     };
-    line.split(|&c| c == b';').skip(1).any(gone)
-        && !(session(&k) || is(&k, &NEVER) || starts(&k, &NEVER_STARTS) || contains(&k, &NEVER_HAS))
+    starts(&k, &SHREDDED) && line.split(|&c| c == b';').skip(1).any(gone)
 }
 
 /// Whether a cookie the site sets is one of ads or statistics.
@@ -340,8 +369,8 @@ pub enum Line {
     Site(Option<Vec<u8>>),
 }
 
-/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`). `hid`: the visitor's consent was hidden from
-/// the site, so what it takes back for want of it stays with the visitor.
+/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`). `hid`: the visitor [`agreed`], which the site
+/// was not told, so ads' and statistics' cookies that it takes back for want of it stay with the visitor.
 pub fn set_cookie(line: &[u8], edge: &[u8], p: &Policy, hid: bool) -> Line {
     let pair = line.split(|&c| c == b';').next().unwrap_or_default();
     let name = if pair.contains(&b'=') && !pair.contains(&b',') { name_of(pair).filter(|n| plain(n)) } else { None };

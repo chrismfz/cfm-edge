@@ -122,8 +122,9 @@ decide the other reasons not to store an answer; the module's word on them is co
 
 **The consent** (`cfm_cache_hide_consent`, 2026-12-29). A visitor who answered Complianz' banner carries `cmplz_*` cookies, and the site can make a
 page by them. So such a request may have a copy, and the site is not sent them (`$cfm_cache_cookie`): each copy is the page of a visitor
-who did not answer. What the site takes back for want of the consent (a `Set-Cookie` with `Max-Age=0`, of no session) is
-taken out of the answer: the visitor did agree. `a cmplz_*` in a site's policy keeps the consent a session's; a name in another
+who did not answer. The names under which the plugin tells others of it (`wp_consent_*`, WP Go Maps', WP DoNotTrack's) go too.
+When a visitor did agree, ads' and statistics' cookies that the site takes back for want of the consent stay with the
+visitor (a `Set-Cookie` with `Max-Age=0` of a known name, `SHREDDED`); any other such line keeps the page out, as ever. `a cmplz_*` in a site's policy keeps the consent a session's; a name in another
 spelling, or with a session's word, always is one.
 
 WHMCS' session cookie is named `WHMCS` and what the install drew: a prefix on both lists. When a list changes,

@@ -667,7 +667,7 @@ BYPASS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
         location / { return 200 "[$http_cookie]"; }
-        location /back { add_header Set-Cookie "_x=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/"; return 200 "back"; }
+        location /back { add_header Set-Cookie "$arg_n=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/"; return 200 "back"; }
     }
 --- user_files eval
 ::p(["one", $::ONE])
@@ -682,11 +682,11 @@ q{
     }
 } . ::t(q{
         local A = "Host: a.test\r\n"
-        local C = A .. "Cookie: a=1; cmplz_marketing=allow\r\nCookie: b=2\r\n"
+        local C = A .. "Cookie: a=1; cmplz_marketing=allow\r\nCookie: b=2; wp_consent_marketing=allow\r\n"
         ngx.say(body("GET /page", C), " ", body("GET /page", C .. "Cookie: wordpress_logged_in_x=1\r\n"))
         ngx.say(body("GET /c/", C), body("GET /c/", A), body("GET /c/", A .. "Cookie: cmplz_x=1\r\n"), body("GET /c/", A .. "Cookie: b=2\r\n"))
-        for _, h in ipairs({ C, A }) do
-            local all = c.ask("GET /c/back", h)
+        for _, x in ipairs({ { "_clck", C }, { "_clck", A }, { "_clck", A .. "Cookie: cmplz_marketing=deny\r\n" }, { "flash", C } }) do
+            local all = c.ask("GET /c/back?n=" .. x[1], x[2])
             ngx.say(all:match("X%-Says: ([^\r]*)"), " ", all:match("Set%-Cookie: (%S*)") or "-")
         end
         ngx.say(tostring(c.status().hide_consent))
@@ -695,7 +695,9 @@ q{
 1 11 60 0 0 11 60 0 auth:wordpress_logged_in_x
 [a=1; b=2][][][b=2]
 1 11 60 1 -
-0 11 60 0 site=1 setcookie:_x _x=deleted;
+0 11 60 0 site=1 setcookie:_clck _clck=deleted;
+0 11 60 0 site=1 setcookie:_clck _clck=deleted;
+0 11 60 0 site=1 setcookie:flash flash=deleted;
 true
 
 

@@ -47,8 +47,8 @@
 
 //!
 //! `$cfm_cache_cookie`: the request's cookies as they are to go to the site for a page that is stored: with
-//! `cfm_cache_hide_consent on;` (http block, off by default) without the ones of the consent (Complianz' `cmplz_*`),
-//! which then keep no page out of the cache. The two go together: `on` where the configuration sends the
+//! `cfm_cache_hide_consent on;` (http block, off by default) without the ones of the consent (Complianz' `cmplz_*`,
+//! and those that tell other plugins of it), which then keep no page out of the cache. The two go together: `on` where the configuration sends the
 //! variable (`proxy_set_header Cookie $cfm_cache_cookie;`), else one visitor's answer would be in everyone's page.
 //!
 //! `$cfm_cache_wrote`: did this request change the site (`cfm_cache::wrote`)? 1 its owner saved
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
         let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
         let hid = hides() && {
             let all = lines(&raw const (*r).headers_in.headers.part);
-            value(&all, "cookie", b"; ").is_some_and(|c| cfm_cache::without_consent(&c).is_some())
+            value(&all, "cookie", b"; ").is_some_and(|c| cfm_cache::agreed(&c))
         };
         let (mut tracking, mut site, mut cookie) = (0, 0, None);
         for h in lines(&raw const (*r).headers_out.headers.part) {

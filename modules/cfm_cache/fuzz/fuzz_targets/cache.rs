@@ -41,7 +41,10 @@ fuzz_target!(|d: &[u8]| {
         // let in with the consent hidden: none of it goes to the site
         if page(p, &Request { hidden: true, ..q }).is_ok() {
             let sent = without_consent(at(4)).unwrap_or(at(4).to_vec());
-            assert!(sent.split(|&c| c == b';').all(|c| !key(c.split(|&c| c == b'=').next().unwrap().trim_ascii()).starts_with(b"cmplz_")));
+            assert!(!sent.split(|&c| c == b';').any(|c| {
+                let k = key(c.split(|&c| c == b'=').next().unwrap().trim_ascii());
+                k.starts_with(b"cmplz_") || k.starts_with(b"wp_consent_")
+            }));
         }
         // a session next to it is seen, however the rest reads
         for session in [&b"PHPSESSID=1"[..], b"wordpress_logged_in_x=1", b"__Host-my_session=1"] {
