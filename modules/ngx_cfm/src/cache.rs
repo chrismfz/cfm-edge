@@ -147,7 +147,7 @@ pub struct Out {
     site: u32,
     why_len: u32,
     why: [u8; WHY_MAX],
-    old: u32, // where S1's struct had its padding
+    old: u32, // an older cfm-edge has padding here: read it only where `cfm_cache_old_v1` is
 }
 
 const WHY_MAX: usize = 144;

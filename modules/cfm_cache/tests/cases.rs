@@ -186,6 +186,7 @@ fn old_copies_and_the_pages_version() {
     assert_eq!((a.old, a.version_of(b"/"), a.page_version_of(b"/")), (3600, 10, 12));
     assert_eq!((a.version_of(b"/x"), a.page_version_of(b"/x"), a.page_version_of(b"/y")), (11, 12, 13));
     assert_eq!(p.version(12).unwrap(), a);
+    assert!(p.version(0).is_none()); // most sites' pages have none of their own
     assert_eq!((p.of(b"b.test").unwrap().old, p.of(b"b.test").unwrap().page_version_of(b"/")), (86400, 9));
     assert!(p.of(b"c.test").unwrap().page.is_none());
 }

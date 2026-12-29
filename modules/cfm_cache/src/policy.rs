@@ -203,7 +203,7 @@ impl Policies {
     /// The policy with this version, its site's or a path's: the one an answer's request was let in
     /// by.
     pub fn version(&self, v: u64) -> Option<&Policy> {
-        self.hosts.values().find(|p| p.version == v || p.pages == v || p.purged.iter().any(|q| q.2 == v))
+        self.hosts.values().find(|p| p.version == v || p.pages == v && v != 0 || p.purged.iter().any(|q| q.2 == v))
     }
 
     pub fn seq(&self) -> u64 {

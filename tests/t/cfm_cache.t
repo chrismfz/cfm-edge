@@ -503,7 +503,53 @@ at once: MISS
 
 
 
-=== TEST 13: what changed a site, for the log
+=== TEST 13: a visitor who reads slowly does not keep the page old for the others
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z15 keys_zone=z15:1m;
+    lua_shared_dict seen 1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z15;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        proxy_no_cache $arg_no;
+        proxy_cache_use_stale updating;
+        proxy_cache_background_update off;
+        header_filter_by_lua_block {
+            require("c").old(60)
+            ngx.shared.seen:rpush("s", (ngx.is_subrequest and "behind:" or "") .. ngx.var.upstream_cache_status)
+        }
+    }
+} . ::t(q{
+        local q = ngx.shared.seen
+        local function seen() local all = {}; while true do local s = q:lpop("s"); if not s then break end; all[#all + 1] = s end; return table.concat(all, " ") end
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n")
+        ngx.sleep(2.1)
+        local slow = assert(ngx.socket.tcp())
+        assert(slow:setoption("rcvbuf", 4096))
+        assert(slow:connect("127.0.0.1", ngx.var.server_port))
+        assert(slow:send("GET /c/x?big=1&no=1 HTTP/1.0\r\nHost: a.test\r\n\r\n"))
+        assert(slow:receive(10))
+        ngx.sleep(0.5)
+        ngx.say(seen())
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n") ngx.sleep(0.3)
+        ngx.say(seen())
+        c.ask("GET /c/x?big=1", "Host: a.test\r\n")
+        ngx.say(seen())
+        slow:close()
+})
+--- response_body
+MISS STALE behind:EXPIRED
+STALE behind:EXPIRED
+HIT
+--- timeout: 20
+
+
+
+=== TEST 14: what changed a site, for the log
 --- http_config
     lua_shared_dict seen 1m;
 --- config eval
@@ -531,7 +577,7 @@ q{
 
 
 
-=== TEST 14: an answer that went on elsewhere: nginx let the entry go, and nothing is done to it
+=== TEST 15: an answer that went on elsewhere: nginx let the entry go, and nothing is done to it
 --- http_config
     cfm_cache_keep on;
     proxy_cache_path $TEST_NGINX_HTML_DIR/z14 keys_zone=z14:1m;
