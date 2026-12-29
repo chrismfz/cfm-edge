@@ -1,8 +1,9 @@
 -- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
 -- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs, tests/body.rs,
--- tests/body_cfm.rs, tests/requests.rs and tests/clients.rs: CFM's own functions, for the
+-- tests/body_cfm.rs, tests/requests.rs, tests/clients.rs, tests/odd_uploads.rs and
+-- tests/upload_cfm.rs: CFM's own functions, for the
 -- transforms and checks that are twins of them, or what they were (frozen_request.lua,
--- frozen_body.lua). Run by them with LuaJIT:
+-- frozen_body.lua, frozen_upload.lua). Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
@@ -47,9 +48,12 @@ local function inner(f, name)
   end
   error("no " .. name .. ": renamed? the checks of rules 402 and 415 have to follow")
 end
-local short_echo = inner(det.detect_upload_content, "has_php_short_echo")
-local open_tag_loose = inner(det.detect_upload_content, "php_open_tag_loose")
-local deep = det.detect_upload_content_deep
+-- the detectors CFM has no more (`up.`, `gone.` and `frozen.` below)
+local here = arg[0]:match("^(.*/)")
+local up = assert(loadfile(here .. "frozen_upload.lua"))(det, inner)
+local short_echo = inner(up.detect_upload_content, "has_php_short_echo")
+local open_tag_loose = inner(up.detect_upload_content, "php_open_tag_loose")
+local deep = up.detect_upload_content_deep
 local binary, shell_like = inner(deep, "bf415_binary_magic"), inner(deep, "bf415_shell_like")
 local FORM = { ["content-type"] = "multipart/form-data; boundary=b" }
 local bit = { [true] = "1", [false] = "0" }
@@ -60,7 +64,7 @@ local checks = {
     return bit[open_tag_loose(s) or s:find("<script%s+language%s*=%s*['\"]?php") ~= nil]
   end,
   rule_402 = function(s)
-    return det.detect_upload_content(s, FORM) or "nil"
+    return up.detect_upload_content(s, FORM) or "nil"
   end,
   php_short_tag = function(s) return bit[short_echo(s, true)] end,
   -- detect_upload_content_deep's condition where chance does not count
@@ -77,8 +81,8 @@ local checks = {
 }
 -- rules 431 and 436 (tests/hidden.rs): each is one function of CFM's
 local hidden = {
-  { "php_char_pool", det.detect_php_char_pool_obfuscation },
-  { "php_decode_chain", det.detect_php_decode_chain },
+  { "php_char_pool", up.detect_php_char_pool_obfuscation },
+  { "php_decode_chain", up.detect_php_decode_chain },
 }
 for _, h in ipairs(hidden) do
   checks[h[1]] = function(s) return bit[h[2](s) ~= nil] end
@@ -102,12 +106,12 @@ local function request(f)
     return f(body, { ["content-type"] = ct }) or "nil"
   end
 end
-checks.rule_403 = request(det.detect_upload_obfuscation)
-checks.rule_404 = request(det.detect_php_webshell_body)
-checks.rule_405 = request(det.detect_script_obfuscation)
-checks.rule_412 = request(det.detect_polyglot_upload)
-checks.rule_417 = request(function(b, h) return det.detect_php_webshell_body(b, h, 32768) end)
-checks.rule_439 = request(det.detect_php_numeric_xor_obfuscation)
+checks.rule_403 = request(up.detect_upload_obfuscation)
+checks.rule_404 = request(up.detect_php_webshell_body)
+checks.rule_405 = request(up.detect_script_obfuscation)
+checks.rule_412 = request(up.detect_polyglot_upload)
+checks.rule_417 = request(function(b, h) return up.detect_php_webshell_body(b, h, 32768) end)
+checks.rule_439 = request(up.detect_php_numeric_xor_obfuscation)
 -- rules 401 and 414 (tests/names.rs): the kind of name, not the name
 local function kind(f, head)
   return request(function(b, h)
@@ -115,12 +119,11 @@ local function kind(f, head)
     return tag and head .. tag:match("^[%w_]+:([^:]*)"):upper():gsub("[^%w]", "_"):gsub("^_", "")
   end)
 end
-checks.rule_401 = kind(det.detect_upload_filename, "UPLOAD_FNAME_")
-checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
+checks.rule_401 = kind(up.detect_upload_filename, "UPLOAD_FNAME_")
+checks.rule_414 = request(function(b, h) return (up.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
 -- rules 104, 336, 410, 413, 602 and 612 (tests/request.rs) on a request without its
 -- body: method, path, host and then each header's name and value, its length and a :
 -- in front of each. CFM has these no more, nor those of `frozen.` below: frozen_request.lua
-local here = arg[0]:match("^(.*/)")
 local frozen = dofile(here .. "frozen_request.lua")
 -- and those on the start of a body: `gone.` below
 local gone = assert(loadfile(here .. "frozen_body.lua"))(det, inner)
@@ -411,10 +414,10 @@ local function clients(s)
     local function say(id, tag, n) if tag then out[#out + 1] = id .. "=" .. tag .. (n > 0 and "/" .. n or "") end end
     local tag = frozen.detect_cf_noclient(ip, peer, "", h, function(a) return a:lower() == ip:lower() and proxy == "1" end)
     if tag then say(337, tag:gsub(":CFW", ""), tag:find(":CFW") and 1 or 0) end
-    local facts = det.parse_body_facts(line)
+    local facts = up.parse_body_facts(line)
     if facts and method:lower() == "post" and body ~= "" then
-      say(418, det.detect_body_facts_past(facts, raw, query), 0)
-      say(419, det.detect_body_facts_disguise(facts), 0)
+      say(418, up.detect_body_facts_past(facts, raw, query), 0)
+      say(419, up.detect_body_facts_disguise(facts), 0)
       if facts.glued then say(420, "GLUED", 0) end
     end
     local jetpack = "192.0.64.1"
@@ -435,6 +438,64 @@ local function clients(s)
   end)(s:sub(at))
 end
 checks.clients = clients
+-- tests/upload_cfm.rs: a method, the Content-Type lines and a body, each behind its length and a
+-- `:`, and what each rule on a body's bytes said of it: of 401 and 414 the kind of name, of 415 and
+-- 426 without the file.
+local function lines_of(head)
+  local l = {}
+  for x in head:gmatch("([^\n]*)\n") do l[#l + 1] = x end
+  return #l < 2 and l[1] or l
+end
+function checks.upload_cfm(s)
+  local v, at = {}, 1
+  for i = 1, 3 do
+    local n, e = s:match("^(%d+):()", at)
+    v[i], at = s:sub(e, e + n - 1), e + n
+  end
+  local m, h, b, out = v[1], { ["content-type"] = lines_of(v[2]) }, v[3], {}
+  local function say(id, tag) if tag then out[#out + 1] = id .. "=" .. tag end end
+  if m == "POST" or m == "PUT" or m == "PATCH" then
+    say(416, (up.detect_php_file_body(b, h) or ""):match("^(.*)_%u+$"))
+  end
+  if m == "POST" then
+    say(401, up.upload_filename_kind((up.detect_upload_filename(b, h))))
+    say(402, up.detect_upload_content(b, h))
+    say(403, up.detect_upload_obfuscation(b, h))
+    local head = up.detect_php_webshell_body(b, h)
+    say(404, head)
+    say(405, up.detect_script_obfuscation(b, h))
+    say(412, up.detect_polyglot_upload(b, h))
+    say(414, up.upload_archive_kind(up.detect_upload_archive_php(b, h)))
+    say(415, (deep(b, h) or ""):match("^[^:]+"))
+    say(417, not head and up.detect_php_webshell_body(b, h, 32768))
+    say(426, (up.detect_upload_content_whole(b, h)))
+    say(431, up.detect_php_char_pool_obfuscation(b))
+    say(434, up.detect_php_superglobal_callable(b))
+    say(436, up.detect_php_decode_chain(b))
+    local first, hex = up.detect_php_encoded_opener(b)
+    say(437, hex)
+    say(438, first ~= hex and first)
+    say(439, up.detect_php_numeric_xor_obfuscation(b))
+  end
+  table.sort(out)
+  return table.concat(out, " ")
+end
+-- and what 418 to 420 said of a line of cfm_body's, the path as sent and the query
+function checks.facts_cfm(s)
+  local v, at = {}, 1
+  for i = 1, 3 do
+    local n, e = s:match("^(%d+):()", at)
+    v[i], at = s:sub(e, e + n - 1), e + n
+  end
+  local f, out = up.parse_body_facts(v[1]), {}
+  if f then
+    local past, other = up.detect_body_facts_past(f, v[2], v[3]), up.detect_body_facts_disguise(f)
+    if past then out[1] = "418=" .. past end
+    if other then out[#out + 1] = "419=" .. other end
+    if f.glued then out[#out + 1] = "420=GLUED" end
+  end
+  return table.concat(out, " ")
+end
 -- the fields as PHP registers them (tests/fields.rs): each_request_field and
 -- each_multipart_field, every pair, then every file with where its content stands
 local each_field = inner(det.php_request_fields, "each_request_field")

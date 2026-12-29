@@ -305,7 +305,7 @@ not the reason for this crate; reading the whole body is.
   capped (`Limits::max_parts`), but every part is still read and counted.
   Past the cap a part is kept by its rank (`Part::rank`, what CFM's rules
   read first): 0, a file PHP reads on which CFM's rule 419 blocks the
-  request (`cfm_body::rule419`, a copy of the Lua run against the shared
+  request (`cfm_body::rule419`, a copy of `cfm_waf`'s, both run against
   `tests/fixtures/rule419.txt`); 1, any other file PHP reads with evidence
   (a marker, a name marker, `~mm`); up to `Limits::max_evidence_files`
   (500) in each of their places (`Part::place`), and the first

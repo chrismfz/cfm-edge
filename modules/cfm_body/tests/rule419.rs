@@ -1,5 +1,5 @@
 //! cfm_body::rule419 against the shared fixture (tests/fixtures/rule419.txt),
-//! which CFM's Lua rule 419 runs too: the part a long body's summary keeps
+//! which the WAF engine's rule 419 runs too (cfm_waf/tests/upload_cfm.rs): the part a long body's summary keeps
 //! first must be the one rule 419 blocks on.
 
 #[test]
