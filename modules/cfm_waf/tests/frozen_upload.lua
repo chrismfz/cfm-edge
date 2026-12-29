@@ -17,7 +17,7 @@ local each_request_field = inner(det.php_request_fields, "each_request_field")
 local each_multipart_field = inner(each_request_field, "each_multipart_field")
 local php_content_type, php_media_type = inner(each_request_field, "php_content_type"), inner(each_request_field, "php_media_type")
 local php_mp_boundary = inner(inner(each_multipart_field, "multipart_parse"), "php_mp_boundary")
-local xss_is_panel_host = inner(inner(det.upload_chance_let_go, "bf415_webmail_upload"), "xss_is_panel_host")
+local function xss_is_panel_host(host) return require("cfm_panel_hosts").is_proxy_panel_host(host) or false end
 local CFG = { max_scan_len = 2048, php_webshell_max_scan_len = 2048, php_webshell_min_score = 5, php_webshell_deep_scan_len = 32768,
   script_obfuscation_max_scan_len = 8192, script_obfuscation_min_score = 6,
   upload_obfuscation_max_scan_len = 8192, upload_obfuscation_min_score = 6 }
