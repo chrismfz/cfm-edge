@@ -1,7 +1,7 @@
 //! The rules on a request's query (`src/query.rs`, `src/texts.rs`, and what of them is
 //! data): 101, 302, 306, 310, 312 to 317, 320, 332, 335, 339 and 801, by hand, and with
-//! `CFM_WAF_LUA` (`make test-rust`) against the Lua they are twins of, on made-up
-//! requests, and `fixtures/query.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1`
+//! `CFM_WAF_LUA` (`make test-rust`) against the Lua they were twins of (`frozen_request.lua`:
+//! CFM took it out), on made-up requests, and `fixtures/query.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1`
 //! writes it anew, CFM's tests hold copies).
 use cfm_waf::{Answer, Asked, RuleSet};
 use lua::Gen;

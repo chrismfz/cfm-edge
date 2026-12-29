@@ -118,7 +118,7 @@ checks.rule_401 = kind(det.detect_upload_filename, "UPLOAD_FNAME_")
 checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b, h) or "nil"):match("^[^:]*") end)
 -- rules 104, 336, 410, 413, 602 and 612 (tests/request.rs) on a request without its
 -- body: method, path, host and then each header's name and value, its length and a :
--- in front of each. CFM has these no more: frozen_request.lua
+-- in front of each. CFM has these no more, nor those of `frozen.` below: frozen_request.lua
 local frozen = dofile(arg[0]:match("^(.*/)") .. "frozen_request.lua")
 local function asked(f)
   return function(s)
@@ -170,48 +170,53 @@ local function headed(f)
     return asked(function(_, _, _, h) return f(h, method, uri, raw, query) end)("0:0:0:" .. rest)
   end
 end
-checks.rule_102 = headed(function(_, _, uri) return det.detect_long_path_segment(uri) end)
-checks.rule_103 = headed(function(_, _, _, raw) return det.detect_raw_path_dotdot(raw) end)
+checks.rule_102 = headed(function(_, _, uri) return frozen.detect_long_path_segment(uri) end)
+checks.rule_103 = headed(function(_, _, _, raw) return frozen.detect_raw_path_dotdot(raw) end)
 checks.rule_201 = headed(function(h, m, uri, _, query)
-  local score, tag = det.detect_bad_ua_scored(h, uri, m, query)
+  local score, tag = frozen.detect_bad_ua_scored(h, uri, m, query)
   return score > 0 and tag .. ":score=" .. score
 end)
-checks.rule_202 = headed(det.detect_quoted_ua)
-checks.rule_308 = headed(function(h, _, uri) return det.detect_shellshock(h, uri) end)
-checks.rule_321 = headed(det.detect_proxy_header_sqli)
-checks.rule_411 = headed(function(h, m, uri) return det.detect_webshell_ping(m, h, uri) end)
-checks.rule_603 = headed(function(h, m, uri) return det.detect_header_vulns(h, uri, m) end)
-checks.rule_604 = headed(det.detect_content_type_anomaly)
-checks.rule_607 = headed(function(_, m) return (select(2, det.detect_exploit_method(m))) end)
-checks.rule_608 = headed(det.detect_smuggling_cl)
-checks.rule_609 = headed(det.detect_header_flood)
-checks.rule_613 = headed(function(h) return det.detect_content_type_repeated(h) and "CT_REPEATED" end)
+checks.rule_202 = headed(frozen.detect_quoted_ua)
+checks.rule_308 = headed(function(h, _, uri) return frozen.detect_shellshock(h, uri) end)
+checks.rule_321 = headed(frozen.detect_proxy_header_sqli)
+checks.rule_411 = headed(function(h, m, uri) return frozen.detect_webshell_ping(m, h, uri) end)
+checks.rule_603 = headed(function(h, m, uri) return frozen.detect_header_vulns(h, uri, m) end)
+checks.rule_604 = headed(frozen.detect_content_type_anomaly)
+checks.rule_607 = headed(function(_, m) return (select(2, frozen.detect_exploit_method(m))) end)
+checks.rule_608 = headed(frozen.detect_smuggling_cl)
+checks.rule_609 = headed(frozen.detect_header_flood)
+checks.rule_613 = headed(function(h) return frozen.detect_content_type_repeated(h) and "CT_REPEATED" end)
 checks.rule_10012 = headed(det.detect_cve_woocommerce_payments)
 checks.rule_10023 = headed(det.detect_cve_php2shell_tool)
 checks.rule_10032 = headed(det.detect_cve_php_oversized_auth)
 -- step B, on the query (tests/query.rs): each as CFM's check() calls it
 local det_cap = 2048
 local function args2k(q) return u.normalize(u.cap(q, det_cap)) end
-checks.rule_101 = headed(function(_, _, uri, _, q) return det.detect_traversal(uri, q) and "TRAVERSAL" end)
+checks.rule_101 = headed(function(_, _, uri, _, q) return frozen.detect_traversal(uri, q) and "TRAVERSAL" end)
 checks.rule_302 = headed(function(_, _, uri, _, q)
-  return det.detect_xss(uri, q, u.scan_str(u.strip_data_uri(uri), q)) and "XSS"
+  return frozen.detect_xss(uri, q, u.scan_str(u.strip_data_uri(uri), q)) and "XSS"
 end)
 checks.rule_306 = headed(function(_, _, _, _, q)
-  return det.detect_php_serialize(q, u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
+  return frozen.detect_php_serialize(q, u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
 end)
-checks.rule_310 = headed(function(_, _, uri, _, q) return det.detect_cmd_param_key(q, args2k(q), uri) end)
-checks.rule_312 = headed(function(_, _, _, _, q) return det.detect_cmd_payload(q, args2k(q)) end)
+checks.rule_310 = headed(function(_, _, uri, _, q) return frozen.detect_cmd_param_key(q, args2k(q), uri) end)
+checks.rule_312 = headed(function(_, _, _, _, q) return frozen.detect_cmd_payload(q, args2k(q)) end)
 checks.rule_320 = headed(function(_, _, uri, _, q)
   local s = u.scan_str(uri, q)
   if q:find("+", 1, true) and s:find("[;|]") then s = u.scan_str(uri, (q:gsub("%+", " "))) end
-  return det.detect_rce(uri, q, s) and "RCE"
+  return frozen.detect_rce(uri, q, s) and "RCE"
 end)
-checks.rule_332 = headed(function(_, _, _, _, q) return det.detect_php_code_args(u.cap(q, u.uri_scan_cap())) end)
-checks.rule_335 = headed(function(_, _, uri, _, q) return det.detect_probe_marker(uri, u.scan_str(uri, q), args2k(q)) end)
+checks.rule_332 = headed(function(_, _, _, _, q) return frozen.detect_php_code_args(u.cap(q, u.uri_scan_cap())) end)
+checks.rule_335 = headed(function(_, _, uri, _, q) return frozen.detect_probe_marker(uri, u.scan_str(uri, q), args2k(q)) end)
 checks.rule_339 = headed(function(_, _, _, _, q)
-  return det.detect_query_shell_redirect(u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
+  return frozen.detect_query_shell_redirect(u.normalize(u.cap(q, math.max(det_cap, u.uri_scan_cap()))))
 end)
-checks.rule_801 = headed(function(_, _, _, _, q) return det.detect_debug_toggles(q, args2k(q)) end)
+-- these three beside the body's and the clients' rules too (below): as they are recorded
+checks.rule_334 = headed(function(_, _, uri, _, q)
+  local scan = u.scan_str(uri, q)
+  return frozen.detect_sqli_shape(scan, (select(2, det.sqli_scan_strings(scan, true))))
+end)
+checks.rule_801 = headed(function(_, _, _, _, q) return frozen.detect_debug_toggles(q, args2k(q)) end)
 -- step C (tests/body.rs): CFM's own check() with these rules alone, each hit behind its
 -- id. The query, the body, then the headers; every mode the one that ends nothing.
 local waf = require("cfm_waf")
@@ -223,7 +228,7 @@ function checks.step_c(s)
     for _, k in ipairs({ "sqli", "js_proto", "b64_injection", "php_wrappers", "xxe", "sqli_blind_lexical",
                          "superglobal_override", "sqli_union_variant", "reverse_shell", "persistence", "rootkit_artifacts",
                          "lolbin", "java_deserialize", "coinminer", "log4shell", "xss_body", "shell_write_exec",
-                         "sqli_shape", "ctrl_chars", "crlf_injection", "http_smuggling", "ssrf", "c2_tunnel" }) do
+                         "ctrl_chars", "crlf_injection", "http_smuggling", "ssrf", "c2_tunnel" }) do
       waf.set_rule("rule_" .. k, "challenge_v2")
       bodied[assert(waf.rule_id_for("rule_" .. k), k)] = true
     end
@@ -241,6 +246,9 @@ function checks.step_c(s)
       if id == 307 and det.xxe_external_entity(body) then x.reason = x.reason .. "/1" end
       out[#out + 1] = id .. "=" .. x.reason
     end
+    local scan = u.scan_str(uri, query)
+    local shape = frozen.detect_sqli_shape(scan, (select(2, det.sqli_scan_strings(scan, true))))
+    if shape then out[#out + 1] = "334=WAF_SQLI_SHAPE:" .. shape end
     table.sort(out)
     return table.concat(out, " ")
   end)(rest)
@@ -248,6 +256,20 @@ end
 -- tests/requests.rs: the same with these alone. Of each hit the detector's own
 -- tag, `/1` where it says one thing more of it, and in hex the value a rule reports.
 local whole, heard
+-- 530 and 531 as CFM's check() called them
+local function crawl(h, method, query, field)
+  local tag, in_app = frozen.detect_wc_cart_get_crawl(method:lower(), query, h, u.header_string(h.cookie), "example.gr",
+    function() return u.normalize(u.cap(query, math.max(u.body_budget(h), u.uri_scan_cap())) .. "&") end, field)
+  return tag, in_app
+end
+checks.rule_530 = headed(function(h, m, _, _, q)
+  local tag, app = crawl(h, m, q)
+  return tag and tag .. (app and "/1" or "")
+end)
+checks.rule_531 = headed(function(h, m, _, _, q)
+  local tag, app = crawl(h, m, q, "add_to_wishlist")
+  return tag and tag .. (app and "/1" or "")
+end)
 local ends = {}
 local function tohex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
 local function whole_rules()
@@ -275,8 +297,6 @@ local function whole_rules()
   hear("detect_php_object_injection", function(tag) heard[329], heard[333] = tag, tag end)
   plain(338, "b64_nested", "b64_nested")
   plain(440, "plugin_dropper_cmd", "plugin_dropper_cmd")
-  on("wc_cart_get_crawl", 530)
-  hear("detect_wc_cart_get_crawl", function(tag, in_app) heard[530] = tag .. (in_app and "/1" or "") end)
   plain(10004, "cve_litespeed_hash_privesc", "cve_litespeed_privesc")
   plain(10005, "cve_revslider", "cve_revslider")
   plain(10006, "cve_w3tc", "cve_w3tc")
@@ -344,6 +364,8 @@ function checks.requests(s)
       end
       if not (ends[id] and said) then out[#out + 1] = id .. "=" .. heard[id] end
     end
+    local cart, app = crawl(h, method, query)
+    if cart then out[#out + 1] = "530=" .. cart .. (app and "/1" or "") end
     table.sort(out)
     return table.concat(out, " ")
   end)(s:sub(at))
@@ -365,7 +387,7 @@ local function clients(s)
   return headed(function(h, method, uri, raw, query)
     local out = {}
     local function say(id, tag, n) if tag then out[#out + 1] = id .. "=" .. tag .. (n > 0 and "/" .. n or "") end end
-    local tag = det.detect_cf_noclient(ip, peer, "", h, function(a) return a:lower() == ip:lower() and proxy == "1" end)
+    local tag = frozen.detect_cf_noclient(ip, peer, "", h, function(a) return a:lower() == ip:lower() and proxy == "1" end)
     if tag then say(337, tag:gsub(":CFW", ""), tag:find(":CFW") and 1 or 0) end
     local facts = det.parse_body_facts(line)
     if facts and method:lower() == "post" and body ~= "" then
@@ -385,8 +407,7 @@ local function clients(s)
     tag, real = det.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
     say(tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510, tag, legit() + (real and 1 or 0))
     say(512, det.detect_xmlrpc_post_burst("203.0.113.9", nil, uri, method, {}, query, h, body), legit())
-    local wish, app = det.detect_wc_cart_get_crawl(method:lower(), query, h, u.header_string(h.cookie), "example.gr",
-      function() return u.normalize(u.cap(query, u.body_budget(h)) .. "&") end, "add_to_wishlist")
+    local wish, app = crawl(h, method, query, "add_to_wishlist")
     say(531, wish, app and 1 or 0)
     return table.concat(out, " ")
   end)(s:sub(at))
