@@ -62,7 +62,11 @@ fn no_body_makes_the_scanner_hold_much() {
         format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: image/gif\r\n\r\n{body}\r\n").into_bytes()
     };
     let evil = "<?php system($_GET[1]);";
-    let every: String = cfm_body::markers::NEEDLES.iter().map(|n| n.1).collect();
+    // (a space behind each: `b374k` counts as a word only)
+    let every: String = cfm_body::markers::NEEDLES
+        .iter()
+        .map(|n| format!("{} ", n.1))
+        .collect();
     let mfs = b"--b\r\nContent-Disposition: form-data; name=\"MAX_FILE_SIZE\"\r\n\r\n9\r\n";
     // a file MAX_FILE_SIZE cancels, with a shell glued into it
     let glued = |name: &str, body: &str| {

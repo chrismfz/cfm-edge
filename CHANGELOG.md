@@ -362,6 +362,9 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **A large upload with base64 in it (a database dump, an export, an SVG with images) is no longer refused by chance.** CFM's rule 418
+  took five characters in a row for the name of a known tool: about 1.5 % of files with 4 MB of base64. The name now counts only where it stands
+  as a word. In a file's own name it counts as before.
 - **The native WAF asks its rules about a method in any case.** Its first look left out the
   rules of logins and XML-RPC (501, 502, 510 to 512) for a `PoST`, which they take for a POST.
   nginx refuses such a request, so nothing was missed. The fuzzer found it.
