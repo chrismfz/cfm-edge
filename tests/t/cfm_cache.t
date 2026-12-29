@@ -22,6 +22,7 @@ $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 sub file { my ($seq, $rows) = @_; my $about = "$seq 1700000000"; "CFMCACHE1 $about " . sha256_hex("$about\n$rows") . "\n$rows" }
 our $ONE = file(1, "h a.test 11 1 60 0\na my\nt foo*\nh strict.test 12 0 7 1\nh *.b.test 13 1 - 0\nend 3\n");
 our $TRIAL = file(3, "h a.test 11 1 3600 0\nm 1\nend 1\n");
+our $VIEWED = file(4, "h a.test 11 1 60 0\nr 1\nh b.test 12 1 60 0\nend 2\n");
 our $TWO = file(2, "h a.test 21 1 60 0\nend 1\n");
 
 our $HTTP = q{
@@ -749,3 +750,41 @@ q{
 0 11 3600 0 cache-control
 1 11 3600 1 _ga=1
 0 0 0 1
+
+
+
+=== TEST 20: WooCommerce's "recently viewed" list: ignored where the site says so, and hidden from the site whatever it says
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/viewed;
+    cfm_cache_hide_consent on;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        location / { return 200 "[$http_cookie]"; }
+        location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "[$http_cookie]"; }
+    }
+--- user_files eval
+::p(["viewed", $::VIEWED])
+--- config eval
+q{
+    location /c/ {
+        rewrite ^/c(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        proxy_set_header Cookie $cfm_cache_cookie;
+        header_filter_by_lua_block { ngx.header["X-Says"] = require("c").answer(tonumber(ngx.var.arg_v), "", 1) }
+    }
+} . ::t(q{
+        local V = "Cookie: a=1; woocommerce_recently_viewed=9%7C8\r\n"
+        for _, h in ipairs({ "a", "b" }) do
+            local H = "Host: " .. h .. ".test\r\n" .. V
+            ngx.say(body("GET /page", H), " / ", body("GET /page", H .. "Cookie: woocommerce_items_in_cart=1\r\n"))
+            local all, b = c.ask("GET /c/product?v=" .. (h == "a" and 11 or 12), H)
+            ngx.say(all:match("X%-Says: ([^\r]*)"), " ", all:match("Set%-Cookie: (%S*)") or "-", " ", b)
+        end
+        ngx.say(c.status().loaded.viewed)
+})
+--- response_body
+1 11 60 0 / 0 11 60 0 auth:woocommerce_items_in_cart
+1 11 60 1 - [a=1]
+0 12 60 0 auth:woocommerce_recently_viewed / 0 12 60 0 auth:woocommerce_recently_viewed
+0 12 60 0 site=1 setcookie:woocommerce_recently_viewed woocommerce_recently_viewed=7; [a=1]
+1

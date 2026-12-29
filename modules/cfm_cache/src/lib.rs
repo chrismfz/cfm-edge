@@ -39,7 +39,7 @@ pub struct Request<'a> {
     pub fragment: bool,
     /// has a header, empty or not, that says who the client is ([`CREDENTIAL`])
     pub credential: bool,
-    /// the consent's cookies ([`without_consent`]) do not go to the site
+    /// the cookies [`for_everyone`] takes out do not go to the site
     pub hidden: bool,
 }
 
@@ -250,7 +250,7 @@ fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
     }
     for name in header.split(|&c| c == b';').filter_map(name_of) {
         let k = key(name);
-        if consent(name, &k, p, hidden) {
+        if consent(name, &k, p, hidden) || viewed(name, p, hidden) {
             continue;
         }
         if session(&k) || p.auth.contains(&k) {
@@ -268,7 +268,7 @@ fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
 
 /// Complianz' cookies, what a visitor answered to its banner. The browser acts on them, but the
 /// site can too (its consent areas, plugins that ask for the consent), so a page fetched with
-/// them may be good for this visitor alone. Hidden from the site ([`without_consent`]) the page is
+/// them may be good for this visitor alone. Hidden from the site ([`for_everyone`]) the page is
 /// the one of a visitor who did not answer, good for everyone.
 const CONSENT: &str = "cmplz_";
 /// The same answer for other plugins to read: WP Consent API's, WP Go Maps', WP DoNotTrack's. They never kept
@@ -299,13 +299,24 @@ fn consent_elsewhere(k: &[u8]) -> bool {
     k.starts_with(CONSENT_ELSEWHERE.as_bytes()) || is(k, &CONSENT_TOO)
 }
 
-/// A request's cookies without those of the consent, as they go to the site for a page that is
-/// stored; None when there is none of them.
-pub fn without_consent(header: &[u8]) -> Option<Vec<u8>> {
+/// WooCommerce's list of the products a visitor saw, for its "Recently viewed" widget. The widget has every product's
+/// page set it, for everyone, so with it a shop's product pages are nobody's copy.
+const VIEWED: &str = "woocommerce_recently_viewed";
+
+/// A site can have it ignored (the policy file's `r`), at the price of the widget: only while it is hidden from the site,
+/// whose page is then that of a visitor who saw nothing yet; in that very spelling, and not on its list of sessions.
+fn viewed(name: &[u8], p: &Policy, hidden: bool) -> bool {
+    p.viewed && hidden && name == VIEWED.as_bytes() && !p.auth.iter().any(|a| a == VIEWED.as_bytes())
+}
+
+/// A request's cookies as they go to the site for a page that is stored: without the consent's, and without [`VIEWED`].
+/// That one whatever the site's policy is: where it counts no such request gets here, and a policy that changes while
+/// a request waits must not put a visitor's list in everyone's page. None when there is none of them.
+pub fn for_everyone(header: &[u8]) -> Option<Vec<u8>> {
     let ours = |pair: &&[u8]| {
         name_of(pair).is_some_and(|n| {
             let k = key(n);
-            consent_name(n, &k) || consent_elsewhere(&k)
+            consent_name(n, &k) || consent_elsewhere(&k) || k == VIEWED.as_bytes()
         })
     };
     let pairs = || header.split(|&c| c == b';');
@@ -372,16 +383,17 @@ pub enum Line {
     Site(Option<Vec<u8>>),
 }
 
-/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`). `hid`: the visitor [`agreed`], which the site
-/// was not told, so ads' and statistics' cookies that it takes back for want of it stay with the visitor.
-pub fn set_cookie(line: &[u8], edge: &[u8], p: &Policy, hid: bool) -> Line {
+/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`). `hidden`: as in [`Request`]. `agreed`: the visitor
+/// did ([`agreed`]), which the site was not told when it was hidden, so ads' and statistics' cookies that it takes back
+/// for want of it stay with the visitor.
+pub fn set_cookie(line: &[u8], edge: &[u8], p: &Policy, hidden: bool, agreed: bool) -> Line {
     let pair = line.split(|&c| c == b';').next().unwrap_or_default();
     let name = if pair.contains(&b'=') && !pair.contains(&b',') { name_of(pair).filter(|n| plain(n)) } else { None };
-    if name.is_some_and(|n| tracking(n, p)) {
+    if name.is_some_and(|n| tracking(n, p) || viewed(n, p, hidden)) {
         Line::Tracking
     } else if !line.is_empty() && edge.split(|&c| c == b'\n').any(|l| l == line) {
         Line::Edge
-    } else if hid && name.is_some_and(|n| takes_back(line, n) && !p.auth.contains(&key(n))) {
+    } else if hidden && agreed && name.is_some_and(|n| takes_back(line, n) && !p.auth.contains(&key(n))) {
         Line::Tracking
     } else {
         Line::Site(name.map(<[u8]>::to_vec))

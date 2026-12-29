@@ -7,6 +7,7 @@
 //! t <a tracking cookie, or the start of one and *>
 //! o <how long after that a page's old copy may still be given while a new one is fetched, in s>
 //! v <the version of its pages, when that is another than the host's>
+//! r 1 (WooCommerce's "recently viewed" cookie keeps no page out)
 //! m 1 (only a trial: its pages are judged by the line above, and none is ever stored)
 //! p <version> <a path that was purged, %XX for a byte that is not plain, or the start of one and *>
 //! end <how many hosts>
@@ -34,6 +35,8 @@ pub struct Policy {
     pub strict: bool,
     /// a trial: [`crate::page`] says what would keep a page out, and never yes
     pub trial: bool,
+    /// `woocommerce_recently_viewed` is ignored
+    pub viewed: bool,
     /// the pages' version, 0: the host's
     pages: u64,
     /// names in the form of [`crate::key`]
@@ -165,6 +168,7 @@ impl Policies {
                         None => known = false,
                     },
                     b'm' if name == b"1" => policy.trial = true,
+                    b'r' if name == b"1" => policy.viewed = true,
                     b'p' => match purged(name) {
                         Some(p) => policy.purged.push(p),
                         None => known = false,
@@ -220,10 +224,10 @@ impl Policies {
     }
 
     /// Hosts with static files cached, with pages, with neither, those of them for a line
-    /// this build does not know, and those whose pages are on trial.
-    pub fn counts(&self) -> [usize; 5] {
+    /// this build does not know, those whose pages are on trial, and those that ignore the "recently viewed" cookie.
+    pub fn counts(&self) -> [usize; 6] {
         let n = |f: fn(&Policy) -> bool| self.hosts.values().filter(|p| f(p)).count();
-        [n(|p| p.asset), n(|p| p.page.is_some() && !p.trial), n(|p| !p.asset && p.page.is_none()), self.frozen, n(|p| p.trial)]
+        [n(|p| p.asset), n(|p| p.page.is_some() && !p.trial), n(|p| !p.asset && p.page.is_none()), self.frozen, n(|p| p.trial), n(|p| p.viewed)]
     }
 }
 

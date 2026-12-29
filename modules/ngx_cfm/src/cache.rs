@@ -49,7 +49,8 @@
 //!
 //! `$cfm_cache_cookie`: the request's cookies as they are to go to the site for a page that is stored: with
 //! `cfm_cache_hide_consent on;` (http block, off by default) without the ones of the consent (Complianz' `cmplz_*`,
-//! and those that tell other plugins of it), which then keep no page out of the cache. The two go together: `on` where the configuration sends the
+//! and those that tell other plugins of it), which then keep no page out of the cache, and without WooCommerce's
+//! `woocommerce_recently_viewed`, which keeps none out where the site's policy says so (`r`). The two go together: `on` where the configuration sends the
 //! variable (`proxy_set_header Cookie $cfm_cache_cookie;`), else one visitor's answer would be in everyone's page.
 //!
 //! `$cfm_cache_wrote`: did this request change the site (`cfm_cache::wrote`)? 1 its owner saved
@@ -103,7 +104,7 @@ impl Held for Policies {
     }
 
     fn counts(&self, o: &mut String) {
-        for (name, n) in ["static", "pages", "opted_out", "unknown", "trial"].iter().zip(self.counts()) {
+        for (name, n) in ["static", "pages", "opted_out", "unknown", "trial", "viewed"].iter().zip(self.counts()) {
             let _ = write!(o, r#","{name}":{n}"#);
         }
     }
@@ -353,7 +354,7 @@ pub unsafe extern "C" fn cookie_variable(r: *mut ngx_http_request_t, v: *mut ngx
         let all = lines(&raw const (*r).headers_in.headers.part);
         let Some(mut c) = value(&all, "cookie", b"; ") else { return Status::NGX_OK.into() };
         if hides() {
-            if let Some(left) = cfm_cache::without_consent(&c) {
+            if let Some(left) = cfm_cache::for_everyone(&c) {
                 c = left;
             }
         }
@@ -496,7 +497,7 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             return NO_POLICY;
         };
         let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
-        let hid = hides() && {
+        let agreed = hides() && {
             let all = lines(&raw const (*r).headers_in.headers.part);
             value(&all, "cookie", b"; ").is_some_and(|c| cfm_cache::agreed(&c))
         };
@@ -505,7 +506,7 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             if !named(h, "set-cookie") {
                 continue;
             }
-            match cfm_cache::set_cookie(str_of(&h.value), edge, p, hid) {
+            match cfm_cache::set_cookie(str_of(&h.value), edge, p, hides(), agreed) {
                 Line::Tracking => {
                     tracking += 1;
                     if strip != 0 {

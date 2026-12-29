@@ -616,6 +616,7 @@ http {
         location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /late { if (-f $R/origin2/late) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /told { return 200 "\$request_id [\$http_cookie]\n"; }
+        location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
     }
 }
@@ -675,6 +676,15 @@ EOF
         [ "$(sc_files)" -le "$sc_n" ] && sc_trial="$sc_trial/none" || sc_trial="$sc_trial/stored"
         sleep 0.3
         sc_tried="$(grep -rhaE ' uri=/(tried|own\?tried|ad\?tried) ' "$R/logs" | grep -oE 'mwhy="[^"]*"' | sort | uniq -c | awk '{ print $1 $2 }' | tr '\n' ' ' || true)"
+        # WooCommerce's "recently viewed" list: from the site as ever, then on a site that ignores it a copy that nobody's list is in
+        sc_saw=(-H 'Cookie: a=1; woocommerce_recently_viewed=9')
+        sc_put 7 1758585600006 60; sleep 1.5
+        sc_viewed="$(sc_two /product "${sc_saw[@]}")"
+        sc_put 8 1758585600007 60 'r 1'; sleep 1.5
+        # (the answers above are remembered as not to be stored: another page)
+        sc_viewed="$sc_viewed/$(sc_two /product/2 "${sc_saw[@]}")/$(sc_get /product/2 | grep -o '\[.*' || true)"
+        sc_viewed="$sc_viewed/$(sc_get /product/2 -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
+        sc_viewed="$sc_viewed/$(sc_two /product/2 "${sc_saw[@]}" -H 'Cookie: woocommerce_items_in_cart=1')"
         sc_st="$(sc_seen)"
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
         rm -f "$R/lib/lua/cfm_bridge_config.lua"
@@ -682,7 +692,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -696,6 +706,10 @@ EOF
         check "site cache: a copy for who answered a consent banner, and the site was not told ($sc_told)" test "$sc_told" = 'copy/[a=1]'
     else
         check "site cache: who answered a consent banner passes by the cache ($sc_told)" test "$sc_told" = 'site/[a=1; cmplz_marketing=allow]'
+    fi
+    if grep -qE '^[[:space:]]*cfm_cache_hide_consent[[:space:]]+on;' "$R/conf/nginx.conf"; then # (what hides the one hides the other)
+        check "site cache: a product page is stored where \"recently viewed\" is ignored, and has nobody's list ($sc_viewed)" \
+            test "$sc_viewed" = 'site/copy/[a=1]/0/site'
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
