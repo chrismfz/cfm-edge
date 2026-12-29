@@ -9,6 +9,12 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **cfm-edge knows which clients CFM leaves alone** (the node's own addresses, `IGNORE_IPS`, `IGNORE_NETS`), **which addresses are a
+  trusted proxy's, and under which key a client is counted** (NATIVE-TABLES.md, "The addresses left alone"): two more lists in the
+  daemon's file, `cfm_tables_addr_v1` and `cfm_tables_client_v1`. CFM's Lua still decides, and compares. Upgrade cfm-edge
+  before the next CFM, or both together: an older cfm-edge refuses a file with the new lists and goes on with the last one it had.
+- **`cfm_throttle on;`: cfm-edge counts for the rules that throttle** (traffic rules, user-agent emergency rules), in a memory its
+  workers share (NATIVE-TABLES.md, "The throttles"). Off unless the config says so; the next CFM's does, and **needs this cfm-edge**.
 - **`make waf-corpus`: what CFM's WAF catches of labelled attacks, and what it holds up that is none.** It sends
   BlazeHTTP's and GoTestWAF's requests (34,697) to a running edge; `BASE_DIR=` or `BASE_BIN=` names the ones whose
   answer a change changed. It took the place of CFM's own runner, which went with the last rule's Lua. Nothing in

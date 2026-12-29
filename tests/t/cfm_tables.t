@@ -50,6 +50,8 @@ our $HTTP = q{
                 int cfm_tables_fp_v1(const unsigned char *tuple, size_t tuple_len, int64_t now, unsigned char *id);
                 int cfm_tables_ua_v1(const unsigned char *ua, size_t ua_len, int64_t now,
                     unsigned char *out, size_t cap, size_t *out_len);
+                int cfm_tables_addr_v1(const unsigned char *ip, size_t ip_len);
+                int cfm_tables_client_v1(const unsigned char *ip, size_t ip_len, int count, unsigned char *out);
             ]]
             local C = ffi.C
             local M = { C = C, dir = ngx.config.prefix() .. "html/" }
@@ -75,6 +77,11 @@ our $HTTP = q{
                 local out, n = ffi.new("unsigned char[64]"), ffi.new("size_t[1]")
                 local v = C.cfm_tables_ua_v1(ua, #ua, now, out, cap or 64, n)
                 return v, ffi.string(out, n[0])
+            end
+            function M.addr(ip) return C.cfm_tables_addr_v1(ip, #ip) end
+            function M.client(ip, count)
+                local out = ffi.new("unsigned char[48]")
+                return ffi.string(out, C.cfm_tables_client_v1(ip, #ip, count, out))
             end
             function M.status()
                 local b = ffi.new("unsigned char[4096]")
@@ -139,10 +146,13 @@ __DATA__
 ::t(q{
         ngx.say(g.ban("203.0.113.9"), g.revoked("192.0.2.4", 7), g.lockdown("example.com", 8), g.deny("1.2.3.4", "GR", 1, 2))
         ngx.say(g.status().state)
+        -- loopback is left alone all the same, and an IPv6 client is its /64
+        ngx.say(g.addr("127.0.0.1"), " ", g.addr("192.0.2.1"), " ", g.addr("fe80::1"), " ", g.client("2001:db8::1", 1), " ", g.client("192.0.2.1", 1), "|")
 })
 --- response_body
 -1-1-1-1
 off
+11 10 10 2001:db8::/64 |
 --- error_log
 ngx_cfm: cfm_tables not set
 --- no_error_log
@@ -167,6 +177,9 @@ ngx_cfm: cfm_tables not set
                 if f[1] == "ban" then v = g.ban(f[3], now)
                 elseif f[1] == "revoked" then v = g.revoked(f[3], now)
                 elseif f[1] == "lockdown" then v = g.lockdown(f[3], now)
+                elseif f[1] == "alone" then name.x = g.addr(f[3]) % 2 == 1 and "yes" or "no"; v = "x"
+                elseif f[1] == "proxy" then name.x = math.floor(g.addr(f[3]) / 4) % 2 == 1 and "yes" or "no"; v = "x"
+                elseif f[1] == "count" then name.x = g.client(f[3], 1); if name.x == "" then name.x = f[3] end; v = "x"
                 else v = g.deny(f[3], f[4] ~= "-" and f[4] or nil, f[5] ~= "-" and tonumber(f[5]) or nil, now) end
                 n = n + 1
                 if name[v] ~= f[#f] then
@@ -175,7 +188,7 @@ ngx_cfm: cfm_tables not set
                 end
             end
         end
-        ngx.say(n > 45 and bad == 0 and "all" or bad .. " of " .. n)
+        ngx.say(n > 95 and bad == 0 and "all" or bad .. " of " .. n)
 })
 --- response_body
 all
@@ -192,10 +205,14 @@ all
 ::t(q{
         ngx.say(g.ban("unix:"), " ", g.ban(""), " ", g.C.cfm_tables_ban_v1(nil, 9, 0), " ", g.revoked("unix:", 7), " ", g.lockdown("", 8), " ", g.C.cfm_tables_lockdown_v1(nil, 9, 8))
         ngx.say(g.deny("unix:", "GR", 1, 2), " ", g.deny("8.8.8.8", "--", 1, 2), " ", g.deny("8.8.8.8", "GRC", 1, 2), " ", g.deny("8.8.8.8", "GR", 4294967296, 2))
+        ngx.say(g.addr("unix:"), g.addr(""), g.C.cfm_tables_addr_v1(nil, 9), " ", g.client("unix:", 1), g.client("", 0), g.C.cfm_tables_client_v1(nil, 9, 1, nil), g.C.cfm_tables_client_v1("2001:db8::1", 11, 1, nil))
+        ngx.say(g.client("2001:db8:0:5::9", 0), " ", g.client("2001:db8:0:5::9", 1), "|") -- its /64 has one left alone
 })
 --- response_body
 0 0 0 0 0 0
 0 4 4 4
+000 00
+2001:db8:0:5::/64 |
 --- no_error_log
 [error]
 
@@ -294,11 +311,11 @@ qr/^(?:\[warn\][^\n]*\n){5,6}$/
         local s = g.status()
         local l = s.loaded
         ngx.say(s.state, " ", s.path == g.dir .. "t.bin", " ", l.seq, " ", l.written, " ", math.abs(l.at - ngx.time()) < 5)
-        ngx.say(l.bans, " ", l.denies, " ", l.policies, " ", l.lockdowns, " ", l.revoked, " ", l.ua)
+        ngx.say(l.bans, " ", l.denies, " ", l.policies, " ", l.lockdowns, " ", l.revoked, " ", l.ua, " ", l.alone, " ", l.proxies)
 })
 --- response_body
 on true 7 1700000005 true
-5 8 2 2 1 2
+5 8 2 2 1 2 10 2
 --- no_error_log
 [error]
 
@@ -311,7 +328,7 @@ on true 7 1700000005 true
 --- config eval
 ::t(q{ ngx.say(g.ban("203.0.113.10"), " ", g.status().trouble) })
 --- response_body
--1 66352 bytes, over 65536
+-1 66568 bytes, over 65536
 --- no_error_log
 [error]
 

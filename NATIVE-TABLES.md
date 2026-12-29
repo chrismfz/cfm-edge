@@ -180,9 +180,10 @@ until T4.
 The main flow (`cfm.lua`) still asks the questions and gives the refusal until piece 7. The
 module can refuse by itself then, without a request reaching Lua.
 
-# The addresses left alone, and a client's key (plan, 2026-12-29)
+# The addresses left alone, and a client's key 
 
-**Status: a plan, nothing built.** The next piece of the road to an edge without Lua: CFM's
+**Status, 2026-12-29: A1 built, not deployed.** cfm-edge answers; CFM's Lua decides and compares. Next is A2: cfm-edge
+decides and the Lua goes. The next piece of the road to an edge without Lua: CFM's
 `cfm_selfip.lua` (359 lines) and `cfm_ipkey.lua` (117). They answer four questions about an address:
 
 | Question | Asked by | Where the answer is today |
@@ -216,7 +217,7 @@ speed**, but that nearly every piece still to move asks one of these.
 ## The design
 
 - **Two more lists in the daemon's file**: `alone` (own addresses and `IGNORE`, as prefixes: an address is a
-  /32 or a /128) and `proxies` (the ranges of `trusted_proxies.conf`, which the daemon reads already). They have no
+  /32 or a /128; one inside another is left out, so one search answers) and `proxies` (the ranges of `trusted_proxies.conf`, which the daemon reads already). They have no
   expiry and are believed as long as the file is: an operator's address does not become a visitor
   because the daemon stopped.
 - **An older cfm-edge refuses a file with lists it does not know, and keeps the last one it had.** So cfm-edge is
@@ -224,7 +225,7 @@ speed**, but that nearly every piece still to move asks one of these.
 - **Compiled in, whatever the file says:** loopback and 169.254/16 are left alone, `fe80::/10` never is
   (a neighbour on the same network can pick any such address), nor is what does not parse.
 - **An IPv4 client written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 client**, as in the daemon. The Lua compares it with neither
-  the IPv4 networks nor the addresses.
+  the IPv4 networks nor the addresses, so the comparison leaves such a client out.
 - The key is CFM's `internal/ipkey`, a third copy held to the same `ipkey.txt`.
 - **No list, no exemption:** without the file only loopback is left alone. The daemon knows a client left alone too, and
   bans none; what such a client could meet meanwhile is a challenge.
@@ -234,9 +235,30 @@ speed**, but that nearly every piece still to move asks one of these.
 | A1 | the lists in the file, cfm-edge answers, `cfm edge tables` and `edge_health` show them | decides, and compares every answer |
 | A2 | cfm-edge decides | goes, with its record in CFM's `edge-native/` |
 
-Before A1 leaves: every address of the shared cases, and a few million made-up ones, through the Lua and through
-cfm-edge with the same lists. What differs is either the IPv4-as-IPv6 rule above or a bug.
+**A1, tested 2026-12-29:** 3.6 million made-up addresses, IPv4 and IPv6, against 12 made-up sets of lists written
+by the daemon's own code, through the Lua and through the built edge: whether they are left alone, whether they are a
+proxy's, the counter's key and the ban's key. None differed.
 
-**Next to it, the traffic rules' throttle** (CFM's `cfm_rules.lua`, 199 lines, and the user agents' in
-`cfm_ua_emergency.lua`, 141): the daemon says which rule applies, the edge only counts. What it needs from
-cfm-edge is one thing it does not have, a counter all workers share, under the key above. It can ship with A1.
+On the nodes a difference counts when it stands for 90 seconds, since the Lua reads its files every 30 (the proxies' every 60):
+CFM's `edge_health`, `native-tables`.
+
+| One question, in the built edge on a test machine (best of five) | Lua | cfm-edge |
+|---|---|---|
+| Left alone, IPv4 / IPv6 (cfm-edge: a proxy too, in the same answer) | 1,144 / 4,023 ns | 187 / 229 ns |
+| The counter's key, IPv4 / IPv6 | 314 / 7,323 ns | 176 / 478 ns |
+
+# The throttles (built 2026-12-29, not deployed)
+
+A traffic rule or a user-agent emergency rule can let only so many requests a window through. The daemon says
+which rule applies; the edge only counts. `cfm_throttle on;` gives cfm-edge a memory for that which all
+workers share, and `cfm_throttle_v1` counts one request and says whether it may pass, or how long to wait.
+
+- **The WAF's counter, in a memory of its own** (`modules/cfm_waf/src/rate.rs`, 576 KB), so a flood on a throttled site does
+  not push out the counts of failed logins.
+- **cfm-edge decides at once, with CFM's Lua counter behind it** where cfm-edge does not count (an older one). There is nothing to
+  compare: two counters whose windows begin at different moments never agree to the request.
+- **What changes:** a window opens with a client's first request, not at every tenth second, so no client gets two
+  budgets in a row across that moment. A budget over 3,595 a window is counted in shorter windows of the same rate.
+  A forced unblock (`cfm unblock`) no longer clears a throttle: it ends by itself within 10 seconds.
+- **It is not faster:** 847 ns a request against 332 for the shared dict (the key is a keyed SHA-256, so nobody can choose
+  clients that share a place). It runs only where a rule that throttles applies.

@@ -25,6 +25,8 @@
 //! int cfm_tables_fp_v1(const unsigned char *tuple, size_t tuple_len, int64_t now, unsigned char id[8]);
 //! int cfm_tables_ua_v1(const unsigned char *ua, size_t ua_len, int64_t now,
 //!                      unsigned char *out, size_t cap, size_t *out_len);
+//! int cfm_tables_addr_v1(const unsigned char *ip, size_t ip_len);
+//! int cfm_tables_client_v1(const unsigned char *ip, size_t ip_len, int count, unsigned char out[48]);
 //! ```
 //!
 //! The first four: -1 not reported (no directive, no file yet, no such list, one
@@ -39,13 +41,19 @@
 //! for a tuple that is none (0 then). `ua`: the emergency rule of a user agent: -1 not reported,
 //! 0 none, 1 throttle, 2 block; with a rule, `out` holds the form the rule names (`out_len`
 //! bytes; none if `cap` is too small).
+//!
+//! `addr`: bits. 1 CFM leaves this client alone (the node's own address, loopback, `IGNORE_IPS`,
+//! `IGNORE_NETS`); 2 that list is not reported (loopback still says 1); 4 a trusted proxy's own address;
+//! 8 that list is not reported, so 4 says nothing. Something that is no address has 0 of 1 and 4.
+//! `client`: how many bytes of `out` say what the address is counted as (`count` 1) or banned as (0): an IPv6
+//! client's /64; a count keeps the address where its /64 holds one that is left alone. 0: it counts as it is written.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use cfm_tables::{Answer, Mode, Tables, address, keys};
+use cfm_tables::{Answer, Mode, Tables, address, always_alone, client, keys, never_alone};
 use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t};
 
 use crate::certs::MainConf;
@@ -77,7 +85,7 @@ impl Held for Tables {
     }
 
     fn counts(&self, o: &mut String) {
-        let names = ["bans", "denies", "policies", "lockdowns", "revoked", "ua"];
+        let names = ["bans", "denies", "policies", "lockdowns", "revoked", "ua", "alone", "proxies"];
         for (name, n) in names.iter().zip(self.counts()) {
             match n {
                 Some(n) => _ = write!(o, r#","{name}":{n}"#),
@@ -254,4 +262,38 @@ pub unsafe extern "C" fn cfm_tables_ua_v1(
         put(ua.len());
     }
     action as c_int
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `ip` is null or readable for `ip_len` bytes. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_tables_addr_v1(ip: *const u8, ip_len: usize) -> c_int {
+    // SAFETY: the caller's string, used only in this call
+    let ip = address(unsafe { bytes(ip, ip_len) });
+    let t = tables();
+    // (an address only to know whether the list is there)
+    let any = ip.unwrap_or(core::net::Ipv4Addr::UNSPECIFIED.into());
+    let (alone, proxy) = (t.and_then(|t| t.alone(any)), t.and_then(|t| t.proxy(any)));
+    let yes = |v: Option<bool>| ip.is_some() && v == Some(true);
+    let alone_yes = ip.is_some_and(always_alone) || yes(alone) && !ip.is_some_and(never_alone);
+    c_int::from(alone_yes) | c_int::from(alone.is_none()) << 1 | c_int::from(yes(proxy)) << 2 | c_int::from(proxy.is_none()) << 3
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `ip` is null or readable for `ip_len` bytes, `out` null or writable for 48. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_tables_client_v1(ip: *const u8, ip_len: usize, count: c_int, out: *mut u8) -> c_int {
+    // SAFETY: the caller's string, used only in this call
+    let Some(ip) = address(unsafe { bytes(ip, ip_len) }) else { return 0 };
+    let Some(key) = client(ip, if count != 0 { tables() } else { None }) else { return 0 };
+    if out.is_null() || key.len() > 48 {
+        return 0;
+    }
+    // SAFETY: 48 bytes of the caller's
+    unsafe { ptr::copy_nonoverlapping(key.as_ptr(), out, key.len()) };
+    key.len() as c_int
 }
