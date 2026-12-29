@@ -277,7 +277,9 @@ unsafe fn fetched(r: *mut c_void) -> Option<(*mut ngx_http_cache_t, bool)> {
             NGX_HTTP_CACHE_EXPIRED => true,
             _ => return None,
         };
-        (!r.cache.is_null()).then_some((r.cache, expired))
+        // `updated`: nginx let the entry go (an answer that went on as an X-Accel-Redirect), and
+        // the node may be another page's by now
+        r.cache.as_ref().filter(|c| c.updated() == 0).map(|_| (r.cache, expired))
     }
 }
 
@@ -318,7 +320,8 @@ pub unsafe extern "C" fn cfm_cache_drop_v1(r: *mut c_void) -> c_int {
             (*node).set_exists(0);
             (*(*cache).sh).size -= (*node).fs_size;
             (*node).fs_size = 0;
-            // in the lock, so that no new copy is put there first (nginx's name ends in a zero)
+            // (nginx's name ends in a zero.) A newer copy another request just put there may go
+            // with it: that one is fetched again
             unlink((*c).file.name.data as *const c_char);
         }
         ngx_shmtx_unlock(lock);

@@ -134,7 +134,9 @@ stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble 
   fetched again, others are given the old copy *however old it is*. Only a zone's `inactive` bounds
   that, and a 5 s page must not share it with a 1 day one.
 - **A purge of one path** (`/news/`) or all that starts with one (`/shop/*`), with any query: a version of its
-  own in the policy file (`p`), for 8 days; with 64 of them, the next purges the site.
+  own in the policy file (`p`), at most 64: the next purges the site. No end by time: a copy from
+  before may outlive any, as each start of the edge counts its `inactive` anew.
+- **Another lifetime empties the site's cache**: a stored page keeps the one it was stored with.
 - **A cfm-edge from before S3** refuses the new configuration (`cfm_cache_keep`), so the old one stays,
   and caches nothing for a site with a purged path: **cfm-edge first**, or both together.
 - **Two things the first proof showed:** nginx finds the other variants of a page (`Vary`) by the first stored,

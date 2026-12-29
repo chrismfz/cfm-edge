@@ -618,7 +618,7 @@ EOF
         # that begins to set a cookie: its old copy goes
         sc_put 3 1758585600002 7; sleep 1.5
         sc_shop="$(sc_get /shop/a)"; sc_b1="$(sc_get /b)"; sc_get /turn >/dev/null
-        sc_turn() { grep -rlaE '^KEY: .*/turn$' "$R/cache/cfm_micro_60s" | wc -l; }
+        sc_turn() { { grep -rlaE '^KEY: .*/turn$' "$R/cache/cfm_micro_60s" || true; } | wc -l; }
         sc_turn1="$(sc_turn)"
         sc_put 4 1758585600002 7 'p 1758585600003 /shop/*'; sleep 1.5
         [ "$(sc_get /shop/a)" = "$sc_shop" ] && sc_one=kept || sc_one=gone
