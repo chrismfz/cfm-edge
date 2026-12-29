@@ -673,7 +673,6 @@ BYPASS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2
 ::p(["one", $::ONE])
 --- config eval
 q{
-    location = /page { content_by_lua_block { ngx.print(require("c").page()) } }
     location /c/ {
         rewrite ^/c(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -713,7 +712,6 @@ true
 ::p(["one", $::ONE])
 --- config eval
 q{
-    location = /page { content_by_lua_block { ngx.print(require("c").page()) } }
     location /c/ { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2; proxy_set_header Cookie $cfm_cache_cookie; }
 } . ::t(q{
         local C = "Host: a.test\r\nCookie: a=1; cmplz_marketing=allow\r\n"
