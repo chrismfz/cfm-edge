@@ -266,7 +266,8 @@ fn uuencoded(s: &[u8]) -> bool {
 }
 
 /// A file name that says what the first line does (`Ps`, `Uu`), with no script
-/// extension anywhere in it (`a.php2.eps`, `a.php;.eps`). Any case.
+/// extension anywhere in it (`a.php2.eps`, `a.php;.eps`). Any case. Not a name
+/// over 255 bytes: its front may be cut off, and no file has one.
 pub fn encoded_name(class: Class, basename: &[u8]) -> bool {
     let n = basename.to_ascii_lowercase();
     let mut comps = n.rsplit(|&c| c == b'.');
@@ -283,7 +284,9 @@ pub fn encoded_name(class: Class, basename: &[u8]) -> bool {
     };
     // the first component is the name itself: `php.eps`, `inc.eps`
     let inner: Vec<&[u8]> = comps.collect();
-    says && !inner.iter().rev().skip(1).any(|c| script(c))
+    says && basename.len() <= 255
+        && !inner.is_empty()
+        && !inner.iter().rev().skip(1).any(|c| script(c))
 }
 
 /// The group an extension promises (lowercase, without the dot).

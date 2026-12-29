@@ -99,6 +99,7 @@ fn a_shell_behind_the_header_is() {
 /// Text with neither header, any other name, a script's and a field keep the bare form.
 #[test]
 fn a_lone_short_tag_elsewhere_still_counts() {
+    let long = format!("a.php.{}.eps", "x".repeat(250));
     let pad = |head: &[u8], shell: &[u8]| [head, &[b'x'; 40_000], shell].concat();
     for (name, ct, head) in [
         ("a.txt", "text/plain", &b"hello\n"[..]),
@@ -116,6 +117,8 @@ fn a_lone_short_tag_elsewhere_still_counts() {
         ("a.asp.b.EPS", "application/postscript", PS),
         ("a.php;.eps", "application/postscript", PS),
         ("a.php~", "text/plain", PS),
+        ("ps", "text/plain", PS),
+        (long.as_str(), "text/plain", PS),
         (".htaccess", "text/plain", PS),
         ("a.eps", "application/x-php", PS),
     ] {
