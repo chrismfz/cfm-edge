@@ -288,6 +288,40 @@ with it after. Two runs; the second did not repeat every row.
 `check()` no longer reads each of these rules' mode when the engine has said that nothing hit, makes
 three functions less a request, and a smaller table. **Nothing that can be told apart on a POST.**
 
+## 2026-12-29: 28 more rules without their Lua, those that read a body
+
+**What:** as the two sections above, for the rules on a request's query and the start of its body
+(CFM's `edge-native/0011-waf-query-body-rules`): one cfm-edge (1.31.11, engine 18), every rule at
+`native`, one edge with CFM's Lua before the change and two with it after. A second run repeated
+some rows.
+
+| Request | Before | After | After, again | Second run |
+|---|---:|---:|---:|---|
+| GET, short query | 23 µs | 21 µs | 19 µs | 24 → 22, 20 µs |
+| GET, 190-byte query | 27 µs | 26 µs | 24 µs | 26 → 25, 25 µs |
+| GET, 8 KB query | 489 µs | 486 µs | 481 µs | |
+| GET, a bot of no name | 22 µs | 22 µs | 21 µs | |
+| GET, 980 headers | 103 µs | 96 µs | 100 µs | 114 → 104, 105 µs |
+| JSON, 7 bytes | 46 µs | 45 µs | 44 µs | 47 → 46, 46 µs |
+| Magento cart JSON | 52 µs | 52 µs | 50 µs | |
+| XML-RPC call, small | 51 µs | 49 µs | 48 µs | 58 → 52, 54 µs |
+| login, 100 bytes | 68 µs | 62 µs | 61 µs | 93 → 77, 87 µs |
+| form, 2 KB | 103 µs | 99 µs | 99 µs | 133 → 131, 147 µs |
+| form, 36 KB | 678 µs | 678 µs | 677 µs | 745 → 749, 714 µs |
+| form, 1000 fields | 336 µs | 334 µs | 330 µs | |
+| form, 32 KB base64 | 1.32 ms | 1.32 ms | 1.30 ms | |
+| JSON, 38 KB | 526 µs | 514 µs | 517 µs | |
+| Magento REST, 32 KB | 537 µs | 526 µs | 525 µs | |
+| upload, 9 parts | 167 µs | 168 µs | 158 µs | 144 → 133, 144 µs |
+| multipart, 300 parts | 502 µs | 493 µs | 486 µs | |
+| photo, 200 KB | 510 µs | 521 µs | 523 µs | |
+
+**1 to 4 µs less on a GET and on a small POST; on the large ones nothing that can be told apart.**
+What a large body costs in `check()` now is the rules on uploads and whole bodies and the CVEs' text.
+**The verdicts:** 127,500 requests (CFM's recorded ones and random mixes with bodies, four seeds; and
+25,000 more with another `body_scan_budget`), these rules by the Lua on one side and by the engine on the
+other: the same, but for one request with a lookup in each of two headers, of which 328 may name either.
+
 ## Earlier readings
 
 | Date | What | Result |
