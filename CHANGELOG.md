@@ -50,6 +50,9 @@ Fixed / Hardened / Security / Removed**.
   now only CFM's Lua looked at the body of one. A CFM that does not call it is unaffected.
 - **`make bench-waf` measures requests that a rule hits, and compares the rules on a recorded
   body too** (handed to the engine with `cfm_waf_body_v1`). BENCHMARKS.md has the readings.
+- **`facts_replay`** (`modules/cfm_waf/examples`, not in the package): what rules 418 to 420 say of a
+  node's `body_facts.log`. It takes the place of CFM's `replay_body_facts.lua`, whose rules have
+  no Lua any more.
 - **`cfm_clear_check_v1` and `cfm_clear_mint_v1`: CFM's clearance cookie, checked and made
   by the edge** (NATIVE-CLEARANCE.md). A CFM since the removal of
   its own check (its `edge-native/0006-clearance-cookie`) has only this one: **it needs this
