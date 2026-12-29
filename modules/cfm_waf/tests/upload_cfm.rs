@@ -339,6 +339,53 @@ fn rule_444_is_the_six_reading_further() {
     assert!(n.len() == 6 && new > 150, "{n:?} {new}");
 }
 
+/// And the same shapes in a form's fields, decoded; one hit a request, an opener last.
+#[test]
+fn rule_444_in_a_form() {
+    let (deep, needles) = (load(&[444]), Needles::new());
+    let form = "application/x-www-form-urlencoded";
+    let encoded = |v: &str| -> String { v.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02x}") }).collect() };
+    let ask = |ct: &str, body: String| {
+        let r = Req { method: "POST".into(), cts: vec![ct.into()], body: body.into_bytes() };
+        told(&deep, &needles, &r).0.remove(&444).unwrap_or("-".into())
+    };
+    for (tag, v) in [
+        ("FORM_SG_CALL", "<?php $_GET['a']($_POST['b']);"),
+        ("FORM_SG_CALL", "$_SERVER [ 'HTTP_X' ] ("),
+        ("FORM_CHAR_POOL", "$p[61].$p[7] . $p[34]"),
+        ("FORM_DECODE_CHAIN", "eval(gzinflate(str_rot13(base64_decode('x'))))"),
+        ("FORM_JS_HEX_OPENER", r"\x3c\x3fphp"),
+    ] {
+        for pad in [0, 9000, 32000] {
+            let body = format!("a={}&b={}", "x".repeat(pad), encoded(v));
+            assert_eq!(ask(form, body), tag, "{pad} {v}");
+        }
+        assert_eq!(ask(form, format!("a={}&b={}", "x".repeat(32768), encoded(v))), "-", "past 32 KB: {v}");
+        // the bytes of two fields are not one value
+        let (one, two) = v.split_at(v.len() / 2);
+        assert_eq!(ask(form, format!("a={}&b={}", encoded(one), encoded(two))), "-", "{v}");
+        // and no form is what says it is none
+        assert_eq!(ask("application/json", format!("b={}", encoded(v))), "-", "{v}");
+    }
+    let two = format!("a=PD9waHAg&b={}", encoded("eval(gzinflate(str_rot13(base64_decode('x'))))"));
+    assert_eq!(ask(form, two), "FORM_DECODE_CHAIN");
+    for v in ["$_GET['a'] and $_POST['b']", "$p[1].$q[2].$p[3]", "base64_decode( $a ); strrev( $b )", "x3cx3fphp"] {
+        assert_eq!(ask(form, format!("b={}", encoded(v))), "-", "{v}");
+    }
+}
+
+/// Rule 446 (`templates.rs`) reads a multipart body's text fields, and no file.
+#[test]
+fn rule_446_reads_no_file() {
+    let (s, needles) = (load(&[446]), Needles::new());
+    let ask = |file: &str| {
+        let body = format!("--b\r\nContent-Disposition: form-data; name=\"a\"{file}\r\n\r\nx {{{{config.items()}}}}\r\n--b--\r\n").into_bytes();
+        told(&s, &needles, &Req { method: "POST".into(), cts: vec!["multipart/form-data; boundary=b".into()], body }).0
+    };
+    assert_eq!(ask("").get(&446).map(|t| &t[..]), Some("EXPR_BODY"));
+    assert!(ask("; filename=\"a.jpg\"\r\nContent-Type: image/jpeg").is_empty());
+}
+
 /// How far each reads: what it looks for at the very end of that, and a byte further on.
 #[test]
 fn how_far() {

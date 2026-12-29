@@ -1306,7 +1306,8 @@ the Lua's numbers are the six detectors alone):
 - In shadow both run, so until the native ones decide a node pays the difference
   of columns three and four on top of the Lua's.
 - `lua_normalize` of the body's first bytes is kept for the next rule that reads
-  as many (404 and 439), and a request's `when` is asked once a rule, not once a
+  as many (404 and 439; since 2026-12-29 for three lengths, so 417's and 444's 32 KB
+  too), and a request's `when` is asked once a rule, not once a
   look.
 - A hostile body costs a check at most about 5 ns a byte; each pays four times its
   bytes from the budget.

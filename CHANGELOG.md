@@ -301,6 +301,8 @@ Fixed / Hardened / Security / Removed**.
   node: no rule in CFM's file uses this yet, and rule 416 answers as before.
 
 ### Changed
+- **CFM's WAF rules on a large body cost less.** The decoded text of its first 32 KB is made once a request, not once a rule, and the checks
+  behind rules 431, 436 and 444 no longer look at every byte. What the rules say is unchanged. CFM's rules 444 and 446 read that far.
 - **No WAF rule of CFM has a Lua behind it any more** (its `edge-native/0014`): what the engine does not run, nobody
   does. Nothing changes in the engine. `make bench-waf` compares two checkouts of CFM (`BASE_DIR=`) or two builds
   (`BASE_BIN=`), no longer the engine with the Lua.

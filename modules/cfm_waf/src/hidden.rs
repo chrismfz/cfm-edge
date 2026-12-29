@@ -11,7 +11,7 @@ use crate::php::{run, space, word};
 
 /// Every place `b` stands.
 fn each(s: &[u8], b: u8) -> impl Iterator<Item = usize> + '_ {
-    (0..s.len()).filter(move |&i| s[i] == b)
+    memchr::memchr_iter(b, s)
 }
 
 /// Past Lua's `%s*` and then `b`.
@@ -72,6 +72,10 @@ const CHAIN: usize = 300;
 /// Rule 436: three of the decoders called, the first call of each counts, within
 /// 300 bytes.
 pub fn decode_chain(s: &[u8]) -> bool {
+    // three calls have three brackets, and most texts have fewer
+    if each(s, b'(').nth(2).is_none() {
+        return false;
+    }
     let mut first = [None; DECODERS.len()];
     for i in 0..s.len() {
         // what one of them starts with
