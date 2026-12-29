@@ -9,8 +9,10 @@
 //! No dependencies, no panics: what it reads is a request's and a site's.
 
 mod policy;
+mod write;
 
 pub use policy::{Policies, Policy};
+pub use write::{Done, Wrote, wrote};
 
 /// Why not, as one token for a log: `auth:PHPSESSID`.
 pub type Why = String;

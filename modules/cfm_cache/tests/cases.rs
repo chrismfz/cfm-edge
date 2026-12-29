@@ -178,3 +178,70 @@ fn refuses() {
     assert!(Policies::open(&f, sum).is_err());
     assert!(Policies::open(&file(b"end 0\n"), |_| None).is_err());
 }
+
+#[test]
+fn old_copies_and_the_pages_version() {
+    let p = open(b"h a.test 10 1 60 0\no 3600\nv 12\np 11 /x\np 13 /y\nh b.test 9 1 60 0\no 999999\nh c.test 8 1 60 0\no x\nend 3\n").unwrap();
+    let a = p.of(b"a.test").unwrap();
+    assert_eq!((a.old, a.version_of(b"/"), a.page_version_of(b"/")), (3600, 10, 12));
+    assert_eq!((a.version_of(b"/x"), a.page_version_of(b"/x"), a.page_version_of(b"/y")), (11, 12, 13));
+    assert_eq!(p.version(12).unwrap(), a);
+    assert_eq!((p.of(b"b.test").unwrap().old, p.of(b"b.test").unwrap().page_version_of(b"/")), (86400, 9));
+    assert!(p.of(b"c.test").unwrap().page.is_none());
+}
+
+#[test]
+fn what_changes_a_site() {
+    use cfm_cache::{Done, Wrote, wrote};
+    const IN: &str = "x=1; wordpress_logged_in_0a=chris%7C1";
+    const SHOP: &str = "wp_woocommerce_session_0a=t";
+    // method, path, query, cookie, authorization, status, location
+    for (want, m, path, args, cookie, auth, status, location) in [
+        ("saved", "POST", "/wp-admin/post.php", "", IN, "", 302, "https://a.test/wp-admin/post.php?post=1&message=1"),
+        ("saved", "POST", "/blog/wp-admin/network/options.php", "", IN, "", 302, "x"),
+        ("saved", "POST", "/wp-admin/post.php", "", "wordpress_sec_1=a", "", 200, ""),
+        ("no", "GET", "/wp-admin/post.php", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 302, "https://a.test/wp-login.php?reauth=1"),
+        ("no", "POST", "/wp-admin/post.php", "", "a=wordpress_logged_in_", "", 302, "x"),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 403, ""),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 500, ""),
+        ("no", "POST", "/wp-admin/admin-ajax.php", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-admin/admin-post.php", "", IN, "", 302, "x"),
+        ("no", "POST", "/wp-login.php", "", "", "", 302, "x"),
+        ("no", "POST", "/contact/", "", IN, "", 200, ""),
+        ("saved", "POST", "/wp-json/wp/v2/posts/7", "_locale=user", IN, "", 200, ""),
+        ("saved", "DELETE", "/wp-json/wp/v2/posts/7", "", "", "Basic x", 200, ""),
+        ("saved", "PUT", "/wp-json/wc/v3/products/9", "consumer_key=ck_1&consumer_secret=cs_1", "", "", 200, ""),
+        ("saved", "POST", "/wp-json/wc/v3/products/batch", "", "", "Basic x", 200, ""),
+        ("saved", "POST", "/index.php", "rest_route=%2Fwp%2Fv2%2Fposts%2F7", IN, "", 201, ""),
+        ("no", "PUT", "/wp-json/wc/v3/products/9", "", "", "", 200, ""),
+        ("no", "PUT", "/wp-json/wc/v3/products/9", "", "", "Basic x", 401, ""),
+        ("no", "POST", "/wp-json/wp/v2/posts/7/autosaves", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/wp/v2/users/me", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/contact-form-7/v1/contact-forms/1/feedback", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/wc/store/v1/cart/add-item", "", SHOP, "", 201, ""),
+        ("ordered", "POST", "/wp-json/wc/store/v1/checkout", "", SHOP, "", 200, ""),
+        ("ordered", "POST", "/", "wc-ajax=checkout", SHOP, "", 200, ""),
+        ("ordered", "POST", "/", "a=b&wc-ajax=checkout", SHOP, "", 200, ""),
+        ("no", "POST", "/", "wc-ajax=checkout", "", "", 200, ""),
+        ("no", "POST", "/", "wc-ajax=update_order_review", SHOP, "", 200, ""),
+        ("no", "POST", "/", "xwc-ajax=checkout", SHOP, "", 200, ""),
+        ("no", "", "", "", "", "", 0, ""),
+    ] {
+        let d = Done {
+            method: m.as_bytes(),
+            path: path.as_bytes(),
+            args: args.as_bytes(),
+            cookie: cookie.as_bytes(),
+            authorization: auth.as_bytes(),
+            status,
+            location: location.as_bytes(),
+        };
+        let got = match wrote(&d) {
+            Wrote::No => "no",
+            Wrote::Saved => "saved",
+            Wrote::Ordered => "ordered",
+        };
+        assert_eq!(got, want, "{d:?}");
+    }
+}
