@@ -2,7 +2,7 @@
 //! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
 //! that is fit for a log; and what may never be stored is not, whatever stands around it.
 #![no_main]
-use cfm_cache::{key, page, set_cookie, store, wrote, Answer, Done, Line, Policies, Request, Wrote};
+use cfm_cache::{key, page, set_cookie, store, without_consent, wrote, Answer, Done, Line, Policies, Request, Wrote};
 use libfuzzer_sys::fuzz_target;
 
 fn sum(_: &[u8]) -> Option<[u8; 32]> {
@@ -38,13 +38,18 @@ fuzz_target!(|d: &[u8]| {
         let Some(p) = ps.of(b"a.test") else { continue };
         let q = Request { method: b"GET", path: at(1), args: at(2), host: at(3), cookie: at(4), accept: at(5), ..Default::default() };
         assert!(log_fit(page(p, &q)));
+        // let in with the consent hidden: none of it goes to the site
+        if page(p, &Request { hidden: true, ..q }).is_ok() {
+            let sent = without_consent(at(4)).unwrap_or(at(4).to_vec());
+            assert!(sent.split(|&c| c == b';').all(|c| !key(c.split(|&c| c == b'=').next().unwrap().trim_ascii()).starts_with(b"cmplz_")));
+        }
         // a session next to it is seen, however the rest reads
         for session in [&b"PHPSESSID=1"[..], b"wordpress_logged_in_x=1", b"__Host-my_session=1"] {
             let cookie = [at(4), b";", session].concat();
-            assert!(page(p, &Request { cookie: &cookie, ..q }).is_err());
+            assert!(page(p, &Request { cookie: &cookie, hidden: true, ..q }).is_err());
         }
         assert!(page(p, &Request { authorization: b"x", ..q }).is_err());
-        let line = set_cookie(at(6), at(7), p);
+        let line = set_cookie(at(6), at(7), p, false);
         if let Line::Site(Some(n)) = &line {
             assert!(key(n).len() <= n.len());
         }
@@ -63,7 +68,7 @@ fuzz_target!(|d: &[u8]| {
         assert!(store(&Answer { cache_control: &cc, ..a }).is_err());
         let session = b"PHPSESSID=1; path=/";
         if !at(7).split(|&c| c == b'\n').any(|l| l == session) {
-            assert!(store(&Answer { cookie: Some(&set_cookie(session, at(7), p)), ..a }).is_err());
+            assert!(store(&Answer { cookie: Some(&set_cookie(session, at(7), p, true)), ..a }).is_err());
         }
     }
 });

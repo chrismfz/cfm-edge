@@ -46,6 +46,11 @@
 //! comes while it is fetched again, for as long as someone does.
 
 //!
+//! `$cfm_cache_cookie`: the request's cookies as they are to go to the site for a page that is stored: with
+//! `cfm_cache_hide_consent on;` (http block, off by default) without the ones of the consent (Complianz' `cmplz_*`),
+//! which then keep no page out of the cache. The two go together: `on` where the configuration sends the
+//! variable (`proxy_set_header Cookie $cfm_cache_cookie;`), else one visitor's answer would be in everyone's page.
+//!
 //! `$cfm_cache_wrote`: did this request change the site (`cfm_cache::wrote`)? 1 its owner saved
 //! something, 2 a customer ordered; not found otherwise. For the log, when the answer is known.
 
@@ -58,7 +63,7 @@ use cfm_cache::{Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Requ
 use ngx::ffi::{
     NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_HIT, NGX_HTTP_CACHE_MISS, NGX_HTTP_CACHE_REVALIDATED, NGX_HTTP_CACHE_STALE,
     NGX_HTTP_CACHE_UPDATING, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
-    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
+    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
 };
 use ngx::core::Status;
 
@@ -109,9 +114,18 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// `cfm_cache_keep on` in this process' configuration.
 static KEEP: AtomicBool = AtomicBool::new(false);
 
+/// `cfm_cache_hide_consent on` in it.
+static HIDE: AtomicBool = AtomicBool::new(false);
+
 /// In a new process.
-pub fn start(keep: bool) {
+pub fn start(keep: bool, hide: bool) {
     KEEP.store(keep, Ordering::Relaxed);
+    HIDE.store(hide, Ordering::Relaxed);
+}
+
+/// `cfm_cache_hide_consent` for the module's status.
+pub fn hides() -> bool {
+    HIDE.load(Ordering::Relaxed)
 }
 
 /// # Safety
@@ -247,6 +261,7 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
             accept: &accept,
             fragment: any(&FRAGMENT),
             credential: any(&CREDENTIAL),
+            hidden: hides(),
         };
         say(out, p, version, (0, 0), cfm_cache::page(p, &q))
     }
@@ -323,6 +338,39 @@ pub unsafe extern "C" fn cfm_cache_old_v1(r: *mut c_void, secs: i64) -> c_int {
         (*c).updating_sec = secs;
     }
     1
+}
+
+/// `$cfm_cache_cookie`.
+///
+/// # Safety
+/// nginx asks for a variable of a live request.
+pub unsafe extern "C" fn cookie_variable(r: *mut ngx_http_request_t, v: *mut ngx_http_variable_value_t, _: usize) -> ngx_int_t {
+    // SAFETY: as above; the text is copied to the request's pool
+    unsafe {
+        let v = &mut *v;
+        v.set_not_found(1);
+        let all = lines(&raw const (*r).headers_in.headers.part);
+        let Some(mut c) = value(&all, "cookie", b"; ") else { return Status::NGX_OK.into() };
+        if hides() {
+            if let Some(left) = cfm_cache::without_consent(&c) {
+                c = left;
+            }
+        }
+        if c.is_empty() {
+            return Status::NGX_OK.into();
+        }
+        let to = ngx_pnalloc((*r).pool, c.len()) as *mut u8;
+        if to.is_null() {
+            return Status::NGX_ERROR.into();
+        }
+        ptr::copy_nonoverlapping(c.as_ptr(), to, c.len());
+        v.set_len(c.len() as u32);
+        v.data = to;
+        v.set_valid(1);
+        v.set_no_cacheable(1);
+        v.set_not_found(0);
+    }
+    Status::NGX_OK.into()
 }
 
 /// `$cfm_cache_wrote`.
@@ -447,12 +495,16 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             return NO_POLICY;
         };
         let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
+        let hid = hides() && {
+            let all = lines(&raw const (*r).headers_in.headers.part);
+            value(&all, "cookie", b"; ").is_some_and(|c| cfm_cache::without_consent(&c).is_some())
+        };
         let (mut tracking, mut site, mut cookie) = (0, 0, None);
         for h in lines(&raw const (*r).headers_out.headers.part) {
             if !named(h, "set-cookie") {
                 continue;
             }
-            match cfm_cache::set_cookie(str_of(&h.value), edge, p) {
+            match cfm_cache::set_cookie(str_of(&h.value), edge, p, hid) {
                 Line::Tracking => {
                     tracking += 1;
                     if strip != 0 {

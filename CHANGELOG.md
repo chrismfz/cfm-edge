@@ -18,9 +18,10 @@ Fixed / Hardened / Security / Removed**.
 - **A stored page gives nobody another visitor's cookie, whatever the rules were when it was stored**: the site's `Set-Cookie`
   lines are taken out of a copy like the tracking ones (the edge's own for this visitor stay). Until now a name that stopped counting as
   tracking came back out of the copies stored before, until they ended.
-- **The page cache lets Complianz' consent cookies (`cmplz_*`) by for a site that lists them** (NATIVE-CACHE.md):
-  by default a visitor who answered the banner still passes by it. For the request only; an answer that sets one is not
-  stored. Needs the CFM that accepts them in a site's list.
+- **`cfm_cache_hide_consent on;`: Complianz' consent cookies (`cmplz_*`) keep no page out of the page cache**, and `$cfm_cache_cookie`, the
+  request's cookies without them, for the site when a page is fetched to be stored (NATIVE-CACHE.md): what is stored is the page of a visitor
+  who did not answer. A site's session list with `cmplz_*` keeps them as they were. Off unless the config says so. The next CFM's does, and
+  **needs this cfm-edge**: upgrade cfm-edge before it, or both together.
 - **An old copy of a page at once, while a new one is fetched** (NATIVE-CACHE.md, S4), for as long as its site
   says (the policy file's `o`; nginx patch 0009), and pages with a version of their own (`v`), so
   a purge can leave a site's static files. **`$cfm_cache_wrote`**: 1 when a request saved a change

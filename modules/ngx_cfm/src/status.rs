@@ -57,7 +57,7 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     o.push_str(r#","cache":"#);
     crate::cache::status(&mut o);
     if o.pop() == Some('}') {
-        let _ = write!(o, r#","keep":{}}}"#, crate::cache::keeps());
+        let _ = write!(o, r#","keep":{},"hide_consent":{}}}"#, crate::cache::keeps(), crate::cache::hides());
     }
     if let Some(n) = crate::waf_rate::lost() {
         let _ = write!(o, r#","waf":{{"rate_lost":{n}}}"#);

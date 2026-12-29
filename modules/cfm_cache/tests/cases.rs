@@ -4,11 +4,13 @@
 //! A line: fields with a TAB between, %XX for a byte that is not printable or is a %, the last one the answer.
 //!   page    policy method path args host cookie authorization range accept flags   ok | why
 //!   set     policy edge line                                                        tracking | edge | site:<name or ?>
+//!   back    as set, of a site the visitor's consent was hidden from
+//!   send    cookie                                                                  what goes to the site without the consent | as it is
 //!   store   status length cache-control x-accel-expires x-accel-buffering vary session cookie-why    ok | why
 //!   key     name                                                                    the name as `key` has it
 //!   lifetime  ttl in s                                                               how long a page is good for, in s
-//! policy: letters s (strict), and a=name / t=name, with a comma between; flags: f (a fragment header), c (a credential one).
-use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store};
+//! policy: letters s (strict), and a=name / t=name, with a comma between; flags: f (a fragment header), c (a credential one), h (the consent is hidden from the site).
+use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store, without_consent};
 
 #[path = "../../cfm_waf/src/sha256.rs"]
 #[allow(dead_code)]
@@ -63,10 +65,10 @@ fn answer(f: &[Vec<u8>]) -> String {
             let ps = policies(&f[1]);
             ok(page(ps.of(b"a.test").unwrap(), &Request {
                 method: &f[2], path: &f[3], args: &f[4], host: &f[5], cookie: &f[6], authorization: &f[7], range: &f[8],
-                accept: &f[9], fragment: f[10].contains(&b'f'), credential: f[10].contains(&b'c'),
+                accept: &f[9], fragment: f[10].contains(&b'f'), credential: f[10].contains(&b'c'), hidden: f[10].contains(&b'h'),
             }))
         }
-        b"set" => match set_cookie(&f[3], &f[2], policies(&f[1]).of(b"a.test").unwrap()) {
+        b"set" | b"back" => match set_cookie(&f[3], &f[2], policies(&f[1]).of(b"a.test").unwrap(), f[0] == b"back") {
             Line::Tracking => "tracking".into(),
             Line::Edge => "edge".into(),
             Line::Site(n) => format!("site:{}", n.map_or("?".into(), |n| enc(&n))),
@@ -78,6 +80,7 @@ fn answer(f: &[Vec<u8>]) -> String {
                 accel_expires: &f[4], accel_buffering: &f[5], vary: &f[6], session: !f[7].is_empty(), cookie: cookie.as_ref(),
             }))
         }
+        b"send" => without_consent(&f[1]).map_or("as it is".into(), |c| enc(&c)),
         b"key" => enc(&key(&f[1])),
         b"lifetime" => lifetime(std::str::from_utf8(&f[1]).unwrap().parse().unwrap()).to_string(),
         k => panic!("{k:?}"),

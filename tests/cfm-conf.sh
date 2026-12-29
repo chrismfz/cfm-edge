@@ -607,6 +607,7 @@ http {
         location /own { add_header Set-Cookie "PHPSESSID=1; path=/"; return 200 "\$request_id\n"; }
         location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /late { if (-f $R/origin2/late) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
+        location /told { return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
     }
 }
@@ -626,6 +627,8 @@ EOF
         # the site's own cookie: the page is remembered, and the next request does not ask the cache
         sc_get /own >/dev/null; sleep 0.3
         sc_mark="$(grep -rhaE ' uri=/own ' "$R/logs" | grep -c 'mwhy="uncacheable:setcookie:PHPSESSID"' || true)"
+        # a visitor's consent (Complianz): a copy as for anyone, made without it (a CFM from before that: from the site)
+        sc_said=(-H 'Cookie: a=1; cmplz_marketing=allow'); sc_told="$(sc_two /told "${sc_said[@]}")/$(sc_get /told "${sc_said[@]}" | grep -o '\[.*' || true)"
         sc_line="$(sc_get /ad -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
         sc_in="$(sc_two /page -H 'Cookie: wordpress_logged_in_x=1')"; sc_auth="$(sc_two /page -H 'Authorization: x')"
         # (a static file is stored at its second request)
@@ -662,7 +665,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -672,6 +675,11 @@ EOF
     check "site cache: so does one that sets an ad's cookie, and the cookie is gone" test "$sc_ad/$sc_line" = copy/0
     check "site cache: never one that sets the site's own, nor a private one" test "$sc_own/$sc_priv" = site/site
     check "site cache: a page that sets the site's own is remembered ($sc_mark)" test "$sc_mark" -ge 1
+    if grep -qE '^[[:space:]]*cfm_cache_hide_consent[[:space:]]+on;' "$R/conf/nginx.conf"; then
+        check "site cache: a copy for who answered a consent banner, and the site was not told ($sc_told)" test "$sc_told" = 'copy/[a=1]'
+    else
+        check "site cache: who answered a consent banner passes by the cache ($sc_told)" test "$sc_told" = 'site/[a=1; cmplz_marketing=allow]'
+    fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
     check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"

@@ -657,3 +657,65 @@ HIT 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2,_ga=1
 HIT 2: own=1
 STALE 0 11 60 1 site=1 status:500: own=1
 BYPASS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2
+
+
+
+=== TEST 17: the consent hidden from the site: it keeps no page out, and what is stored is nobody's answer
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+    cfm_cache_hide_consent on;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        location / { return 200 "[$http_cookie]"; }
+        location /back { add_header Set-Cookie "_x=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/"; return 200 "back"; }
+    }
+--- user_files eval
+::p(["one", $::ONE])
+--- config eval
+q{
+    location = /page { content_by_lua_block { ngx.print(require("c").page()) } }
+    location /c/ {
+        rewrite ^/c(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        proxy_set_header Cookie $cfm_cache_cookie;
+        header_filter_by_lua_block { ngx.header["X-Says"] = require("c").answer(11, "", 1) }
+    }
+} . ::t(q{
+        local A = "Host: a.test\r\n"
+        local C = A .. "Cookie: a=1; cmplz_marketing=allow\r\nCookie: b=2\r\n"
+        ngx.say(body("GET /page", C), " ", body("GET /page", C .. "Cookie: wordpress_logged_in_x=1\r\n"))
+        ngx.say(body("GET /c/", C), body("GET /c/", A), body("GET /c/", A .. "Cookie: cmplz_x=1\r\n"), body("GET /c/", A .. "Cookie: b=2\r\n"))
+        for _, h in ipairs({ C, A }) do
+            local all = c.ask("GET /c/back", h)
+            ngx.say(all:match("X%-Says: ([^\r]*)"), " ", all:match("Set%-Cookie: (%S*)") or "-")
+        end
+        ngx.say(tostring(c.status().hide_consent))
+})
+--- response_body
+1 11 60 0 0 11 60 0 auth:wordpress_logged_in_x
+[a=1; b=2][][][b=2]
+1 11 60 1 -
+0 11 60 0 site=1 setcookie:_x _x=deleted;
+true
+
+
+
+=== TEST 18: not hidden: the site has the cookies, and they keep the page out
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        location / { return 200 "[$http_cookie]"; }
+    }
+--- user_files eval
+::p(["one", $::ONE])
+--- config eval
+q{
+    location = /page { content_by_lua_block { ngx.print(require("c").page()) } }
+    location /c/ { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2; proxy_set_header Cookie $cfm_cache_cookie; }
+} . ::t(q{
+        local C = "Host: a.test\r\nCookie: a=1; cmplz_marketing=allow\r\n"
+        ngx.say(body("GET /page", C), " ", body("GET /c/", C), " ", tostring(c.status().hide_consent))
+})
+--- response_body
+0 11 60 0 auth:cmplz_marketing [a=1; cmplz_marketing=allow] false
