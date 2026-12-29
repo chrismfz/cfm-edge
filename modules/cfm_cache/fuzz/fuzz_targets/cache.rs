@@ -2,7 +2,7 @@
 //! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
 //! that is fit for a log; and what may never be stored is not, whatever stands around it.
 #![no_main]
-use cfm_cache::{key, page, set_cookie, store, without_consent, wrote, Answer, Done, Line, Policies, Policy, Request, Wrote};
+use cfm_cache::{key, page, set_cookie, store, without_consent, wrote, Answer, Done, Line, Policies, Request, Wrote};
 use libfuzzer_sys::fuzz_target;
 
 fn sum(_: &[u8]) -> Option<[u8; 32]> {
@@ -53,7 +53,8 @@ fuzz_target!(|d: &[u8]| {
         }
         assert!(page(p, &Request { authorization: b"x", ..q }).is_err());
         // a trial says no to what would be let in, and the same as ever to the rest
-        let trial = Policy { trial: true, ..p.clone() };
+        let mut trial = p.clone();
+        trial.trial = true;
         assert_eq!(page(&trial, &q), page(p, &q).and(Err("trial".into())));
         let line = set_cookie(at(6), at(7), p, false);
         if let Line::Site(Some(n)) = &line {
