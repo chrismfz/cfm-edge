@@ -162,8 +162,8 @@ pub struct Matcher {
     short_n: u8, // bytes spent in states 1..4 (bounded)
     sname: [u8; 12], // the name being read in state 3 (lowercase, first 12 bytes)
     sname_len: u8,
-    prev: u64, // the last bytes of the slices before, the newest lowest; 0 before the first
-    word: bool, // the last slice ended in a `b374k` with no base64 character before it
+    tail: [u8; 5], // the last bytes of the slices before, the newest last; 0 before the first
+    word: bool,    // the last slice ended in a `b374k` with no base64 character before it
 }
 
 /// The statements a short-tag shell opens with, after `<? `.
@@ -192,7 +192,7 @@ impl Matcher {
             short_n: 0,
             sname: [0; 12],
             sname_len: 0,
-            prev: 0,
+            tail: [0; 5],
             word: false,
         }
     }
@@ -201,7 +201,7 @@ impl Matcher {
     /// marker reaches back into it, but a name right behind it is no word.
     pub fn behind(n: &Needles, before: &[u8]) -> Matcher {
         let mut m = Matcher::new(n);
-        m.prev = before.last().map_or(0, |&b| b as u64);
+        m.tail[4] = before.last().copied().unwrap_or(0);
         m
     }
 
@@ -303,10 +303,13 @@ impl Matcher {
                     }
                     hit(id, i);
                     if id == WS_B374K {
-                        // the byte before the name, in this slice or in those before
+                        // the byte before the name, in this slice or in those before.
+                        // An index, not a shift of a u64 by `i`: rustc 1.100.1 read the
+                        // shifted byte ahead of the checks around it, with any `i`, and
+                        // the worker died (2026-12-29; codegen-units = 1, as the module)
                         let before = match i.checked_sub(5) {
                             Some(j) => bytes[j],
-                            None => (self.prev >> (8 * (4 - i))) as u8,
+                            None => self.tail[i],
                         };
                         match bytes.get(i + 1) {
                             _ if b64(before) => {}
@@ -338,7 +341,8 @@ impl Matcher {
             };
         }
         for &b in &bytes[bytes.len().saturating_sub(5)..] {
-            self.prev = self.prev << 8 | b as u64;
+            self.tail.rotate_left(1);
+            self.tail[4] = b;
         }
     }
 }

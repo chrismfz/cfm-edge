@@ -22,3 +22,6 @@ serde_json = "=1.0.140"
 
 [profile.release]
 panic = "abort"
+# as ngx_cfm is built: with cargo's default the tests passed code that the
+# compiler broke in the module (`Matcher::tail`, 2026-12-29)
+codegen-units = 1
