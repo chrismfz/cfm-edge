@@ -1,6 +1,6 @@
 //! Checks of what named plugins and themes read: rules 440, 10004 to 10010, 10013, 10025
-//! and 10026, each the twin of the function of CFM's (`cfm_waf_detectors.lua`) that its
-//! text names.
+//! and 10026, each once the function of CFM's Lua that its text names (its `edge-native/0011`,
+//! `0013` says why each part is there).
 
 use std::borrow::Cow;
 

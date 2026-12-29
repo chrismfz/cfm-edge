@@ -322,6 +322,58 @@ What a large body costs in `check()` now is the rules on uploads and whole bodie
 25,000 more with another `body_scan_budget`), these rules by the Lua on one side and by the engine on the
 other: the same, but for one request with a lookup in each of two headers, of which 328 may name either.
 
+## 2026-12-29: 63 more rules without their Lua, those on a body and the CVE rules
+
+**What:** as the sections above, for the rules on a body's bytes and on `cfm_body`'s facts together with
+10001 to 10045 (CFM's `edge-native/0012-waf-body-rules` and `0013-waf-cve-rules`): one cfm-edge (1.31.11,
+engine 18), every rule at `native`, one edge with CFM's Lua before the change and two with it after; twice.
+Of a clean body the Lua ran for one in 64; of a hit always, beside the engine. In brackets: the rule
+that hits. New rows: photos of three sizes, five at once, a post with HTML, and hits.
+
+| Request | Before | After | After, again | Second run |
+|---|---:|---:|---:|---|
+| GET | 21 µs | 19 µs | 18 µs | 16 µs → 15 µs, 16 µs |
+| GET, short query | 22 µs | 20 µs | 19 µs | 21 µs → 19 µs, 20 µs |
+| GET, Greek search | 19 µs | 17 µs | 16 µs | 18 µs → 16 µs, 17 µs |
+| GET, 190-byte query | 22 µs | 20 µs | 19 µs | 26 µs → 24 µs, 25 µs |
+| GET, a long token | 25 µs | 23 µs | 22 µs | 27 µs → 25 µs, 27 µs |
+| GET, 8 KB query | 409 µs | 384 µs | 370 µs | 425 µs → 409 µs, 384 µs |
+| GET, 980 headers (609) | 90 µs | 83 µs | 82 µs | 86 µs → 81 µs, 82 µs |
+| GET, a bot of no name | 19 µs | 17 µs | 16 µs | 21 µs → 19 µs, 21 µs |
+| POST, a bot of no name (201) | 90 µs | 73 µs | 72 µs | 96 µs → 72 µs, 73 µs |
+| GET, a file of secrets (104) | 24 µs | 21 µs | 20 µs | 25 µs → 22 µs, 24 µs |
+| login, 100 bytes (501) | 50 µs | 34 µs | 33 µs | 50 µs → 32 µs, 34 µs |
+| XML-RPC call, small (512) | 41 µs | 34 µs | 33 µs | 41 µs → 32 µs, 33 µs |
+| JSON, 7 bytes | 46 µs | 29 µs | 27 µs | 45 µs → 26 µs, 28 µs |
+| Magento cart JSON | 51 µs | 33 µs | 31 µs | 44 µs → 26 µs, 28 µs |
+| form, 2 KB | 86 µs | 68 µs | 65 µs | 83 µs → 66 µs, 68 µs |
+| form, 36 KB | 589 µs | 657 µs | 594 µs | 709 µs → 660 µs, 666 µs |
+| form, 1000 fields | 267 µs | 223 µs | 236 µs | 309 µs → 261 µs, 272 µs |
+| form, 32 KB base64 | 1.11 ms | 1.03 ms | 1.23 ms | 1.09 ms → 1.08 ms, 1.22 ms |
+| JSON, 38 KB | 463 µs | 413 µs | 422 µs | 528 µs → 455 µs, 481 µs |
+| Magento REST, 32 KB | 533 µs | 487 µs | 499 µs | 530 µs → 485 µs, 469 µs |
+| upload, 9 parts | 99 µs | 68 µs | 76 µs | 89 µs → 64 µs, 66 µs |
+| multipart, 300 parts | 398 µs | 349 µs | 323 µs | 474 µs → 422 µs, 431 µs |
+| photo, 20 KB | 304 µs | 291 µs | 264 µs | 354 µs → 347 µs, 323 µs |
+| photo, 200 KB | 430 µs | 364 µs | 360 µs | 472 µs → 399 µs, 387 µs |
+| photo, 3 MB | 507 µs | 470 µs | 481 µs | 516 µs → 518 µs, 522 µs |
+| 5 photos, 20 KB each | 395 µs | 374 µs | 363 µs | 432 µs → 408 µs, 376 µs |
+| post with HTML, 30 KB | 184 µs | 162 µs | 151 µs | 210 µs → 180 µs, 180 µs |
+| a PHP file uploaded (402) | 48 µs | 41 µs | 38 µs | 47 µs → 38 µs, 40 µs |
+| PHP in a form (404) | 72 µs | 34 µs | 32 µs | 82 µs → 38 µs, 40 µs |
+
+**A small POST costs 10 to 20 µs less, a hit up to half; a GET 1 to 3 µs less or the same.** On large bodies the
+runs differ by more than the change does: the form of 32 KB base64 reads 1.03 and 1.23 ms on two edges
+with the same Lua. It is `check()` alone: what the engine takes to read the body while it passes is in
+neither column, and did not change.
+
+**The verdicts:** about 200,000 requests on the two groups together, and 340,000 on them apart before they were
+joined (CFM's recorded ones, changed copies of them, uploads and code put together at random; sent whole,
+chunked, and handed over as a POST put back after a challenge), these rules by the old Lua on one side: no
+difference but in the uploads that `NATIVE-WAF.md`, "How it ended", lists, in a body with its own delimiter in a
+file (420 blocks it), and of several files that hit, which one is named. The comparison found one mistake in
+the change itself, which no test of CFM's had seen (where the held blocks begin); it is fixed and tested there.
+
 ## Earlier readings
 
 | Date | What | Result |

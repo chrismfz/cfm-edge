@@ -1,7 +1,7 @@
 //! What cfm_body says of a body, read whole, in its one line (`$cfm_body_facts`): rules 418,
-//! 419 and 420, the twins of `detect_body_facts_past` and `detect_body_facts_disguise` in
-//! CFM's `cfm_waf_detectors.lua`, which say why each counts what it does. The caller gives
-//! the line it read itself.
+//! 419 and 420, what `detect_body_facts_past` and `detect_body_facts_disguise` were in CFM's
+//! `cfm_waf_detectors.lua` (`edge-native/0012-waf-body-rules` there says why each counts what
+//! it does). The caller gives the line it read itself.
 
 use std::borrow::Cow;
 
@@ -61,7 +61,7 @@ fn part(t: &[u8]) -> Option<Part<'_>> {
     Some(p)
 }
 
-/// `parse_body_facts`; None: not reported.
+/// The line as `$cfm_body_facts` has it; None: not reported.
 fn read(line: &[u8]) -> Option<Facts<'_>> {
     let blank = |c: &u8| crate::tf::lua_space(*c);
     let mut f = Facts::default();

@@ -855,6 +855,20 @@ only a host and a URI cannot be judged. The classes:
 - **Anything else is a bug** in a check or in the scanner, and stops the
   promotion.
 
+**How it ended (2026-12-29), before the Lua went.** On the 8 nodes no line of a disagreement of any
+rule on a body from 2026-12-25 on. On uploads made badly on purpose the two do differ, and a real
+PHP (`php -S`) said who is right, on 80,000 of them: every file that PHP stored was read by the
+engine as it stands (`modules/cfm_waf/tests/odd_uploads.rs`, which fails on one that it misses):
+
+| What | Lua | engine | PHP |
+|---|---|---|---|
+| a part with an empty or refused name, one behind it, a Content-Type that is not `multipart/form-data` (402, 412, 415, 426) | a file | none | stores none: the engine |
+| a part with a `filename` and no `name` (415) | passed over | a file | stores it: the engine |
+| a file shorter than the 64 bytes that 412 looks at | read on into the next part | its own bytes | the engine |
+| code in an archive's bytes (426) | looked at 32 KB of it | does not look into an archive | no code there runs; as designed |
+
+No browser and no HTTP library sends one of these.
+
 Stage 1 only (`native_source[402] = "shadow"`). 402 is block and armed, so
 stage 3 waits for a week of fleet parity in which:
 
@@ -1418,6 +1432,16 @@ not answer. In this order:
    and a rule that the engine did not report (`nr=`, an error, no engine) has an answer of
    its own.
 4. **CFM: the Lua goes, a group of rules at a time**, each with its record in `edge-native/`.
+
+**Where step 4 stands (2026-12-29).** 129 rules have no Lua any more: those on a request's path,
+headers and query, those that read the query with the start of a body (CFM's `edge-native/0008`,
+`0010`, `0011`), and since `0012` every rule on a body's bytes (401 to 405, 412, 414 to 417, 426, 431,
+434, 436 to 439) with 418 to 420, and since `0013` the 43 CVE rules. Left are 501, 502 and 512, which count.
+The phases and "As built" sections in this file tell how each rule came to be: where they say
+"its twin" or "what stays in the Lua" of one of these, the first is gone, and the second still
+holds. For them there is no comparison, no `native_source`, and no `past=1` that waits for a
+reader. The Lua as it was is kept in `modules/cfm_waf/tests/frozen_*.lua`: a change to a check that
+is not meant to change what a rule says is compared with it (`make test-rust`).
 
 **The limits** (32 KB of a body, 8 KB of a query) are the Lua's, kept so that the two could
 be compared. A rule made of strings can search the whole body today (`"scope": "whole"`),

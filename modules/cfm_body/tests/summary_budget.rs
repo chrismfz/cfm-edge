@@ -482,8 +482,8 @@ fn rank_0_is_the_part_rule_419_blocks_on() {
     assert_eq!(f.parts[1].rank(), 0, "the disguised shell");
 }
 
-/// The class, extension, `~mm` and content markers a token says, as CFM's
-/// parse_body_facts reads them, run through rule 419.
+/// The class, extension, `~mm` and content markers a token says, as
+/// cfm_waf's facts.rs reads them, run through rule 419.
 fn token_rule419(t: &str) -> bool {
     let t = t.split("!name:").next().unwrap();
     let f: Vec<&str> = t.splitn(6, ':').collect();

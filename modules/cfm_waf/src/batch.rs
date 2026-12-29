@@ -1,6 +1,7 @@
 //! Rules 10011 and 10042: WordPress's REST batch route (`wp2shell_batch_request`,
 //! `detect_cve_wp2shell`, `detect_cve_wp2shell_shape`, `wp2shell_core_route` and
-//! `wp2shell_oversize` of CFM's `cfm_waf_detectors.lua`).
+//! `wp2shell_oversize` of CFM's Lua, which it took out: its
+//! `edge-native/0013-waf-cve-rules` says why each part is there).
 
 use crate::checks::Said;
 use crate::fields::From;

@@ -77,7 +77,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   Content-Type changed after the body came, no hit in parts PHP may read
   otherwise (`glued=1`), or the request's budget spent
   (4 MB of matching, about 5 to 10 ms at worst; 20 MB for the rules the
-  Lua asks, whose request may have 512 KB of headers and 32 KB of body). Its Lua twin decides. A rule is
+  Lua asks, whose request may have 512 KB of headers and 32 KB of body). Rule 614 says so, and where a rule still has a Lua twin that decides. A rule is
   never in `nr=` and hit in the window; one with `"scope": "whole"` may also
   have a `past=1` hit, next to either.
 - **Per request** it keeps the body's first bytes, in the same body filter as
@@ -93,7 +93,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   version; `int cfm_waf_loaded_v1(const unsigned char *set, size_t len,
   unsigned id)` is 1 only for this worker's own set (`set` NULL: whichever it
   has) and an id it runs, and 2 for one whose mode is `disabled`. The Lua
-  trusts a hit only then, and runs its twin otherwise.
+  trusts a hit only then; otherwise the rule's Lua twin runs, where it still has one.
 - **The rules the Lua asks** (`"phase": "request"`, since engine 7,
   [`NATIVE-WAF-REQUEST.md`](../../NATIVE-WAF-REQUEST.md)) are never in the line.
   The Lua asks them all in one call at the start of its own rules:

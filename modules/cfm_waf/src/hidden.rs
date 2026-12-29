@@ -1,7 +1,8 @@
 //! PHP that hides the names of the functions it calls: rules 431 and 436, twins of
 //! `detect_php_char_pool_obfuscation` and `detect_php_decode_chain` in CFM's
-//! `cfm_waf_detectors.lua`. What each shape is there for is said there; a change
-//! goes into both. `tests/hidden.rs` runs the two side by side.
+//! `cfm_waf_detectors.lua`. What each shape is there for is said there: CFM
+//! has it in `edge-native/0012-waf-body-rules` since that Lua went (2026-12-29), and
+//! `tests/hidden.rs` runs the frozen copy beside this.
 //!
 //! `decode_chain` reads a value the rule lowercased, `char_pool` one as it was
 //! sent: PHP's variables have a case.

@@ -1,7 +1,8 @@
 //! Checks of uploads and of a multipart body as a whole: the endpoints of plugins that keep
 //! what they are sent (rules 10001 to 10003, 10014, 10016 and 10044) and what of PHP's own
-//! reading of a body is attacked (10021, 10022, 10024, 10031 and 10033). Each is the twin of
-//! the function of CFM's (`cfm_waf_detectors.lua`) that its text names.
+//! reading of a body is attacked (10021, 10022, 10024, 10031 and 10033). Each was the function
+//! of CFM's Lua that its text names (its `edge-native/0013-waf-cve-rules` says why each part is
+//! there).
 
 use std::ops::Range;
 

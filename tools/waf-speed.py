@@ -16,6 +16,7 @@ import os
 import random
 import statistics
 import sys
+import urllib.parse
 
 http.client._MAXHEADERS = 2000
 random.seed(7)
@@ -41,6 +42,20 @@ def multipart(parts):
     for i, (extra, content) in enumerate(parts):
         out += b'--b1\r\nContent-Disposition: form-data; name="f%d"%s\r\n\r\n%s\r\n' % (i, extra, content)
     return out + b"--b1--\r\n"
+
+
+JPEG = b'; filename="a.jpg"\r\nContent-Type: image/jpeg'
+SHELL = b"<?php if (isset($_POST['c'])) { echo shell_exec($_POST['c']); } ?>\n"
+ARTICLE = ('<!-- wp:paragraph --><p class="has-text">Lorem ipsum dolor sit amet, <strong>consectetur</strong> '
+           '<a href="https://www.example.gr/a?b=1&amp;c=2">adipiscing</a> elit, 100% &euro;5.</p><!-- /wp:paragraph -->\n')
+
+
+def photo_bytes(n):
+    return b"\xff\xd8\xff\xe0" + random.randbytes(n)
+
+
+def photo(n):
+    return multipart([(JPEG, photo_bytes(n))])
 
 
 def b64(n):
@@ -82,9 +97,13 @@ CASES = {
     "upload, 9 parts": ("/contact-us/",
                         multipart([(b"", b"abc")] * 8 + [(b'; filename="a.pdf"', b"%PDF-1.4 x" * 200)]), MULTI),
     "multipart, 300 parts": ("/contact-us/", multipart([(b"", b"v")] * 300), MULTI),
-    "photo, 200 KB": ("/wp-admin/async-upload.php",
-                      multipart([(b'; filename="a.jpg"\r\nContent-Type: image/jpeg',
-                                  b"\xff\xd8\xff\xe0" + random.randbytes(200000))]), MULTI),
+    "photo, 20 KB": ("/wp-admin/async-upload.php", photo(20000), MULTI),
+    "photo, 200 KB": ("/wp-admin/async-upload.php", photo(200000), MULTI),
+    "photo, 3 MB": ("/wp-admin/async-upload.php", photo(3000000), MULTI),
+    "5 photos, 20 KB each": ("/contact-us/", multipart([(JPEG, photo_bytes(20000)) for _ in range(5)]), MULTI),
+    "post with HTML, 30 KB": ("/wp-json/wp/v2/posts/1", json.dumps({"content": ARTICLE * 60}).encode()[:30000], JSON),
+    "a PHP file uploaded": ("/contact-us/", multipart([(JPEG, SHELL)]), MULTI),
+    "PHP in a form": ("/contact-us/", b"a=1&code=" + urllib.parse.quote_plus(SHELL).encode(), FORM),
 }
 NAMES = ("lua", "shadow", "native")
 

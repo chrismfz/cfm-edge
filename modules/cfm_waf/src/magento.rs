@@ -1,7 +1,7 @@
 //! Checks of what Magento reads: rules 10027 and 10028 (CVE-2026-48356, "PolyShell"), 10038
 //! (CVE-2024-34102, "CosmicSting") and 10039 to 10041 (CVE-2025-54236, "SessionReaper"),
-//! the twins of the functions of CFM's (`cfm_waf_detectors.lua`) their texts name. Why each
-//! name and route is one is said there; a change goes into both.
+//! once the functions of CFM's Lua their texts name. Why each name and route is one is said
+//! there (CFM's `edge-native/0013-waf-cve-rules`).
 //!
 //! Magento finds a parameter by its name without the `_`, in any case, in whatever its web
 //! API is sent: so the names in a call are read once for all of these rules ([`Call`]).

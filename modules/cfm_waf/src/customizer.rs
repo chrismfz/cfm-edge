@@ -1,6 +1,7 @@
-//! Rule 10045, `detect_cve_yootheme_customizer` of CFM's `cfm_waf_detectors.lua`: a change of
-//! YOOtheme Pro's customizer that names a function to call, or that a guest sends, and the
-//! page that gives a guest its token. What is read, and why so, is at that function.
+//! Rule 10045, `detect_cve_yootheme_customizer` of CFM's Lua: a change of YOOtheme Pro's
+//! customizer that names a function to call, or that a guest sends, and the page that gives a
+//! guest its token. What is read, and why so, is at that function, in CFM's
+//! `edge-native/0013-waf-cve-rules`.
 
 use std::borrow::Cow;
 

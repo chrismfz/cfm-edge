@@ -1,8 +1,7 @@
 //! The other rules on a request's line and headers (`src/heads.rs`, and what of them is
 //! data): 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 to 609, 613, 10012, 10023 and
-//! 10032, by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua they are, or
-//! were (`frozen_request.lua`: CFM took all but the last three out), twins of, on made-up
-//! requests, and `fixtures/heads.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1` writes
+//! 10032, by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua they were, which
+//! CFM took out (`frozen_request.lua`, `frozen_cve.lua`), on made-up requests, and `fixtures/heads.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1` writes
 //! it anew, CFM's tests hold copies). And `fixtures/line_cfm.tsv`.
 use cfm_waf::{Asked, RuleSet};
 use lua::Gen;

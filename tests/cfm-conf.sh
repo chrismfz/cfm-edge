@@ -388,21 +388,22 @@ raw cut     'POST /cut HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100000\r
 check "a traffic mix through CFM's config: every request answered${mix_fail:+ (not:$mix_fail)}" test -z "$mix_fail"
 
 if [ -n "${WAF_RULES:-}" ]; then
-    # Rule 416 through CFM's Lua with the engine in shadow: a PHP file posted
-    # raw to a *.php (cfm.lua reads that body), and a plain one. Both engines
-    # agree, so no kind=waf_parity line; a disagreement is a real one.
+    # Rule 416 through CFM's Lua: a PHP file posted raw to a *.php (cfm.lua reads
+    # that body), and a plain one. The engine's answer is the only one there is. As a
+    # visitor behind a proxy: CFM asks no WAF about a client on loopback.
     printf '<?php system($_GET["c"]); ?>' >"$R/raw.php"
+    waf_codes=""
     for p in 9080 9043; do
         u="$([ $p = 9043 ] && echo https || echo http)://example.com:$p"
-        curl -sk -o /dev/null --max-time 10 --resolve example.com:$p:127.0.0.1 \
-            -H 'Content-Type: application/octet-stream' --data-binary "@$R/raw.php" "$u/up.php" || true
-        curl -sk -o /dev/null --max-time 10 --resolve example.com:$p:127.0.0.1 \
-            -H 'Content-Type: application/octet-stream' --data-binary 'hello' "$u/up.php" || true
+        for b in "@$R/raw.php" hello; do
+            waf_codes="$waf_codes $(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.9' --resolve example.com:$p:127.0.0.1 \
+                -H 'Content-Type: application/octet-stream' --data-binary "$b" "$u/up.php" || true)"
+        done
     done
+    echo "  /up.php (http: PHP, plain; https: the same) ->$waf_codes"
     sleep 0.5
     sed 's/^/  hits  /' "$R/logs/waf_hits.log" 2>/dev/null | cut -c1-200
-    # Positive evidence first: the engine read both bodies and answered,
-    # so the parity check below compared something. On the HTTP/1.1
+    # The engine read both bodies and answered. On the HTTP/1.1
     # listener: on :9043 (h2) this test's request to a *.php reaches no
     # origin before its body is read (the facts say partial=1 bytes=0), so
     # there is rightly no line there ("not reported").
@@ -410,7 +411,8 @@ if [ -n "${WAF_RULES:-}" ]; then
         grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1 .*416:PHP_FILE;t=raw_head;' "$R/logs/waf_hits.log"
     check "native WAF: the plain body hit nothing (done=1, no hit)" \
         grep -qE '^POST /up\.php v=1 set=[0-9a-f]{12} done=1$' "$R/logs/waf_hits.log"
-    check "native WAF: rule 416 in shadow agrees with the Lua (no kind=waf_parity)" \
+    check "native WAF: CFM refuses the one and not the other" bash -c '[[ "$1" =~ ^\ 403\ 50[0-9]\  ]]' _ "$waf_codes"
+    check "native WAF: no rule that still has its Lua differs from it (no kind=waf_parity)" \
         bash -c "! grep -h 'kind=waf_parity ' '$R'/logs/*.log"
 fi
 

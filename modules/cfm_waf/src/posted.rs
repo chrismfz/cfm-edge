@@ -1,6 +1,6 @@
 //! Checks that go by a request's fields as PHP registers them ([`crate::fields`]): rules
-//! 10017 to 10020, 10029, 10030, 10034 to 10037 and 10043, each the twin of the function of
-//! CFM's (`cfm_waf_detectors.lua`) that its text names.
+//! 10017 to 10020, 10029, 10030, 10034 to 10037 and 10043, each once the function of CFM's Lua
+//! that its text names (its `edge-native/0013-waf-cve-rules` says why each part is there).
 
 use std::borrow::Cow;
 
