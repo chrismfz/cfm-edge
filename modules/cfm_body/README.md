@@ -68,8 +68,8 @@ an archive from the point where the body's own delimiter stands inside it, and
 from there a bare `<?=` counts in an image too. Images are scanned: a PNG or GIF with PHP
 after its header is a known webshell shape.
 
-Three rules from the fleet's `kind=parts` reading (2026-12-15, 8 nodes) sit
-on top:
+Four rules, three of them from the fleet's `kind=parts` reading (2026-12-15, 8
+nodes), sit on top:
 
 - **A script's name outranks the magic.** A `.php` (`.phtml`, `.php5`,
   `.phar`, `.inc`, `.shtml`, `.cgi`, `.pl`, `.asp`, `.jsp`, `.htaccess`, ...),
@@ -89,8 +89,18 @@ on top:
   the reading's `php_echo` hits in such files were chance bytes in
   compressed data, while `<?=`$_GET[c]`?>` behind a PNG header has no other
   marker at all. The strong markers (`<?php`, `system(`, ...) count as they
-  are. This is the one place where this scanner and the Lua shadow scan
-  differ on purpose.
+  are. The Lua shadow scan counts
+  the bare needle there on purpose.
+- **PostScript (`%!PS`; `.eps`, `.ps`, an old `.ai`) and a uuencoded file
+  (`begin 644 name`; `.uu`, `.uue`)** are classes of their own, `ps` and `uu`,
+  not `text`: the alphabet of ASCII85 and of uuencode has `<`, `?` and `=`, so
+  each MB of ASCII85 holds 1.6 `<?=` by chance, 0.10 that PHP follows and 0.11
+  `php_short` (uuencode: 3.7, 0.23 and up to 0.38). The marks stay on the line;
+  rule 418 counts these two only next to a call or a superglobal (`ENCODED`).
+  By chance it still blocks about one such file of 1 MB in 200 (it was four in
+  five), and one of 20 MB in ten. Only an uploaded file whose first line and
+  last extension agree has the class, with no script extension in its name
+  (`magic::encoded_name`); a field, a raw body and any other name are `text`.
 - **A raw MPEG audio frame** (an mp3 with no ID3 tag, Layer III or II) is
   `mp3`, not `bin`: the reading's one false `~mm`. Layer I is left out, as
   `FF FE` is also a UTF-16LE byte-order mark.

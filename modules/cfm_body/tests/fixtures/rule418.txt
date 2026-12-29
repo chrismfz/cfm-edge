@@ -2,7 +2,9 @@
 # body_facts_past_enforced) on one FILE part with a marker past the window, the
 # condition cfm_body lists first among files 419 does not block on
 # (cfm_body::rule418). Written by CFM's Lua, 2026-12-22, for every class with
-# 23 sets of markers; when the Lua's rule changes, write it again.
+# 23 sets of markers. That Lua is gone (2026-12-29): cfm_waf's src/facts.rs has the
+# rule and runs these lines too (tests/upload_cfm.rs). `ps` and `uu` (text in
+# ASCII85 or uuencoded) were written by hand, with a short tag next to a call.
 #
 # class  hits(comma-separated)  expect(1|0)
 jpeg      php_tag                    1
@@ -603,3 +605,53 @@ php       system,sg_get              0
 php       b64_decode                 0
 php       php_obj                    0
 php       union_select               0
+ps        php_tag                    1
+ps        php_echo                   0
+ps        php_short                  0
+ps        php_echo,sg_get            1
+ps        php_echo,system            1
+ps        php_echo_pct               1
+ps        php_echo_pct,eval          1
+ps        php_short,system,sg_get    1
+ps        php_tag_pct                1
+ps        php_tag_json               1
+ps        php_tag_json2              1
+ps        ws_b374k                   1
+ps        ws_c99                     1
+ps        ws_r57                     1
+ps        ws_indoxploit              1
+ps        ws_0byt3m1n1               1
+ps        ws_weevely                 1
+ps        system                     0
+ps        sg_get                     0
+ps        system,sg_get              0
+ps        b64_decode                 0
+ps        php_obj                    0
+ps        union_select               0
+ps        php_short,system           1
+ps        php_short,sg_get           1
+uu        php_tag                    1
+uu        php_echo                   0
+uu        php_short                  0
+uu        php_echo,sg_get            1
+uu        php_echo,system            1
+uu        php_echo_pct               1
+uu        php_echo_pct,eval          1
+uu        php_short,system,sg_get    1
+uu        php_tag_pct                1
+uu        php_tag_json               1
+uu        php_tag_json2              1
+uu        ws_b374k                   1
+uu        ws_c99                     1
+uu        ws_r57                     1
+uu        ws_indoxploit              1
+uu        ws_0byt3m1n1               1
+uu        ws_weevely                 1
+uu        system                     0
+uu        sg_get                     0
+uu        system,sg_get              0
+uu        b64_decode                 0
+uu        php_obj                    0
+uu        union_select               0
+uu        php_short,system           1
+uu        php_short,sg_get           1

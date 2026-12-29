@@ -277,6 +277,24 @@ fn rule_419_is_cfm_bodys() {
     assert!(n >= 110, "{n} rows");
 }
 
+/// The same of 418's block: the tag CFM blocks for is a file's, and not a call's (`_SG_`).
+#[test]
+fn rule_418_is_cfm_bodys() {
+    let set = load(&[418]);
+    let mut n = 0;
+    for l in include_str!("../../cfm_body/tests/fixtures/rule418.txt").lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let marks = f[1].replace(',', "+");
+        let past = f[1].split(',').next().unwrap();
+        let line = format!("enc=mp bytes=90000 n=1 closed=1 past=1 pm=1 F:f:-:-:{}:89000!{marks}+past_{past} us=1", f[0]);
+        let a = set.ask(&Asked { method: b"POST", uri: Some(b"/"), body: Some(b"x"), facts: Some(line.as_bytes()), ..Asked::default() });
+        let blocks = a.hits.iter().any(|h| h.tag.ends_with("_FILE") && !h.tag.contains("_SG_"));
+        assert_eq!(blocks, f[2] == "1", "{l}: {line} {:?}", a.hits);
+        n += 1;
+    }
+    assert!(n >= 640, "{n} rows");
+}
+
 /// CFM's account takeover asks of an uploaded file what rule 419 does: would a web server run it?
 #[test]
 fn cfms_other_list_of_scripts() {

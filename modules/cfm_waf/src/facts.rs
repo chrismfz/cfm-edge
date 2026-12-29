@@ -121,6 +121,9 @@ const BINARY: [&str; 15] = [
 ];
 /// ... and what else `bf_binary` takes for one: the last six only in a field.
 const BYTES: [&str; 9] = ["bin", "elf", "exe", "zip", "gzip", "bzip2", "xz", "rar", "7z"];
+/// Text in an alphabet that has `<?=` in it (`cfm_body::ENCODED`): the short tags stand there by
+/// chance, as in bytes.
+const ENCODED: [&str; 2] = ["ps", "uu"];
 
 fn one_of(l: &[&str], v: &[u8]) -> bool {
     l.iter().any(|x| x.as_bytes() == v)
@@ -136,12 +139,23 @@ impl Part<'_> {
         one_of(&BINARY, self.class) || one_of(&BYTES[..if self.file { 3 } else { 9 }], self.class)
     }
 
+    fn encoded(&self) -> bool {
+        one_of(&ENCODED, self.class)
+    }
+
     /// `bf_first_evidence`: the first mark that PHP stands here; in bytes `<?=` is one only
-    /// next to a call or a superglobal, and `php_short` only where the caller says.
+    /// next to a call or a superglobal, and `php_short` only where the caller says; in an encoded
+    /// text `<?=` and `php_short` only next to one.
     fn php(&self, short: bool, of: impl Fn(&&str) -> bool) -> Option<&'static str> {
-        let echo = || !self.binary() || first(&self.marks, &CALLS).or(first(&self.marks, &SENT)).is_some();
+        let beside = || first(&self.marks, &CALLS).or(first(&self.marks, &SENT)).is_some();
+        let chance = |m: &str| match m {
+            "php_echo" => self.binary() || self.encoded(),
+            "php_echo_pct" => self.binary(),
+            "php_short" => self.encoded(),
+            _ => false,
+        };
         let there = |m: &&str| self.marks.contains(&m.as_bytes()) && (short || *m != "php_short") && of(m);
-        PHP.iter().copied().find(|m| there(m) && (!matches!(*m, "php_echo" | "php_echo_pct") || echo()))
+        PHP.iter().copied().find(|m| there(m) && (!chance(m) || beside()))
     }
 }
 

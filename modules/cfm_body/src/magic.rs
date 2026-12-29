@@ -36,13 +36,17 @@ pub enum Class {
     Xml,
     Svg,
     Html,
+    /// PostScript (`.eps`, `.ps`, an old `.ai`): text whose images are ASCII85.
+    Ps,
+    /// A uuencoded file.
+    Uu,
     Text,
     Bin,
     Empty,
 }
 
 impl Class {
-    pub const ALL: [Class; 30] = [
+    pub const ALL: [Class; 32] = [
         Class::Zip,
         Class::Gzip,
         Class::Bzip2,
@@ -70,6 +74,8 @@ impl Class {
         Class::Xml,
         Class::Svg,
         Class::Html,
+        Class::Ps,
+        Class::Uu,
         Class::Text,
         Class::Bin,
         Class::Empty,
@@ -105,6 +111,8 @@ impl Class {
             Class::Xml => "xml",
             Class::Svg => "svg",
             Class::Html => "html",
+            Class::Ps => "ps",
+            Class::Uu => "uu",
             Class::Text => "text",
             Class::Bin => "bin",
             Class::Empty => "empty",
@@ -239,9 +247,46 @@ pub fn classify(head: &[u8]) -> Class {
     }
     if ctrl {
         Class::Bin
+    } else if s.starts_with(b"%!ps") {
+        Class::Ps
+    } else if uuencoded(s) {
+        Class::Uu
     } else {
         Class::Text
     }
+}
+
+/// `begin 644 name`: the first line of a uuencoded file (three or four octal digits).
+fn uuencoded(s: &[u8]) -> bool {
+    let Some(mode) = s.strip_prefix(b"begin ") else {
+        return false;
+    };
+    let n = mode.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
+    matches!(n, 3 | 4) && mode.get(n) == Some(&b' ')
+}
+
+/// A file name that says what the first line does (`Ps`, `Uu`), with no script
+/// extension anywhere in it (`a.php2.eps`, `a.php;.eps`). Any case. Not a name
+/// over 255 bytes: its front may be cut off, and no file has one.
+pub fn encoded_name(class: Class, basename: &[u8]) -> bool {
+    let n = basename.to_ascii_lowercase();
+    let mut comps = n.rsplit(|&c| c == b'.');
+    let ext = comps.next().unwrap_or_default();
+    let says = match class {
+        Class::Ps => matches!(ext, b"eps" | b"epsf" | b"epsi" | b"ps" | b"ai"),
+        Class::Uu => matches!(ext, b"uu" | b"uue"),
+        _ => false,
+    };
+    let script = |c: &[u8]| {
+        let l = c.iter().take_while(|b| b.is_ascii_alphanumeric()).count();
+        let word = std::str::from_utf8(&c[..l]).unwrap_or_default();
+        ext_group(word) == Some(Group::Script)
+    };
+    // the first component is the name itself: `php.eps`, `inc.eps`
+    let inner: Vec<&[u8]> = comps.collect();
+    says && basename.len() <= 255
+        && !inner.is_empty()
+        && !inner.iter().rev().skip(1).any(|c| script(c))
 }
 
 /// The group an extension promises (lowercase, without the dot).
