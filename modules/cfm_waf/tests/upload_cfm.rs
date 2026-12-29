@@ -299,3 +299,35 @@ fn cfms_other_list_of_scripts() {
         assert!(theirs.contains(&n.as_str()), "{n}");
     }
 }
+
+/// How far each reads: what it looks for at the very end of that, and a byte further on.
+#[test]
+fn how_far() {
+    let (set, needles) = (load(&RULES), Needles::new());
+    let (form, text) = ("multipart/form-data; boundary=b", "text/plain");
+    // 60 bytes of 439's: 4 `^`, 4 `.`, 10 `(` and no more
+    let numbers = format!("((((((((((1^1^1^1^1.1.1.1.1{}", ")".repeat(33));
+    let hidden = "eval(base64_decode(gzinflate(";
+    let sent = "$_POST <?php eval(";
+    let cases = [
+        (402, form, 2048, "<?php"),
+        (403, form, 8192, hidden),
+        (404, text, 2048, sent),
+        (405, text, 8192, hidden),
+        (417, text, 32768, sent),
+        (431, text, 2048, "$p[1].$p[2].$p[3]"),
+        (434, text, 2048, "$_GET[c]("),
+        (436, text, 2048, "strrev(hex2bin(gzinflate("),
+        (437, text, 2048, r"\x3c\x3fphp"),
+        (438, text, 2048, " PD9waHA"),
+        (439, text, 2048, &numbers),
+    ];
+    for (id, ct, far, what) in cases {
+        for (more, hit) in [(0, true), (1, false)] {
+            let mut body = vec![b' '; far - what.len() + more];
+            body.extend_from_slice(what.as_bytes());
+            let r = Req { method: "POST".into(), cts: vec![ct.into()], body };
+            assert_eq!(told(&set, &needles, &r).0.contains_key(&id), hit, "{id}: {more} past {far}");
+        }
+    }
+}
