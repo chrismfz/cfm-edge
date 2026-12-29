@@ -401,6 +401,29 @@ cost only the sampled requests, and the first quartile leaves those out. What we
 **The verdicts:** 9,398 to 16,217 requests a run on a running edge, bursts of logins from IPv4 and IPv6 clients among them, and
 480,000 random ones in an independent review: no difference.
 
+## 2026-12-29: 34,697 labelled requests, the engine against the last Lua that had every rule
+
+**What:** BlazeHTTP's 658 attacks and 33,219 benign requests and GoTestWAF's 679 and 141, each as a request of its
+own. On one side a running cfm-edge (engine 18) with CFM as it was that day, where no rule has a Lua. On the other
+CFM's Lua of the evening before, the last that had them, by the runner of that time (LuaJIT, no nginx). The rules and their modes were the same.
+
+| | requests | the engine | the Lua |
+|---|---:|---:|---:|
+| BlazeHTTP, attacks caught (block or challenge) | 657 | 221 (33.6 %) | 221 |
+| of them blocked | | 126 (19.2 %) | 126 |
+| BlazeHTTP, benign held up | 33,219 | 203 (0.61 %) | 204 |
+| GoTestWAF, attacks caught | 678 | 156 (23.0 %) | 156 |
+| of them blocked | | 30 (4.4 %) | 30 |
+| GoTestWAF, benign held up | 141 | 1 | 1 |
+
+(One attack of each is refused by nginx itself.)
+
+**One decision differs:** a benign POST in protobuf, whose body the edge does not read and the runner did. Five more
+requests got a hit that only logs, of rules the Lua never had or the runner did not run.
+
+**What it does not show:** how good the rules are. That is the first column, and cfm's `docs/waf.md` ("Labelled
+corpora") reads it. The move changed nothing in it, which was the point. `make waf-corpus` runs it again.
+
 ## Earlier readings
 
 | Date | What | Result |

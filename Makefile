@@ -31,6 +31,8 @@
 #                     (TEST_NGINX_JOBS= cases at a time, default 4 per CPU)
 #   make bench-waf    CFM's WAF check on the .deb: its time, and with BASE_DIR= (another
 #                     cfm checkout) the same verdicts as there (BENCHMARKS.md, CFM_DIR=)
+#   make waf-corpus   what CFM's WAF catches of labelled attacks, and holds up that is none
+#                     (BlazeHTTP, GoTestWAF; cfm's docs/waf.md)
 #   make lint         bash -n + shellcheck + py_compile
 #   make fuzz-body    libFuzzer + ASan on the cfm_body parser (FUZZ_SECONDS=)
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
@@ -125,7 +127,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-geo fuzz-fp fuzz-syn fuzz-waf test-rust bench-waf
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-geo fuzz-fp fuzz-syn fuzz-waf test-rust bench-waf waf-corpus
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -303,6 +305,11 @@ cfm-conf-el8 cfm-conf-el9 cfm-conf-el10: ## CFM's real edge config + Lua on that
 # A measurement, not a gate: nothing else runs it, and the machine should be quiet.
 bench-waf: ## CFM's WAF check on the .deb in dist/deb: with BASE_DIR= (another cfm checkout) the same verdicts, then the times (BENCHMARKS.md; CFM_DIR=, BASE_BIN=, ONLY=, SEED=, SECS=)
 	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb $(if $(BASE_DIR),waf-verdict) waf-speed
+
+# What the WAF catches of labelled attacks, and what it holds up that is none (docs/waf.md in cfm).
+waf-corpus: ## BlazeHTTP's and GoTestWAF's labelled requests against CFM's WAF on the .deb in dist/deb (fetched once; go; CFM_DIR=, BASE_DIR= / BASE_BIN= names what changed, CORPUS=blazehttp|gotestwaf, OUT_DIR=)
+	corpora="$$(tools/waf-corpora.sh $(CORPUS))" && \
+	  CORPORA="$$corpora" IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb waf-corpus
 
 lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, waf-tolerance and check-deps tests
 	for f in tools/*.sh tests/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do bash -n "$$f"; done

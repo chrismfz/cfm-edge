@@ -4,6 +4,7 @@
 #
 #   waf-bench.sh speed   /path/to/cfm [/path/to/another-cfm]    tools/waf-speed.py
 #   waf-bench.sh verdict /path/to/cfm  /path/to/another-cfm     tools/waf-verdict.py
+#   waf-bench.sh corpus  /path/to/cfm [/path/to/another-cfm]    tools/waf-corpus.py
 #
 # The other checkout is what it was before: `git worktree add ../cfm-base origin/main`.
 # BASE_BIN=/path/to/cfm-edge: that binary runs it (default the installed one), for a change
@@ -20,17 +21,21 @@
 #
 # ONLY='GET;login'  speed: only the requests with one of these in their name
 # SEED=1 SECS=30    verdict: which random requests, and for how long
+# CORPORA='DIR DIR' corpus: the labelled requests (tools/waf-corpora.sh gets them; `make waf-corpus`)
+# OUT=DIR           corpus: a line for every request, in there
 #
 # It FAILS when it cannot measure what it says: no rule loaded, a rule left out, an error in
 # an edge's log, nothing to compare with.
 set -euo pipefail
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 
-usage="usage: $0 speed /path/to/cfm [/path/to/another-cfm] | $0 verdict /path/to/cfm /path/to/another-cfm"
+usage="usage: $0 speed|corpus /path/to/cfm [/path/to/another-cfm] | $0 verdict /path/to/cfm /path/to/another-cfm"
 WHAT="${1:?$usage}"
 CFM="${2:?$usage}"
 BASE="${3:-}"
-case "$WHAT:$BASE" in speed:*|verdict:?*) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case "$WHAT:$BASE" in speed:*|corpus:*|verdict:?*) ;; *) echo "$usage" >&2; exit 2 ;; esac
+read -rd '' -a corpora <<<"${CORPORA:-}" || true
+if [ "$WHAT" = corpus ] && [ -z "${corpora[*]}" ]; then echo "waf-bench: corpus needs CORPORA=" >&2; exit 2; fi
 BIN="${BIN:-/usr/sbin/cfm-edge}"
 BASE_BIN="${BASE_BIN:-$BIN}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +44,7 @@ for f in "$CFM/configs/lua/cfm_waf.lua" "$CFM/configs/cfm-waf.rules" "$BIN" "$BA
     [ -f "$f" ] || { echo "waf-bench: no $f" >&2; exit 2; }
 done
 
-if [ "$WHAT" = verdict ] && cmp -s "$BIN" "$BASE_BIN" && diff -rq "$CFM/configs/lua" "$BASE/configs/lua" >/dev/null \
+if [ "$WHAT" != speed ] && [ -n "$BASE" ] && cmp -s "$BIN" "$BASE_BIN" && diff -rq "$CFM/configs/lua" "$BASE/configs/lua" >/dev/null \
     && cmp -s "$CFM/configs/cfm-waf.rules" "$BASE/configs/cfm-waf.rules"; then
     echo "waf-bench: the two checkouts have the same WAF, and the same cfm-edge runs both: nothing to compare" >&2; exit 2
 fi
@@ -54,7 +59,12 @@ trap 'stop_all || true' EXIT
 
 # The worker on one core and the client on another, where there are enough.
 affinity="" pin=()
-if [ "$(nproc)" -ge 3 ]; then affinity="worker_cpu_affinity 0100;"; pin=(taskset -c 1); fi
+if [ "$WHAT" != corpus ] && [ "$(nproc)" -ge 3 ]; then affinity="worker_cpu_affinity 0100;"; pin=(taskset -c 1); fi
+
+# The corpora's requests are as clients send them, and nginx takes them as it does on a node: a
+# header name it finds invalid is dropped. The others' have odd names on purpose.
+names="underscores_in_headers on; ignore_invalid_headers off;"
+[ "$WHAT" != corpus ] || names=""
 
 # edge NAME PORT BIN CFM MODES: an edge in $T/NAME. MODES: shipped | logonly (every rule only
 # logs, so no hit ends the check).
@@ -67,8 +77,8 @@ edge() {
 daemon on; user root; worker_processes 1; pid $r/pid; error_log $r/logs/e.log warn; $affinity
 events {}
 http {
-  access_log off; keepalive_requests 1000000; client_max_body_size 0; client_body_buffer_size 4m;
-  large_client_header_buffers 8 64k; lingering_close off; underscores_in_headers on; ignore_invalid_headers off;
+  access_log off; keepalive_requests 1000000; client_max_body_size 0; client_body_buffer_size 8m;
+  large_client_header_buffers 8 64k; lingering_close off; $names
   cfm_waf_rules $cfm/configs/cfm-waf.rules; cfm_body on;
   lua_package_path "$r/lua/?.lua;;"; lua_shared_dict cfm_waf 10m; lua_shared_dict cfm_metrics 1m;
   init_by_lua_block {
@@ -99,6 +109,16 @@ http {
       ngx.say(n, " ", all, " ", replays)
     } }
     location / { content_by_lua_block {
+      -- A labelled request comes from an address of its own, and its body is read as cfm.lua
+      -- reads one in its \`location /\` (waf_should_read_body, without its list of paths).
+      local own = ngx.var.remote_addr:match("^127%.(18%..+)")
+      local unread
+      if own then
+        local m, cl = ngx.req.get_method(), tonumber(ngx.var.http_content_length or "")
+        unread = m ~= "POST" and m ~= "PUT" and m ~= "PATCH" or not util.waf_body_gate(
+          (ngx.var.http_content_type or ""):lower(), cl, 1048576, m == "POST")
+        own = "198." .. own
+      end
       -- A recorded body is told, not sent: handed to the engine as cfm.lua does with a POST
       -- it puts back after a challenge (cfm_waf_body_v1), unless check() is told of it as unread.
       local facts
@@ -108,20 +128,20 @@ http {
           facts = waf.native_replay(ov.body)
           if ngx.ctx.cfm_waf_replay then replays = replays + 1 end
         end
-      else
+      elseif not unread then
         ngx.req.read_body()
       end
       local c = { uri = ngx.var.uri, args = ngx.var.args or "", raw_uri = ngx.var.request_uri,
         method = ngx.req.get_method(), host = ngx.var.host, cookie = ngx.var.http_cookie or "",
-        ip = ov.ip or "194.36.27.9", peer = ov.peer or "194.36.27.9", shdict = ngx.shared.cfm_waf,
-        body = ov.body or (ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
+        ip = ov.ip or own or "194.36.27.9", peer = ov.peer or own or "194.36.27.9", shdict = ngx.shared.cfm_waf,
+        body = ov.body or (not unread and ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
         body_unread = ov.unread, no_body_length = ov.unmeasured }
       c.body_facts_line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
       for _, h in ipairs(hits or {}) do o[#o + 1] = h.waf_rule_id .. "=" .. h.reason .. "=" .. h.ttl .. "=" .. h.action end
       local said = string.format("%.1f ", t) .. table.concat(o, "|")
-      if c.method == "HEAD" then ngx.header["X-Said"] = said end -- it has no body to say it in
+      if own or c.method == "HEAD" then ngx.header["X-Said"] = said end -- a HEAD has no body to say it in
       ngx.say(said)
     } }
   }
@@ -142,6 +162,10 @@ if [ -n "$BASE" ]; then
 fi
 if [ "$WHAT" = speed ]; then
     "${pin[@]}" python3 "$HERE/waf-speed.py" 9601 ${BASE:+9602} || rc=1
+elif [ "$WHAT" = corpus ]; then
+    edge now-log 9603 "$BIN" "$CFM" logonly
+    [ -z "$BASE" ] || edge base-log 9604 "$BASE_BIN" "$BASE" logonly
+    python3 "$HERE/waf-corpus.py" 9601 9603 ${BASE:+9602 9604} "${corpora[@]}" || rc=1
 else
     edge now-log 9603 "$BIN" "$CFM" logonly
     edge base-log 9604 "$BASE_BIN" "$BASE" logonly

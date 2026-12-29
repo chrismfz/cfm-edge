@@ -13,7 +13,8 @@
 # tests/cfm-conf.sh; CFM_DIR=) and, deb only, test-nginx (the Test::Nginx suite,
 # tests/t; Debian 13 only: its Perl modules). Not tests but measurements, deb only
 # too (tools/waf-bench.sh, BENCHMARKS.md; CFM_DIR=, BASE_DIR= another cfm checkout, BASE_BIN= another
-# cfm-edge binary to run it): waf-verdict (the WAF says what it said) and waf-speed (what the check costs).
+# cfm-edge binary to run it): waf-verdict (the WAF says what it said), waf-speed (what the check costs) and
+# waf-corpus (what it catches of labelled requests: CORPORA= their directories, OUT_DIR= one for the answers).
 #
 # The package is installed once, in a container on the host's network. Each
 # test then runs in a fresh container of the result with no network but its
@@ -30,7 +31,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed>..."
+usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed|waf-corpus>..."
 EL="${1:?$usage}"
 MODE="${2:?$usage}"
 shift
@@ -115,12 +116,13 @@ extra=""   # packages a test needs besides the common ones
 for t in "$@"; do
     case "$EL:$t" in
     *:smoke) ;;
-    *:cfm-conf|deb:waf-speed|deb:waf-verdict)
+    *:cfm-conf|deb:waf-speed|deb:waf-verdict|deb:waf-corpus)
         # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
         [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
         case "$t" in waf-*) extra="$extra python3" ;; esac
         [ "$t" != waf-verdict ] || [ -n "${BASE_DIR:-}" ] || { echo "waf-verdict compares with BASE_DIR=, another cfm checkout" >&2; exit 2; }
+        [ "$t" != waf-corpus ] || [ -n "${CORPORA:-}" ] || { echo "waf-corpus needs CORPORA= (tools/waf-corpora.sh)" >&2; exit 2; }
         [ -z "${BASE_DIR:-}" ] || [ -f "$BASE_DIR/configs/cfm-waf.rules" ] || { echo "BASE_DIR=$BASE_DIR is not a cfm checkout" >&2; exit 2; } ;;
     deb:test-nginx)
         # Test::Nginx's Perl dependencies from the image's own signed archive
@@ -185,6 +187,18 @@ for t in "$@"; do
     waf-*)      base=()
                 [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
                 [ -z "${BASE_BIN:-}" ] || base+=(-e BASE_BIN=/base-edge -v "${BASE_BIN}:/base-edge:ro${Z}")
+                if [ "$t" = waf-corpus ]; then
+                    dirs=""
+                    for d in $CORPORA; do
+                        [ -d "$d" ] || { echo "waf-corpus: no directory $d" >&2; exit 2; }
+                        d="$(cd "$d" && pwd)"
+                        n="$(basename "$d")"
+                        [ "$n" != testcases ] || n="$(basename "$(dirname "$d")")"
+                        base+=(-v "$d:/corpus/$n:ro${Z}"); dirs="$dirs /corpus/$n"
+                    done
+                    base+=(-e "CORPORA=$dirs")
+                    [ -z "${OUT_DIR:-}" ] || base+=(-e OUT=/corpus-out -v "$(cd "$OUT_DIR" && pwd):/corpus-out${Z}")
+                fi
                 run "${own[@]}" -e ONLY -e SEED -e SECS -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
                     bash /src/tools/waf-bench.sh "${t#waf-}" /cfm ${BASE_DIR:+/base} || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
