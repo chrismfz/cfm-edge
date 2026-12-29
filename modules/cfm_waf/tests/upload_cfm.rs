@@ -276,3 +276,26 @@ fn rule_419_is_cfm_bodys() {
     }
     assert!(n >= 110, "{n} rows");
 }
+
+/// CFM's account takeover asks of an uploaded file what rule 419 does: would a web server run it?
+#[test]
+fn cfms_other_list_of_scripts() {
+    let Ok(cfm) = std::env::var("CFM_WAF_LUA") else {
+        return;
+    };
+    let go = std::fs::read_to_string(format!("{cfm}/internal/detectors/takeover/parse.go")).unwrap();
+    let list = go.split_once("scriptExt = map[string]bool{").expect("scriptExt").1.split_once('}').unwrap().0;
+    let theirs: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    let script = |e: &str| cfm_body::rule419("jpeg", Some(e), true, &[]);
+    assert!(theirs.len() == 21 && theirs.iter().all(|e| script(e)), "{theirs:?}");
+    // every short name, for one that is only here
+    let mut names = vec![String::new()];
+    for _ in 0..3 {
+        let more: Vec<String> = names.iter().flat_map(|n| (b'a'..=b'z').chain(b'0'..=b'9').map(move |c| format!("{n}{}", c as char))).collect();
+        names.extend(more);
+    }
+    names.extend(["php2", "php3", "php4", "php5", "php6", "php7", "php8", "phps", "phar", "aspx", "jspx", "phtml", "shtml", "htaccess"].map(String::from));
+    for n in names.iter().filter(|n| script(n)) {
+        assert!(theirs.contains(&n.as_str()), "{n}");
+    }
+}
