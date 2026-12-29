@@ -659,7 +659,7 @@ EOF
         [ -n "$sc_l1" ] && [ "$sc_l1" = "$sc_l2" ] && sc_late=kept || sc_late=gone
         sc_late="$sc_late/$(sc_two /late)"
         # a trial: every page from the site, its answer whole, and what it would have been in the log line
-        sc_files() { find "$R/cache" -path '*cfm_micro_*' -type f | wc -l; }
+        sc_files() { { grep -rlaE "^KEY: .*tried" "$R/cache" || true; } | wc -l; }
         sc_put 6 1758585600005 3600 'm 1'; sleep 1.5
         sc_n="$(sc_files)"
         sc_trial="$(sc_two /tried)/$(sc_two '/own?tried')/$(sc_two /tried -H 'Cookie: PHPSESSID=1')"
