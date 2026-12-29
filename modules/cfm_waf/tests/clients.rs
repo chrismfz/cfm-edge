@@ -1,8 +1,9 @@
 //! The rules on what a client does at a login and at WordPress's XML-RPC (`src/login.rs`), on
 //! what cfm_body says of a body (`src/facts.rs`) and on a proxy that names no client: by hand,
-//! with `CFM_WAF_LUA` (`make test-rust`) against CFM's own detectors, on made-up requests,
-//! and `fixtures/clients.tsv` (their answers, recorded; `CFM_WAF_LUA_RECORD=1` writes it
-//! anew).
+//! with `CFM_WAF_LUA` (`make test-rust`) against CFM's own detectors, or what they were (337 and
+//! 531: `frozen_request.lua`, 510 and 511: `frozen_body.lua`; CFM took them out), on made-up
+//! requests, and `fixtures/clients.tsv` (their answers, recorded; `CFM_WAF_LUA_RECORD=1` writes
+//! it anew).
 use cfm_waf::{Asked, RuleSet};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

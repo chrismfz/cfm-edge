@@ -1,9 +1,10 @@
 //! The rules on a request's fields and on a request as a whole (`src/batch.rs`,
-//! `src/customizer.rs`, `src/magento.rs`, `src/nested.rs`, `src/objects.rs`, `src/origin.rs`, `src/plugins.rs`, `src/posted.rs`,
-//! `src/upload.rs`): by hand, and with
-//! `CFM_WAF_LUA` (`make test-rust`) against CFM's own `check()` with these rules alone, on
-//! made-up requests, and `fixtures/requests.tsv` (its answers, recorded;
-//! `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies).
+//! `src/customizer.rs`, `src/magento.rs`, `src/nested.rs`, `src/objects.rs`, `src/origin.rs`,
+//! `src/plugins.rs`, `src/posted.rs`, `src/upload.rs`): by hand, and with `CFM_WAF_LUA`
+//! (`make test-rust`) against CFM's own `check()` with these rules alone (329, 333, 338 and
+//! 440: `frozen_body.lua`, 530: `frozen_request.lua`; CFM took them out), on made-up requests,
+//! and `fixtures/requests.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1` writes it anew,
+//! CFM's tests hold copies).
 use cfm_waf::{Answer, Asked, RuleSet};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

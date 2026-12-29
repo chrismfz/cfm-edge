@@ -1,7 +1,7 @@
 //! The rules on a request's query and body (`src/body.rs`, `src/shell.rs`,
 //! `src/texts.rs`, and what of them is data): by hand, and with `CFM_WAF_LUA`
-//! (`make test-rust`) against CFM's own `check()` with these rules alone, on made-up
-//! requests, and `fixtures/body.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1`
+//! (`make test-rust`) against the Lua they were twins of (`frozen_body.lua`: CFM took it out),
+//! on made-up requests, and `fixtures/body.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1`
 //! writes it anew, CFM's tests hold copies).
 use cfm_waf::{Answer, Asked, RuleSet};
 use lua::Gen;
