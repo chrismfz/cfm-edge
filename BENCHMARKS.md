@@ -468,6 +468,38 @@ body's length), and of the budget a request has, 3.1 of 4.2 million steps with e
 
 **The verdicts:** 38,960 requests on a running edge and 34,697 labelled ones: but for its own hits, no difference.
 
+## 2026-12-29: template injection in a query and a body (rules 445 and 446)
+
+**What:** as above, one `waf.check()`. Now: CFM with its rules 445, 446, 605's look at the path and 444's at a form's
+decoded text, on the engine that keeps the decoded text of a body's first 32 KB. Before: CFM and the engine as
+they were released that day.
+
+| Request | now | before | change |
+|---|---:|---:|---:|
+| GET | 17 µs | 17 µs | -1 % |
+| GET, short query | 18 µs | 18 µs | +0 % |
+| GET, 8 KB query | 490 µs | 490 µs | +0 % |
+| login, 100 bytes | 69 µs | 60 µs | +15 % |
+| JSON, 7 bytes | 38 µs | 38 µs | +1 % |
+| form, 2 KB | 154 µs | 149 µs | +4 % |
+| form, 36 KB | 1.40 ms | 1.31 ms | +7 % |
+| form, 1000 fields | 491 µs | 467 µs | +5 % |
+| form, 32 KB base64 | 2.62 ms | 2.57 ms | +2 % |
+| JSON, 38 KB | 687 µs | 571 µs | +20 % |
+| Magento REST, 32 KB | 667 µs | 564 µs | +18 % |
+| photo, 20 KB | 780 µs | 728 µs | +7 % |
+| photo, 3 MB | 1.10 ms | 1.05 ms | +5 % |
+| post with HTML, 30 KB | 368 µs | 259 µs | +42 % |
+
+- A request without a body pays nothing: rule 445 does not run on an ordinary one.
+- A large body pays 0.05 to 0.11 ms, most of it rule 446's look at what 444 does not decode: JSON, and a multipart form.
+  With the sides swapped the difference is the same. The smaller rows differ by the machine's noise from run to run.
+- The first version cost 0.2 to 0.6 ms on a large form. What helped: one leg for each opening character instead of a
+  long word list, a form read through the text already decoded, and that text kept between rules.
+- **The answers:** 33,160 generated requests before and after, no difference but the new hits. Of the labelled corpora
+  (above), 7 of 7 CRLF requests are said now (before 0), 9 of 24 of template injection (before 4, by rule 335) and 9 of 24
+  server-side includes (before 0); 12 of each 24 are base64, which these rules do not open. The benign requests held up are the same 203 of 33,219 and 1 of 141.
+
 ## Earlier readings
 
 | Date | What | Result |
