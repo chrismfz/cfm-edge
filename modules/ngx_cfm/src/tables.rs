@@ -47,6 +47,7 @@
 //! 8 that list is not reported, so 4 says nothing. Something that is no address has 0 of 1 and 4.
 //! `client`: how many bytes of `out` say what the address is counted as (`count` 1) or banned as (0): an IPv6
 //! client's /64; a count keeps the address where its /64 holds one that is left alone. 0: it counts as it is written.
+//! Less than 0, for a count: the list of those left alone is not reported.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
@@ -289,7 +290,11 @@ pub unsafe extern "C" fn cfm_tables_addr_v1(ip: *const u8, ip_len: usize) -> c_i
 pub unsafe extern "C" fn cfm_tables_client_v1(ip: *const u8, ip_len: usize, count: c_int, out: *mut u8) -> c_int {
     // SAFETY: the caller's string, used only in this call
     let Some(ip) = address(unsafe { bytes(ip, ip_len) }) else { return 0 };
-    let Some(key) = client(ip, if count != 0 { tables() } else { None }) else { return 0 };
+    let t = tables().filter(|_| count != 0);
+    if count != 0 && t.is_none_or(|t| t.alone(ip).is_none()) {
+        return -1;
+    }
+    let Some(key) = client(ip, t) else { return 0 };
     if out.is_null() || key.len() > 48 {
         return 0;
     }

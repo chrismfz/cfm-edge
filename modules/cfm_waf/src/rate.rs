@@ -86,7 +86,8 @@ impl Rates<'_> {
         // more than an entry can count: the same rate over a shorter window; and as many as belong to the whole
         // ticks that a window is
         let window = window.clamp(1, WINDOW);
-        let part = (window / u64::from(limit.div_ceil(MOST - 500).max(1))).div_ceil(1 << TICK) << TICK;
+        let parts = u64::from(limit.div_ceil(MOST - 500).max(1));
+        let part = (window / parts).max(1).div_ceil(1 << TICK) << TICK;
         let (n, left) = self.count_left(0, what, who, now, part)?;
         let most = u64::from(limit) * part / window;
         Some(if u64::from(n) > most { left.div_ceil(1000).clamp(1, window.div_ceil(1000)) as u32 } else { 0 })
@@ -187,6 +188,8 @@ mod tests {
         assert_eq!([ask("t|a.test", "192.0.2.1", 5, 600, 10_000), ask("t|a.test", "192.0.2.1", 5, 9_900, 10_000)], [10, 1]);
         assert_eq!([ask("t|b.test", "192.0.2.1", 5, 9_900, 10_000), ask("t|a.test", "192.0.2.2", 5, 9_900, 10_000)], [0, 0]);
         assert_eq!(ask("t|a.test", "192.0.2.1", 5, 10_100, 10_000), 0);
+        // more than a tick can tell: as many as it counts, never none
+        assert_eq!(ask("huge", "", u32::MAX, 0, 1), 0);
         // no budget at all, and more than an entry counts to: 100,000 in 10 s
         assert_eq!(ask("n", "", 0, 0, 10_000), 10);
         for limit in [4_094, 4_095, 5_000, 100_000] {

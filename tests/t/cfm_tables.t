@@ -81,7 +81,8 @@ our $HTTP = q{
             function M.addr(ip) return C.cfm_tables_addr_v1(ip, #ip) end
             function M.client(ip, count)
                 local out = ffi.new("unsigned char[48]")
-                return ffi.string(out, C.cfm_tables_client_v1(ip, #ip, count, out))
+                local n = C.cfm_tables_client_v1(ip, #ip, count, out)
+                return n < 0 and "?" or ffi.string(out, n)
             end
             function M.status()
                 local b = ffi.new("unsigned char[4096]")
@@ -146,13 +147,13 @@ __DATA__
 ::t(q{
         ngx.say(g.ban("203.0.113.9"), g.revoked("192.0.2.4", 7), g.lockdown("example.com", 8), g.deny("1.2.3.4", "GR", 1, 2))
         ngx.say(g.status().state)
-        -- loopback is left alone all the same, and an IPv6 client is its /64
-        ngx.say(g.addr("127.0.0.1"), " ", g.addr("192.0.2.1"), " ", g.addr("fe80::1"), " ", g.client("2001:db8::1", 1), " ", g.client("192.0.2.1", 1), "|")
+        -- loopback is left alone all the same, and an IPv6 client is banned as its /64; how it is counted is not known
+        ngx.say(g.addr("127.0.0.1"), " ", g.addr("192.0.2.1"), " ", g.addr("fe80::1"), " ", g.client("2001:db8::1", 0), " ", g.client("192.0.2.1", 0), "|", g.client("2001:db8::1", 1))
 })
 --- response_body
 -1-1-1-1
 off
-11 10 10 2001:db8::/64 |
+11 10 10 2001:db8::/64 |?
 --- error_log
 ngx_cfm: cfm_tables not set
 --- no_error_log

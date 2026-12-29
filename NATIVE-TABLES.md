@@ -220,8 +220,9 @@ speed**, but that nearly every piece still to move asks one of these.
   /32 or a /128; one inside another is left out, so one search answers) and `proxies` (the ranges of `trusted_proxies.conf`, which the daemon reads already). They have no
   expiry and are believed as long as the file is: an operator's address does not become a visitor
   because the daemon stopped.
-- **An older cfm-edge refuses a file with lists it does not know, and keeps the last one it had.** So cfm-edge is
-  upgraded before CFM, or both together, as before. A newer cfm-edge with an older file says "not reported".
+- **An older cfm-edge refuses a file with lists it does not know.** Its workers keep the last one, but a new worker (a
+  reload) would have none, so the daemon writes the two lists only when the installed cfm-edge knows them.
+  `cfm_throttle` still wants cfm-edge upgraded before CFM, or both together. A newer cfm-edge with an older file says "not reported".
 - **Compiled in, whatever the file says:** loopback and 169.254/16 are left alone, `fe80::/10` never is
   (a neighbour on the same network can pick any such address), nor is what does not parse.
 - **An IPv4 client written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 client**, as in the daemon. The Lua compares it with neither
@@ -239,8 +240,9 @@ speed**, but that nearly every piece still to move asks one of these.
 by the daemon's own code, through the Lua and through the built edge: whether they are left alone, whether they are a
 proxy's, the counter's key and the ban's key. None differed.
 
-On the nodes a difference counts when it stands for 90 seconds, since the Lua reads its files every 30 (the proxies' every 60):
-CFM's `edge_health`, `native-tables`.
+On the nodes every difference is counted, and the edge's error log has an address of it. The Lua reads its files every 30
+seconds (the proxies' every 60) and cfm-edge every second, so the ones in the first 90 seconds of a kind are counted
+apart: CFM's `edge_health`, `native-tables`.
 
 | One question, in the built edge on a test machine (best of five) | Lua | cfm-edge |
 |---|---|---|
@@ -257,8 +259,8 @@ workers share, and `cfm_throttle_v1` counts one request and says whether it may 
   not push out the counts of failed logins.
 - **cfm-edge decides at once, with CFM's Lua counter behind it** where cfm-edge does not count (an older one). There is nothing to
   compare: two counters whose windows begin at different moments never agree to the request.
-- **What changes:** a window opens with a client's first request, not at every tenth second, so no client gets two
-  budgets in a row across that moment. A budget over 3,595 a window is counted in shorter windows of the same rate.
+- **What changes:** a window opens with a client's first request, not at every tenth second. As before, close to two budgets
+  can pass around the moment one ends. A budget over 3,595 a window is counted in shorter windows of the same rate.
   A forced unblock (`cfm unblock`) no longer clears a throttle: it ends by itself within 10 seconds.
 - **It is not faster:** 847 ns a request against 332 for the shared dict (the key is a keyed SHA-256, so nobody can choose
   clients that share a place). It runs only where a rule that throttles applies.
