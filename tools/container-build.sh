@@ -12,8 +12,8 @@
 # The tests: smoke (tests/smoke.sh), cfm-conf (CFM's real edge config + Lua,
 # tests/cfm-conf.sh; CFM_DIR=) and, deb only, test-nginx (the Test::Nginx suite,
 # tests/t; Debian 13 only: its Perl modules). Not tests but measurements, deb only
-# too (tools/waf-bench.sh, BENCHMARKS.md; CFM_DIR=): waf-verdict (every WAF rule at
-# native says what CFM's Lua says) and waf-speed (what the check costs on each side).
+# too (tools/waf-bench.sh, BENCHMARKS.md; CFM_DIR=, BASE_DIR= another cfm checkout, BASE_BIN= another
+# cfm-edge binary to run it): waf-verdict (the WAF says what it said) and waf-speed (what the check costs).
 #
 # The package is installed once, in a container on the host's network. Each
 # test then runs in a fresh container of the result with no network but its
@@ -119,7 +119,9 @@ for t in "$@"; do
         # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
         [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
-        case "$t" in waf-*) extra="$extra python3" ;; esac ;;
+        case "$t" in waf-*) extra="$extra python3" ;; esac
+        [ "$t" != waf-verdict ] || [ -n "${BASE_DIR:-}" ] || { echo "waf-verdict compares with BASE_DIR=, another cfm checkout" >&2; exit 2; }
+        [ -z "${BASE_DIR:-}" ] || [ -f "$BASE_DIR/configs/cfm-waf.rules" ] || { echo "BASE_DIR=$BASE_DIR is not a cfm checkout" >&2; exit 2; } ;;
     deb:test-nginx)
         # Test::Nginx's Perl dependencies from the image's own signed archive
         # (EL has no Test::Base without EPEL); the framework is the pinned
@@ -180,7 +182,11 @@ for t in "$@"; do
     case "$t" in
     smoke)      run "${own[@]}" -e "CFM_EDGE_PKG=$PKG" "$installed" bash /src/tests/smoke.sh || rc=1 ;;
     cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1 ;;
-    waf-*)      run "${own[@]}" -e ONLY -e SEED -e SECS -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tools/waf-bench.sh "${t#waf-}" /cfm || rc=1 ;;
+    waf-*)      base=()
+                [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
+                [ -z "${BASE_BIN:-}" ] || base+=(-e BASE_BIN=/base-edge -v "${BASE_BIN}:/base-edge:ro${Z}")
+                run "${own[@]}" -e ONLY -e SEED -e SECS -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
+                    bash /src/tools/waf-bench.sh "${t#waf-}" /cfm ${BASE_DIR:+/base} || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
     esac
 done

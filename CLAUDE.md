@@ -98,7 +98,8 @@ a canary**.
   frozen copy of the Lua. "Not computed" stays "not found", never an empty value.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
   set and decides nothing: CFM's Lua trusts a hit only for a rule
-  `cfm_waf_loaded_v1` confirms, and its twin decides otherwise. Nothing in
+  `cfm_waf_loaded_v1` confirms. No rule has a Lua behind it (since 2026-12-29): what the
+  engine does not say, nobody does. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
@@ -135,9 +136,9 @@ a canary**.
   openresty's no-pool patch of the new version; a security bump never waits
   for it (the ASan run follows once they publish it).
 - **A change to the WAF's speed is measured, and written down.** `make bench-waf` (after
-  `make package deb`; CFM's checkout) compares the Lua alone, shadow and native: the verdicts,
-  then the CPU of the whole check. Run it with each batch of rules and before a rule turns
-  native. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
+  `make package deb`; CFM's checkout, and `BASE_DIR=` another one, as it was before the change)
+  compares the two: the verdicts, then the CPU of the whole check. Run it when rules, the
+  engine (`BASE_BIN=` the binary before) or CFM's `check()` change. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
   old one. No CI job runs it: a shared runner's times say nothing.
 - **Keep LTO off** (`_lto_cflags %{nil}` in the spec). LuaJIT's VM does not
   survive it.

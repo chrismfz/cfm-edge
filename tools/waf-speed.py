@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""What CFM's WAF check costs a request: Lua alone, shadow, native (BENCHMARKS.md).
+"""What CFM's WAF check costs a request, now and before a change (BENCHMARKS.md).
 
-Run by tools/waf-bench.sh, which starts the three edges: waf-speed.py PORT PORT PORT.
+Run by tools/waf-bench.sh, which starts the edges: waf-speed.py NOW [BEFORE] (ports).
 The time is the CPU of one waf.check() as the worker measures it. The edges take turns in
-random order, in short batches, so a slow moment of the machine hits all three; the figure
+random order, in short batches, so a slow moment of the machine hits both; the figure
 is the first quartile, which leaves the rest of the noise out.
 
 A request's path and fields matter as much as its size: one that some rule hits is another
-case (both sides run at native), so the table says which rules each one hits.
+case, so the table says which rules each one hits.
 """
 import base64
 import http.client
@@ -105,12 +105,12 @@ CASES = {
     "a PHP file uploaded": ("/contact-us/", multipart([(JPEG, SHELL)]), MULTI),
     "PHP in a form": ("/contact-us/", b"a=1&code=" + urllib.parse.quote_plus(SHELL).encode(), FORM),
 }
-NAMES = ("lua", "shadow", "native")
+NAMES = ("now", "before")
 
 
 def main():
     ports = [int(p) for p in sys.argv[1:]]
-    if len(ports) != 3:
+    if len(ports) not in (1, 2):
         sys.exit(__doc__)
     con = {n: http.client.HTTPConnection("127.0.0.1", p, timeout=60) for n, p in zip(NAMES, ports)}
 
@@ -128,20 +128,19 @@ def main():
         con[name].request("GET", "/__state")
         return [int(x) for x in con[name].getresponse().read().split()]
 
-    native, rules = state("native")[:2]
-    names = list(NAMES)
-    if not native or native < rules:
-        print(f"no native column: this CFM's Lua keeps {rules - native} of {rules} rules off `native`")
-        names.remove("native")
-    else:
-        print(f"{rules} rules with a native twin; all of them at `native` in the last column")
+    names = list(con)
+    for n in names:
+        loaded, rules = state(n)[:2]
+        if not loaded or loaded < rules:
+            sys.exit(f"waf-speed: {n}: the engine left out {rules - loaded} of {rules} rules")
+        print(f"{n}: {rules} rules")
 
     only = [o for o in os.environ.get("ONLY", "").split(";") if o]
     cases = {k: v for k, v in CASES.items() if not only or any(o in k for o in only)}
     if not cases:
         sys.exit(f"waf-speed: ONLY names none of: {'; '.join(CASES)}")
-    print("\n| Request | " + " | ".join(names) + " |" + (" native against Lua |" if "native" in names else "")
-          + " Hit by |\n|---|" + "---:|" * (len(names) + ("native" in names)) + "---|")
+    print("\n| Request | " + " | ".join(names) + " |" + (" change |" if "before" in names else "")
+          + " Hit by |\n|---|" + "---:|" * (len(names) + ("before" in names)) + "---|")
     for label, case in cases.items():
         times = {n: [] for n in names}
         for n in names:  # LuaJIT compiles what it has seen often: past that first
@@ -158,9 +157,9 @@ def main():
                 times[n] += [ask(n, case)[0] for _ in range(60 if tiny else 25 if small else 8)]
         first = {n: sorted(t)[len(t) // 4] for n, t in times.items()}
         row = [f"{first[n]:.0f} µs" if first[n] < 1000 else f"{first[n] / 1000:.2f} ms" for n in names]
-        if "native" in names:
-            row.append(f"{100 * (first['native'] / first['lua'] - 1):+.0f} %")
-        hits = [h.split("=")[0] for h in said["lua"].split("|")[5:]]
+        if "before" in names:
+            row.append(f"{100 * (first['now'] / first['before'] - 1):+.0f} %")
+        hits = [h.split("=")[0] for h in said["now"].split("|")[5:]]
         print(f"| {label} | " + " | ".join(row) + f" | {' '.join(hits) or '-'} |", flush=True)
 
 

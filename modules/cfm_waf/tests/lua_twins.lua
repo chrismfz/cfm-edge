@@ -3,7 +3,8 @@
 -- tests/body_cfm.rs, tests/requests.rs, tests/clients.rs, tests/odd_uploads.rs and
 -- tests/upload_cfm.rs: CFM's own functions, for the
 -- transforms and checks that are twins of them, or what they were (frozen_request.lua,
--- frozen_body.lua, frozen_upload.lua, frozen_cve.lua). Run by them with LuaJIT:
+-- frozen_body.lua, frozen_upload.lua, frozen_cve.lua, frozen_login.lua, and frozen_util.lua, which
+-- these read with). CFM's own are its reader of a form's fields and the gates it keeps. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
@@ -37,9 +38,12 @@ _G.ngx = {
   ERR = 0, WARN = 1, INFO = 2,
 }
 package.path = arg[1] .. "/configs/lua/?.lua"
-local u = require("cfm_waf_util")
 require("cfm_waf") -- gives the detectors their config
 local det = require("cfm_waf_detectors")
+local here = arg[0]:match("^(.*/)")
+-- from here on for the frozen ones: CFM's have their own already
+local u = dofile(here .. "frozen_util.lua")
+package.loaded["cfm_waf_util"] = u
 -- a local function of CFM's that `f` calls
 local function inner(f, name)
   for i = 1, 60 do
@@ -48,8 +52,7 @@ local function inner(f, name)
   end
   error("no " .. name .. ": renamed? the checks of rules 402 and 415 have to follow")
 end
--- the detectors CFM has no more (`up.`, `gone.` and `frozen.` below)
-local here = arg[0]:match("^(.*/)")
+-- the detectors CFM has no more (`up.`, `gone.`, `logins.` and `frozen.` below)
 local up = assert(loadfile(here .. "frozen_upload.lua"))(det, inner)
 local short_echo = inner(up.detect_upload_content, "has_php_short_echo")
 local open_tag_loose = inner(up.detect_upload_content, "php_open_tag_loose")
@@ -126,7 +129,10 @@ checks.rule_414 = request(function(b, h) return (up.detect_upload_archive_php(b,
 -- in front of each. CFM has these no more, nor those of `frozen.` below: frozen_request.lua
 local frozen = dofile(here .. "frozen_request.lua")
 -- and those on the start of a body: `gone.` below
-local gone = assert(loadfile(here .. "frozen_body.lua"))(det, inner)
+-- and those that count; a counter is over its threshold at once: so what is said is what counts
+local counted = {}
+local logins = assert(loadfile(here .. "frozen_login.lua"))(det, inner, function(key) counted[#counted + 1] = key return 1e6 end)
+local gone = assert(loadfile(here .. "frozen_body.lua"))(det, inner, logins)
 -- and the CVE rules
 local cves = assert(loadfile(here .. "frozen_cve.lua"))(up)
 local function asked(f)
@@ -335,7 +341,7 @@ function checks.body_cfm(s)
     end
     local tag, real = gone.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
     if tag then
-      local n = (det.is_known_legit_xmlrpc(uri, query, h, body, "192.0.64.1") and 2 or 0) + (real and 1 or 0)
+      local n = (logins.is_known_legit_xmlrpc(uri, query, h, body, "192.0.64.1") and 2 or 0) + (real and 1 or 0)
       out[#out + 1] = (tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510) .. "=" .. tag .. (n > 0 and "/" .. n or "")
     end
     table.sort(out)
@@ -344,11 +350,7 @@ function checks.body_cfm(s)
 end
 -- tests/clients.rs: what a client does at a login and at XML-RPC, what cfm_body says, a proxy
 -- without a client. Five values (`unread` or nothing, the client, the connection, `1` where
--- the client is a proxy, cfm_body's line), the body, then as `headed` has them. A counter is
--- over its threshold at once: so what is said is what counts.
-local shd = inner(inner(det.detect_auth_burst, "window_count"), "shd")
-local counted = {}
-shd.incr = function(_, key) counted[#counted + 1] = key return 1e6 end
+-- the client is a proxy, cfm_body's line), the body, then as `headed` has them.
 local function clients(s)
   local v, at = {}, 1
   for i = 1, 6 do
@@ -369,16 +371,16 @@ local function clients(s)
     end
     local jetpack = "192.0.64.1"
     assert(det.is_jetpack_ip(jetpack) and not det.is_jetpack_ip("203.0.113.9"))
-    if is ~= "unread" then say(501, det.detect_auth_burst("203.0.113.9", nil, uri, method, {}, query, body, h), 0) end
+    if is ~= "unread" then say(501, logins.detect_auth_burst("203.0.113.9", nil, uri, method, {}, query, body, h), 0) end
     counted = {}
-    tag = det.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, {})
-    say(502, tag, det.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, nil) and 1 or 0)
+    tag = logins.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, {})
+    say(502, tag, logins.detect_wp_login_probe(uri, method, h, "203.0.113.9", nil, nil) and 1 or 0)
     assert((#counted == 1) == (tag == "AUTH_WP_LOGIN_HEAD"))
-    local function legit(...) return det.is_known_legit_xmlrpc(uri, query, h, body, jetpack) and 2 or 0 end
+    local function legit(...) return logins.is_known_legit_xmlrpc(uri, query, h, body, jetpack) and 2 or 0 end
     local real
     tag, real = gone.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
     say(tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510, tag, legit() + (real and 1 or 0))
-    say(512, det.detect_xmlrpc_post_burst("203.0.113.9", nil, uri, method, {}, query, h, body), legit())
+    say(512, logins.detect_xmlrpc_post_burst("203.0.113.9", nil, uri, method, {}, query, h, body), legit())
     local wish, app = crawl(h, method, query, "add_to_wishlist")
     say(531, wish, app and 1 or 0)
     return table.concat(out, " ")

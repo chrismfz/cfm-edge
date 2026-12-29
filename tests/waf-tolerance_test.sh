@@ -68,5 +68,20 @@ printf '{"rules": [{"id": 1}' >"$T/f"; list "a file cut short" -
 : >"$T/f"; list "an empty file" -
 rm "$T/f"; no "no file" "$head1 loaded=1" "not read"
 
+# what the workers say they do not run (waf_not_run)
+rules '{"id": 416}, {"id": 501, "engine_min": 2}, {"id": 614, "engine_min": 3}'
+runs() { # <what> <engine> <a worker's not_run=> <the ids that are wrong>
+    n=$((n + 1)); local got; got="$(waf_not_run "$T/f" "x engine=$2 sha256=ab loaded=2" "kind=waf_request_native rules=1 not_run=$3" || true)"
+    [ "$got" = "${4:+ $4}" ] || bad "$1: '$got'"
+}
+runs "all of them run" 2 - ""
+runs "one for a later engine" 2 614 ""
+runs "one for this engine" 2 501,614 501
+runs "one the file does not have" 2 7,614 7
+runs "engine 10 is above 3" 10 614 614
+runs "two workers" 1 "501
+kind=waf_request_native rules=1 not_run=416" 416
+n=$((n + 1)); waf_not_run "$T/f" "" "not_run=-" >/dev/null && bad "no load line: accepted"
+
 [ "$fail" = 0 ] || exit 1
 echo "waf-tolerance: OK ($n cases)"

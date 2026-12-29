@@ -1,7 +1,7 @@
-//! What a client does at a site's login and at WordPress's XML-RPC: the twins of
-//! `detect_auth_burst` (rule 501), `detect_wp_login_probe` (502), `detect_xmlrpc_probe` (510
-//! and 511) and `detect_xmlrpc_post_burst` (512) in CFM's `cfm_waf_detectors.lua`, which say
-//! what is read, and why so.
+//! What a client does at a site's login and at WordPress's XML-RPC: rules 501 (a password sent),
+//! 502 (`wp-login.php` probed), 510 and 511 (what is called) and 512 (that something is). They were
+//! Lua in CFM until 2026-12-29: `tests/frozen_login.lua` and `frozen_body.lua` say what is read,
+//! and why so.
 //!
 //! 501 and 512, and 502 of a HEAD, say that a request **counts**, and as what. How many of a
 //! client's do in a window is another question ([`crate::rate`]), and CFM asks it.
@@ -18,7 +18,8 @@ fn said(tag: &'static str, number: u32) -> Option<Said> {
     Some(Said { number, ..Said::tag(tag) })
 }
 
-/// `auth_endpoint_tag` of a POST, and whether nothing else is done there.
+/// Which login a POST is to, and whether nothing else is done there. CFM's access log has the same
+/// list (`auth_endpoint_tag`, `cfm_waf_detectors.lua`): change the two together.
 fn endpoint(path: &[u8]) -> Option<(&'static str, bool)> {
     let is = |s| has(path, s);
     Some(match () {
