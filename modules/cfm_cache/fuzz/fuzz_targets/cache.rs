@@ -2,7 +2,7 @@
 //! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
 //! that is fit for a log; and what may never be stored is not, whatever stands around it.
 #![no_main]
-use cfm_cache::{key, page, set_cookie, store, without_consent, wrote, Answer, Done, Line, Policies, Request, Wrote};
+use cfm_cache::{key, page, for_everyone, set_cookie, store, wrote, Answer, Done, Line, Policies, Request, Wrote};
 use libfuzzer_sys::fuzz_target;
 
 fn sum(_: &[u8]) -> Option<[u8; 32]> {
@@ -31,19 +31,19 @@ fuzz_target!(|d: &[u8]| {
     let d = Done { method: b"POST", path: at(1), args: at(2), cookie: at(4), authorization: at(5), status: 200, location: at(6) };
     let _ = wrote(&d);
     assert!(wrote(&Done { method: b"GET", ..d }) == Wrote::No && wrote(&Done { status: 403, ..d }) == Wrote::No);
-    let file = [&b"h a.test 7 1 30 1\na "[..], name, b"\nt ", name, b"*\nend 1\n"].concat();
+    let file = [&b"h a.test 7 1 30 1\na "[..], name, b"\nt ", name, b"*\nr 1\nend 1\n"].concat();
     let plain = open(b"h a.test 7 1 30 0\nend 1\n").unwrap();
     let own = open(&file).unwrap_or_default();
     for ps in [&plain, &own] {
         let Some(p) = ps.of(b"a.test") else { continue };
         let q = Request { method: b"GET", path: at(1), args: at(2), host: at(3), cookie: at(4), accept: at(5), ..Default::default() };
         assert!(log_fit(page(p, &q)));
-        // let in with the consent hidden: none of it goes to the site
+        // let in with what is hidden hidden: none of it goes to the site
         if page(p, &Request { hidden: true, ..q }).is_ok() {
-            let sent = without_consent(at(4)).unwrap_or(at(4).to_vec());
+            let sent = for_everyone(at(4)).unwrap_or(at(4).to_vec());
             assert!(!sent.split(|&c| c == b';').any(|c| {
                 let k = key(c.split(|&c| c == b'=').next().unwrap().trim_ascii());
-                k.starts_with(b"cmplz_") || k.starts_with(b"wp_consent_")
+                k.starts_with(b"cmplz_") || k.starts_with(b"wp_consent_") || k == b"woocommerce_recently_viewed"
             }));
         }
         // a session next to it is seen, however the rest reads
@@ -56,7 +56,7 @@ fuzz_target!(|d: &[u8]| {
         let mut trial = p.clone();
         trial.trial = true;
         assert_eq!(page(&trial, &q), page(p, &q).and(Err("trial".into())));
-        let line = set_cookie(at(6), at(7), p, false);
+        let line = set_cookie(at(6), at(7), p, true, false);
         if let Line::Site(Some(n)) = &line {
             assert!(key(n).len() <= n.len());
         }
@@ -75,7 +75,7 @@ fuzz_target!(|d: &[u8]| {
         assert!(store(&Answer { cache_control: &cc, ..a }).is_err());
         let session = b"PHPSESSID=1; path=/";
         if !at(7).split(|&c| c == b'\n').any(|l| l == session) {
-            assert!(store(&Answer { cookie: Some(&set_cookie(session, at(7), p, true)), ..a }).is_err());
+            assert!(store(&Answer { cookie: Some(&set_cookie(session, at(7), p, true, true)), ..a }).is_err());
         }
     }
 });

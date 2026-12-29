@@ -190,6 +190,13 @@ policy (`Policy::trial`) `cfm_cache_page_v1` answers as ever, but for `trial` wh
 `cfm_cache_answer_v1` says whether that answer could have been stored. CFM's Lua puts the word in the log line it has (`mwhy=`), and the
 daemon counts. Nothing is stored: a yes does not exist for such a site, whichever Lua asks.
 
+**WooCommerce's "recently viewed" list** (2026-12-29). Its widget has every product page set `woocommerce_recently_viewed`, for everyone, so a
+shop with it has no stored product page. With `r 1` in a site's policy (`Policy::viewed`; one site's choice, off by default) the cookie keeps
+no page out and its `Set-Cookie` line is taken out like a tracking one. The safeguard is the consent's: `$cfm_cache_cookie` never has it, so
+each copy is the page of a visitor who saw nothing yet. It is hidden **whatever the policy says**: a request waits up to 5 s for the cache lock, and a
+policy that changes meanwhile must not put its visitor's list in everyone's page. The exact name only, and nothing where
+`cfm_cache_hide_consent` is off. The price is the widget: empty in stored pages, and products seen on them are not on the visitor's list. An older cfm-edge caches nothing for such a site.
+
 ## What could go wrong
 
 | | |

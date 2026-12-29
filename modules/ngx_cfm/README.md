@@ -335,7 +335,7 @@ Without it every answer is "not reported". **It stores and serves nothing**: `pr
   all: its page may not be stored any more). A directive of its own so that a cfm-edge without them refuses a
   configuration whose zones count on them. `tests/t/cfm_cache.t` 8 to 10.
 - `cfm_cache_hide_consent on|off;` (http block, off by default): a request's consent cookies (Complianz' `cmplz_*`) keep no page out of
-  the cache. Only with `proxy_set_header Cookie $cfm_cache_cookie;` where pages are stored: the variable is the request's
+  the cache, nor does WooCommerce's `woocommerce_recently_viewed` where the site's policy ignores it (`r`). Only with `proxy_set_header Cookie $cfm_cache_cookie;` where pages are stored: the variable is the request's
   `Cookie` without them.
 - `$cfm_cache_wrote`: did this request change its site? 1 a save, 2 an order, else empty (`cfm_cache::wrote`); for
   the log, whether or not the directive is there.
