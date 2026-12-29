@@ -126,7 +126,8 @@ http {
         body = ov.body or (ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
         body_unread = ov.unread, no_body_length = ov.unmeasured }
       local line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
-      if line then c.body_facts_line, c.body_facts = line, waf.parse_body_facts(line) end
+      c.body_facts_line = line
+      if line and waf.parse_body_facts then c.body_facts = waf.parse_body_facts(line) end -- a CFM older than its edge-native/0012
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
       for _, h in ipairs(hits or {}) do o[#o + 1] = h.waf_rule_id .. "=" .. h.reason .. "=" .. h.ttl .. "=" .. h.action end
