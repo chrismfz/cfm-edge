@@ -518,8 +518,8 @@ EOF
     check "clearance guard: nor over HTTPS" test "$gd_https" = "PHPSESSID=1; path=/"
     check "clearance guard: the renewed clearance stays" \
         bash -c '[ "$(grep -c "" <<<"$1")" = 2 ] && grep -q "^PHPSESSID=1; path=/$" <<<"$1" && grep -q "^cfm_clearance=[A-Za-z0-9_-]\{100,\}; Path=/; " <<<"$1"' _ "$gd_mine"
-    check "clearance guard: cfm-edge took them out, and left the Lua none" \
-        bash -c 'grep -q "\"clear\":{\"guard\":true}" <<<"$1" && ! grep -q "\"setcookie_missed\":[1-9]" <<<"$1"' _ "$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
+    check "clearance guard: it is on (native-stats)" \
+        bash -c 'grep -q "\"clear\":{\"guard\":true}" <<<"$1"' _ "$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

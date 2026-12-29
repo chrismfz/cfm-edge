@@ -1,8 +1,7 @@
 # The clearance cookie, checked and made by cfm-edge
 
 **Status, 2026-12-28: cfm-edge checks and makes the cookie on all 8 nodes, and CFM's Lua for
-it is gone (C4).** The filter on a site's `Set-Cookie` (C5) is written, with CFM's Lua
-behind it for one release.
+it is gone (C4), and so is its filter on a site's `Set-Cookie` (C5).**
 
 **In one line:** `ngx_cfm` checks and makes `cfm_clearance`, the cookie that lets a visitor
 who solved the challenge pass, instead of CFM's Lua (`cfm_clearance.lua`).
@@ -56,11 +55,10 @@ move is good after it, and the other way round.
   lines out of an answer of the site (`$cfm_upstream`), in front of every other header filter.
   What the edge itself added (`$cfm_edge_sc`, line by line) stays, as do the challenge server's
   own answers.
-  - *First release:* CFM's config turns it on, and the Lua that did it alone stays behind it. It
-    runs after, so each line it still finds is one the module missed: counted, and `edge_health`'s
-    `native-clearance` warns.
-  - *Then* the Lua goes. **Gate:** on every node `guard: true`, `setcookie_missed` 0, and lines of the
-    guard's own in the log (`cfm_clear_guard: a site's Set-Cookie`) from more than one site.
+  CFM's Lua that did it alone stayed behind it for one release (2026-12-28) and is gone
+  (its `edge-native/0008-cookie-guard`). What that rested on: on all 8 nodes the Lua found no line the
+  module had missed, while a real site sent them (9 log lines on one node); the planned "more than
+  one site" was given up, for in 8 days of logs only two sites had ever done it.
 
 **What C4 rested on:** 51,068 cookies and 50,504 new ones on the 8 nodes, 384 of the cookies on
 panel ports, after 788 made there for a test, no difference and no fault; in the

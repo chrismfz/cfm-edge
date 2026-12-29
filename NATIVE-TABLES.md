@@ -1,11 +1,9 @@
 # Bans, denies, lockdown and policies, answered by cfm-edge
 
-**Status, 2026-12-28: T0 runs on all 8 nodes** (the daemon writes the file; read by a program
-of its own, its 17,369 bans and 22 clearances taken back were the bridge's, none different).
-**T1 to T3 are built**, for one deploy: cfm-edge answers from it for all six lists.
-`cfm edge tables on` compares (the Lua decides), `cfm edge tables native on` lets cfm-edge
-decide, with the Lua behind it. Both are off by default. Piece 4 of the road to an
-edge without Lua (CFM `docs/ROADMAP.md` §9f).
+**Status, 2026-12-29: done (T0 to T4), on all 8 nodes since 02:07 (Athens).** The daemon writes the
+file, cfm-edge alone answers for all six lists, and the Lua that did it is gone (CFM's
+`edge-native/0007-edge-lists`), as are the bridge's routes for it in the next CFM. Piece 4 of the road
+to an edge without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** the daemon writes one file with every list the edge now asks it for, and
 `ngx_cfm` answers from it, instead of five Lua modules that each keep a copy of their own.
@@ -158,7 +156,7 @@ comparison is the shadow's, before.
 | **T1** | `ngx_cfm` reads it and answers; the Lua decides and counts where the two differ | no difference that is not a list in the middle of changing |
 | **T2** | The module's answer decides for bans, denies, lockdown and clearances taken back; the Lua is behind it | no miss, an unblock seen to work on a node, daemon stopped and started on one node |
 | **T3** | The same for fingerprints and user agents | the same id for every handshake compared |
-| **T4** | The Lua and its bridge routes go, with their record in CFM's `edge-native/`; two shared dicts (68 MB reserved) go with them | |
+| **T4** | The Lua and its bridge routes go, with their record in CFM's `edge-native/`; a shared dict (64 MB reserved) goes with them | done 2026-12-29: 42 minutes of `native on` on 8 nodes, 9,066 requests of banned clients and ~96,000 fingerprints alike, 10 momentary differences, none that lasted; 13.7 million questions about random lists, none |
 
 **The proof need not wait for days.** Only the bans have traffic of their own, so for the
 rest time alone shows nothing. T1 is proven by a replay: every address of a node's list and
