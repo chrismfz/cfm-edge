@@ -446,6 +446,28 @@ cfm-edge (engine 18) ran both.
 already. Of 731,000 forms of a day on four nodes 1.7 % were over 8 KB. Reading 32 KB in one question instead, which is what comes after the
 burn-in, cost a form nothing that could be told from the noise and a photo 0.1 to 0.2 ms.
 
+## 2026-12-29: six rules' shapes in 32 KB of a body (rule 444)
+
+**What:** as above, one `waf.check()`, CFM with and without its rule 444: what 431, 434 and 436 to 439 look for in the
+first 2 KB of a POST body, looked for in its first 32 KB, for the log only. The same cfm-edge (engine 18) ran both.
+
+| Request | with | without | change |
+|---|---:|---:|---:|
+| JSON, 38 KB | 522 µs | 523 µs | 0 % |
+| form, 36 KB | 1.29 ms | 1.30 ms | -1 % |
+| post with HTML, 30 KB | 205 µs | 182 µs | +12 % |
+| photo, 20 KB | 642 to 673 µs | 572 to 578 µs | +12 to 16 % |
+| photo, 200 KB | 954 to 975 µs | 808 to 832 µs | +17 to 18 % |
+| 5 photos, 20 KB each | 882 µs | 736 µs | +20 % |
+
+**A GET, a login, a small form:** no difference. The first run had them 1 to 2 µs slower with the rule; with the two sides
+swapped they were alike, so that was the run. A small change is measured both ways round.
+
+**Written against it:** the worst 32 KB found for its ten shapes cost 0.5 ms more (the engine alone, linear in the
+body's length), and of the budget a request has, 3.1 of 4.2 million steps with every rule together.
+
+**The verdicts:** 38,960 requests on a running edge and 34,697 labelled ones: but for its own hits, no difference.
+
 ## Earlier readings
 
 | Date | What | Result |

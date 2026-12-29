@@ -300,10 +300,49 @@ fn cfms_other_list_of_scripts() {
     }
 }
 
+/// The six rules that rule 444 reads further for, in the order it asks.
+const HIDDEN: [u32; 6] = [434, 431, 436, 439, 438, 437];
+
+/// Rule 444 says what those six would, the first of them, if each read 32 KB.
+#[test]
+fn rule_444_is_the_six_reading_further() {
+    let needles = Needles::new();
+    let read = |id: &u32| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let raised: Vec<String> = HIDDEN.iter().map(|id| read(id).replace(r#""head": 2048"#, r#""head": 32768"#)).collect();
+    let far = RuleSet::load(format!(r#"{{"version": 1, "window": 32768, "rules": [{}]}}"#, raised.join(",")).as_bytes());
+    assert_eq!(far.rules.len(), 6, "{}", far.summary());
+    let (near, deep) = (load(&HIDDEN), load(&[444]));
+    let mut bodies: Vec<Vec<u8>> = recorded_requests().into_iter().map(|r| r.0.body).collect();
+    let short: Vec<Vec<u8>> = bodies.iter().filter(|b| b.len() < 6000).cloned().collect();
+    // one's shape behind another's, at every depth and across both limits
+    let mut g = lua::Gen(0x0444);
+    for _ in 0..3_000 {
+        let pad = [0, 700, 2048, 9000, 32768][g.next(5)];
+        let mut b = vec![b" .\na"[g.next(4)]; (pad + g.next(400)).saturating_sub(300)];
+        b.extend_from_slice(&short[g.next(short.len())]);
+        b.extend_from_slice(&short[g.next(short.len())]);
+        bodies.push(b);
+    }
+    let (mut n, mut new) = (BTreeMap::new(), 0);
+    for body in bodies {
+        let r = Req { method: "POST".into(), cts: vec!["application/json".into()], body };
+        let want = told(&far, &needles, &r).0;
+        let first = HIDDEN.iter().find_map(|id| want.get(id).map(|tag| (*id, tag.clone())));
+        let said = told(&deep, &needles, &r).0.remove(&444);
+        assert_eq!(said, first.clone().map(|f| f.1), "{:?}", r.body.escape_ascii().to_string());
+        if let Some((id, _)) = first {
+            *n.entry(id).or_insert(0) += 1;
+            new += usize::from(told(&near, &needles, &r).0.is_empty());
+        }
+    }
+    println!("{n:?}, {new} that the six do not reach");
+    assert!(n.len() == 6 && new > 150, "{n:?} {new}");
+}
+
 /// How far each reads: what it looks for at the very end of that, and a byte further on.
 #[test]
 fn how_far() {
-    let (set, needles) = (load(&RULES), Needles::new());
+    let (set, needles) = (load(&[&RULES[..], &[444]].concat()), Needles::new());
     let (form, text) = ("multipart/form-data; boundary=b", "text/plain");
     // 60 bytes of 439's: 4 `^`, 4 `.`, 10 `(` and no more
     let numbers = format!("((((((((((1^1^1^1^1.1.1.1.1{}", ")".repeat(33));
@@ -321,6 +360,12 @@ fn how_far() {
         (437, text, 2048, r"\x3c\x3fphp"),
         (438, text, 2048, " PD9waHA"),
         (439, text, 2048, &numbers),
+        (444, text, 32768, "$p[1].$p[2].$p[3]"),
+        (444, text, 32768, "$_GET[c]("),
+        (444, text, 32768, "strrev(hex2bin(gzinflate("),
+        (444, text, 32768, r"\x3c\x3fphp"),
+        (444, text, 32768, " PD9waHA"),
+        (444, text, 32768, &numbers),
     ];
     for (id, ct, far, what) in cases {
         for (more, hit) in [(0, true), (1, false)] {
