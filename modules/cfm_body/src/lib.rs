@@ -866,6 +866,9 @@ struct Sink {
     head_raw: Vec<u64>, // the raw offset of each head byte (urlencoded: of its last raw byte)
     decided: bool,
     matcher: Option<Matcher>,
+    /// Where the last `b374k` ended (in the part, in the body), until the byte
+    /// after it says whether it is a word.
+    word_at: (u64, u64),
     /// A binary part with no script name: a bare `<?=` is chance bytes here.
     weak_off: bool,
     /// In a file: how much of the body's own delimiter the bytes so far end
@@ -1053,6 +1056,7 @@ impl Sink {
             head_raw: Vec::new(),
             decided: false,
             matcher: None,
+            word_at: (0, 0),
             weak_off: false,
             glue_at: GlueAt::default(),
             pending_name: None,
@@ -1236,6 +1240,7 @@ impl<'a> Scanner<'a> {
         if !s.decided {
             self.decide(&mut s);
         }
+        self.end_content(&mut s);
         // the part ended right behind a delimiter: the LF was the next line's
         self.facts.glued |= s.part.file && !open && s.glue_at.line != 0;
         let p = &mut s.part;
@@ -1289,6 +1294,7 @@ impl<'a> Scanner<'a> {
                 s.part.php_key = key_of(&name).then(Vec::new);
                 self.decide_named(s, Some(&name));
             }
+            self.end_content(s);
             if s.part.size >= MAGIC_LEN as u64 || self.room_for(&s.part).is_some() {
                 s.part.set_name(&name, self.limits.max_name);
                 return false;
@@ -1494,7 +1500,21 @@ impl<'a> Scanner<'a> {
         let weak_off = s.weak_off;
         if let Some(m) = s.matcher.as_mut() {
             let hits = &mut s.part.hits;
+            let word_at = &mut s.word_at;
             m.feed(needles, bytes, |id, i| {
+                let mut id = id;
+                let mut end = dec_base + i as u64 + 1;
+                let mut raw_end = raw_base + i as u64 + 1;
+                // `b374k` counts as a word only, which the byte after it says,
+                // maybe in the next slice: until then its place is kept
+                if id == markers::WS_B374K {
+                    *word_at = (end, raw_end);
+                    return;
+                }
+                if id == markers::WS_B374K_V {
+                    id = markers::WS_B374K;
+                    (end, raw_end) = *word_at;
+                }
                 // one of the two forms of `<?=` counts: in a known binary
                 // format only the verified one, elsewhere only the bare one
                 let skip = if weak_off {
@@ -1505,32 +1525,21 @@ impl<'a> Scanner<'a> {
                 if skip {
                     return;
                 }
-                let end = dec_base + i as u64 + 1;
-                let raw_end = raw_base + i as u64 + 1;
-                let beyond = raw_end > window;
-                if beyond {
-                    past = true;
-                }
-                if let Some(t) = totals.get_mut(id as usize) {
-                    *t = t.saturating_add(1);
-                }
-                match hits.iter_mut().find(|h| h.id == id) {
-                    Some(h) => {
-                        h.count = h.count.saturating_add(1);
-                        h.past |= beyond;
-                    }
-                    None => hits.push(Hit {
-                        id,
-                        first_end: end,
-                        raw_end,
-                        count: 1,
-                        past: beyond,
-                    }),
-                }
+                past |= count_hit(totals, hits, id, end, raw_end, window);
             });
         }
         if past {
             self.facts.past = true;
+        }
+    }
+
+    // The part's content ended: a `b374k` right at its end is a word.
+    fn end_content(&mut self, s: &mut Sink) {
+        if s.matcher.take().is_some_and(|m| m.ends_in_word()) {
+            let (end, raw_end) = s.word_at;
+            let window = self.limits.window;
+            let (totals, hits) = (&mut self.totals, &mut s.part.hits);
+            self.facts.past |= count_hit(totals, hits, markers::WS_B374K, end, raw_end, window);
         }
     }
 
@@ -1585,7 +1594,8 @@ impl<'a> Scanner<'a> {
                     }
                     s.part.scanned = true;
                     s.weak_off = false;
-                    s.matcher.get_or_insert_with(|| Matcher::new(self.needles));
+                    s.matcher
+                        .get_or_insert_with(|| Matcher::behind(self.needles, before));
                     bytes = after;
                     dec_base += at as u64;
                     raw_base += at as u64;
@@ -1597,6 +1607,35 @@ impl<'a> Scanner<'a> {
         }
         self.sink = Some(s);
     }
+}
+
+/// Count one occurrence of a marker, and say whether it ended past the window.
+fn count_hit(
+    totals: &mut [u32],
+    hits: &mut Vec<Hit>,
+    id: u16,
+    end: u64,
+    raw_end: u64,
+    window: u64,
+) -> bool {
+    let past = raw_end > window;
+    if let Some(t) = totals.get_mut(id as usize) {
+        *t = t.saturating_add(1);
+    }
+    match hits.iter_mut().find(|h| h.id == id) {
+        Some(h) => {
+            h.count = h.count.saturating_add(1);
+            h.past |= past;
+        }
+        None => hits.push(Hit {
+            id,
+            first_end: end,
+            raw_end,
+            count: 1,
+            past,
+        }),
+    }
+    past
 }
 
 /// The runs of bytes that stand one behind the other in the body (an escape
@@ -2330,9 +2369,9 @@ impl Names {
         let m = self.m.get_or_insert_with(|| Matcher::new(n));
         let (hits, pos) = (&mut self.hits, self.pos);
         m.feed(n, bytes, |id, i| {
-            // a name is no binary format: the bare `<?=` counts, so its
-            // verified form would count it twice
-            if id == markers::PHP_ECHO_V {
+            // a name is no binary format and no base64: the bare `<?=` and
+            // `b374k` count, so their verified forms would count them twice
+            if matches!(id, markers::PHP_ECHO_V | markers::WS_B374K_V) {
                 return;
             }
             let end = pos + i as u64 + 1;

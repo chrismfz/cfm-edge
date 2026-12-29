@@ -68,7 +68,7 @@ fn chance_in_an_encoded_image_is_not_418s() {
             n += 1;
         }
         // the mark is still on the line, and it is there in most of them; what is left is
-        // `<?php` or `b374k` by chance, or `eval(` or `$_get` next to `<?=`: one such file in 200
+        // `<?php` by chance, or `eval(` or `$_get` next to `<?=`: one such file in 200
         assert!(blocks <= 1, "{name}: {blocks} of {n}");
         assert!(lone * 2 > n, "{name}: {lone} of {n}");
     }

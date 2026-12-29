@@ -43,6 +43,8 @@ pub const NEEDLES: &[(&str, &str)] = &[
     ("union_sel_pct", "union%20select"),
     ("union_all", "union all select"),
     ("info_schema", "information_schema"),
+    // five characters of the base64 alphabet: in content only as a word
+    // (`WS_B374K_V`)
     ("ws_b374k", "b374k"),
     ("ws_c99", "c99shell"),
     ("ws_r57", "r57shell"),
@@ -88,10 +90,29 @@ pub const PHP_ECHO_V: u16 = NEEDLES.len() as u16 + 2;
 /// stand in front. Reported as `php_short`. With `short_open_tag` on, PHP
 /// runs `<? system($_GET[c]); ?>` as it runs `<?php`: no needle saw it.
 pub const PHP_SHORT_V: u16 = NEEDLES.len() as u16 + 3;
-pub const COUNT: usize = NEEDLES.len() + 4;
+/// `b374k` as a word (2026-12-29): no base64 character (`[A-Za-z0-9+/_-]`) on
+/// either side. Reported as `ws_b374k`, at the name's own place. The bare
+/// needle turns up by chance once in 270 MB of base64 (4 of 64^5), and one is
+/// enough for rule 418, so in content only this form counts; in a part's names
+/// (short, and `b374k-2.8.php` is one) the bare needle does. Said right after
+/// the bare one, or with the next slice's first byte when the name ends its
+/// slice, or by `Matcher::ends_in_word` where the content ends.
+pub const WS_B374K_V: u16 = NEEDLES.len() as u16 + 4;
+pub const COUNT: usize = NEEDLES.len() + 5;
 /// The bare `<?=` needle's id.
 pub const PHP_ECHO: u16 = 1;
+/// The bare `b374k` needle's id.
+pub const WS_B374K: u16 = 30;
 const _: () = assert!(NEEDLES.len() > 1);
+const _: () = {
+    let n = NEEDLES[WS_B374K as usize].1.as_bytes();
+    assert!(n.len() == 5 && n[0] == b'b' && n[1] == b'3' && n[2] == b'7');
+};
+
+/// A character of either base64 alphabet (the padding is none: it ends a run).
+const fn b64(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'-')
+}
 
 pub fn name(id: u16) -> &'static str {
     match id {
@@ -99,6 +120,7 @@ pub fn name(id: u16) -> &'static str {
         PHP_COBJ => "php_cobj",
         PHP_ECHO_V => "php_echo",
         PHP_SHORT_V => "php_short",
+        WS_B374K_V => "ws_b374k",
         _ => NEEDLES.get(id as usize).map(|n| n.0).unwrap_or("?"),
     }
 }
@@ -140,6 +162,8 @@ pub struct Matcher {
     short_n: u8, // bytes spent in states 1..4 (bounded)
     sname: [u8; 12], // the name being read in state 3 (lowercase, first 12 bytes)
     sname_len: u8,
+    tail: [u8; 5], // the last bytes of the slices before, the newest last; 0 before the first
+    word: bool,    // the last slice ended in a `b374k` with no base64 character before it
 }
 
 /// The statements a short-tag shell opens with, after `<? `.
@@ -168,13 +192,33 @@ impl Matcher {
             short_n: 0,
             sname: [0; 12],
             sname_len: 0,
+            tail: [0; 5],
+            word: false,
         }
+    }
+
+    /// A matcher that begins in the middle of a content, behind `before`: no
+    /// marker reaches back into it, but a name right behind it is no word.
+    pub fn behind(n: &Needles, before: &[u8]) -> Matcher {
+        let mut m = Matcher::new(n);
+        m.tail[4] = before.last().copied().unwrap_or(0);
+        m
+    }
+
+    /// The content ended: does it end in a `b374k` that is a word?
+    pub fn ends_in_word(&self) -> bool {
+        self.word
     }
 
     /// Feed bytes; `hit(id, end_offset_in_this_slice)` for every match ending here.
     #[inline]
     pub fn feed(&mut self, n: &Needles, bytes: &[u8], mut hit: impl FnMut(u16, usize)) {
         let dfa = &n.dfa;
+        if let Some(&b) = bytes.first() {
+            if std::mem::take(&mut self.word) && !b64(b) {
+                hit(WS_B374K_V, 0);
+            }
+        }
         for (i, &b) in bytes.iter().enumerate() {
             let lb = b.to_ascii_lowercase();
             // `<?=` then PHP: this byte continues what the last `<?=` began
@@ -258,6 +302,22 @@ impl Matcher {
                         self.echo_n = 0;
                     }
                     hit(id, i);
+                    if id == WS_B374K {
+                        // the byte before the name, in this slice or in those before.
+                        // An index, not a shift of a u64 by `i`: rustc 1.100.1 read the
+                        // shifted byte ahead of the checks around it, with any `i`, and
+                        // the worker died (2026-12-29; codegen-units = 1, as the module)
+                        let before = match i.checked_sub(5) {
+                            Some(j) => bytes[j],
+                            None => self.tail[i],
+                        };
+                        match bytes.get(i + 1) {
+                            _ if b64(before) => {}
+                            Some(&after) if b64(after) => {}
+                            Some(_) => hit(WS_B374K_V, i),
+                            None => self.word = true, // the next slice says
+                        }
+                    }
                 }
             }
             self.obj = match (self.obj, lb) {
@@ -279,6 +339,10 @@ impl Matcher {
                 }
                 _ => 0,
             };
+        }
+        for &b in &bytes[bytes.len().saturating_sub(5)..] {
+            self.tail.rotate_left(1);
+            self.tail[4] = b;
         }
     }
 }

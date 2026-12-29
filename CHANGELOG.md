@@ -370,6 +370,9 @@ Fixed / Hardened / Security / Removed**.
   `<?=` in it, so PHP's short tags now need more PHP beside them there, and in uuencoded files. Every other file, a script's name
   above all, and every form field is read as before. In `body_facts.log` the class of such a file is `ps` or `uu`, no longer `text`. Any
   order of upgrades works.
+- **A large upload with base64 in it (a database dump, an export, an SVG with images) is no longer refused by chance.** CFM's rule 418
+  took five characters in a row for the name of a known tool: about 1.5 % of files with 4 MB of base64. The name now counts only where it stands
+  as a word. In a file's own name it counts as before.
 - **`$cfm_body_facts` is not lost when nginx ends an answer with an error page after it began**: a request's bits were read at the wrong place.
 - **The native WAF asks its rules about a method in any case.** Its first look left out the
   rules of logins and XML-RPC (501, 502, 510 to 512) for a `PoST`, which they take for a POST.

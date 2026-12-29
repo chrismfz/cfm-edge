@@ -49,6 +49,13 @@ reports:
   token keeps at most three, for the markers it kept, and keeps a past one
   of each kind (PHP context, call, superglobal) before an earlier one, and
   always one when the part has any: rule 418 blocks on a file only with one;
+- **`ws_b374k` in content is a word** (2026-12-29, `markers::WS_B374K_V`): no
+  base64 character (`[A-Za-z0-9+/_-]`) on either side. Its five characters
+  stand by chance once in 270 MB of base64 (3.7 % of 10 MB files), and rule
+  418 blocks a file on one. The other needles that base64 can hold are longer;
+  their chance in 10 MB: `weevely` 0.03 %, `pd9waha` (`b64_php`, no PHP
+  context) 0.015 %, every other one under 0.001 %. In the part's **names** the
+  name counts anywhere;
 - **names**: a part's field name, filename and Content-Type, and an
   urlencoded key, are scanned for the same markers (`name_hits`, `!name:` in
   the summary line). PHP stores them, and keys reach `$_POST` / `$_FILES`.
