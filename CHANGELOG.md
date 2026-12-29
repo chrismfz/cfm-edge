@@ -9,6 +9,9 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
+  that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
+  knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.
 - **A site's page cache on trial** (NATIVE-CACHE.md; the policy file's `m 1`): cfm-edge says of each page whether it could have
   been a copy, or which cookie or header keeps it out, and never lets one be stored or served from a copy. The status counts such sites (`trial`).
   Nothing changes until CFM's daemon writes the line. An older cfm-edge caches nothing for such a site, its static files included, so **upgrade
@@ -365,6 +368,7 @@ Fixed / Hardened / Security / Removed**.
 - **A large upload with base64 in it (a database dump, an export, an SVG with images) is no longer refused by chance.** CFM's rule 418
   took five characters in a row for the name of a known tool: about 1.5 % of files with 4 MB of base64. The name now counts only where it stands
   as a word. In a file's own name it counts as before.
+- **`$cfm_body_facts` is not lost when nginx ends an answer with an error page after it began**: a request's bits were read at the wrong place.
 - **The native WAF asks its rules about a method in any case.** Its first look left out the
   rules of logins and XML-RPC (501, 502, 510 to 512) for a `PoST`, which they take for a POST.
   nginx refuses such a request, so nothing was missed. The fuzzer found it.

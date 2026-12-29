@@ -119,6 +119,11 @@ a canary**.
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
   workers.
+- **Never read or set a request's bits through the Rust bindings** (`(*r).discard_body()`, `.keepalive()`, `.internal()`, …).
+  bindgen places the bits of `ngx_http_request_s` two off from C's: they begin in the middle of a 32-bit word, behind `port`.
+  `discard_body()` answered `keepalive`, and every upload on a kept connection was left out (2026-12-29; found by
+  `cfm-conf.sh`, for the module's own cases all closed theirs). Plain fields are right. A new `.t` for a function that
+  reads a request has a case on a kept connection.
 - **The ASan build is for test containers only** (`CFM_EDGE_ASAN=1`,
   ROADMAP.md §6). AddressSanitizer, statically linked (gcc-toolset-13: EL8's
   gcc has no static libasan), on a nginx without its pool allocator
