@@ -1,0 +1,70 @@
+From: cfm-edge
+Subject: [PATCH] a copy with a stale-while-revalidate of its own is updated in the background
+
+Why: CFM's page cache has proxy_cache_background_update off, so that a page
+nobody opted in for waits for its new copy: with it on, EVERY expired copy
+of the location is given out while a new one is fetched, however old. A
+site may opt in to that, for a time of its own (cfm-edge NATIVE-CACHE.md,
+S4), and the directive is the location's: neither a variable nor a second
+configuration per site is possible.
+
+What: nginx keeps with each stored copy how long after its end it may still
+be given while a new one is fetched (updating_sec, from the answer's
+Cache-Control: stale-while-revalidate, or from ngx_cfm's cfm_cache_old_v1),
+and gives it to those who come WHILE it is fetched. The first one to come,
+who fetches it, was made to wait where proxy_cache_background_update is
+off. Now that one gets the old copy too, and the fetch goes on behind (a
+background subrequest, as with the directive on).
+
+And who holds the update: the entry is marked as being updated from the
+visitor's request on, and let go when that request ends. When what was
+fetched behind is not stored (an origin's 500, a client whose answers may
+not be), a visitor who reads slowly held it for as long as they read, and
+everyone else was given the old copy, however old, with nobody fetching.
+The background request takes the mark over and lets go when its fetch ends.
+This is so for every background update, those of a location with the
+directive on too.
+
+Unchanged: a copy without such a time, or past it: as the location says.
+CFM's page locations ignore an origin's Cache-Control, so there only
+cfm_cache_old_v1 sets one; its static files' location has the directive on.
+
+Tests: tests/t/cfm_cache.t (old copies).
+
+--- a/src/http/ngx_http_upstream.c
++++ b/src/http/ngx_http_upstream.c
+@@ -958,7 +958,11 @@
+ 
+         if (((u->conf->cache_use_stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
+              || c->stale_updating) && !r->background
+-            && u->conf->cache_background_update)
++            /*
++             * cfm-edge: or this copy itself may be given a while longer
++             * (its stale-while-revalidate), whatever the location says
++             */
++            && (u->conf->cache_background_update || c->stale_updating))
+         {
+             if (ngx_http_upstream_cache_background_update(r, u) == NGX_OK) {
+                 r->cache->background = 1;
+@@ -974,6 +978,21 @@
+ 
+     case NGX_HTTP_CACHE_UPDATING:
+ 
++        /*
++         * cfm-edge: the fetch behind a copy given at once takes over the
++         * entry's update from its visitor's request, which would hold it
++         * until its slow client had read the whole copy
++         */
++
++        if (r->background && r->parent->cache
++            && r->parent->cache->updating
++            && r->parent->cache->node == c->node)
++        {
++            c->updating = 1;
++            c->lock_time = r->parent->cache->lock_time;
++            r->parent->cache->updating = 0;
++        }
++
+         if (((u->conf->cache_use_stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
+              || c->stale_updating) && !r->background)
+         {

@@ -1,7 +1,7 @@
 //! `cases.txt`: questions CFM's `cfm_cache.lua` answered (CFM's scripts/tests/cache_cases.lua says what the
 //! fields are; its scripts/tests/cfm_cache_cases_test.lua runs the same file). CACHE_CASES names another file
 //! of the same form.
-use cfm_cache::{Answer, Line, Policies, Request, bucket, key, page, set_cookie, store};
+use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store};
 
 #[path = "../../cfm_waf/src/sha256.rs"]
 #[allow(dead_code)]
@@ -72,7 +72,7 @@ fn answer(f: &[Vec<u8>]) -> String {
             }))
         }
         b"key" => enc(&key(&f[1])),
-        b"bucket" => bucket(std::str::from_utf8(&f[1]).unwrap().parse().unwrap()).to_string(),
+        b"lifetime" => lifetime(std::str::from_utf8(&f[1]).unwrap().parse().unwrap()).to_string(),
         k => panic!("{k:?}"),
     }
 }
@@ -125,14 +125,31 @@ fn as_the_daemon() {
     let p = Policies::open(&file, |b| Some(sha256::digest(b))).unwrap();
     let mut n = 0;
     for l in std::fs::read_to_string(format!("{dir}site_cache.hosts")).unwrap().lines() {
-        let (host, want) = l.split_once('\t').unwrap();
+        let (host, rest) = l.split_once('\t').unwrap();
+        let (path, want) = rest.split_once('\t').unwrap();
         let got = p.of(host.as_bytes()).map_or("none".into(), |p| {
-            format!("{} {} {}", p.version, p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()))
+            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()), p.old, p.page_version_of(&dec(path)))
         });
-        assert_eq!(got, want, "{host}");
+        assert_eq!(got, want, "{host} {path}");
         n += 1;
     }
     assert!(n > 20);
+}
+
+#[test]
+fn purged_paths() {
+    let p = open(b"h a.test 10 1 60 0\np 12 /shop/*\np 11 /shop/x\np 13 /a%20b%2A\np 9 /old\np 14 /\nh b.test 11 1 - 0\np 20 /*\nend 2\n").unwrap();
+    let a = p.of(b"a.test").unwrap();
+    for (path, v) in [("/", 14), ("/x", 10), ("/shop", 10), ("/shop/", 12), ("/shop/x", 12), ("/a b*", 13), ("/a b", 10), ("/old", 10), ("", 10)] {
+        assert_eq!(a.version_of(path.as_bytes()), v, "{path}");
+    }
+    assert_eq!(p.of(b"b.test").unwrap().version_of(b"/any"), 20);
+    // the answer's policy is found by a path's version too
+    assert_eq!((p.version(13).unwrap().version, p.version(20).unwrap().version, p.version(99)), (10, 11, None));
+    for l in ["p 1", "p x /a", "p 1 a", "p 1 *", "p 1 /%2", "p 1 /%zz", "p  /a"] {
+        let p = open(format!("h a.test 1 1 60 0\n{l}\nend 1\n").as_bytes()).unwrap();
+        assert!(p.of(b"a.test").unwrap().page.is_none() && p.counts()[3] == 1, "{l:?}");
+    }
 }
 
 #[test]
@@ -160,4 +177,72 @@ fn refuses() {
     f[30] ^= 1;
     assert!(Policies::open(&f, sum).is_err());
     assert!(Policies::open(&file(b"end 0\n"), |_| None).is_err());
+}
+
+#[test]
+fn old_copies_and_the_pages_version() {
+    let p = open(b"h a.test 10 1 60 0\no 3600\nv 12\np 11 /x\np 13 /y\nh b.test 9 1 60 0\no 999999\nh c.test 8 1 60 0\no x\nend 3\n").unwrap();
+    let a = p.of(b"a.test").unwrap();
+    assert_eq!((a.old, a.version_of(b"/"), a.page_version_of(b"/")), (3600, 10, 12));
+    assert_eq!((a.version_of(b"/x"), a.page_version_of(b"/x"), a.page_version_of(b"/y")), (11, 12, 13));
+    assert_eq!(p.version(12).unwrap(), a);
+    assert!(p.version(0).is_none()); // most sites' pages have none of their own
+    assert_eq!((p.of(b"b.test").unwrap().old, p.of(b"b.test").unwrap().page_version_of(b"/")), (86400, 9));
+    assert!(p.of(b"c.test").unwrap().page.is_none());
+}
+
+#[test]
+fn what_changes_a_site() {
+    use cfm_cache::{Done, Wrote, wrote};
+    const IN: &str = "x=1; wordpress_logged_in_0a=chris%7C1";
+    const SHOP: &str = "wp_woocommerce_session_0a=t";
+    // method, path, query, cookie, authorization, status, location
+    for (want, m, path, args, cookie, auth, status, location) in [
+        ("saved", "POST", "/wp-admin/post.php", "", IN, "", 302, "https://a.test/wp-admin/post.php?post=1&message=1"),
+        ("saved", "POST", "/blog/wp-admin/network/options.php", "", IN, "", 302, "x"),
+        ("saved", "POST", "/wp-admin/post.php", "", "wordpress_sec_1=a", "", 200, ""),
+        ("no", "GET", "/wp-admin/post.php", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 302, "https://a.test/wp-login.php?reauth=1"),
+        ("no", "POST", "/wp-admin/post.php", "", "a=wordpress_logged_in_", "", 302, "x"),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 403, ""),
+        ("no", "POST", "/wp-admin/post.php", "", IN, "", 500, ""),
+        ("no", "POST", "/wp-admin/admin-ajax.php", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-admin/admin-post.php", "", IN, "", 302, "x"),
+        ("no", "POST", "/wp-login.php", "", "", "", 302, "x"),
+        ("no", "POST", "/contact/", "", IN, "", 200, ""),
+        ("saved", "POST", "/wp-json/wp/v2/posts/7", "_locale=user", IN, "", 200, ""),
+        ("saved", "DELETE", "/wp-json/wp/v2/posts/7", "", "", "Basic x", 200, ""),
+        ("saved", "PUT", "/wp-json/wc/v3/products/9", "consumer_key=ck_1&consumer_secret=cs_1", "", "", 200, ""),
+        ("saved", "POST", "/wp-json/wc/v3/products/batch", "", "", "Basic x", 200, ""),
+        ("saved", "POST", "/index.php", "rest_route=%2Fwp%2Fv2%2Fposts%2F7", IN, "", 201, ""),
+        ("no", "PUT", "/wp-json/wc/v3/products/9", "", "", "", 200, ""),
+        ("no", "PUT", "/wp-json/wc/v3/products/9", "", "", "Basic x", 401, ""),
+        ("no", "POST", "/wp-json/wp/v2/posts/7/autosaves", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/wp/v2/users/me", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/contact-form-7/v1/contact-forms/1/feedback", "", IN, "", 200, ""),
+        ("no", "POST", "/wp-json/wc/store/v1/cart/add-item", "", SHOP, "", 201, ""),
+        ("ordered", "POST", "/wp-json/wc/store/v1/checkout", "", SHOP, "", 200, ""),
+        ("ordered", "POST", "/", "wc-ajax=checkout", SHOP, "", 200, ""),
+        ("ordered", "POST", "/", "a=b&wc-ajax=checkout", SHOP, "", 200, ""),
+        ("no", "POST", "/", "wc-ajax=checkout", "", "", 200, ""),
+        ("no", "POST", "/", "wc-ajax=update_order_review", SHOP, "", 200, ""),
+        ("no", "POST", "/", "xwc-ajax=checkout", SHOP, "", 200, ""),
+        ("no", "", "", "", "", "", 0, ""),
+    ] {
+        let d = Done {
+            method: m.as_bytes(),
+            path: path.as_bytes(),
+            args: args.as_bytes(),
+            cookie: cookie.as_bytes(),
+            authorization: auth.as_bytes(),
+            status,
+            location: location.as_bytes(),
+        };
+        let got = match wrote(&d) {
+            Wrote::No => "no",
+            Wrote::Saved => "saved",
+            Wrote::Ordered => "ordered",
+        };
+        assert_eq!(got, want, "{d:?}");
+    }
 }
