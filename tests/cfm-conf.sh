@@ -624,8 +624,8 @@ EOF
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: the Lua decides by default, and has no policy ($sc_lua)" test "$sc_lua" = site
-    check "site cache: the two are compared (native-stats)" \
-        bash -c 'grep -o "\"page\":{[^}]*}" <<<"$1" | grep -q "\"policy\":[1-9]"' _ "$sc_st0"
+    check "site cache: and says so, with cfm-edge ready (native-stats)" \
+        bash -c 'st="$(grep -o "\"cache_seen\":{.*" <<<"$1")"; grep -q "\"native\":true" <<<"$st" && grep -q "\"decides\":false" <<<"$st"' _ "$sc_st0"
     check "site cache: cfm-edge decides, and a page comes from its copy" test "$sc_a" = copy
     check "site cache: so does one that sets an ad's cookie, and the cookie is gone" test "$sc_ad/$sc_line" = copy/0
     check "site cache: never one that sets the site's own, nor a private one" test "$sc_own/$sc_priv" = site/site

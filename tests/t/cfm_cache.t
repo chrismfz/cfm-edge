@@ -29,7 +29,7 @@ our $HTTP = q{
             ffi.cdef [[
                 int chmod(const char *path, unsigned int mode);
                 int cfm_native_status_v1(unsigned char *out, size_t cap);
-                typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t why_len; unsigned char why[144]; } cfm_cache_v1_t;
+                typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t site; uint32_t why_len; unsigned char why[144]; } cfm_cache_v1_t;
                 int cfm_cache_page_v1(void *r, cfm_cache_v1_t *out);
                 int cfm_cache_asset_v1(void *r, cfm_cache_v1_t *out);
                 int cfm_cache_answer_v1(void *r, int64_t version, const unsigned char *edge, size_t edge_len, int strip, cfm_cache_v1_t *out);
@@ -38,7 +38,7 @@ our $HTTP = q{
             local M = { dir = ngx.config.prefix() .. "html/" }
             local function say(v)
                 if v < 0 or v == 2 then return tostring(v) end
-                return ("%d %d %d %d%s"):format(v, tonumber(o.version), tonumber(o.ttl), o.tracking, (o.why_len > 0 and " " or "") .. ffi.string(o.why, o.why_len))
+                return ("%d %d %d %d%s"):format(v, tonumber(o.version), tonumber(o.ttl), o.tracking, (o.site > 0 and " site=" .. o.site or "") .. (o.why_len > 0 and " " or "") .. ffi.string(o.why, o.why_len))
             end
             function M.page() return say(C.cfm_cache_page_v1(base.get_request(), o)) end
             function M.asset() return say(C.cfm_cache_asset_v1(base.get_request(), o)) end
@@ -76,11 +76,12 @@ our $HTTP = q{
         location / { content_by_lua_block {
             local a = ngx.req.get_uri_args()
             if a.sleep then ngx.sleep(tonumber(a.sleep)) end
+            if a.big then ngx.header["Content-Length"] = 5000000 end
             for k, v in pairs(a) do
                 if k:sub(1, 2) == "h_" then ngx.header[k:sub(3)] = v end
             end
             ngx.status = tonumber(a.status or 200)
-            ngx.print("site")
+            ngx.print(a.big and ("x"):rep(5000000) or "site")
         } }
     }
 };
@@ -217,6 +218,8 @@ on 1 2 2 0 0 true
             "h_x-accel-expires=0", "h_vary=Accept-Encoding", "h_vary=*", "h_cart-token=1",
             "h_set-cookie=a%3D1", "h_set-cookie=_ga%3D1&h_set-cookie=foobar%3D2", "h_set-cookie=_ga%3D1&h_set-cookie=foo%3D2&h_set-cookie=b%3D2",
             "h_set-cookie=x", "add=1", "add=1&edge=own%3D1%3B%20path%3D%2F", "add=1&edge=own%3D1", "version=13&h_set-cookie=foobar%3D2",
+            -- a cookie is told even where another reason comes first
+            "status=404&h_set-cookie=a%3D1", "big=1&h_set-cookie=a%3D1",
         } do ngx.say((answer(a))) end
         -- strip: the tracking lines go, the others stay
         local says, h = answer("strip=1&h_set-cookie=_ga%3D1&h_set-cookie=foo%3D2&h_set-cookie=b%3D2&h_set-cookie=_fbp%3D3")
@@ -234,15 +237,17 @@ on 1 2 2 0 0 true
 1 11 60 0
 0 11 60 0 vary
 0 11 60 0 session-header
-0 11 60 0 setcookie:a
+0 11 60 0 site=1 setcookie:a
 1 11 60 2
-0 11 60 2 setcookie:b
-0 11 60 0 setcookie:_
-0 11 60 0 setcookie:own
+0 11 60 2 site=1 setcookie:b
+0 11 60 0 site=1 setcookie:_
+0 11 60 0 site=1 setcookie:own
 1 11 60 0
-0 11 60 0 setcookie:own
-0 13 0 0 setcookie:foobar
-0 11 60 3 setcookie:b left: b=2
+0 11 60 0 site=1 setcookie:own
+0 13 0 0 site=1 setcookie:foobar
+0 11 60 0 site=1 status:404
+0 11 60 0 site=1 too-big
+0 11 60 3 site=1 setcookie:b left: b=2
 
 
 
@@ -269,7 +274,7 @@ on 1 2 2 0 0 true
 --- response_body
 true
 1 11 60 1
-0 21 60 0 setcookie:foobar
+0 21 60 0 site=1 setcookie:foobar
 true damaged: the checksum does not match
 1 21 60 0 2
 

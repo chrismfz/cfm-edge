@@ -124,7 +124,9 @@ decide the other reasons not to store an answer; the module's word on them is co
 Before any node: 2.25 million random questions, cookies most of all, to the Lua and the crate, none
 answered differently; 566 of them are both repositories' test (`tests/cases.txt`). Where the two
 have another policy for a moment (the Lua asks the daemon once a minute, the module sees the
-file in a second) that is counted apart from a difference.
+file in a second) that is counted apart from a difference, and a worker whose Lua has no fresh
+policies does not compare. An answer is judged by the side that has the policy its request was let
+in by, and a cookie of the site's keeps it out whatever other reason comes first.
 
 ## What could go wrong
 

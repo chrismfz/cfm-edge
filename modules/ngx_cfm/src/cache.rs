@@ -11,6 +11,7 @@
 //!     int64_t version;        /* the policy's: part of the key */
 //!     int64_t ttl;            /* a page's lifetime in s */
 //!     uint32_t tracking;      /* Set-Cookie lines of ads and statistics in the answer */
+//!     uint32_t site;          /* lines the site set for this visitor: with any, never store */
 //!     uint32_t why_len;
 //!     unsigned char why[144]; /* why not: [A-Za-z0-9_.:-] */
 //! } cfm_cache_v1_t;
@@ -21,7 +22,9 @@
 //! ```
 //!
 //! -1 not reported; 0 no, `why` says why; 1 yes; 2 the host has no policy. `answer` is for a request
-//! that was let in as a page, by the policy with `version`; `edge` is what the edge itself added
+//! that was let in as a page, by the policy with `version`; one long gone gets the host's present
+//! policy, and `version` in the answer says so. `why` is the first reason of several, so it does not
+//! say whether there was a cookie: `site` does. `edge` is what the edge itself added
 //! (`$cfm_edge_sc`), and with `strip` the tracking lines are taken out of the answer. To be
 //! asked in a header filter, before the headers are sent.
 
@@ -31,7 +34,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use cfm_cache::{Answer, CREDENTIAL, FRAGMENT, Line, Policies, Policy, Request, Why, bucket};
-use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_request_t, ngx_list_part_t, ngx_table_elt_t};
+use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_list_part_t, ngx_table_elt_t};
 
 use crate::certs::MainConf;
 use crate::shared::{sha256, str_of};
@@ -105,6 +108,7 @@ pub struct Out {
     version: i64,
     ttl: i64,
     tracking: u32,
+    site: u32,
     why_len: u32,
     why: [u8; WHY_MAX],
 }
@@ -112,11 +116,12 @@ pub struct Out {
 const WHY_MAX: usize = 144;
 
 impl Out {
-    fn new(p: &Policy, tracking: u32, why: &str) -> Self {
+    fn new(p: &Policy, (tracking, site): (u32, u32), why: &str) -> Self {
         let mut o = Out {
             version: i64::try_from(p.version).unwrap_or(0),
             ttl: p.page.map_or(0, bucket) as i64,
             tracking,
+            site,
             why_len: why.len().min(WHY_MAX) as u32,
             why: [0; WHY_MAX],
         };
@@ -129,13 +134,13 @@ impl Out {
 
 /// # Safety
 /// `out` is the caller's.
-unsafe fn say(out: *mut Out, p: &Policy, tracking: u32, what: Result<(), Why>) -> c_int {
+unsafe fn say(out: *mut Out, p: &Policy, cookies: (u32, u32), what: Result<(), Why>) -> c_int {
     let (code, why) = match what {
         Ok(()) => (YES, Why::new()),
         Err(why) => (NO, why),
     };
     // SAFETY: as above
-    unsafe { out.write(Out::new(p, tracking, &why)) };
+    unsafe { out.write(Out::new(p, cookies, &why)) };
     code
 }
 
@@ -183,7 +188,7 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
         let host = str_of(&(*r).headers_in.server);
         let Some(p) = ps.of(host) else { return NO_POLICY };
         if p.page.is_none() {
-            return say(out, p, 0, Err("unarmed".into()));
+            return say(out, p, (0, 0), Err("unarmed".into()));
         }
         let all = lines(&raw const (*r).headers_in.headers.part);
         let text = |name, between: &[u8]| value(&all, name, between).unwrap_or_default();
@@ -202,7 +207,7 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
             fragment: any(&FRAGMENT),
             credential: any(&CREDENTIAL),
         };
-        say(out, p, 0, cfm_cache::page(p, &q))
+        say(out, p, (0, 0), cfm_cache::page(p, &q))
     }
 }
 
@@ -224,7 +229,7 @@ pub unsafe extern "C" fn cfm_cache_asset_v1(r: *mut c_void, out: *mut Out) -> c_
             (true, _) => Err("panel".into()),
             (false, _) => Err("unarmed".into()),
         };
-        say(out, p, 0, what)
+        say(out, p, (0, 0), what)
     }
 }
 
@@ -257,7 +262,7 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
         let Some(p) = by.or_else(|| now.of(str_of(&(*r).headers_in.server))) else { return NO_POLICY };
         let edge: &[u8] =
             if edge.is_null() || edge_len == 0 { &[] } else { core::slice::from_raw_parts(edge, edge_len) };
-        let (mut tracking, mut cookie) = (0, None);
+        let (mut tracking, mut site, mut cookie) = (0, 0, None);
         for h in lines(&raw const (*r).headers_out.headers.part) {
             if !named(h, "set-cookie") {
                 continue;
@@ -270,17 +275,26 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
                     }
                 }
                 Line::Edge => (),
-                site => cookie = cookie.or(Some(site)),
+                line => {
+                    site += 1;
+                    cookie = cookie.or(Some(line));
+                }
             }
         }
         let all = lines(&raw const (*u).headers_in.headers.part);
         let text = |name| value(&all, name, b", ").unwrap_or_default();
         let (length, cache_control, accel_expires, accel_buffering, vary) =
             (text("content-length"), text("cache-control"), text("x-accel-expires"), text("x-accel-buffering"), text("vary"));
+        // as $upstream_status: an origin's 103 before its answer stays the status there, and the
+        // configuration's rule reads that; a copy from the cache has no try
         let tries = (*r).upstream_states;
+        let status = match tries.as_ref() {
+            Some(t) if t.nelts == 1 => (*(t.elts as *const ngx_http_upstream_state_t)).status as u16,
+            Some(t) if t.nelts > 1 => 0, // a list of them is no one status
+            _ => (*u).headers_in.status_n as u16,
+        };
         let a = Answer {
-            // more than one try has no one status ($upstream_status is a list then)
-            status: if !tries.is_null() && (*tries).nelts > 1 { 0 } else { (*u).headers_in.status_n as u16 },
+            status,
             length: &length,
             cache_control: &cache_control,
             accel_expires: &accel_expires,
@@ -289,6 +303,6 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             session: ["cart-token", "woocommerce-session"].iter().any(|n| !text(n).is_empty()),
             cookie: cookie.as_ref(),
         };
-        say(out, p, tracking, cfm_cache::store(&a))
+        say(out, p, (tracking, site), cfm_cache::store(&a))
     }
 }
