@@ -57,7 +57,7 @@ edge() {
     lua)    echo 'return { native_source = "lua" }' >"$r/lua/cfm_waf_config.lua" ;;
     *) python3 - "$CFM/configs/cfm-waf.rules" "$source" "$CFM/configs/lua/cfm_waf_native_request.lua" >"$r/lua/cfm_waf_config.lua" <<'P'
 import json, re, sys
-alone = re.search(r"^local ALONE = \{(.*)\}", open(sys.argv[3]).read(), re.M)
+alone = re.search(r"^local ALONE = \{(.*?)\}", open(sys.argv[3]).read(), re.M | re.S)
 alone = re.findall(r"\[(\d+)\] = true", alone[1]) if alone else []
 ids = [r["id"] for r in json.load(open(sys.argv[1]))["rules"] if str(r["id"]) not in alone]
 print("return { native_source = {", ", ".join('[%d] = "%s"' % (i, sys.argv[2]) for i in ids), "} }")
