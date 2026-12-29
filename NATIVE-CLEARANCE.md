@@ -56,7 +56,7 @@ move is good after it, and the other way round.
   What the edge itself added (`$cfm_edge_sc`, line by line) stays, as do the challenge server's
   own answers.
   CFM's Lua that did it alone stayed behind it for one release (2026-12-28) and is gone
-  (its `edge-native/0008-cookie-guard`). What that rested on: on all 8 nodes the Lua found no line the
+  (its `edge-native/0009-cookie-guard`). What that rested on: on all 8 nodes the Lua found no line the
   module had missed, while a real site sent them (9 log lines on one node); the planned "more than
   one site" was given up, for in 8 days of logs only two sites had ever done it.
 
