@@ -20,7 +20,10 @@ pub const HEADER: usize = 512;
 const SUM: Range<usize> = 40..72;
 const LISTS: usize = 72;
 const LIST: usize = 32;
-const STR: usize = LISTS + N * LIST;
+/// The lists that came first; the strings' length stands after them, and the later ones after that.
+const FIRST: usize = 6;
+const STR: usize = LISTS + FIRST * LIST;
+const LATER: usize = STR + 8;
 const MAX_STRING: usize = 1024;
 
 const BAN: usize = 0;
@@ -29,10 +32,17 @@ const FP: usize = 2;
 const LOCK: usize = 3;
 const REVOKED: usize = 4;
 const UA: usize = 5;
-const N: usize = 6;
+const ALONE: usize = 6;
+const PROXIES: usize = 7;
+const N: usize = 8;
 
 /// Each list's sections, by the size of a record.
-const RECS: [&[usize]; N] = [&[8, 24], &[8, 8, 12, 24], &[12], &[12], &[8, 24], &[16]];
+const RECS: [&[usize]; N] = [&[8, 24], &[8, 8, 12, 24], &[12], &[12], &[8, 24], &[16], &[12, 24], &[12, 24]];
+
+/// Where a list's part of the header is.
+const fn entry(l: usize) -> usize {
+    if l < FIRST { LISTS + l * LIST } else { LATER + (l - FIRST) * LIST }
+}
 
 /// How long a deny or a policy is believed after the daemon last had it: nobody could have
 /// disarmed it since.
@@ -122,7 +132,7 @@ impl Tables {
         if sha256(&b).ok_or("SHA-256 failed")? != sum {
             return Err("damaged: the checksum does not match".into());
         }
-        if !zero(b.get(12..16)) || !zero(b.get(STR + 4..HEADER)) {
+        if !zero(b.get(12..16)) || !zero(b.get(STR + 4..LATER)) || !zero(b.get(entry(N)..HEADER)) {
             return Err("a header with something this cfm-edge does not know".into());
         }
 
@@ -130,7 +140,7 @@ impl Tables {
         let mut sec: [[Range<usize>; 4]; N] = Default::default();
         let mut at = HEADER;
         for (l, sizes) in RECS.iter().enumerate() {
-            let e = LISTS + l * LIST;
+            let e = entry(l);
             let (there, mode) = (b[e], b[e + 1]);
             if there > 1 || mode > 2 || !zero(b.get(e + 2..e + 8)) {
                 return Err(format!("list {l}: a mode or a flag this cfm-edge does not know"));
@@ -180,6 +190,11 @@ impl Tables {
         t.ascend(FP, 0, |r| {
             ((1..=3).contains(&r[8]) && r[9] <= 1 && zero(r.get(10..12))).then_some(u32_at(r, 0))
         })?;
+        for l in [ALONE, PROXIES] {
+            // networks apart from each other, so that one search finds the only one that can hold an address
+            t.apart(l, 0, 32, 8, |r| u128::from(u32_at(r, 0)))?;
+            t.apart(l, 1, 128, 20, v6_at)?;
+        }
         // the strings, each where the one before it ended
         let mut used = 0;
         for (l, action) in [(LOCK, false), (UA, true)] {
@@ -209,6 +224,17 @@ impl Tables {
         Ok(())
     }
 
+    /// Every record of a section is a network with no end, above the one before and outside of it.
+    fn apart(&self, l: usize, i: usize, width: u8, bits: usize, addr: impl Fn(&[u8]) -> u128) -> Result<(), String> {
+        let mut last = None;
+        self.ascend(l, i, |r| {
+            let a = addr(r);
+            let ok = prefix_ok(r, bits, a, width) && u32_at(r, bits - 4) == 0 && last.is_none_or(|end| a > end);
+            last = Some(a | host_bits(r[bits], width));
+            ok.then_some(a)
+        })
+    }
+
     /// The content number: another one is another content.
     pub fn seq(&self) -> u64 {
         u64_at(&self.b, 24)
@@ -220,16 +246,16 @@ impl Tables {
     }
 
     /// How many records each list has, None for one that is not there: bans, denies,
-    /// fingerprints, lockdowns, clearances, user agents.
-    pub fn counts(&self) -> [Option<usize>; 6] {
+    /// fingerprints, lockdowns, clearances, user agents, clients left alone, trusted proxies.
+    pub fn counts(&self) -> [Option<usize>; N] {
         core::array::from_fn(|l| {
             let n = self.sec[l].iter().zip(RECS[l]).map(|(s, size)| s.len() / size).sum();
-            (self.b.get(LISTS + l * LIST) == Some(&1)).then_some(n)
+            (self.b.get(entry(l)) == Some(&1)).then_some(n)
         })
     }
 
     fn mode(&self, l: usize) -> Option<Mode> {
-        match self.b.get(LISTS + l * LIST..LISTS + l * LIST + 2) {
+        match self.b.get(entry(l)..entry(l) + 2) {
             Some([1, 1]) => Some(Mode::Log),
             Some([1, 2]) => Some(Mode::Enforce),
             _ => None,
@@ -337,6 +363,46 @@ impl Tables {
         }
     }
 
+    /// The last network of a section of [`ALONE`] or [`PROXIES`] that begins at `end` or before, if any of it is
+    /// not below `start`: they are apart, so no other can hold anything between the two.
+    fn net(&self, l: usize, v6: bool, start: u128, end: u128) -> bool {
+        let (i, width, bits) = if v6 { (1, 128, 20) } else { (0, 32, 8) };
+        let addr = |r: &[u8]| if v6 { v6_at(r) } else { u128::from(u32_at(r, 0)) };
+        let (b, size) = (self.b.get(self.sec[l][i].clone()).unwrap_or_default(), RECS[l][i]);
+        let (mut lo, mut hi) = (0, b.len() / size);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if b.get(mid * size..(mid + 1) * size).is_some_and(|r| addr(r) <= end) { lo = mid + 1 } else { hi = mid }
+        }
+        lo.checked_sub(1).and_then(|n| b.get(n * size..lo * size)).is_some_and(|r| addr(r) | host_bits(r[bits], width) >= start)
+    }
+
+    fn in_net(&self, l: usize, ip: IpAddr) -> Option<bool> {
+        self.mode(l)?;
+        Some(match ip.to_canonical() {
+            IpAddr::V4(a) => self.net(l, false, u32::from(a).into(), u32::from(a).into()),
+            IpAddr::V6(a) => self.net(l, true, a.into(), a.into()),
+        })
+    }
+
+    /// Does CFM leave this client alone: is it one of the node's own addresses, or on the operator's
+    /// `IGNORE_IPS` / `IGNORE_NETS`? None: not reported. The caller asks [`always_alone`] and
+    /// [`never_alone`] first.
+    pub fn alone(&self, ip: IpAddr) -> Option<bool> {
+        self.in_net(ALONE, ip)
+    }
+
+    /// Is this a trusted proxy's own address? None: not reported, which is not a no.
+    pub fn proxy(&self, ip: IpAddr) -> Option<bool> {
+        self.in_net(PROXIES, ip)
+    }
+
+    /// Whether an IPv6 client's /64 has an address in it that is left alone.
+    fn alone_near(&self, a: Ipv6Addr) -> bool {
+        let start = masked(a.into(), 64, 128);
+        self.mode(ALONE).is_some() && self.net(ALONE, true, start, start | host_bits(64, 128))
+    }
+
     /// Is the vhost in lockdown? `host` in CFM's one form: lower case, no port, no last dot.
     pub fn locked_down(&self, host: &[u8], now: i64) -> Answer {
         let Some(mode) = self.mode(LOCK) else {
@@ -384,12 +450,12 @@ impl Tables {
     }
 
     fn strings(&self) -> Option<&[u8]> {
-        self.b.get(self.sec[UA][0].end..)
+        self.b.get(self.sec[N - 1][RECS[N - 1].len() - 1].end..)
     }
 
     /// Whether the daemon had the list itself in the last `BELIEVED` seconds.
     fn believed(&self, l: usize, now: i64) -> bool {
-        let at = i64::try_from(u64_at(&self.b, LISTS + l * LIST + 8)).unwrap_or(0);
+        let at = i64::try_from(u64_at(&self.b, entry(l) + 8)).unwrap_or(0);
         now.saturating_sub(at) <= BELIEVED
     }
 }
@@ -397,6 +463,40 @@ impl Tables {
 /// A prefix' length and padding, and that no bit is set after the length.
 fn prefix_ok(r: &[u8], at: usize, a: u128, width: u8) -> bool {
     r[at] <= width && zero(r.get(at + 1..at + 4)) && masked(a, r[at], width) == a
+}
+
+/// The bits after a prefix of an address of `width` bits.
+fn host_bits(bits: u8, width: u8) -> u128 {
+    match u32::from(width.saturating_sub(bits)) {
+        128.. => u128::MAX,
+        n => (1 << n) - 1,
+    }
+}
+
+/// Left alone with no list: the node itself (loopback), and IPv4's link-local, which nobody reaches it from.
+pub fn always_alone(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback(),
+    }
+}
+
+/// Never, whatever the list says: IPv6's link-local. Any host of the same network segment can
+/// have any of them, the node's own ones too.
+pub fn never_alone(ip: IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V6(a) if a.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// What an address is counted and banned as (CFM's `internal/ipkey`), where that is not the address as it is
+/// written: an IPv6 one's /64 where that is one client's, an IPv4 one written as IPv6 in its own form. With
+/// `t`, for a count: not the /64 when it holds an address that is left alone, as no ban would take such a one.
+pub fn client(ip: IpAddr, t: Option<&Tables>) -> Option<String> {
+    let IpAddr::V6(a) = ip else { return None };
+    if let Some(v4) = a.to_ipv4_mapped() {
+        return Some(v4.to_string());
+    }
+    let wide = one_client(a) && !t.is_some_and(|t| t.alone_near(a));
+    wide.then(|| format!("{}/64", Ipv6Addr::from(masked(a.into(), 64, 128))))
 }
 
 /// Whether the /64 of an address is one client's (CFM's `internal/ipkey`, whose fixture the

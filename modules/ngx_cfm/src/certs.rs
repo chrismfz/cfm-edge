@@ -167,6 +167,10 @@ pub struct MainConf {
     pub waf: *mut cfm_waf::RuleSet,
     /// what its rules count (waf_rate.rs), with it; null: nothing is counted
     pub waf_rates: *mut ngx_shm_zone_t,
+    /// `cfm_throttle on`: its counts' zone (waf_rate.rs); null without it
+    pub throttle: *mut ngx_shm_zone_t,
+    /// `cfm_throttle` was there
+    pub throttle_set: bool,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
@@ -201,6 +205,8 @@ impl Default for MainConf {
             own: false,
             waf: ptr::null_mut(),
             waf_rates: ptr::null_mut(),
+            throttle: ptr::null_mut(),
+            throttle_set: false,
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),

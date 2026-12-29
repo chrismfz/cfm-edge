@@ -573,6 +573,14 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
+    # the addresses: cfm-edge's answers next to the Lua's, in the same requests (a CFM from before them has no
+    # `addr_seen`); and a rule that throttles is counted by cfm-edge
+    if grep -qE '^[[:space:]]*cfm_throttle[[:space:]]+on;' "$R/conf/nginx.conf"; then
+        check "edge tables: the clients left alone and the trusted proxies are in it" \
+            bash -c 'grep -q "\"alone\":10[,}]" <<<"$1" && grep -q "\"proxies\":2[,}]" <<<"$1" && grep -q "\"throttle\":{\"lost\":0}" <<<"$1"' _ "$tab_st"
+        check "edge tables: the Lua asks cfm-edge about addresses too ($(grep -o '"addr_seen":{[^}]*}' <<<"$tab_st"))" \
+            bash -c 'grep -q "\"addr\":true" <<<"$1" && grep -o "\"addr_seen\":{[^}]*}" <<<"$1" | grep -q "\"differ\":0[,}]"' _ "$tab_st"
+    fi
     check "edge tables: counted" bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"yes\":3[,}]"' _ "$tab_st"
     rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/spare/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
@@ -658,6 +666,15 @@ EOF
         [ "$sc_o2" != "$sc_o3" ] && [ "$sc_o3" = "$(sc_get /old)" ] && sc_old="$sc_old/new" || sc_old="$sc_old/same"
         [ -n "$sc_l1" ] && [ "$sc_l1" = "$sc_l2" ] && sc_late=kept || sc_late=gone
         sc_late="$sc_late/$(sc_two /late)"
+        # a trial: every page from the site, its answer whole, and what it would have been in the log line
+        sc_files() { { grep -rlaE "^KEY: .*tried" "$R/cache" || true; } | wc -l; }
+        sc_put 6 1758585600005 3600 'm 1'; sleep 1.5
+        sc_n="$(sc_files)"
+        sc_trial="$(sc_two /tried)/$(sc_two '/own?tried')/$(sc_two /tried -H 'Cookie: PHPSESSID=1')"
+        sc_trial="$sc_trial/$(sc_get '/ad?tried' -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
+        [ "$(sc_files)" -le "$sc_n" ] && sc_trial="$sc_trial/none" || sc_trial="$sc_trial/stored"
+        sleep 0.3
+        sc_tried="$(grep -rhaE ' uri=/(tried|own\?tried|ad\?tried) ' "$R/logs" | grep -oE 'mwhy="[^"]*"' | sort | uniq -c | awk '{ print $1 $2 }' | tr '\n' ' ' || true)"
         sc_st="$(sc_seen)"
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
         rm -f "$R/lib/lua/cfm_bridge_config.lua"
@@ -665,7 +682,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -688,6 +705,11 @@ EOF
     check "site cache: an old copy at once, the new page behind it ($sc_old)" test "$sc_old" = kept/new
     check "site cache: but no page that sets a cookie now is stored behind one ($sc_late)" test "$sc_late" = kept/site
     check "site cache: the old copy of a page that sets a cookie now is gone ($sc_turned)" test "$sc_turned" = site/1/0
+    check "site cache: on trial nothing comes from a copy or is stored, and the answer is whole ($sc_trial)" test "$sc_trial" = site/site/site/1/none
+    if grep -q cfm_micro_trial "$R/lib/lua/cfm_cache.lua"; then # (a CFM from before 2026-12-30 does not ask about the answer)
+        check "site cache: a trial says what each would have been ($sc_tried)" \
+            test "$sc_tried" = '2mwhy="auth:PHPSESSID" 3mwhy="trial" 2mwhy="uncacheable:setcookie:PHPSESSID" '
+    fi
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

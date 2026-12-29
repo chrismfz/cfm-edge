@@ -77,6 +77,24 @@ impl Rates<'_> {
     /// window, this one included. `now` and `window` in ms, the first of a clock that all the
     /// workers share. None: there is no room to count in, or the others were quicker every time.
     pub fn count(&self, rule: u32, kind: &[u8], client: &[u8], now: u64, window: u64) -> Option<u32> {
+        self.count_left(rule, kind, client, now, window).map(|(n, _)| n)
+    }
+
+    /// One more of `who` for `what`, of which `limit` may come in `window` ms: None, it was not counted;
+    /// Some(0), it may; else the whole seconds until its window is over.
+    pub fn throttle(&self, what: &[u8], who: &[u8], limit: u32, now: u64, window: u64) -> Option<u32> {
+        // more than an entry can count: the same rate over a shorter window; and as many as belong to the whole
+        // ticks that a window is
+        let window = window.clamp(1, WINDOW);
+        let parts = u64::from(limit.div_ceil(MOST - 500).max(1));
+        let part = (window / parts).max(1).div_ceil(1 << TICK) << TICK;
+        let (n, left) = self.count_left(0, what, who, now, part)?;
+        let most = u64::from(limit) * part / window;
+        Some(if u64::from(n) > most { left.div_ceil(1000).clamp(1, window.div_ceil(1000)) as u32 } else { 0 })
+    }
+
+    /// [`Self::count`], and the ms until the window is over.
+    fn count_left(&self, rule: u32, kind: &[u8], client: &[u8], now: u64, window: u64) -> Option<(u32, u64)> {
         let mut key = Vec::with_capacity(32 + kind.len() + client.len());
         self.secret.iter().for_each(|s| key.extend(s.to_le_bytes()));
         key.extend(rule.to_le_bytes());
@@ -89,7 +107,7 @@ impl Rates<'_> {
         self.count_in(&self.entries[first..first + WAYS], hash >> (64 - KEY), now, window)
     }
 
-    fn count_in(&self, bucket: &[AtomicU64], key: u64, now: u64, window: u64) -> Option<u32> {
+    fn count_in(&self, bucket: &[AtomicU64], key: u64, now: u64, window: u64) -> Option<(u32, u64)> {
         let now = now >> TICK & low(END);
         let window = (window.clamp(1, WINDOW) + low(TICK)) >> TICK;
         for _ in 0..64 {
@@ -110,7 +128,7 @@ impl Rates<'_> {
                 }
             }
             let (at, old, new) = match (same, worst) {
-                (Some((_, e)), _) if e.count() == low(COUNT) => return Some(MOST),
+                (Some((_, e)), _) if e.count() == low(COUNT) => return Some((MOST, e.left(now, window) << TICK)),
                 (Some((at, e)), _) => (at, e, Entry(e.0 + 1)),
                 (None, Some((at, e, _))) => (at, e, Entry::new(key, now.wrapping_add(window) & low(END), 1)),
                 (None, None) => return None,
@@ -119,7 +137,7 @@ impl Rates<'_> {
                 if same.is_none() && old.key() != key && old.left(now, WINDOW >> TICK) > 0 {
                     self.lost.fetch_add(1, Ordering::Relaxed);
                 }
-                return Some(new.count() as u32);
+                return Some((new.count() as u32, new.left(now, window) << TICK));
             }
         }
         None
@@ -157,6 +175,28 @@ mod tests {
         assert_eq!([at(0), at(5_000), at(19_900), at(20_100), at(39_900)], [1, 2, 3, 1, 2]);
         assert_eq!(s.count("192.0.2.2", 1_005_000, 20_000), 1);
         assert_eq!(s.lost(), 0);
+    }
+
+    #[test]
+    fn a_throttle() {
+        let s = Store::new(65_536);
+        let ask = |what: &str, who: &str, limit, now, window| s.rates().throttle(what.as_bytes(), who.as_bytes(), limit, now, window).unwrap();
+        // 5 in 10 s
+        for i in 0..5 {
+            assert_eq!(ask("t|a.test", "192.0.2.1", 5, i * 100, 10_000), 0);
+        }
+        assert_eq!([ask("t|a.test", "192.0.2.1", 5, 600, 10_000), ask("t|a.test", "192.0.2.1", 5, 9_900, 10_000)], [10, 1]);
+        assert_eq!([ask("t|b.test", "192.0.2.1", 5, 9_900, 10_000), ask("t|a.test", "192.0.2.2", 5, 9_900, 10_000)], [0, 0]);
+        assert_eq!(ask("t|a.test", "192.0.2.1", 5, 10_100, 10_000), 0);
+        // more than a tick can tell: as many as it counts, never none
+        assert_eq!(ask("huge", "", u32::MAX, 0, 1), 0);
+        // no budget at all, and more than an entry counts to: 100,000 in 10 s
+        assert_eq!(ask("n", "", 0, 0, 10_000), 10);
+        for limit in [4_094, 4_095, 5_000, 100_000] {
+            let what = limit.to_string();
+            let passed = (0..200_000u64).filter(|i| ask(&what, "", limit, 1_000_000 + i / 20, 10_000) == 0).count() as f64;
+            assert!((0.97..1.04).contains(&(passed / f64::from(limit))), "{limit}: {passed}");
+        }
     }
 
     #[test]

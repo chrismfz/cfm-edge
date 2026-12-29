@@ -21,6 +21,7 @@ $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 
 sub file { my ($seq, $rows) = @_; my $about = "$seq 1700000000"; "CFMCACHE1 $about " . sha256_hex("$about\n$rows") . "\n$rows" }
 our $ONE = file(1, "h a.test 11 1 60 0\na my\nt foo*\nh strict.test 12 0 7 1\nh *.b.test 13 1 - 0\nend 3\n");
+our $TRIAL = file(3, "h a.test 11 1 3600 0\nm 1\nend 1\n");
 our $TWO = file(2, "h a.test 21 1 60 0\nend 1\n");
 
 our $HTTP = q{
@@ -719,3 +720,32 @@ q{
 })
 --- response_body
 0 11 60 0 auth:cmplz_marketing [a=1; cmplz_marketing=allow] false
+
+
+
+=== TEST 19: a trial: a page is never let in, the site's answer is judged, nothing is taken out of it
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/trial;
+--- user_files eval
+::p(["trial", $::TRIAL])
+--- config eval
+::t(q{
+        local H = "Host: a.test\r\n"
+        ngx.say(body("GET /page", H))
+        ngx.say(body("GET /page", H .. "Cookie: PHPSESSID=1\r\n"))
+        ngx.say(body("GET /asset", H))
+        for _, a in ipairs{ "x=1", "h_set-cookie=PHPSESSID%3D1", "h_cache-control=no-store" } do ngx.say((answer(a))) end
+        local says, h = answer("h_set-cookie=_ga%3D1")
+        ngx.say(says, " ", h:match("[Ss]et%-[Cc]ookie: (%S+)"))
+        local s = c.status().loaded
+        ngx.say(s.pages, " ", s.opted_out, " ", s.unknown, " ", s.trial)
+})
+--- response_body
+0 11 3600 0 trial
+0 11 3600 0 auth:PHPSESSID
+1 11 3600 0
+1 11 3600 0
+0 11 3600 0 site=1 setcookie:PHPSESSID
+0 11 3600 0 cache-control
+1 11 3600 1 _ga=1
+0 0 0 1

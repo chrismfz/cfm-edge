@@ -179,3 +179,88 @@ until T4.
 
 The main flow (`cfm.lua`) still asks the questions and gives the refusal until piece 7. The
 module can refuse by itself then, without a request reaching Lua.
+
+# The addresses left alone, and a client's key 
+
+**Status, 2026-12-29: A1 built, not deployed.** cfm-edge answers; CFM's Lua decides and compares. Next is A2: cfm-edge
+decides and the Lua goes. The next piece of the road to an edge without Lua: CFM's
+`cfm_selfip.lua` (359 lines) and `cfm_ipkey.lua` (117). They answer four questions about an address:
+
+| Question | Asked by | Where the answer is today |
+|---|---|---|
+| Does CFM leave this client alone? The node's own addresses, loopback, `IGNORE_IPS`, `IGNORE_NETS` | the main flow, the panel ports, the Site Cache's stamp | two Lua files the daemon writes, read again every 30 s by each worker |
+| Under which key is it counted? An IPv6 client by its /64, unless that /64 holds an address left alone | the WAF's counters, the traffic rules' throttle, the main flow | the same two files, and code |
+| Which client is this, for a ban? (its /64) | edge bans, the purge | code |
+| Is this peer a trusted proxy? | the WAF | nginx's own `trusted_proxies.conf`, read again every 60 s |
+
+## Measured, 2026-12-29 about 21:00 (Athens), the last 120,000 requests of each of the 8 nodes, read only
+
+| | Whole fleet | From node to node |
+|---|---|---|
+| Requests of clients left alone | 8.0 % | 1.1 to 20.5 % |
+| of them loopback / own addresses / `IGNORE` | 6.4 / 1.1 / 0.4 % | |
+| Requests over IPv6 | 5.5 % | 0 to 12.2 % |
+| Requests through a trusted proxy | 15 % | 0 to 33.8 % |
+| Own addresses | | 3 to 15 |
+| `IGNORE_IPS`, `IGNORE_NETS` | | 0 to 3, 3 to 13; no IPv6 network anywhere |
+| Clients in a /64 that holds an address left alone | 0 on the 4 nodes looked at | |
+
+| One question, Lua (best of five runs, compiled, on a test machine) | IPv4 | IPv6 |
+|---|---|---|
+| Left alone? | 0.7 µs | 3.5 µs |
+| The counter's key | 0.01 µs | 6.6 µs |
+| A trusted proxy? | 0.3 µs | 3.0 µs |
+
+At the fleet's ~520 requests a second that is about a thousandth of one core: **the reason is not
+speed**, but that nearly every piece still to move asks one of these.
+
+## The design
+
+- **Two more lists in the daemon's file**: `alone` (own addresses and `IGNORE`, as prefixes: an address is a
+  /32 or a /128; one inside another is left out, so one search answers) and `proxies` (the ranges of `trusted_proxies.conf`, which the daemon reads already). They have no
+  expiry and are believed as long as the file is: an operator's address does not become a visitor
+  because the daemon stopped.
+- **An older cfm-edge refuses a file with lists it does not know.** Its workers keep the last one, but a new worker (a
+  reload) would have none, so the daemon writes the two lists only when the installed cfm-edge and the running one know them.
+  `cfm_throttle` still wants cfm-edge upgraded before CFM, or both together. A newer cfm-edge with an older file says "not reported".
+- **Compiled in, whatever the file says:** loopback and 169.254/16 are left alone, `fe80::/10` never is
+  (a neighbour on the same network can pick any such address), nor is what does not parse.
+- **An IPv4 client written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 client**, as in the daemon. The Lua compares it with neither
+  the IPv4 networks nor the addresses, so the comparison leaves such a client out.
+- The key is CFM's `internal/ipkey`, a third copy held to the same `ipkey.txt`.
+- **No list, no exemption:** without the file only loopback is left alone. The daemon knows a client left alone too, and
+  bans none; what such a client could meet meanwhile is a challenge.
+
+| Phase | What | The Lua |
+|---|---|---|
+| A1 | the lists in the file, cfm-edge answers, `cfm edge tables` and `edge_health` show them | decides, and compares every answer |
+| A2 | cfm-edge decides | goes, with its record in CFM's `edge-native/` |
+
+**A1, tested 2026-12-29:** 3.6 million made-up addresses, IPv4 and IPv6, against 12 made-up sets of lists written
+by the daemon's own code, through the Lua and through the built edge: whether they are left alone, whether they are a
+proxy's, the counter's key and the ban's key. None differed.
+
+On the nodes every difference is counted, and the edge's error log has an address of it. The Lua reads its files every 30
+seconds (the proxies' every 60), cfm-edge every second, and the daemon the proxies every 2 minutes, so the ones in the first 3 minutes of a kind are counted
+apart: CFM's `edge_health`, `native-tables`.
+
+| One question, in the built edge on a test machine (best of five) | Lua | cfm-edge |
+|---|---|---|
+| Left alone, IPv4 / IPv6 (cfm-edge: a proxy too, in the same answer) | 1,144 / 4,023 ns | 187 / 229 ns |
+| The counter's key, IPv4 / IPv6 | 314 / 7,323 ns | 176 / 478 ns |
+
+# The throttles (built 2026-12-29, not deployed)
+
+A traffic rule or a user-agent emergency rule can let only so many requests a window through. The daemon says
+which rule applies; the edge only counts. `cfm_throttle on;` gives cfm-edge a memory for that which all
+workers share, and `cfm_throttle_v1` counts one request and says whether it may pass, or how long to wait.
+
+- **The WAF's counter, in a memory of its own** (`modules/cfm_waf/src/rate.rs`, 576 KB), so a flood on a throttled site does
+  not push out the counts of failed logins.
+- **cfm-edge decides at once, with CFM's Lua counter behind it** where cfm-edge does not count (an older one). There is nothing to
+  compare: two counters whose windows begin at different moments never agree to the request.
+- **What changes:** a window opens with a client's first request, not at every tenth second. As before, close to two budgets
+  can pass around the moment one ends. A budget over 3,595 a window is counted in shorter windows of the same rate.
+  A forced unblock (`cfm unblock`) no longer clears a throttle: it ends by itself within 10 seconds.
+- **It is not faster:** 847 ns a request against 332 for the shared dict (the key is a keyed SHA-256, so nobody can choose
+  clients that share a place). It runs only where a rule that throttles applies.

@@ -179,6 +179,11 @@ cache". Left in it, to go with CFM's main flow: the choice of location, the mark
 shared dict), the debug stamp and the switches. The live counts are the daemon's, from its log lines. `tests/cases.txt` has no Lua
 behind it any more: it is what a changed rule changes, in both repositories.
 
+**A trial** (2026-12-30). A site whose page cache is off is not judged at all, so nobody knows what turning it on would give. With `m 1` in its
+policy (`Policy::trial`) `cfm_cache_page_v1` answers as ever, but for `trial` where it would have said yes, and
+`cfm_cache_answer_v1` says whether that answer could have been stored. CFM's Lua puts the word in the log line it has (`mwhy=`), and the
+daemon counts. Nothing is stored: a yes does not exist for such a site, whichever Lua asks.
+
 ## What could go wrong
 
 | | |

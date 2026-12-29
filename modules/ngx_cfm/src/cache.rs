@@ -29,7 +29,8 @@
 //! -1 not reported; 0 no, `why` says why; 1 yes; 2 the host has no policy. `answer` is for a request
 //! that was let in as a page, by the policy with `version`; one long gone gets the host's present
 //! policy, and `version` in the answer says so. `why` is the first reason of several, so it does not
-//! say whether there was a cookie: `site` does. `edge` is what the edge itself added
+//! say whether there was a cookie: `site` does. For a site on trial (the policy file's `m`) `page` never says 1:
+//! `trial` is a page it would have said 1 for, and `answer`, without `strip`, whether that one could be stored. `edge` is what the edge itself added
 //! (`$cfm_edge_sc`), and with `strip` the tracking lines are taken out of the answer; out of a stored copy
 //! the site's too: one it was stored with is another visitor's, whatever the rules were then. To be
 //! asked in a header filter, before the headers are sent.
@@ -102,7 +103,7 @@ impl Held for Policies {
     }
 
     fn counts(&self, o: &mut String) {
-        for (name, n) in ["static", "pages", "opted_out", "unknown"].iter().zip(self.counts()) {
+        for (name, n) in ["static", "pages", "opted_out", "unknown", "trial"].iter().zip(self.counts()) {
             let _ = write!(o, r#","{name}":{n}"#);
         }
     }
