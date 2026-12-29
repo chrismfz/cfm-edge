@@ -1394,6 +1394,10 @@ fn by_hand() {
         headers: vec![("Content-Type", FORM.into()), ("Content-Length", body.len().to_string().into())],
         ..Req::default()
     };
+    let multi = |part: &str| Req {
+        headers: vec![("Content-Type", b"multipart/form-data; boundary=zzzz".to_vec())],
+        ..post("/", "", &format!("--x\r\nContent-Disposition: form-data{part}--x--\r\n"))
+    };
     let changed = |json: &str| post("/", "", &format!("customizer={}", String::from_utf8(base64(json.as_bytes())).unwrap()));
     for (r, want) in [
         (post("/", "", "a=O:8:\"stdClass\":0:{}"), "329=PLAIN"),
@@ -1443,8 +1447,40 @@ fn by_hand() {
         (Req { headers: vec![("Content-Type", XML.into())], ..post("/rest/V1/orders", "", "<!doctype a public ''") }, ""),
         (Req { headers: vec![("Content-Type", XML.into())], ..post("/rest/V1/orders", "", "<!doctype a public '' '") }, "10038=XML_DTD"),
         (Req { headers: vec![("Content-Type", XML.into())], ..post("/rest/V1/orders", "", "<!doctype a system") }, ""),
+        // JSON that does not say so is read as it, but not where PHP reads a form
+        (post("/user/register", "", "{\"#post_render\":[\"x\"]}"), ""),
+        (Req { headers: vec![("Content-Type", b"text/plain".to_vec())], ..post("/user/register", "", "{\"#post_render\":[\"x\"]}") }, "10030=POST_RENDER"),
+        (post("/wp-admin/admin.php", "page=postman_email_log", ""), "10007=EMAIL_LOG"),
+        (post("/wp-admin/admin.php", "page=postman_email", ""), ""),
+        (post("/wp-admin/admin.php", "page=postman__log", ""), ""),
+        // the action's name in another field is no action
+        (post("/wp-admin/admin-ajax.php", "", "action=trp_get_translations_regular&string_ids=[1]"), "10019=STRING_IDS"),
+        (post("/wp-admin/admin-ajax.php", "", "action=a&b=trp_get_translations_regular&string_ids=[1]"), ""),
+        // the list of authors in a field with an index
+        (post("/wp-json/batch/v1", "", "{\"requests\":[{\"path\":\"/wp/v2/posts?author_exclude[19]=1) or 1\"}]}"), "10011=SQLI"),
+        (post("/wp-json/batch/v1", "", "{\"requests\":[{\"path\":\"/wp/v2/posts?author_exclude[19]=1,2\"}]}"), ""),
+        // a FastCGI record that begins a request, with its parameters behind it and without
+        (post("/", "", "\u{1}\u{1}\0\u{1}\0\u{8}\0\0\0\u{1}\0\0\0\0\0\0\u{1}\u{4}"), "10031=FCGI_BEGIN_REQUEST"),
+        (post("/", "", "\u{1}\u{1}\0\u{1}\0\u{8}\0\0\0\u{1}\0\0\0\0\0\0\u{1}\u{5}"), ""),
+        (post("/", "", "\u{1}\u{1}\0\u{1}\0\u{8}\0\0\0\u{1}\0\0\0\0\0\0\0\u{4}"), ""),
+        // under a boundary that is not the body's: a name with blanks in front, and one that goes on
+        (multi("; name=\"  pagename\"\r\n\r\n../x\r\n"), "10017=BODY"),
+        (multi("; name=\"  pagename x\"\r\n\r\n../x\r\n"), ""),
     ] {
         assert_eq!(told(&ask(&s, &r)), want, "{r:?}");
+    }
+    // the encodings whose names are read as they stand; in another one nothing is told apart
+    for enc in [
+        "utf-8", "UTF8", "us-ascii", "ascii", "shift_jis", "sjis", "windows-31j", "euc-jp", "euc-kr", "gbk", "gb2312", "gb18030", "big5", "tis-620",
+        "windows-874", "macintosh", "iso-8859-7", "iso8859-1", "latin1", "koi8-r", "windows-1253", "windows1253", "cp1253",
+    ] {
+        let of = |enc: &str| {
+            let r = post("/rest/V1/guest-carts/a/items", "", &format!("<?xml version=\"1.0\" encoding=\"{enc}\"?><a/>"));
+            told(&ask(&s, &Req { headers: vec![("Content-Type", XML.into())], ..r }))
+        };
+        assert_eq!(of(enc), "", "{enc}");
+        assert_eq!(of(&format!("{enc}q")).is_empty(), enc.starts_with("iso") || ["latin1", "koi8-r"].contains(&enc), "{enc}q");
+        assert_eq!(of("utf-16"), "10028=UNREADABLE");
     }
 }
 
