@@ -1,7 +1,8 @@
 -- The other side of tests/transforms.rs, tests/checks.rs, tests/hidden.rs, tests/score.rs,
--- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs, tests/body.rs and
--- tests/requests.rs: CFM's own functions,
--- for the transforms and checks that are twins of them. Run by them with LuaJIT:
+-- tests/names.rs, tests/request.rs, tests/heads.rs, tests/query.rs, tests/body.rs,
+-- tests/body_cfm.rs, tests/requests.rs and tests/clients.rs: CFM's own functions, for the
+-- transforms and checks that are twins of them, or what they were (frozen_request.lua,
+-- frozen_body.lua). Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
@@ -119,7 +120,10 @@ checks.rule_414 = request(function(b, h) return (det.detect_upload_archive_php(b
 -- rules 104, 336, 410, 413, 602 and 612 (tests/request.rs) on a request without its
 -- body: method, path, host and then each header's name and value, its length and a :
 -- in front of each. CFM has these no more, nor those of `frozen.` below: frozen_request.lua
-local frozen = dofile(arg[0]:match("^(.*/)") .. "frozen_request.lua")
+local here = arg[0]:match("^(.*/)")
+local frozen = dofile(here .. "frozen_request.lua")
+-- and those on the start of a body: `gone.` below
+local gone = assert(loadfile(here .. "frozen_body.lua"))(det, inner)
 local function asked(f)
   return function(s)
     local v, at = {}, 1
@@ -214,47 +218,40 @@ end)
 -- these three beside the body's and the clients' rules too (below): as they are recorded
 checks.rule_334 = headed(function(_, _, uri, _, q)
   local scan = u.scan_str(uri, q)
-  return frozen.detect_sqli_shape(scan, (select(2, det.sqli_scan_strings(scan, true))))
+  return frozen.detect_sqli_shape(scan, (select(2, gone.sqli_scan_strings(scan, true))))
 end)
 checks.rule_801 = headed(function(_, _, _, _, q) return frozen.detect_debug_toggles(q, args2k(q)) end)
--- step C (tests/body.rs): CFM's own check() with these rules alone, each hit behind its
--- id. The query, the body, then the headers; every mode the one that ends nothing.
-local waf = require("cfm_waf")
-local bodied
+-- step C (tests/body.rs): as CFM's check() asked these rules, each hit behind its id, in the
+-- reason it gave. The query, the body, then the headers.
+local REASON = {
+  [301] = "WAF_SQLI", [303] = "WAF_JS_PROTO:", [304] = "WAF_B64_INJECT:", [305] = "WAF_PHP_WRAPPER:", [307] = "WAF_XXE:",
+  [309] = "WAF_SQLI_LEXICAL", [318] = "WAF_SUPERGLOBAL:", [319] = "WAF_SQLI_UNION_VARIANT",
+  [322] = "WAF_RCE:REVERSE_SHELL:", [323] = "WAF_RCE:PERSISTENCE:", [324] = "WAF_RCE:ROOTKIT:", [325] = "WAF_RCE:LOLBIN:",
+  [326] = "WAF_RCE:JAVA_DESERIALIZE:", [327] = "WAF_RCE:COINMINER:", [328] = "WAF_CVE:LOG4SHELL:", [330] = "WAF_XSS_BODY:",
+  [331] = "WAF_RCE:SHELL_", [601] = "WAF_CTRL_CHARS", [605] = "WAF_CRLF:", [606] = "WAF_HTTP_SMUGGLING:", [701] = "WAF_SSRF:",
+  [702] = "WAF_C2:TUNNEL:",
+}
 function checks.step_c(s)
-  if not bodied then
-    bodied = {}
-    for k in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "disabled") end end
-    for _, k in ipairs({ "sqli", "js_proto", "b64_injection", "php_wrappers", "xxe", "sqli_blind_lexical",
-                         "superglobal_override", "sqli_union_variant", "reverse_shell", "persistence", "rootkit_artifacts",
-                         "lolbin", "java_deserialize", "coinminer", "log4shell", "xss_body", "shell_write_exec",
-                         "ctrl_chars", "crlf_injection", "http_smuggling", "ssrf", "c2_tunnel" }) do
-      waf.set_rule("rule_" .. k, "challenge_v2")
-      bodied[assert(waf.rule_id_for("rule_" .. k), k)] = true
-    end
-  end
   local n, e = s:match("^(%d+):()")
   local body, rest = s:sub(e, e + n - 1), s:sub(e + n)
-  return headed(function(h, method, uri, raw, query)
-    local c = { method = method, uri = uri, raw_uri = raw, args = query, body = body, headers = h, host = "example.gr",
-                ip = "192.0.2.1", cookie = u.header_string(h.cookie) }
-    local _, _, _, _, hits = waf.check(c)
+  return headed(function(h, method, uri, _, query)
     local out = {}
-    for _, x in ipairs(hits or {}) do
-      local id = x.waf_rule_id
-      assert(bodied[id], id)
-      if id == 307 and det.xxe_external_entity(body) then x.reason = x.reason .. "/1" end
-      out[#out + 1] = id .. "=" .. x.reason
+    for id, tag in pairs(gone.check({ method = method, uri = uri, args = query, body = body, headers = h, host = "example.gr",
+                                      cookie = u.header_string(h.cookie) })) do
+      local r = REASON[id]
+      if r then out[#out + 1] = id .. "=" .. r .. (r:find("[:_]$") and tag:gsub("%+EXTERNAL", "/1") or "") end
     end
     local scan = u.scan_str(uri, query)
-    local shape = frozen.detect_sqli_shape(scan, (select(2, det.sqli_scan_strings(scan, true))))
+    local shape = frozen.detect_sqli_shape(scan, (select(2, gone.sqli_scan_strings(scan, true))))
     if shape then out[#out + 1] = "334=WAF_SQLI_SHAPE:" .. shape end
     table.sort(out)
     return table.concat(out, " ")
   end)(rest)
 end
--- tests/requests.rs: the same with these alone. Of each hit the detector's own
+-- tests/requests.rs: CFM's own check() with these rules alone, every mode the one that ends
+-- nothing (329, 333, 338 and 440 as step C). Of each hit the detector's own
 -- tag, `/1` where it says one thing more of it, and in hex the value a rule reports.
+local waf = require("cfm_waf")
 local whole, heard
 -- 530 and 531 as CFM's check() called them
 local function crawl(h, method, query, field)
@@ -293,10 +290,6 @@ local function whole_rules()
     on(rule, id)
     hear("detect_" .. name, function(tag) heard[id] = tag end)
   end
-  on("php_object_injection", 329) on("php_object_injection_wp_cookie", 333)
-  hear("detect_php_object_injection", function(tag) heard[329], heard[333] = tag, tag end)
-  plain(338, "b64_nested", "b64_nested")
-  plain(440, "plugin_dropper_cmd", "plugin_dropper_cmd")
   plain(10004, "cve_litespeed_hash_privesc", "cve_litespeed_privesc")
   plain(10005, "cve_revslider", "cve_revslider")
   plain(10006, "cve_w3tc", "cve_w3tc")
@@ -364,8 +357,37 @@ function checks.requests(s)
       end
       if not (ends[id] and said) then out[#out + 1] = id .. "=" .. heard[id] end
     end
+    local others = gone.check(c)
+    for _, id in ipairs({ 329, 333, 338, 440 }) do
+      if others[id] then out[#out + 1] = id .. "=" .. others[id] end
+    end
     local cart, app = crawl(h, method, query)
     if cart then out[#out + 1] = "530=" .. cart .. (app and "/1" or "") end
+    table.sort(out)
+    return table.concat(out, " ")
+  end)(s:sub(at))
+end
+-- tests/body_cfm.rs: a request as `requests` reads it, and what all of frozen_body.lua says of it
+-- before CFM's own gates; of 510 and 511 the number the engine has (1: the call WordPress
+-- makes, 2: it says it is Jetpack's)
+function checks.body_cfm(s)
+  local v, at = {}, 1
+  for i = 1, 2 do
+    local n, e = s:match("^(%d+):()", at)
+    v[i], at = s:sub(e, e + n - 1), e + n
+  end
+  local body = v[2]
+  return headed(function(h, method, uri, _, query)
+    local out = {}
+    for id, tag in pairs(gone.check({ method = method, uri = uri, args = query, body = body, headers = h, bare = true,
+                                      cookie = u.header_string(h.cookie) })) do
+      out[#out + 1] = id .. "=" .. tag:gsub("%+EXTERNAL", "/1")
+    end
+    local tag, real = gone.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
+    if tag then
+      local n = (det.is_known_legit_xmlrpc(uri, query, h, body, "192.0.64.1") and 2 or 0) + (real and 1 or 0)
+      out[#out + 1] = (tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510) .. "=" .. tag .. (n > 0 and "/" .. n or "")
+    end
     table.sort(out)
     return table.concat(out, " ")
   end)(s:sub(at))
@@ -404,7 +426,7 @@ local function clients(s)
     assert((#counted == 1) == (tag == "AUTH_WP_LOGIN_HEAD"))
     local function legit(...) return det.is_known_legit_xmlrpc(uri, query, h, body, jetpack) and 2 or 0 end
     local real
-    tag, real = det.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
+    tag, real = gone.detect_xmlrpc_probe(uri, method, body, "203.0.113.9", query, h)
     say(tag == "AUTH_WP_XMLRPC_PINGBACK" and 511 or 510, tag, legit() + (real and 1 or 0))
     say(512, det.detect_xmlrpc_post_burst("203.0.113.9", nil, uri, method, {}, query, h, body), legit())
     local wish, app = crawl(h, method, query, "add_to_wishlist")
