@@ -328,9 +328,9 @@ q{
         local function get(p) local h = c.ask("GET " .. p, "Host: a.test\r\n") return h:match("X%-Cache: (%u+)") .. "/" .. h:match("X%-Did: (%S+)") end
         ngx.say(get("/c/long?keep=60"), " ", get("/c/short?keep=1"), " ", get("/c/conf"), " ", get("/c/none?keep=0"))
         ngx.say(get("/c/long?keep=60"), " ", get("/c/short?keep=9"), " ", get("/c/conf"), " ", get("/c/none"))
-        ngx.sleep(1.6)
+        ngx.sleep(2.1) -- (nginx counts whole seconds: 1 s may be nearly 2)
         ngx.say(get("/c/short?keep=9"))
-        ngx.sleep(1.6)
+        ngx.sleep(1.1)
         ngx.say(get("/c/long?keep=1"), " ", get("/c/short"), " ", get("/c/conf"), " ", get("/c/none"))
         ngx.say(c.keep(5), " ", c.drop()) -- a request without a cache
 })
@@ -470,7 +470,17 @@ q{
     }
 } . ::t(q{
         local q = ngx.shared.seen
-        local function get(a) local t = ngx.now(); c.ask("GET /c/x?" .. a, "Host: a.test\r\n"); ngx.update_time(); return ngx.now() - t < 0.3 and "at once" or "waits" end
+        -- until the page is there: nginx closes the connection when the fetch behind it ends
+        local function get(a)
+            local s, t = assert(ngx.socket.tcp()), ngx.now()
+            s:settimeout(5000)
+            assert(s:connect("127.0.0.1", ngx.var.server_port))
+            assert(s:send("GET /c/x?" .. a .. " HTTP/1.0\r\nHost: a.test\r\n\r\n"))
+            assert(s:receiveuntil("\r\n\r\nsite")())
+            ngx.update_time()
+            s:close()
+            return ngx.now() - t < 0.4 and "at once" or "waits"
+        end
         local function seen() local all = {}; while true do local s = q:lpop("s"); if not s then break end; all[#all + 1] = s end; return table.concat(all, " ") end
         ngx.say((body("GET /window", "Host: a.test\r\n")))
         get("old=3") ngx.sleep(2.1)
@@ -492,13 +502,13 @@ q{
 })
 --- response_body
 1 12 5 0 old=2|1 11 5 0
-at once: MISS STALE behind:EXPIRED
+at once: MISS STALE
 at once: UPDATING
-at once: HIT
+at once: behind:EXPIRED HIT
 waits: EXPIRED
 waits: EXPIRED
-at once: STALE0 behind:EXPIRED1
-at once: MISS
+at once: STALE0
+at once: behind:EXPIRED1 MISS
 --- timeout: 25
 
 
@@ -529,8 +539,8 @@ q{
         c.ask("GET /c/x?big=1", "Host: a.test\r\n")
         ngx.sleep(2.1)
         local slow = assert(ngx.socket.tcp())
-        assert(slow:setoption("rcvbuf", 4096))
         assert(slow:connect("127.0.0.1", ngx.var.server_port))
+        assert(slow:setoption("rcvbuf", 4096))
         assert(slow:send("GET /c/x?big=1&no=1 HTTP/1.0\r\nHost: a.test\r\n\r\n"))
         assert(slow:receive(10))
         ngx.sleep(0.5)
