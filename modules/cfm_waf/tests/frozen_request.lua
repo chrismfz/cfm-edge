@@ -1,5 +1,5 @@
 -- CFM's Lua twins of the rules it took out, as they were when it did: 104, 336, 410, 413, 602
--- and 612, and below them the second group (chrismfz/cfm edge-native/0008 and 0009 have them
+-- and 612, and below them the second group (chrismfz/cfm edge-native/0008 and 0010 have them
 -- too, with why and how to put them back). FROZEN: tests/request.rs, heads.rs, query.rs and the
 -- others compare the engine with them on made-up requests, and they
 -- never change. A rule that is changed on purpose leaves this file, and its line in
@@ -430,7 +430,7 @@ end)()
 -- DOCKER_COMPOSE, KUBE, WP_DEBUG_LOG, SQL_DUMP. Never: a single-page app's
 -- runtime config (/config.json, /config.js, /env.js, /env.json,
 -- /runtime-config.json, /firebase-config.json): sites on the fleet serve
--- them to their visitors' browsers (greenstrom.gr, ivessel.ai), and a
+-- them to their visitors' browsers, and a
 -- Firebase web config is public by design. Since 2026-12-21 BUILD_CONFIG:
 -- a JavaScript project's build or process config by name
 -- (SECRET_BUILD_CONFIG_STEMS), which no page ever loads.
