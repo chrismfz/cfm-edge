@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **A site's page cache on trial** (NATIVE-CACHE.md; the policy file's `m 1`): cfm-edge says of each page whether it could have
+  been a copy, or which cookie or header keeps it out, and never lets one be stored or served from a copy. The status counts such sites (`trial`).
+  Nothing changes until CFM's daemon writes the line. An older cfm-edge caches nothing for such a site, its static files included, so **upgrade
+  cfm-edge before you start a trial**.
 - **cfm-edge knows which clients CFM leaves alone** (the node's own addresses, `IGNORE_IPS`, `IGNORE_NETS`), **which addresses are a
   trusted proxy's, and under which key a client is counted** (NATIVE-TABLES.md, "The addresses left alone"): two more lists in the
   daemon's file, `cfm_tables_addr_v1` and `cfm_tables_client_v1`. CFM's Lua still decides, and compares.

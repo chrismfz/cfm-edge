@@ -52,6 +52,10 @@ fuzz_target!(|d: &[u8]| {
             assert!(page(p, &Request { cookie: &cookie, hidden: true, ..q }).is_err());
         }
         assert!(page(p, &Request { authorization: b"x", ..q }).is_err());
+        // a trial says no to what would be let in, and the same as ever to the rest
+        let mut trial = p.clone();
+        trial.trial = true;
+        assert_eq!(page(&trial, &q), page(p, &q).and(Err("trial".into())));
         let line = set_cookie(at(6), at(7), p, false);
         if let Line::Site(Some(n)) = &line {
             assert!(key(n).len() <= n.len());
