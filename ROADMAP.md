@@ -295,14 +295,16 @@ cost is under 2 % of one core fleet-wide, so the reason is Lua out of the
 handshake, not speed.
 
 **Native clearance** (the cookie of a visitor who solved the challenge, checked and
-made by `ngx_cfm`): done but for the filter on a site's `Set-Cookie`, `NATIVE-CLEARANCE.md`
-(2026-12-28). The order of what is left of CFM's Lua, up to an edge without LuaJIT, is in CFM's
+made by `ngx_cfm`, and the filter on a site's `Set-Cookie`): done, `NATIVE-CLEARANCE.md`
+(2026-12-29). The order of what is left of CFM's Lua, up to an edge without LuaJIT, is in CFM's
 `docs/ROADMAP.md` §9f.
 
 **Native tables** (edge bans, client denies, fingerprint policies, vhost lockdown,
 clearances taken back, user-agent rules: one file the CFM daemon writes, instead of five
-Lua modules with a copy each): measured and planned 2026-12-28, `NATIVE-TABLES.md`. Not
-built.
+Lua modules with a copy each): done, on all 8 nodes since 2026-12-29, `NATIVE-TABLES.md`.
+
+**Native Site Cache** (what may be stored, for how long, and when a copy goes; nginx keeps storing
+it): measured and planned 2026-12-29, `NATIVE-CACHE.md`. Not built.
 
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
