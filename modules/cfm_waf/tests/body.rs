@@ -400,12 +400,12 @@ fn less(s: &str, r: &Req) -> String {
 }
 
 /// 330 on a request of an admin's is CFM's to drop (`xss_body_admin_request`), and so is
-/// 701's `ftp://` there.
+/// 701's `ftp://` there. 605's look at the path never had a Lua (`templates.rs`).
 fn drops(s: &str, r: &Req) -> String {
     let auth = |h: &(&str, Vec<u8>)| h.0 == "Authorization";
     let ours = r.uri.to_ascii_lowercase().windows(10).any(|w| w == b"/wp-admin/") || r.headers.iter().any(auth);
     let ftp = r.uri.starts_with(b"/wp-admin/");
-    s.split(' ').filter(|w| !(ours && w.starts_with("330=") || ftp && w.ends_with(":SSRF_FTP"))).collect::<Vec<_>>().join(" ")
+    s.split(' ').filter(|w| !(*w == "605=WAF_CRLF:CRLF_PATH" || ours && w.starts_with("330=") || ftp && w.ends_with(":SSRF_FTP"))).collect::<Vec<_>>().join(" ")
 }
 
 #[test]

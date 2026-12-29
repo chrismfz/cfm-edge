@@ -122,8 +122,9 @@ class Edges:
         got = [self.ask(p, raw) for p in self.ports]
         if not all(g.startswith(b"HTTP/1.1 200") for g in got):
             self.count[what, "refused by nginx"] += 1
-            # nothing: the refusal was cut short. (A worker that died is in the edge's log.)
-            if len({g[9:12] for g in got if g}) != 1:
+            # nothing: the refusal was cut short, on a busy machine every time it was asked. (A worker
+            # that died is in the edge's log.)
+            if len({g[9:12] for g in got if g}) > 1:
                 self.differ.append((what, raw[:200], got))
             return
         # the chunk's length and the time go

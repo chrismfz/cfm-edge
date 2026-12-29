@@ -2525,8 +2525,8 @@ pub(crate) struct Run<'r, 'a> {
     /// `Request::raw`, lowercased
     lower: OnceCell<Vec<u8>>,
     /// how many of its first bytes a rule read as `lua_normalize` leaves them,
-    /// and those: several rules read as many
-    normal: OnceCell<(usize, Out)>,
+    /// and those: several rules read as many, and CFM's read 2 or 32 KB
+    normal: [OnceCell<(usize, Out)>; 3],
     left: Cell<usize>,
     /// What the regular expressions may still compute ([`crate::rx`]): their
     /// own, so that an input chosen against one leaves the other rules theirs.
@@ -2551,7 +2551,7 @@ impl<'r, 'a> Run<'r, 'a> {
             sent: &[],
             unmet: OnceCell::new(),
             lower: OnceCell::new(),
-            normal: OnceCell::new(),
+            normal: [const { OnceCell::new() }; 3],
             left: Cell::new(budget),
             rx: Cell::new(budget),
             spent: Cell::new(false),
@@ -2579,6 +2579,11 @@ impl<'r, 'a> Run<'r, 'a> {
             rx: Cell::new(budget.min(BUDGET)),
             ..Run::new(req, budget)
         }
+    }
+
+    /// Where the body's first `n` bytes are kept as `lua_normalize` leaves them, or may be.
+    fn normal(&self, n: usize) -> Option<&OnceCell<(usize, Out)>> {
+        self.normal.iter().find(|k| k.get().is_none_or(|(of, _)| *of == n))
     }
 
     /// `Unread` for want of bytes: no word on the request.
@@ -3062,12 +3067,12 @@ impl<'r, 'a> Run<'r, 'a> {
                     Cow::Borrowed(&low[at..at + n])
                 }
                 (Tf::LuaNormalize, Some(0))
-                    if i == 0 && self.normal.get().is_none_or(|(of, _)| *of == n) =>
+                    if let (0, Some(kept)) = (i, self.normal(n)) =>
                 {
-                    if self.normal.get().is_none() && !self.pay(STEP + tf.work() * n) {
+                    if kept.get().is_none() && !self.pay(STEP + tf.work() * n) {
                         return Ans::Unread;
                     }
-                    let (_, out) = self.normal.get_or_init(|| (n, tf.apply(&val, short)));
+                    let (_, out) = kept.get_or_init(|| (n, tf.apply(&val, short)));
                     match out {
                         Out::New(b) => Cow::Borrowed(b),
                         _ => continue, // `Same`: it cannot fail

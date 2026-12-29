@@ -468,6 +468,38 @@ body's length), and of the budget a request has, 3.1 of 4.2 million steps with e
 
 **The verdicts:** 38,960 requests on a running edge and 34,697 labelled ones: but for its own hits, no difference.
 
+## 2026-12-29: template injection in a query and a body (rules 445 and 446)
+
+**What:** as above, one `waf.check()`. Now: CFM with its rules 445, 446, 605's look at the path and 444's at a form's
+decoded text, on the engine that keeps the decoded text of a body's first 32 KB. Before: CFM and the engine as
+they were released that day.
+
+| Request | now | before | change |
+|---|---:|---:|---:|
+| GET | 19 µs | 18 µs | +2 % |
+| GET, short query | 20 µs | 20 µs | +0 % |
+| GET, 8 KB query | 490 µs | 469 µs | +4 % |
+| login, 100 bytes | 45 µs | 43 µs | +5 % |
+| JSON, 7 bytes | 31 µs | 31 µs | +2 % |
+| form, 2 KB | 108 µs | 97 µs | +11 % |
+| form, 36 KB | 1.31 ms | 1.35 ms | -3 % |
+| form, 1000 fields | 416 µs | 356 µs | +17 % |
+| form, 32 KB base64 | 2.51 ms | 2.56 ms | -2 % |
+| JSON, 38 KB | 635 µs | 586 µs | +8 % |
+| Magento REST, 32 KB | 602 µs | 574 µs | +5 % |
+| photo, 20 KB | 806 µs | 699 µs | +15 % |
+| photo, 3 MB | 1.10 ms | 1.03 ms | +7 % |
+| post with HTML, 30 KB | 326 µs | 254 µs | +29 % |
+
+- A request without a body pays nothing: rule 445 does not run on an ordinary one.
+- A large body pays up to 0.11 ms, most of it rule 446's look at what 444 does not decode: JSON, and a multipart form.
+  With the sides swapped the difference is the same. The smaller rows differ by the machine's noise from run to run.
+- The first version cost 0.2 to 0.6 ms on a large form. What helped: one leg for each opening character instead of a
+  long word list, a form read through the text already decoded, and that text kept between rules.
+- **The answers:** 31,732 generated requests before and after, no difference but the new hits. Of the labelled corpora
+  (above), 7 of 7 CRLF requests are said now (before 0), 9 of 24 of template injection (before 4, by rule 335) and 9 of 24
+  server-side includes (before 0). The benign requests held up are the same 203 of 33,219 and 1 of 141.
+
 ## Earlier readings
 
 | Date | What | Result |
