@@ -365,6 +365,11 @@ Fixed / Hardened / Security / Removed**.
   binary upgrade starts a new one as before.
 
 ### Fixed
+- **An uploaded EPS or PostScript file is far less often refused for a few characters that stand in it by chance** (CFM's rule 418):
+  one file of 1 MB in 200, no longer four in five; larger files more often. Images in such a file are written in an alphabet that has
+  `<?=` in it, so PHP's short tags now need more PHP beside them there, and in uuencoded files. Every other file, a script's name
+  above all, and every form field is read as before. In `body_facts.log` the class of such a file is `ps` or `uu`, no longer `text`. Any
+  order of upgrades works.
 - **`$cfm_body_facts` is not lost when nginx ends an answer with an error page after it began**: a request's bits were read at the wrong place.
 - **The native WAF asks its rules about a method in any case.** Its first look left out the
   rules of logins and XML-RPC (501, 502, 510 to 512) for a `PoST`, which they take for a POST.

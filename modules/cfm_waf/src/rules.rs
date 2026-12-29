@@ -204,7 +204,7 @@ pub(crate) const MAX_VALUE: usize = 128;
 pub const CLASSES: &[&str] = &[
     "zip", "gzip", "bzip2", "xz", "rar", "7z", "pdf", "ole", "rtf", "jpeg", "png", "gif", "webp",
     "tiff", "ico", "heif_mp4", "riff", "mkv", "mp3", "ogg", "flac", "elf", "exe", "php", "xml",
-    "svg", "html", "text", "bin", "empty",
+    "svg", "html", "ps", "uu", "text", "bin", "empty",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

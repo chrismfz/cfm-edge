@@ -620,7 +620,7 @@ impl Look<'_> {
             for (d, out) in s.decoded.iter_mut().zip(&mut *outs) {
                 d.decoder.reset(out);
                 // a photo is no value of base64; a file that is text may be
-                let binary = s.val.file && !matches!(s.val.class, "text" | "php");
+                let binary = s.val.file && !matches!(s.val.class, "text" | "php" | "ps" | "uu");
                 if binary && d.decoder.mode() == Mode::Php && d.from.is_none() {
                     d.decoder.skip();
                 }

@@ -751,8 +751,13 @@ pub fn rule419(class: &str, ext: Option<&str>, mismatch: bool, hits: &[&str]) ->
 /// CFM's rule 418 on one file part with a marker past the window, the condition
 /// it blocks on (`detect_body_facts_past` and `body_facts_past_enforced`):
 /// a PHP context marker, in a binary part not the short tag, and `<?=` only
-/// next to a call or a superglobal. The class and the markers as on the line.
+/// next to a call or a superglobal; in an encoded text (`ENCODED`) both short
+/// tags only next to one. The class and the markers as on the line.
 pub fn rule418(class: &str, hits: &[&str]) -> bool {
+    if ENCODED.contains(&class) {
+        let chance = |n: &str| matches!(n, "php_echo" | "php_short");
+        return (hits.iter()).any(|n| php_context(n) && (!chance(n) || beside(hits)));
+    }
     let binary = BINARY.contains(&class) || matches!(class, "bin" | "elf" | "exe");
     if !binary {
         return hits.iter().any(|n| php_context(n));
@@ -766,9 +771,22 @@ const BINARY: &[&str] = &[
     "flac", "ole", "rtf",
 ];
 
+/// Text that carries bytes in an alphabet with `<`, `?` and `=` in it (ASCII85,
+/// uuencode), by its header and its name. In 1 MB of random ASCII85 a bare `<?=` stands 1.6
+/// times by chance, one that PHP follows (`PHP_ECHO_V`) 0.10 times and
+/// `php_short` 0.11 times (uuencode: 3.7, 0.23, up to 0.38; measured on 6 and 3 GB):
+/// none is evidence alone. `$_get` and `eval(` are there once in 600 MB each,
+/// so next to a call or a superglobal all of them count.
+const ENCODED: &[&str] = &["ps", "uu"];
+
+// A call or a request superglobal, which a short tag needs beside it.
+fn beside(hits: &[&str]) -> bool {
+    hits.iter().any(|n| php_call(n) || n.starts_with("sg_"))
+}
+
 // A PHP context marker that counts among binary bytes.
 fn binary_context(hits: &[&str]) -> bool {
-    let echo_ok = hits.iter().any(|n| php_call(n) || n.starts_with("sg_"));
+    let echo_ok = beside(hits);
     hits.iter().any(|n| {
         let echo = matches!(*n, "php_echo" | "php_echo_pct");
         *n != "php_short" && php_context(n) && (!echo || echo_ok)
@@ -1424,6 +1442,16 @@ impl<'a> Scanner<'a> {
         if script {
             s.part.scanned = true;
             s.part.clamav = true;
+        }
+        // `ps` and `uu` make a lone short tag count for less (`ENCODED`), and
+        // the first line is the sender's: only for an uploaded file that is
+        // named as one, never for a field or a script. The rest is text.
+        if matches!(s.part.class, Class::Ps | Class::Uu) {
+            let named = s.part.filename.as_deref();
+            let named = named.is_some_and(|n| magic::encoded_name(s.part.class, n));
+            if script || !s.part.file || !named {
+                s.part.class = Class::Text;
+            }
         }
         // A form field is text to the application, whatever its first bytes
         // say, and they are the sender's: `BZh` or `PK\x03\x04` in front of a
