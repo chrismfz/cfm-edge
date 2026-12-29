@@ -49,7 +49,7 @@ pub const FRAGMENT: [&str; 5] = ["x-requested-with", "x-pjax", "hx-request", "tu
 pub const CREDENTIAL: [&str; 6] =
     ["cart-token", "woocommerce-session", "x-wp-nonce", "x-api-key", "x-auth-token", "x-access-token"];
 
-/// May a page be served from, and stored in, the page cache?
+/// May a page be served from, and stored in, the page cache? On a trial never: `trial` is what it would be yes for.
 pub fn page(p: &Policy, r: &Request) -> Result<(), Why> {
     let no = |why: &str| Err(why.to_string());
     if p.page.is_none() {
@@ -80,7 +80,8 @@ pub fn page(p: &Policy, r: &Request) -> Result<(), Why> {
     if panel_host(r.host) {
         return no("panel");
     }
-    cookies(r.cookie, p, r.hidden)
+    cookies(r.cookie, p, r.hidden)?;
+    if p.trial { no("trial") } else { Ok(()) }
 }
 
 /// May a static file be? Its answer's own headers say the rest, to nginx.

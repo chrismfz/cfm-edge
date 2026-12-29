@@ -345,7 +345,7 @@ Without it every answer is "not reported". **It stores and serves nothing**: `pr
 - A host with a line this build does not know caches nothing: a newer daemon's limit is not
   ignored.
 - The status (`cache`) has the file's content number, how many hosts have static files (`static`), pages
-  (`pages`), neither (`opted_out`), and a line that is not known (`unknown`); `keep` is the directive.
+  (`pages`), neither (`opted_out`), a line that is not known (`unknown`), and pages on trial (`trial`); `keep` is the directive.
 
 Tests: `tests/t/cfm_cache.t`, `modules/cfm_cache/tests`, `make fuzz-cache`.
 
