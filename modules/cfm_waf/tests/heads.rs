@@ -1,8 +1,9 @@
 //! The other rules on a request's line and headers (`src/heads.rs`, and what of them is
 //! data): 102, 103, 201, 202, 308, 321, 411, 603, 604, 607 to 609, 613, 10012, 10023 and
-//! 10032, by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua they are
-//! twins of, on made-up requests, and `fixtures/heads.tsv` (its answers, recorded;
-//! `CFM_WAF_LUA_RECORD=1` writes it anew, CFM's tests hold copies).
+//! 10032, by hand, and with `CFM_WAF_LUA` (`make test-rust`) against the Lua they are, or
+//! were (`frozen_request.lua`: CFM took all but the last three out), twins of, on made-up
+//! requests, and `fixtures/heads.tsv` (its answers, recorded; `CFM_WAF_LUA_RECORD=1` writes
+//! it anew, CFM's tests hold copies). And `fixtures/line_cfm.tsv`.
 use cfm_waf::{Asked, RuleSet};
 use lua::Gen;
 use std::collections::BTreeMap;
@@ -78,6 +79,10 @@ impl Req {
         Req { method, uri, raw, query, heads }
     }
 
+    fn one(&self, name: &str) -> Option<&[u8]> {
+        self.heads.iter().find(|h| h.0.eq_ignore_ascii_case(name.as_bytes())).map(|h| &h.1[..])
+    }
+
     fn ask(&self, s: &RuleSet) -> cfm_waf::Answer {
         let heads: Vec<(&[u8], &[u8])> = self.heads.iter().map(|(k, v)| (&k[..], &v[..])).collect();
         let q = Asked {
@@ -85,6 +90,9 @@ impl Req {
             uri: Some(&self.uri),
             raw_uri: Some(&self.raw),
             query: Some(&self.query),
+            // as cfm.lua hands them over beside the headers
+            host: self.one("host"),
+            cookie: self.one("cookie"),
             headers: &heads,
             ..Asked::default()
         };
@@ -381,9 +389,7 @@ fn what_a_hit_tells() {
 /// Each string of a rule's own lists, and of its twin's source.
 fn words(id: u32, rule: &str) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = rule.split('"').skip(1).step_by(2).map(|w| w.as_bytes().to_vec()).collect();
-    let Ok(cfm) = std::env::var("CFM_WAF_LUA") else { return out };
-    let f = format!("{cfm}/configs/lua/cfm_waf_detectors.lua");
-    let src = std::fs::read_to_string(&f).expect(&f);
+    let src = include_str!("frozen_request.lua");
     let parts: &[(&str, &str)] = match id {
         201 => &[
             ("local function is_machine_style_endpoint", "\nend"),
@@ -635,6 +641,39 @@ fn recorded() {
         *n.entry((id, kind(id, f[2]))).or_insert(0) += 1;
     }
     assert!(n.len() >= 60 && n.values().all(|&n| n >= 2), "{} {n:?}", n.len());
+}
+
+/// What CFM's own tests had asked the Lua of every rule of its second group without one
+/// (`frozen_request.lua`), those of query.rs, body.rs, requests.rs and clients.rs too.
+#[test]
+fn what_cfm_asked() {
+    let of = |id: u32| {
+        let read = |id| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        // one function there for 312 to 317
+        let rules: Vec<String> = (id..=if id == 312 { 317 } else { id }).map(read).collect();
+        let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, rules.join(",")).as_bytes());
+        assert!(s.error.is_none() && s.not_loaded.is_empty(), "{}", s.summary());
+        s
+    };
+    let mut sets: BTreeMap<u32, (RuleSet, usize)> = BTreeMap::new();
+    for l in include_str!("fixtures/line_cfm.tsv").lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = l.split('\t').collect();
+        let id = f[0].strip_prefix("rule_").unwrap().parse().unwrap();
+        let (s, n) = sets.entry(id).or_insert_with(|| (of(id), 0));
+        let r = Req::from(&lua::unhex(f[1]));
+        let tag = match id {
+            312 => (312..=317).map(|id| r.tag(s, id)).find(|t| t != "nil").unwrap_or("nil".into()),
+            530 | 531 => {
+                let in_app = r.ask(s).hits.first().is_some_and(|h| h.number == 1);
+                r.tag(s, id) + if in_app { "/1" } else { "" }
+            }
+            _ => r.tag(s, id),
+        };
+        // of two names the Lua may say either
+        assert!(tag == f[2] || matches!(id, 308 | 321) && tag != "nil" && r.names(s, id).iter().any(|n| n == f[2]), "{tag}: {l}");
+        *n += 1;
+    }
+    assert!(sets.len() == 26 && sets.values().all(|s| s.1 >= 5), "{:?}", sets.iter().map(|s| (s.0, s.1 .1)).collect::<Vec<_>>());
 }
 
 #[test]
