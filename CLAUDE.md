@@ -88,6 +88,9 @@ a canary**.
   `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
   `clearance_setcookies.txt`: change both). A
   change to the SYN parser (`patches/nginx/0004`) runs `make fuzz-syn`.
+  `cfm_body`'s release profile has the module's `codegen-units = 1`: with cargo's default the
+  tests, the fuzzer and two reviews passed a safe line that rustc 1.100.1 miscompiled in the module (a
+  worker died on every upload; CI's smoke test caught it, 2026-12-29). Never merge on the crates' tests alone.
   `cfm_fp` (the ClientHello's fingerprints, NATIVE-FP.md) is the one part that is
   ON unless the config says `cfm_fp off;`. Its hook
   (`patches/nginx/0008`, without which `ngx_cfm` does not link) returns nothing,
