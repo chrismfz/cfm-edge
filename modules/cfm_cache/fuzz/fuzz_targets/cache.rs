@@ -1,0 +1,66 @@
+//! The Site Cache's rules on any bytes, three ways: as a policy file (its checksum put right),
+//! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
+//! that is fit for a log; and what may never be stored is not, whatever stands around it.
+#![no_main]
+use cfm_cache::{key, page, set_cookie, store, Answer, Line, Policies, Request};
+use libfuzzer_sys::fuzz_target;
+
+fn sum(_: &[u8]) -> Option<[u8; 32]> {
+    Some([0xab; 32])
+}
+
+fn open(rest: &[u8]) -> Result<Policies, String> {
+    Policies::open(&[b"CFMCACHE1 1 2 ", "ab".repeat(32).as_bytes(), b"\n", rest].concat(), sum)
+}
+
+fn log_fit(r: Result<(), String>) -> bool {
+    r.err().is_none_or(|w| w.len() <= 144 && w.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c)))
+}
+
+fuzz_target!(|d: &[u8]| {
+    let _ = Policies::open(d, sum);
+    if let Ok(p) = open(d) {
+        p.counts();
+        for h in d.split(|&c| c == b' ' || c == b'\n') {
+            p.of(h);
+        }
+    }
+    let f: Vec<&[u8]> = d.split(|&c| c == b'\n').collect();
+    let at = |i: usize| f.get(i).copied().unwrap_or_default();
+    let name = at(0);
+    let file = [&b"h a.test 7 1 30 1\na "[..], name, b"\nt ", name, b"*\nend 1\n"].concat();
+    let plain = open(b"h a.test 7 1 30 0\nend 1\n").unwrap();
+    let own = open(&file).unwrap_or_default();
+    for ps in [&plain, &own] {
+        let Some(p) = ps.of(b"a.test") else { continue };
+        let q = Request { method: b"GET", path: at(1), args: at(2), host: at(3), cookie: at(4), accept: at(5), ..Default::default() };
+        assert!(log_fit(page(p, &q)));
+        // a session next to it is seen, however the rest reads
+        for session in [&b"PHPSESSID=1"[..], b"wordpress_logged_in_x=1", b"__Host-my_session=1"] {
+            let cookie = [at(4), b";", session].concat();
+            assert!(page(p, &Request { cookie: &cookie, ..q }).is_err());
+        }
+        assert!(page(p, &Request { authorization: b"x", ..q }).is_err());
+        let line = set_cookie(at(6), at(7), p);
+        if let Line::Site(Some(n)) = &line {
+            assert!(key(n).len() <= n.len());
+        }
+        let a = Answer {
+            status: 200,
+            cache_control: at(1),
+            vary: at(2),
+            accel_expires: at(3),
+            accel_buffering: at(4),
+            length: at(5),
+            cookie: Some(&line),
+            ..Default::default()
+        };
+        assert!(log_fit(store(&a)));
+        let cc = [at(1), b"PRIVATE", at(2)].concat();
+        assert!(store(&Answer { cache_control: &cc, ..a }).is_err());
+        let session = b"PHPSESSID=1; path=/";
+        if !at(7).split(|&c| c == b'\n').any(|l| l == session) {
+            assert!(store(&Answer { cookie: Some(&set_cookie(session, at(7), p)), ..a }).is_err());
+        }
+    }
+});

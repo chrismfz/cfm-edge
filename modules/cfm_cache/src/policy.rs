@@ -1,0 +1,188 @@
+//! The policies: a text file the cfm daemon writes (CFM's `internal/webdetector/edge_cache.go`).
+//!
+//! ```text
+//! CFMCACHE1 <content number> <written, Unix seconds> <SHA-256>
+//! h <host> <version> <static files: 0 or 1> <page lifetime in s, or -> <strict: 0 or 1>
+//! a <a cookie of a session, for the host above>
+//! t <a tracking cookie, or the start of one and *>
+//! end <how many hosts>
+//! ```
+//!
+//! The checksum is over `<content number> <written>\n` and the rest of the file. A host is a
+//! name, or `*.` and one: the longest that fits counts, and a host of its own before any. A host
+//! with neither tier is one that opted out. **A line for a host that starts with another letter
+//! is from a newer daemon: that host then caches nothing**, for the line may be a limit. So does one
+//! with a name that cannot be one.
+
+use std::collections::HashMap;
+
+/// A site's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// part of the key: a purge is another one
+    pub version: u64,
+    /// static files are cached
+    pub asset: bool,
+    /// pages are, for this long; 0: the daemon was given no time
+    pub page: Option<u64>,
+    pub strict: bool,
+    /// names in the form of [`crate::key`]
+    pub(crate) auth: Vec<Vec<u8>>,
+    pub(crate) tracking: Vec<Vec<u8>>,
+    pub(crate) tracking_starts: Vec<Vec<u8>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Policies {
+    seq: u64,
+    written: i64,
+    hosts: HashMap<Vec<u8>, Policy>,
+    /// the lengths there are of what follows a `*`, longest first
+    wild: Vec<usize>,
+    /// hosts with a line this build does not know
+    frozen: usize,
+}
+
+const HOST_MAX: usize = 255;
+const NAME_MAX: usize = 256;
+
+/// A host in CFM's one form: lower case, without its last dot and its port.
+pub(crate) fn normal_host(h: &[u8]) -> Vec<u8> {
+    let h = h.strip_suffix(b".").unwrap_or(h);
+    let end = if h.first() == Some(&b'[') { h.iter().position(|&c| c == b']').map(|i| i + 1) } else { h.iter().position(|&c| c == b':') };
+    h[..end.unwrap_or(h.len())].to_ascii_lowercase()
+}
+
+fn number(s: &str) -> Option<u64> {
+    (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse().ok())?
+}
+
+fn flag(s: &str) -> Option<bool> {
+    match s {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn hex(sum: &[u8; 32]) -> String {
+    sum.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Policies {
+    /// Checks a whole file. `sha256` is the caller's.
+    pub fn open(b: &[u8], sha256: impl Fn(&[u8]) -> Option<[u8; 32]>) -> Result<Policies, String> {
+        let nl = b.iter().take(256).position(|&c| c == b'\n').ok_or("not a cache policy file")?;
+        let head = core::str::from_utf8(&b[..nl]).ok().and_then(|h| h.strip_prefix("CFMCACHE1 ")).ok_or("not a cache policy file")?;
+        let (about, sum) = head.rsplit_once(' ').ok_or("a damaged first line")?;
+        let (seq, written) = about.split_once(' ').ok_or("a damaged first line")?;
+        let rest = &b[nl + 1..];
+        let whole = [about.as_bytes(), b"\n", rest].concat();
+        if hex(&sha256(&whole).ok_or("SHA-256 failed")?) != sum {
+            return Err("damaged: the checksum does not match".into());
+        }
+        let mut p = Policies {
+            seq: number(seq).ok_or("no content number")?,
+            written: number(written).and_then(|n| i64::try_from(n).ok()).ok_or("no time")?,
+            ..Default::default()
+        };
+        // the names of cookies are bytes, not all of them UTF-8
+        let mut lines = rest.strip_suffix(b"\n").ok_or("cut short")?.split(|&c| c == b'\n').enumerate().peekable();
+        let mut ended = false;
+        while let Some((n, line)) = lines.next() {
+            let bad = |why: &str| format!("line {}: {why}", n + 2);
+            if let Some(count) = line.strip_prefix(b"end ") {
+                let count = core::str::from_utf8(count).ok().and_then(number);
+                if lines.peek().is_some() || count != Some(p.hosts.len() as u64) {
+                    return Err(bad("the end is not where it should be"));
+                }
+                ended = true;
+                break;
+            }
+            let (host, mut policy) = host_line(line).ok_or_else(|| bad("not a host's"))?;
+            let mut known = true;
+            while let Some(&(n, line)) = lines.peek() {
+                let bad = |why: &str| format!("line {}: {why}", n + 2);
+                let (kind, name) = match line {
+                    [b'h', b' ', ..] | [b'e', b'n', b'd', b' ', ..] => break,
+                    [k @ b'a'..=b'z', b' ', name @ ..] => (*k, name),
+                    _ => return Err(bad("not one of a host's")),
+                };
+                lines.next();
+                match kind {
+                    b'a' | b't' if name.is_empty() || name.len() > NAME_MAX => known = false,
+                    b'a' => policy.auth.push(crate::key(name)),
+                    b't' => match name.strip_suffix(b"*") {
+                        Some(s) if s.len() >= 3 && crate::plain(s) => policy.tracking_starts.push(s.to_vec()),
+                        None if crate::plain(name) => policy.tracking.push(name.to_vec()),
+                        _ => known = false,
+                    },
+                    _ => known = false,
+                }
+            }
+            if !known {
+                p.frozen += 1;
+                policy = Policy { version: policy.version, ..Default::default() };
+            }
+            if let Some(after) = host.strip_prefix(b"*") {
+                if !p.wild.contains(&after.len()) {
+                    p.wild.push(after.len());
+                }
+            }
+            if p.hosts.insert(host, policy).is_some() {
+                return Err(bad("a host that was there before"));
+            }
+        }
+        if !ended {
+            return Err("cut short: no end".into());
+        }
+        p.wild.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(p)
+    }
+
+    /// The policy of a request's host.
+    pub fn of(&self, host: &[u8]) -> Option<&Policy> {
+        if self.hosts.is_empty() {
+            return None;
+        }
+        let h = normal_host(host);
+        self.hosts.get(&h).or_else(|| {
+            let ends = self.wild.iter().filter_map(|&n| h.get(h.len().checked_sub(n)?..));
+            ends.filter_map(|end| self.hosts.get(&[b"*", end].concat())).next()
+        })
+    }
+
+    /// The policy with this version: the one an answer's request was let in by.
+    pub fn version(&self, v: u64) -> Option<&Policy> {
+        self.hosts.values().find(|p| p.version == v)
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// When the daemon wrote the file, Unix seconds.
+    pub fn written(&self) -> i64 {
+        self.written
+    }
+
+    /// Hosts with static files cached, with pages, with neither, and those of them for a line
+    /// this build does not know.
+    pub fn counts(&self) -> [usize; 4] {
+        let n = |f: fn(&Policy) -> bool| self.hosts.values().filter(|p| f(p)).count();
+        [n(|p| p.asset), n(|p| p.page.is_some()), n(|p| !p.asset && p.page.is_none()), self.frozen]
+    }
+}
+
+fn host_line(line: &[u8]) -> Option<(Vec<u8>, Policy)> {
+    let line = core::str::from_utf8(line.strip_prefix(b"h ")?).ok()?;
+    let mut f = line.split(' ');
+    let (host, version, asset, page, strict) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+    let name = host.strip_prefix("*.").unwrap_or(host).as_bytes();
+    let ok = !name.is_empty() && name.len() <= HOST_MAX && name.iter().all(|&c| c > b' ' && c != 127 && !b"*?[".contains(&c));
+    if !ok || f.next().is_some() || normal_host(host.as_bytes()) != host.as_bytes() {
+        return None;
+    }
+    let page = if page == "-" { None } else { Some(number(page)?) };
+    Some((host.into(), Policy { version: number(version)?, asset: flag(asset)?, page, strict: flag(strict)?, ..Default::default() }))
+}

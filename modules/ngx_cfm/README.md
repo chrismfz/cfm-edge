@@ -317,6 +317,26 @@ does not leave it empty: the next one tries the same file again, three times in
 all (`died in it, and nothing is loaded: tried again`). A store that holds
 something keeps it and waits for new content.
 
+## The Site Cache's rules (`cfm_cache_policy`)
+
+`cfm_cache_policy <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block
+(the parameters are `cfm_tables`' below): the policies of CFM's Site Cache, in the text file
+the daemon writes (`/var/lib/cfm/site-cache.policy`; the lines: `modules/cfm_cache/src/policy.rs`).
+Without it every answer is "not reported". **It stores and serves nothing**: `proxy_cache` does.
+
+- For LuaJIT's FFI, in `src/cache.rs`: `cfm_cache_page_v1` and `cfm_cache_asset_v1` (may this request be
+  served from a stored page, a stored file), `cfm_cache_answer_v1` (may this answer of the site be
+  stored; it can take the cookies of ads and statistics out of it). Each with the policy's version,
+  which is part of the cache's key, and a reason.
+- They read the request and the answer themselves, a header's lines joined as nginx's
+  `$http_…` has them.
+- A host with a line this build does not know caches nothing: a newer daemon's limit is not
+  ignored.
+- The status (`cache`) has the file's content number, how many hosts have static files (`static`), pages
+  (`pages`), neither (`opted_out`), and a line that is not known (`unknown`).
+
+Tests: `tests/t/cfm_cache.t`, `modules/cfm_cache/tests`, `make fuzz-cache`.
+
 ## The edge tables (`cfm_tables`)
 
 `cfm_tables <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block (default

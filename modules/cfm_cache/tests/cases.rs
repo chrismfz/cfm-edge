@@ -1,0 +1,163 @@
+//! `cases.txt`: questions CFM's `cfm_cache.lua` answered (CFM's scripts/tests/cache_cases.lua says what the
+//! fields are; its scripts/tests/cfm_cache_cases_test.lua runs the same file). CACHE_CASES names another file
+//! of the same form.
+use cfm_cache::{Answer, Line, Policies, Request, bucket, key, page, set_cookie, store};
+
+#[path = "../../cfm_waf/src/sha256.rs"]
+#[allow(dead_code)]
+mod sha256;
+
+fn dec(s: &str) -> Vec<u8> {
+    let (b, mut o, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            o.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            o.push(b[i]);
+            i += 1;
+        }
+    }
+    o
+}
+
+fn enc(b: &[u8]) -> String {
+    b.iter().map(|&c| if (32..127).contains(&c) && c != b'%' { (c as char).to_string() } else { format!("%{c:02X}") }).collect()
+}
+
+fn sum(_: &[u8]) -> Option<[u8; 32]> {
+    Some([0xab; 32])
+}
+
+fn file(rest: &[u8]) -> Vec<u8> {
+    [b"CFMCACHE1 3 1700000000 ", "ab".repeat(32).as_bytes(), b"\n", rest].concat()
+}
+
+fn open(rest: &[u8]) -> Result<Policies, String> {
+    Policies::open(&file(rest), sum)
+}
+
+fn policies(s: &[u8]) -> Policies {
+    let (mut strict, mut rows) = (0, Vec::new());
+    for w in s.split(|&c| c == b',').filter(|w| !w.is_empty()) {
+        match w {
+            b"s" => strict = 1,
+            [k, b'=', name @ ..] => rows.extend([&[*k, b' '], name, b"\n"].concat()),
+            _ => panic!("policy"),
+        }
+    }
+    open(&[format!("h a.test 7 1 30 {strict}\n").as_bytes(), &rows, b"end 1\n"].concat()).unwrap()
+}
+
+fn answer(f: &[Vec<u8>]) -> String {
+    let ok = |r: Result<(), String>| r.err().unwrap_or("ok".into());
+    match f[0].as_slice() {
+        b"page" => {
+            let ps = policies(&f[1]);
+            ok(page(ps.of(b"a.test").unwrap(), &Request {
+                method: &f[2], path: &f[3], args: &f[4], host: &f[5], cookie: &f[6], authorization: &f[7], range: &f[8],
+                accept: &f[9], fragment: f[10].contains(&b'f'), credential: f[10].contains(&b'c'),
+            }))
+        }
+        b"set" => match set_cookie(&f[3], &f[2], policies(&f[1]).of(b"a.test").unwrap()) {
+            Line::Tracking => "tracking".into(),
+            Line::Edge => "edge".into(),
+            Line::Site(n) => format!("site:{}", n.map_or("?".into(), |n| enc(&n))),
+        },
+        b"store" => {
+            let cookie = f[8].strip_prefix(b"setcookie:").map(|n| Line::Site((n != b"?").then(|| n.to_vec())));
+            ok(store(&Answer {
+                status: std::str::from_utf8(&f[1]).unwrap().parse().unwrap(), length: &f[2], cache_control: &f[3],
+                accel_expires: &f[4], accel_buffering: &f[5], vary: &f[6], session: !f[7].is_empty(), cookie: cookie.as_ref(),
+            }))
+        }
+        b"key" => enc(&key(&f[1])),
+        b"bucket" => bucket(std::str::from_utf8(&f[1]).unwrap().parse().unwrap()).to_string(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn as_the_lua() {
+    let path = std::env::var("CACHE_CASES").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases.txt").into());
+    let (mut n, mut bad) = (0, 0);
+    for line in std::fs::read_to_string(path).unwrap().lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let (ask, want) = line.rsplit_once('\t').unwrap();
+        let got = answer(&ask.split('\t').map(dec).collect::<Vec<_>>());
+        n += 1;
+        // the log's length limits are the callers'
+        if got != want {
+            bad += 1;
+            if bad < 20 {
+                eprintln!("{line}\n   here: {got}");
+            }
+        }
+    }
+    assert!(n > 150, "{n} cases");
+    assert_eq!(bad, 0, "of {n}");
+}
+
+#[test]
+fn hosts() {
+    let p = open(b"h *.example.com 1 1 - 0\nh *.shop.example.com 2 1 60 0\nh off.example.com 3 0 - 0\nh a.test 4 0 5 1\na X%5D\nt foo*\nh new.example.com 5 1 60 0\nz 1\na b\nend 5\n").unwrap();
+    let v = |h: &str| p.of(h.as_bytes()).map(|p| p.version);
+    assert_eq!(v("A.example.com:443"), Some(1));
+    assert_eq!(v("a.b.example.com."), Some(1));
+    assert_eq!(v("x.shop.example.com"), Some(2));
+    assert_eq!(v("shop.example.com"), Some(1));
+    assert_eq!(v("off.example.com"), Some(3));
+    assert_eq!(v("example.com"), None);
+    assert_eq!(v("badexample.com"), None);
+    assert_eq!((v(""), v("."), v("*"), v("com")), (None, None, None, None));
+    // a line this build does not know: the host keeps its version and caches nothing
+    let new = p.of(b"new.example.com").unwrap();
+    assert!(!new.asset && new.page.is_none() && new.version == 5);
+    assert_eq!(p.counts(), [2, 2, 2, 1]);
+    assert_eq!((p.seq(), p.written(), p.version(2).unwrap().page), (3, 1_700_000_000, Some(60)));
+}
+
+/// CFM's daemon wrote the file, and says whose policy a host has (its
+/// internal/webdetector/edge_cache_test.go); a real checksum, of its own.
+#[test]
+fn as_the_daemon() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/");
+    let file = std::fs::read(format!("{dir}site_cache.policy")).unwrap();
+    let p = Policies::open(&file, |b| Some(sha256::digest(b))).unwrap();
+    let mut n = 0;
+    for l in std::fs::read_to_string(format!("{dir}site_cache.hosts")).unwrap().lines() {
+        let (host, want) = l.split_once('\t').unwrap();
+        let got = p.of(host.as_bytes()).map_or("none".into(), |p| {
+            format!("{} {} {}", p.version, p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()))
+        });
+        assert_eq!(got, want, "{host}");
+        n += 1;
+    }
+    assert!(n > 20);
+}
+
+#[test]
+fn a_name_that_is_none() {
+    for l in ["a ", "t ab*", "t a b", "t x;*"] {
+        let p = open(format!("h a.test 1 1 60 0\n{l}\nend 1\n").as_bytes()).unwrap();
+        assert!(p.of(b"a.test").unwrap().page.is_none() && p.counts()[3] == 1, "{l:?}");
+    }
+}
+
+#[test]
+fn refuses() {
+    for bad in [
+        "", "end 0", "end 1\n", "end 0\n\n", "end 0\nend 0\n", "a x\nend 0\n", "h a.test 1 1 - 0\n",
+        "h a.test 1 1 - 0\nh a.test 2 1 - 0\nend 2\n", "h a.test 1 1 - 0\nh a.test 2 1 - 0\nend 1\n", "h A.test 1 1 - 0\nend 1\n", "h a.test:80 1 1 - 0\nend 1\n",
+        "h a.*.test 1 1 - 0\nend 1\n", "h *.*.test 1 1 - 0\nend 1\n", "h  1 1 - 0\nend 1\n", "h *. 1 1 - 0\nend 1\n", "h a.test 1 2 - 0\nend 1\n",
+        "h a.test 1 1 x 0\nend 1\n", "h a.test -1 1 - 0\nend 1\n", "h a.test 1 1 - 0 0\nend 1\n", "h a.test 1 1 -\nend 1\n",
+        "h a.test 1 1 - 0\n\nend 1\n",
+        "h a.test 1 1 - 0\nQ x\nend 1\n",
+    ] {
+        assert!(open(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+    assert!(open(b"end 0\n").is_ok());
+    let mut f = file(b"end 0\n");
+    f[30] ^= 1;
+    assert!(Policies::open(&f, sum).is_err());
+    assert!(Policies::open(&file(b"end 0\n"), |_| None).is_err());
+}

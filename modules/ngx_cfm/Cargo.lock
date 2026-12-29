@@ -77,6 +77,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfm-cache"
+version = "0.1.0"
+
+[[package]]
 name = "cfm-certs"
 version = "0.1.0"
 
@@ -233,6 +237,7 @@ name = "ngx_cfm"
 version = "0.1.0"
 dependencies = [
  "cfm-body",
+ "cfm-cache",
  "cfm-certs",
  "cfm-clear",
  "cfm-fp",
