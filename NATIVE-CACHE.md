@@ -1,7 +1,7 @@
 # Site Cache, decided by cfm-edge
 
-**Status, 2026-12-29: S1 and S2 run on all 8 nodes, compared; S3 and S4 are built.** The module compares
-itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S5 is not built. Piece 3 of the road to an edge
+**Status, 2026-12-29: done but for its last lines of Lua.** S1 to S4 run on all 8 nodes, and the module decides there; with S5 CFM's
+Lua has no rules, no policies and no counters any more, only what calls the module. Piece 3 of the road to an edge
 without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** nginx keeps storing and serving the copies, as today; `ngx_cfm` decides, instead of
@@ -108,7 +108,7 @@ auto-purge). An existing site keeps its lifetime and gets none of this until som
 | **S2** | The module decides, the Lua is behind it | hits and reasons as before; no page of a logged-in visitor in the cache (a test on a site of ours) |
 | **S3** | Any lifetime, four zones, purge in seconds, one URL | the same settings give the same hits; a purge test on every node |
 | **S4** | Old copy while fetching, auto-purge, presets, one row per site, the new numbers | a canary on 2 to 3 sites, chosen by the operator, for a few ordinary days |
-| **S5** | The Lua goes (~1,000 lines, two shared dicts), with its record in CFM's `edge-native/` | |
+| **S5** | The Lua goes (~1,900 of 2,200 lines, one shared dict), with its record in CFM's `edge-native/0015-site-cache-rules` | the cases, `cfm-conf` on CFM's real configuration |
 
 S1 and S2 are one deploy with a switch between them, S3 and S4 another.
 
@@ -166,6 +166,11 @@ stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble 
 - **HTTP/1.1:** a visitor who got an old copy and asks for the next thing on the same connection waits
   for the fetch behind it to end (nginx's own behaviour). HTTP/2 and HTTP/3 do not.
 
+**S5 as built** (CFM's side; nothing changes here). CFM's `cfm_cache.lua` asks and acts: no word from the module is "do not
+cache". Left in it, to go with CFM's main flow: the choice of location, the marks of pages that cannot be stored (the other
+shared dict), the debug stamp and the switches. The live counts are the daemon's, from its log lines. `tests/cases.txt` has no Lua
+behind it any more: it is what a changed rule changes, in both repositories.
+
 ## What could go wrong
 
 | | |
@@ -176,8 +181,7 @@ stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble 
 | Fuller disks | copies live longer: the zone keeps its size limit and the 2 GB floor. All page zones together hold under 60 MB a node today |
 | The module fails | nothing is stored, sites are served as without a cache |
 
-**Turning it off:** `SITE_CACHE = 0` and `MICRO_CACHE_ENFORCE = 0`, as today; until S5 also a switch that
-gives the decision back to the Lua.
+**Turning it off:** `SITE_CACHE = 0` and `MICRO_CACHE_ENFORCE = 0`, as today.
 
 ## Decided (operator, 2026-12-29)
 
