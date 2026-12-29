@@ -1,8 +1,8 @@
 //! The scorers: rules 404 and 417 (`detect_php_webshell_body`), 403 and 405
 //! (`score_obfuscation_blob`) and 439 (`has_phpfuck_blob`), in CFM's
 //! `cfm_waf_detectors.lua` and `cfm_waf_util.lua`. What each signal is there
-//! for, and what it weighs, is said there; a change goes into both.
-//! `tests/score.rs` runs the two side by side.
+//! for, and what it weighs, is said there: CFM has it in `edge-native/0012-waf-body-rules`
+//! since that Lua went (2026-12-29), and `tests/score.rs` runs the frozen copy beside this.
 //!
 //! Every value is lowercased by the rule before it gets here, as in the Lua. The
 //! strings of a scorer are looked for together, in one pass.

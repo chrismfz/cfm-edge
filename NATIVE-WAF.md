@@ -1433,10 +1433,10 @@ not answer. In this order:
    its own.
 4. **CFM: the Lua goes, a group of rules at a time**, each with its record in `edge-native/`.
 
-**Where step 4 stands (2026-12-29).** 86 rules have no Lua any more: those on a request's path,
+**Where step 4 stands (2026-12-29).** 129 rules have no Lua any more: those on a request's path,
 headers and query, those that read the query with the start of a body (CFM's `edge-native/0008`,
 `0010`, `0011`), and since `0012` every rule on a body's bytes (401 to 405, 412, 414 to 417, 426, 431,
-434, 436 to 439) with 418 to 420. Left are the CVE rules, and 501, 502 and 512, which count.
+434, 436 to 439) with 418 to 420, and since `0013` the 43 CVE rules. Left are 501, 502 and 512, which count.
 The phases and "As built" sections in this file tell how each rule came to be: where they say
 "its twin" or "what stays in the Lua" of one of these, the first is gone, and the second still
 holds. For them there is no comparison, no `native_source`, and no `past=1` that waits for a

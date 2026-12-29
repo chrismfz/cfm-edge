@@ -3,8 +3,9 @@
 //! the `<script language=php` next to it, and rule 415's, twins of
 //! `has_php_short_echo` with `open_tag`, and of `bf415_binary_magic` and
 //! `bf415_shell_like` around it, in CFM's `cfm_waf_detectors.lua`.
-//! What each construct is there for is said there; a change goes into both.
-//! `tests/checks.rs` runs the two side by side.
+//! What each construct is there for is said there: CFM has it in
+//! `edge-native/0012-waf-body-rules` since that Lua went (2026-12-29), and
+//! `tests/checks.rs` runs the frozen copy beside this.
 //!
 //! Every value is lowercased by the rule before it gets here, as in the Lua.
 

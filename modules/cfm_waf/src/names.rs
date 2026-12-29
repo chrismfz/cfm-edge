@@ -1,8 +1,8 @@
 //! The names of uploaded files: rule 401 (`detect_upload_filename`), and rule
 //! 414 (`detect_upload_archive_php`), which reads the names inside a zip, in
 //! CFM's `cfm_waf_detectors.lua`. What each name is refused for, and why some
-//! are not, is said there; a change goes into both. `tests/names.rs` runs the
-//! two side by side.
+//! are not, is said there: CFM has it in `edge-native/0012-waf-body-rules` since that Lua went
+//! (2026-12-29), and `tests/names.rs` runs the frozen copy beside this.
 //!
 //! No name is copied into a tag: it says the kind, and CFM's side has the body.
 

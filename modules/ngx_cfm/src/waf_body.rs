@@ -1,7 +1,7 @@
 //! `cfm_waf_body_v1`: what `$cfm_waf_hits` and `$cfm_body_facts` would say of a body that
 //! did not come through nginx's body filter: the POST that CFM kept while its visitor
 //! solved a challenge, and that its Lua puts back (`ngx.req.set_body_data`). Without it no
-//! rule on a body runs on such a request but CFM's own Lua. It decides nothing.
+//! rule on a body runs on such a request. It decides nothing.
 //!
 //! ```c
 //! typedef struct {

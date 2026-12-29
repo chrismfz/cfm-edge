@@ -1,8 +1,8 @@
 //! Named checks: the logic a needle list cannot say, as Rust functions with a
 //! name. A rule names one (`{"op": "check", "v": "<name>"}`); an unknown name
-//! means the rule is not loaded. Each one is the twin of a Lua function in
-//! CFM's `cfm_waf_detectors.lua`, fuzzed here and run against the same
-//! fixture as its twin until the Lua goes.
+//! means the rule is not loaded. Each one was the twin of a Lua function in
+//! CFM's `cfm_waf_detectors.lua`; since that Lua went (CFM's `edge-native/`) it is fuzzed
+//! here and run beside a frozen copy (`tests/frozen_*.lua`).
 //!
 //! A check answers `None` (no match) or `Some(suffix)`: the hit then carries
 //! that suffix in place of the rule's `tag` (`""`: the tag stays).
@@ -586,8 +586,8 @@ fn has(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// Rule 416's kind, the twin of `detect_php_file_body`'s first half
-/// (`cfm_waf_detectors.lua`): the first 256 bytes, lowercased (ASCII), one
+/// Rule 416's kind, what the first half of `detect_php_file_body` was
+/// (CFM's `edge-native/0012-waf-body-rules`): the first 256 bytes, lowercased (ASCII), one
 /// UTF-8 BOM and then the whitespace in front taken off; a PHP file opens
 /// with `<?php` or `<?=` (`PHP_FILE`), a GIF polyglot with `gif87a` /
 /// `gif89a` and either opener anywhere in those bytes (`GIF_POLYGLOT`).

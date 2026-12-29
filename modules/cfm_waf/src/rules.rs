@@ -3,8 +3,8 @@
 //!
 //! The whole schema is read; this engine (version [`ENGINE`]) implements a
 //! subset. A rule that uses anything it does not implement, or anything it
-//! does not know, is **not loaded**, with its reason: its Lua twin keeps
-//! deciding. Only a file-level problem (not JSON, an unknown `version`, an
+//! does not know, is **not loaded**, with its reason: where CFM has a Lua
+//! twin of it, that decides, and else nobody does. Only a file-level problem (not JSON, an unknown `version`, an
 //! `engine_min` above [`ENGINE`], an unknown top-level key) loads no rule at
 //! all. Nothing here fails nginx's `-t`: a downgraded edge must still start.
 //!
@@ -39,7 +39,7 @@
 //! ([`crate::hidden`]).
 //!
 //! A check whose rule CFM removed leaves the engine without a new number: a file that
-//! still names it has that rule left out, and its Lua twin decides. CFM reports that as a
+//! still names it has that rule left out. CFM reports that as a
 //! fault, so its rule goes first (NATIVE-WAF.md, "Compatibility").
 //!
 //! Since engine 5:
