@@ -91,3 +91,17 @@ waf_tolerance() {
     [ "$loaded" -eq "$want" ] || bad="$bad loaded=$loaded, the file has $want rules for engine $engine;"
     [ -z "$bad" ] || { echo "${bad# }"; return 1; }
 }
+
+# waf_not_run <rules file> <load line> <the workers' kind=waf_request_native lines>: 0 when each
+# rule they name behind not_run= is for a later engine than the load line's; else those that are
+# not, and 1.
+waf_not_run() {
+    local engine list id
+    engine="$(sed -n 's/.* engine=\([0-9]*\) .*/\1/p' <<<"$2")"
+    list="$(waf_rules_list "$1")" && [ -n "$engine" ] || { echo "the rules file or the load line cannot be read"; return 1; }
+    local wrong=""
+    for id in $(grep -o 'not_run=[0-9,]*' <<<"$3" | cut -d= -f2 | tr ',' '\n' | sort -un); do
+        awk -v id="$id" -v e="$engine" '$1 == id && $2 > e { f = 1 } END { exit !f }' <<<"$list" || wrong="$wrong $id"
+    done
+    [ -z "$wrong" ] || { echo "$wrong"; return 1; }
+}

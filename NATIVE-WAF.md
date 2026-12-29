@@ -334,7 +334,7 @@ position** (early vs late group), where `ctx.body ~= ""`.
 cooldown and the headline order then apply unchanged, and the daemon, the
 notifier, `waf_security` and tenants see no difference.
 
-**The source switch.** Each rule has one in CFG:
+**The source switch** (gone with the last rule's Lua, 2026-12-29: "How it ended"). Each rule had one in CFG:
 - `lua`: today's behaviour;
 - `shadow`: both run, Lua decides, disagreements are logged;
 - `native`: the hit decides, and the Lua detector is skipped.
@@ -1433,20 +1433,18 @@ not answer. In this order:
    its own.
 4. **CFM: the Lua goes, a group of rules at a time**, each with its record in `edge-native/`.
 
-**Where step 4 stands (2026-12-29).** 129 rules have no Lua any more: those on a request's path,
-headers and query, those that read the query with the start of a body (CFM's `edge-native/0008`,
-`0010`, `0011`), and since `0012` every rule on a body's bytes (401 to 405, 412, 414 to 417, 426, 431,
-434, 436 to 439) with 418 to 420, and since `0013` the 43 CVE rules. Left are 501, 502 and 512, which count.
-The phases and "As built" sections in this file tell how each rule came to be: where they say
-"its twin" or "what stays in the Lua" of one of these, the first is gone, and the second still
-holds. For them there is no comparison, no `native_source`, and no `past=1` that waits for a
-reader. The Lua as it was is kept in `modules/cfm_waf/tests/frozen_*.lua`: a change to a check that
+**Step 4 is done (2026-12-29).** No rule has a Lua any more. They went in six groups: those on a
+request's path, headers and query, those that read the query with the start of a body (CFM's
+`edge-native/0008`, `0010`, `0011`), every rule on a body's bytes with 418 to 420 (`0012`), the 43 CVE rules
+(`0013`), and the three that count, 501, 502 and 512 (`0014`), with `native_source` and the comparison.
+The phases and "As built" sections in this file and in `NATIVE-WAF-REQUEST.md` tell how each rule came to be: where they say
+"its twin", "shadow" or `kind=waf_parity`, that is gone; what they say stays in the Lua (gates, modes, order,
+excludes, bans) still holds. The Lua as it was is kept in `modules/cfm_waf/tests/frozen_*.lua`: a change to a check that
 is not meant to change what a rule says is compared with it (`make test-rust`).
 
 **The limits** (32 KB of a body, 8 KB of a query) are the Lua's, kept so that the two could
-be compared. A rule made of strings can search the whole body today (`"scope": "whole"`),
-with its twin still there: a match past the window is marked (`past=1`) and is no
-disagreement. The rules on a request read what the Lua gives them, so theirs grow once the
+be compared. A rule made of strings can search the whole body today (`"scope": "whole"`):
+a match past the window is marked (`past=1`). The rules on a request read what the Lua gives them, so theirs grow once the
 Lua no longer reads the same bytes. What is found past the old limit starts at logonly.
 
 ### Engine 16
@@ -1817,8 +1815,8 @@ So the edge's start path removes CFM's `cfm-waf.conf` when the binary lacks
 `cfm-edge-listen-v6.sh` or a twin of it, the way `cfm edge body default`
 removes its drop-in on a binary without `ngx_cfm`.
 
-**Kill switches:** `cfm edge waf off` removes the drop-in, and a single rule
-goes back with `native_source = { [<id>] = "lua" }` in `cfm_waf_config.lua`.
+**Kill switches:** `cfm edge waf off` takes the directive out, and with it the whole WAF; a single rule
+is switched off by its mode in `cfm_waf_config.lua`, or by an exclude.
 
 ## Tests and gates (CLAUDE.md, both repos)
 

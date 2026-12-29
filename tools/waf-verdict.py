@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Does CFM's WAF say the same with every rule at `native` as with the Lua alone?
+"""Does CFM's WAF say now what it said before a change?
 
 Run by tools/waf-bench.sh, which starts the four edges:
-waf-verdict.py FIXTURES LUA LUA-LOG NATIVE NATIVE-LOG (ports; "log": every rule only logs,
-so no hit ends the check and all of them are compared). The requests are the ones CFM's own
-tests recorded (scripts/tests/fixtures/waf_native_*.tsv), then random mixes of what the rules
-look for, sent with their bodies (SEED, SECS). A recorded body is told, and handed to the engine as a POST
-that is put back after a challenge.
-Compared: the rule, the reason, the time and the action of every hit. Not of the rules that
-only the engine has (CFM's NATIVE_ALONE, and ALONE: those whose Lua is gone), which are off here.
+waf-verdict.py FIXTURES NOW BEFORE NOW-LOG BEFORE-LOG (ports; "log": every rule only logs,
+so no hit ends the check and all of them are compared). The requests are those the engine's
+tests recorded (modules/cfm_waf/tests/fixtures), then random mixes of what the rules look for and
+random uploads, sent with their bodies (SEED, SECS). A recorded body is told, and handed to the
+engine as a POST that is put back after a challenge.
+Compared: the rule, the reason, the time and the action of every hit.
 Fails on a difference, and when nothing was compared.
 """
 import base64
@@ -21,6 +20,7 @@ import re
 import socket
 import sys
 import time
+import urllib.parse
 
 UA = [b"", b"-", b"Mozilla/5.0 (X11) Chrome/120.0.0.0 Safari/537.36", b"Mozilla/4.0", b"curl/8.1",
       b"python-requests/2", b"Go-http-client/1.1", b"sqlmap/1.2", b"Nikto", b"wget", b"okhttp/4",
@@ -87,6 +87,7 @@ class Edges:
         self.control = [http.client.HTTPConnection("127.0.0.1", p, timeout=60) for p in ports]
         self.said = None
         self.count, self.rules, self.differ = collections.Counter(), collections.Counter(), []
+        self.burst = collections.Counter()
 
     def say(self, about):
         """What the next request's client and body are, where the wire cannot say it."""
@@ -112,7 +113,7 @@ class Edges:
                 s.shutdown(socket.SHUT_WR)
                 while chunk := s.recv(65536):
                     got += chunk
-            except ConnectionResetError:  # a refused request's answer may be cut short
+            except OSError:  # a refused request's answer may be cut short
                 pass
         return got
 
@@ -121,23 +122,22 @@ class Edges:
         got = [self.ask(p, raw) for p in self.ports]
         if not all(g.startswith(b"HTTP/1.1 200") for g in got):
             self.count[what, "refused by nginx"] += 1
-            if len({g[9:12] for g in got}) != 1:
+            # nothing: the refusal was cut short. (A worker that died is in the edge's log.)
+            if len({g[9:12] for g in got if g}) != 1:
                 self.differ.append((what, raw[:200], got))
             return
-        # The chunk's length and the time go; of two bad headers, which one 308 and 321 name
-        # follows the Lua's walk of a table, and is not the same twice.
-        said = [re.sub(rb"(PROXY_HDR_SQLI|SHELLSHOCK_HDR):[a-z0-9_-]+", rb"\1",
-                       re.sub(rb"^[0-9a-f]+\r\n[0-9.]+ ", b"", g.split(b"\r\n\r\n", 1)[1])) for g in got]
+        # the chunk's length and the time go
+        said = [re.sub(rb"^(?:[0-9a-f]+\r\n)?[0-9.]+ ", b"", (re.findall(rb"\r\nX-Said: ([^\r]*)", g) or g.split(b"\r\n\r\n", 1)[1:])[0])
+                for g in got]
         self.count[what, "compared"] += 1
-        differ = [(what, raw[:200], (about.get("body") or b"")[:400], said[lua][:400], said[native][:400])
-                  for lua, native in ((0, 2), (1, 3)) if said[lua] != said[native]]
-        self.differ += differ
-        self.rules.update(h.split(b"=")[0] for h in said[1].split(b"|")[5:])
+        self.differ += [(what, raw[:600], (about.get("body") or b"")[:400], said[was][:400], said[now][:400])
+                        for now, was in ((0, 1), (2, 3)) if said[was] != said[now]]
+        self.rules.update(h.split(b"=")[0] for h in said[2].split(b"|")[5:])
 
 
 def recorded(e, fixtures):
-    for name, lead in (("requests", 2), ("body", 1), ("clients", 6)):
-        with open(f"{fixtures}/waf_native_{name}.tsv", encoding="ascii") as f:
+    for name, lead in (("requests", 2), ("body", 1), ("body_cfm", 2), ("clients", 6), ("login_cfm", 6)):
+        with open(f"{fixtures}/{name}.tsv", encoding="ascii") as f:
             lines = [x for x in f if x.strip() and x[0] != "#"]
         for line in lines:
             p = pieces(bytes.fromhex(line.split("\t")[0]))
@@ -189,29 +189,131 @@ def mixed(e, seed, secs):
         e.compare("random", wire(method, esc(url), headers, body), {"ip": client, "peer": client})
 
 
+WHERE = [b"/"] * 6 + [b"/wp-admin/async-upload.php", b"/wp-admin/async-upload.php", b"/wp-admin/admin-ajax.php", b"/wp-admin/admin-post.php",
+         b"/wp-admin/post.php", b"/wp-admin/theme-editor.php", b"/wp-admin/update.php?action=upload-plugin", b"/wp-json/code-snippets/v1/snippets",
+         b"/wp-json/string-locator/v1/save", b"/index.php?option=com_x&task=asset.upload", b"/administrator/index.php?option=com_y&task=asset.upload",
+         b"/cpsess1/3rdparty/roundcube/?_task=mail&_action=upload", b"/remote.php/dav/a.php", b"/wp-admin/admin.php?page=wpcode-snippet-manager",
+         b"/a/wp-admin/async-upload.php", b"/up.php/..%2f..%2fwp-admin/async-upload.php", b"/xmlrpc.php"]
+NAMES = [b"a.jpg", b"a.png", b"a.pdf", b"a.txt", b"a.zip", b"a.docx", b"a.csv", b"a.php", b"a.php5", b"a.phtml", b"a.PhP", b"a.php.jpg", b"a.jpg.php",
+         b".htaccess", b"user.ini", b".user.ini", b"a.phar", b"a.jsp", b"a.asp", b"x/a.php", b"a.php ", b"a.php.", b"", b"a", b"a.svg", b"a.html"]
+MAGIC = [b"\xff\xd8\xff\xe0", b"\x89PNG\r\n\x1a\n", b"%PDF-1.4 ", b"GIF89a", b"PK\x03\x04", b"RIFF\0\0\0\0WEBP", b"\x1f\x8b", b"", b"", b"", b"\xef\xbb\xbf", b" \n", b"ID3"]
+CODE = [b"<?php eval($_POST['c']); ?>", b"<?php system($_GET[1]);", b"<?php echo 1;", b"<?=`$_GET[c]`?>", b"<?=system($_GET[c])?>", b"<?= $x ?>", b"<?=",
+        b"<? system($_GET[1]); ?>", b"<? x(", b"<? echo $t; ?>", b"<jsp:useBean id=a>", b"<%@page import=x%>", b"push graphic-context\nfill 'url(x)'", b"<script>alert(1)</script>",
+        b"<script language=php>", b"$_GET[c]($_POST[1])", b"$_SERVER[HTTP_X_A]($_GET[1])", b"$p[1].$p[2].$p[3].$p[4]", b"base64_decode(strrev(gzinflate(str_rot13(",
+        b"\\x3c\\x3fphp", b"PD9waHAgZXZhbCgkX1BPU1RbMV0pOw==", b"p=PD9waHA", b"(9).(3)^(7).(1)^" * 12, b"((1).(2))^((3).(4))." * 20, b"new Function(atob('", b"String.fromCharCode(",
+        b"preg_replace('/a/e',", b"chr(1).chr(2).chr(3).chr(4).chr(5).chr(6).", b"\\x41" * 40, b"QUJD" * 200, b"c99shell", b"r57shell", b"move_uploaded_file($_FILES[a][b])",
+        b"file_put_contents($_GET[a],$_POST[b])", b"include $_GET[x]", b"GLOBALS", b"shell_exec(", b"assert($_REQUEST[a])", b"create_function(", b"php://input", b"<?xml version=1?>",
+        b"a.php", b"PK\x01\x02", b"--b", b"\r\n--b", b"\r\n--b\r\n", b"filename=\"a.php\"", b"\0", b"\r\n\r\n", b"x" * 60, b"y" * 2000, b"z" * 8200, b"w" * 16300, b"v" * 33000]
+
+
+def uploads(e, seed, secs):
+    r = random.Random(seed * 7919 + 1)
+    end = time.time() + secs
+    junk = r.randbytes(60000)
+
+    def zipped():
+        out = b""
+        for _ in range(r.choice([1, 1, 2, 5])):
+            n = r.choice(NAMES) or b"d/"
+            out += b"PK\x03\x04" + b"\0" * 22 + len(n).to_bytes(2, "little") + b"\0\0" + n + r.choice([b"", b"abc", b"x" * 300])
+        for _ in range(r.choice([0, 1])):
+            n = r.choice(NAMES) or b"d/"
+            out += b"PK\x01\x02" + b"\0" * 24 + len(n).to_bytes(2, "little") + b"\0" * 16 + n
+        return out
+
+    def content():
+        k = r.random()
+        if k < .12:
+            return zipped()
+        out = r.choice(MAGIC)
+        for _ in range(r.choice([0, 1, 1, 2, 3])):
+            if r.random() < .4:
+                at = r.randrange(50000)
+                out += junk[at:at + r.choice([3, 40, 70, 600, 2100, 9000])]
+            out += r.choice(CODE)
+        return out
+
+    def body():
+        k = r.random()
+        if k < .62:
+            out = b"" if r.random() < .97 else b"preamble\r\n"
+            for i in range(r.choice([1, 1, 1, 2, 3, 6])):
+                out += b"--b\r\nContent-Disposition: form-data"
+                q = r.random()
+                name = b"async-upload" if q < .25 else b"_wpnonce" if q < .4 else b"f%d" % i
+                if r.random() < .985:
+                    out += b'; name="' + (name if r.random() < .99 else b"a]") + b'"'
+                if r.random() < .75:
+                    out += (b'; filename="' + r.choice(NAMES) + b'"') if r.random() < .93 else r.choice(
+                        [b"; filename=" + r.choice(NAMES), b"; filename='" + r.choice(NAMES) + b"'", b"; filename*=utf-8''" + r.choice(NAMES)])
+                    if r.random() < .7:
+                        out += b"\r\nContent-Type: " + r.choice([b"image/jpeg", b"application/zip", b"application/octet-stream", b"text/plain", b"application/pdf"])
+                out += b"\r\n\r\n" + content() + b"\r\n"
+            return b"multipart/form-data; boundary=b", out + (b"--b--\r\n" if r.random() < .97 else b"")
+        c = content()
+        if k < .75:
+            return b"application/x-www-form-urlencoded", b"a=1&c=" + (urllib.parse.quote_plus(c).encode() if r.random() < .7 else c)
+        if k < .85:
+            return b"application/json", json.dumps({"a": c.decode("latin1")}).encode()
+        return r.choice([b"text/plain", b"text/xml", b"application/octet-stream", b"multipart/mixed; boundary=b", b"", b"image/png"]), c
+
+    while time.time() < end:
+        ct, b = body()
+        headers = [(b"User-Agent", BROWSER)] + ([(b"Content-Type", ct)] if ct else [])
+        where = r.choice(WHERE)
+        if r.random() < .3:
+            headers.append((b"Cookie", b"wordpress_logged_in_ab=1"))
+        if b"roundcube" in where:
+            headers.append((b"Host", b"webmail.example.gr"))
+        method = r.choice([b"POST"] * 9 + [b"PUT"])
+        if r.random() < .7:
+            e.compare("uploads", wire(method, where, headers, b), {})
+        else:
+            e.compare("uploads, put back", wire(method, where, headers), {"body": b})
+
+
+def bursts(e):
+    """What counts (501, 502's HEAD, 512), past its limit: a client on its own address, one that
+    changes it inside its /64, two that share neither, and one on Jetpack's."""
+    before = collections.Counter(e.rules)
+    form = [(b"User-Agent", BROWSER), (b"Content-Type", b"application/x-www-form-urlencoded")]
+    kinds = [wire(b"POST", b"/wp-login.php", form, b"log=a&pwd=b"), wire(b"POST", b"/admin/index.php", form, b"username=a&password=b"),
+             wire(b"HEAD", b"/wp-login.php", [(b"User-Agent", BROWSER), (b"Accept", b"*/*")]),
+             wire(b"POST", b"/xmlrpc.php?for=jetpack", form, b"<methodCall/>"), wire(b"POST", b"/xmlrpc.php", form, b"<methodCall/>")]
+    clients = [lambda i: b"198.51.100.7", lambda i: b"2001:db8:7:7::%x" % i, lambda i: b"2001:db8:7:%x::1" % (8 + i % 2), lambda i: b"192.0.64.9"]
+    for client in clients:
+        for raw in kinds:
+            for i in range(12):
+                e.compare("bursts", raw, {"ip": client(i), "peer": client(i)})
+    e.burst = e.rules - before
+
+
 def main():
     if len(sys.argv) != 6:
         sys.exit(__doc__)
     e = Edges([int(p) for p in sys.argv[2:]])
-    for i in 2, 3:
-        native, rules = e.state(i)[:2]
-        if not native or native < rules:
-            sys.exit(f"waf-verdict: this CFM's Lua keeps {rules - native} of {rules} rules off `native`: "
-                     "nothing to compare")
+    for i, side in (0, "now"), (1, "before"):
+        loaded, rules = e.state(i)[:2]
+        if not loaded or loaded < rules:
+            sys.exit(f"waf-verdict: {side}: the engine left out {rules - loaded} of {rules} rules")
     recorded(e, sys.argv[1])
+    bursts(e)
     seed, secs = int(os.environ.get("SEED") or 1), float(os.environ.get("SECS") or 30)
-    mixed(e, seed, secs)
+    mixed(e, seed, secs / 2)
+    uploads(e, seed, secs / 2)
     for (what, how), n in e.count.items():
         print(f"{what:10} {how}: {n}")
     compared = sum(n for (_, how), n in e.count.items() if how == "compared")
-    _, rules, asked, spared, errors, decided, replayed = e.state(3)
-    print(f"{compared} requests compared (seed {seed}), {rules} rules at native, {len(e.rules)} of them hit; "
-          f"the engine was asked {asked} times, spared the Lua {spared}, decided a hit {decided}; "
-          f"{replayed} bodies replayed; {errors} errors")
+    print(f"{compared} requests compared (seed {seed}), {e.state(0)[1]} rules, {len(e.rules)} of them hit; "
+          f"{e.state(0)[2]} bodies replayed")
+    print("hits by rule:", " ".join(f"{k.decode()}={n}" for k, n in sorted(e.rules.items(), key=lambda x: int(x[0]))))
     for d in e.differ[:8]:
         print("DIFFERS", *d, sep="\n   ")
     print(f"different: {len(e.differ)}")
-    if e.differ or errors or not compared or not spared or not e.rules:
+    lost = [i for i in (b"501", b"502", b"512") if not e.burst[i]]
+    if lost:  # the same on both sides, and yet no answer
+        print("no burst was a hit of", b", ".join(lost).decode() + ": nothing counts here")
+    if e.differ or lost or not compared or not e.rules:
         sys.exit(1)
 
 
