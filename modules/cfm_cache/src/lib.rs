@@ -39,6 +39,8 @@ pub struct Request<'a> {
     pub fragment: bool,
     /// has a header, empty or not, that says who the client is ([`CREDENTIAL`])
     pub credential: bool,
+    /// the consent's cookies ([`without_consent`]) do not go to the site
+    pub hidden: bool,
 }
 
 /// Apps answer these with a fragment, mostly without `Vary`.
@@ -78,7 +80,7 @@ pub fn page(p: &Policy, r: &Request) -> Result<(), Why> {
     if panel_host(r.host) {
         return no("panel");
     }
-    cookies(r.cookie, p)
+    cookies(r.cookie, p, r.hidden)
 }
 
 /// May a static file be? Its answer's own headers say the rest, to nginx.
@@ -239,17 +241,20 @@ fn plain(name: &[u8]) -> bool {
 }
 
 /// No cookie of a session, nor any the site named; with `strict` none but the known ones.
-fn cookies(header: &[u8], p: &Policy) -> Result<(), Why> {
+fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
     if header.len() > COOKIES_MAX {
         return Err("cookie-size".into());
     }
     for name in header.split(|&c| c == b';').filter_map(name_of) {
         let k = key(name);
-        if consent(name, &k, p) {
+        if consent(name, &k, p, hidden) {
             continue;
         }
         if session(&k) || p.auth.contains(&k) {
             return Err(token("auth:", name, 64));
+        }
+        if hidden && consent_elsewhere(&k) {
+            continue;
         }
         if p.strict && !is(&k, &IGNORED) && !starts(&k, &IGNORED_STARTS) && !(plain(name) && tracking(name, p)) {
             return Err(token("strict:", name, 64));
@@ -258,19 +263,78 @@ fn cookies(header: &[u8], p: &Policy) -> Result<(), Why> {
     Ok(())
 }
 
-/// Complianz' cookies: a page may differ by them, so they count as a session's ([`AUTH_STARTS`])
-/// unless the site's list has them.
+/// Complianz' cookies, what a visitor answered to its banner. The browser acts on them, but the
+/// site can too (its consent areas, plugins that ask for the consent), so a page fetched with
+/// them may be good for this visitor alone. Hidden from the site ([`without_consent`]) the page is
+/// the one of a visitor who did not answer, good for everyone.
 const CONSENT: &str = "cmplz_";
+/// The same answer for other plugins to read: WP Consent API's, WP Go Maps', WP DoNotTrack's. They never kept
+/// a request out, and are hidden with it.
+const CONSENT_ELSEWHERE: &str = "wp_consent_";
+const CONSENT_TOO: [&str; 2] = ["wpgmza-api-consent-given", "dont_track_me"];
+/// In a site's list of sessions: its pages do differ by the answer.
+const CONSENT_ALL: &[u8] = b"cmplz_*";
 
-/// A request's consent cookie that the site's own list lets by: an entry that starts with
-/// [`CONSENT`], a name spelled as the plugin does, and none of [`NEVER_HAS`] or [`AUTH_ENDS`] in it. Requests only:
-/// an answer that sets one is still the visitor's ([`tracking`]).
-fn consent(name: &[u8], k: &Vec<u8>, p: &Policy) -> bool {
-    let ours = |n: &[u8]| n.starts_with(CONSENT.as_bytes());
-    ours(name)
-        && plain(name)
-        && (p.tracking.iter().any(|t| name == &t[..]) || p.tracking_starts.iter().any(|t| ours(&t[..]) && name.starts_with(t)))
-        && !(ends(k) || contains(k, &NEVER_HAS) || p.auth.contains(k))
+/// Spelled as the plugin does, and none of [`NEVER_HAS`] or [`AUTH_ENDS`] in it.
+fn consent_name(name: &[u8], k: &[u8]) -> bool {
+    name.starts_with(CONSENT.as_bytes()) && plain(name) && !(ends(k) || contains(k, &NEVER_HAS))
+}
+
+/// A request's consent cookie that does not keep it out: one hidden from the site, or let by by an entry
+/// of the site's tracking list that starts with [`CONSENT`]; never one on its list of sessions. Requests
+/// only: an answer that sets one is still the visitor's ([`tracking`]).
+fn consent(name: &[u8], k: &Vec<u8>, p: &Policy, hidden: bool) -> bool {
+    let listed = || {
+        p.tracking.iter().any(|t| name == &t[..])
+            || p.tracking_starts.iter().any(|t| t.starts_with(CONSENT.as_bytes()) && name.starts_with(t))
+    };
+    consent_name(name, k) && (hidden || listed()) && !p.auth.iter().any(|a| a == k || a == CONSENT_ALL)
+}
+
+/// In any spelling that PHP reads as one of them.
+fn consent_elsewhere(k: &[u8]) -> bool {
+    k.starts_with(CONSENT_ELSEWHERE.as_bytes()) || is(k, &CONSENT_TOO)
+}
+
+/// A request's cookies without those of the consent, as they go to the site for a page that is
+/// stored; None when there is none of them.
+pub fn without_consent(header: &[u8]) -> Option<Vec<u8>> {
+    let ours = |pair: &&[u8]| {
+        name_of(pair).is_some_and(|n| {
+            let k = key(n);
+            consent_name(n, &k) || consent_elsewhere(&k)
+        })
+    };
+    let pairs = || header.split(|&c| c == b';');
+    if !pairs().any(|p| ours(&p)) {
+        return None;
+    }
+    let left: Vec<&[u8]> = pairs().filter(|p| !ours(p)).map(<[u8]>::trim_ascii).filter(|p| !p.is_empty()).collect();
+    Some(left.join(&b"; "[..]))
+}
+
+/// Did the visitor agree to more than what a site needs?
+pub fn agreed(header: &[u8]) -> bool {
+    header.split(|&c| c == b';').any(|pair| {
+        name_of(pair).is_some_and(|n| matches!(n, b"cmplz_marketing" | b"cmplz_statistics" | b"cmplz_preferences"))
+            && pair.splitn(2, |&c| c == b'=').nth(1).is_some_and(|v| v.trim_ascii() == b"allow")
+    })
+}
+
+/// Cookies of ads and statistics that only scripts in the browser read, by their start; next to [`TRACKING`].
+const SHREDDED: [&str; 12] = [
+    "_clck", "_clsk", "_hjsession", "__gads", "__gpi", "__hstc", "__hssc", "__hssrc", "_ym_", "_scid", "_rdt_uuid",
+    "li_fat_id",
+];
+
+/// Does this line of an answer take one of them back? Complianz does when it sees no consent.
+fn takes_back(line: &[u8], name: &[u8]) -> bool {
+    let k = key(name);
+    let gone = |a: &[u8]| {
+        let a = a.trim_ascii().to_ascii_lowercase();
+        a.strip_prefix(b"max-age=").is_some_and(|v| v == b"0" || v.first() == Some(&b'-'))
+    };
+    starts(&k, &SHREDDED) && line.split(|&c| c == b';').skip(1).any(gone)
 }
 
 /// Whether a cookie the site sets is one of ads or statistics.
@@ -305,14 +369,17 @@ pub enum Line {
     Site(Option<Vec<u8>>),
 }
 
-/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`).
-pub fn set_cookie(line: &[u8], edge: &[u8], p: &Policy) -> Line {
+/// `edge`: what the edge itself added, a line each (`$cfm_edge_sc`). `hid`: the visitor [`agreed`], which the site
+/// was not told, so ads' and statistics' cookies that it takes back for want of it stay with the visitor.
+pub fn set_cookie(line: &[u8], edge: &[u8], p: &Policy, hid: bool) -> Line {
     let pair = line.split(|&c| c == b';').next().unwrap_or_default();
     let name = if pair.contains(&b'=') && !pair.contains(&b',') { name_of(pair).filter(|n| plain(n)) } else { None };
     if name.is_some_and(|n| tracking(n, p)) {
         Line::Tracking
     } else if !line.is_empty() && edge.split(|&c| c == b'\n').any(|l| l == line) {
         Line::Edge
+    } else if hid && name.is_some_and(|n| takes_back(line, n) && !p.auth.contains(&key(n))) {
+        Line::Tracking
     } else {
         Line::Site(name.map(<[u8]>::to_vec))
     }
