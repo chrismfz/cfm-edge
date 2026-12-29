@@ -4,13 +4,14 @@
 //! A line: fields with a TAB between, %XX for a byte that is not printable or is a %, the last one the answer.
 //!   page    policy method path args host cookie authorization range accept flags   ok | why
 //!   set     policy edge line                                                        tracking | edge | site:<name or ?>
+//!   open    as set, where nothing is hidden from the site
 //!   back    as set, of a site the visitor's consent was hidden from
-//!   send    cookie                                                                  what goes to the site without the consent | as it is
+//!   send    cookie                                                                  what goes to the site for a page that is stored | as it is
 //!   store   status length cache-control x-accel-expires x-accel-buffering vary session cookie-why    ok | why
 //!   key     name                                                                    the name as `key` has it
 //!   lifetime  ttl in s                                                               how long a page is good for, in s
-//! policy: letters s (strict), and a=name / t=name, with a comma between; flags: f (a fragment header), c (a credential one), h (the consent is hidden from the site).
-use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store, without_consent};
+//! policy: letters s (strict), r (the "recently viewed" cookie is ignored), and a=name / t=name, with a comma between; flags: f (a fragment header), c (a credential one), h (what is hidden from the site is).
+use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store, for_everyone};
 
 #[path = "../../cfm_waf/src/sha256.rs"]
 #[allow(dead_code)]
@@ -51,6 +52,7 @@ fn policies(s: &[u8]) -> Policies {
     for w in s.split(|&c| c == b',').filter(|w| !w.is_empty()) {
         match w {
             b"s" => strict = 1,
+            b"r" => rows.extend(b"r 1\n"),
             [k, b'=', name @ ..] => rows.extend([&[*k, b' '], name, b"\n"].concat()),
             _ => panic!("policy"),
         }
@@ -68,7 +70,7 @@ fn answer(f: &[Vec<u8>]) -> String {
                 accept: &f[9], fragment: f[10].contains(&b'f'), credential: f[10].contains(&b'c'), hidden: f[10].contains(&b'h'),
             }))
         }
-        b"set" | b"back" => match set_cookie(&f[3], &f[2], policies(&f[1]).of(b"a.test").unwrap(), f[0] == b"back") {
+        b"set" | b"back" | b"open" => match set_cookie(&f[3], &f[2], policies(&f[1]).of(b"a.test").unwrap(), f[0] != b"open", f[0] == b"back") {
             Line::Tracking => "tracking".into(),
             Line::Edge => "edge".into(),
             Line::Site(n) => format!("site:{}", n.map_or("?".into(), |n| enc(&n))),
@@ -80,7 +82,7 @@ fn answer(f: &[Vec<u8>]) -> String {
                 accel_expires: &f[4], accel_buffering: &f[5], vary: &f[6], session: !f[7].is_empty(), cookie: cookie.as_ref(),
             }))
         }
-        b"send" => without_consent(&f[1]).map_or("as it is".into(), |c| enc(&c)),
+        b"send" => for_everyone(&f[1]).map_or("as it is".into(), |c| enc(&c)),
         b"key" => enc(&key(&f[1])),
         b"lifetime" => lifetime(std::str::from_utf8(&f[1]).unwrap().parse().unwrap()).to_string(),
         k => panic!("{k:?}"),
@@ -122,7 +124,7 @@ fn hosts() {
     // a line this build does not know: the host keeps its version and caches nothing
     let new = p.of(b"new.example.com").unwrap();
     assert!(!new.asset && new.page.is_none() && new.version == 5);
-    assert_eq!(p.counts(), [2, 2, 2, 1, 0]);
+    assert_eq!(p.counts(), [2, 2, 2, 1, 0, 0]);
     assert_eq!((p.seq(), p.written(), p.version(2).unwrap().page), (3, 1_700_000_000, Some(60)));
 }
 
@@ -138,7 +140,7 @@ fn as_the_daemon() {
         let (host, rest) = l.split_once('\t').unwrap();
         let (path, want) = rest.split_once('\t').unwrap();
         let got = p.of(host.as_bytes()).map_or("none".into(), |p| {
-            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| format!("{}{t}", if p.trial { "trial:" } else { "" })), p.old, p.page_version_of(&dec(path)))
+            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| format!("{}{t}", if p.trial { "trial:" } else { "" })), p.old, p.page_version_of(&dec(path))) + if p.viewed { " viewed" } else { "" }
         });
         assert_eq!(got, want, "{host} {path}");
         n += 1;
@@ -274,5 +276,15 @@ fn a_trial() {
     // another word than 1 is a newer daemon's: nothing is cached
     let b = p.of(b"b.test").unwrap();
     assert!(!b.trial && b.page.is_none() && !b.asset);
-    assert_eq!(p.counts(), [2, 1, 1, 1, 1]);
+    assert_eq!(p.counts(), [2, 1, 1, 1, 1, 0]);
+}
+
+#[test]
+fn recently_viewed() {
+    let p = open(b"h a.test 10 0 60 0\nr 1\nh b.test 9 1 60 0\nr 0\nh c.test 8 0 60 0\nm 1\nr 1\nend 3\n").unwrap();
+    assert_eq!(p.counts(), [0, 1, 1, 1, 1, 2]);
+    assert!(p.of(b"b.test").unwrap().page.is_none(), "another word than 1 is a newer daemon's");
+    let q = Request { method: b"GET", path: b"/x", host: b"a.test", cookie: b"woocommerce_recently_viewed=7%7C9", hidden: true, ..Default::default() };
+    assert_eq!(page(p.of(b"a.test").unwrap(), &q), Ok(()));
+    assert_eq!(page(p.of(b"c.test").unwrap(), &q), Err("trial".into()));
 }
