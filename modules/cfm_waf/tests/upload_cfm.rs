@@ -374,16 +374,21 @@ fn rule_444_in_a_form() {
     }
 }
 
-/// Rule 446 (`templates.rs`) reads a multipart body's text fields, and no file.
+/// Rule 446 (`templates.rs`) reads a multipart body's text fields, one at a time, and no file.
 #[test]
 fn rule_446_reads_no_file() {
     let (s, needles) = (load(&[446]), Needles::new());
-    let ask = |file: &str| {
-        let body = format!("--b\r\nContent-Disposition: form-data; name=\"a\"{file}\r\n\r\nx {{{{config.items()}}}}\r\n--b--\r\n").into_bytes();
-        told(&s, &needles, &Req { method: "POST".into(), cts: vec!["multipart/form-data; boundary=b".into()], body }).0
+    let ask = |a: &str, file: &str, b: &str| {
+        let body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"a\"{file}\r\n\r\nx {a}\r\n--b\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n{b}\r\n--b--\r\n"
+        );
+        told(&s, &needles, &Req { method: "POST".into(), cts: vec!["multipart/form-data; boundary=b".into()], body: body.into_bytes() }).0
     };
-    assert_eq!(ask("").get(&446).map(|t| &t[..]), Some("EXPR_BODY"));
-    assert!(ask("; filename=\"a.jpg\"\r\nContent-Type: image/jpeg").is_empty());
+    for v in ["{{config.items()}}", "<%= system('id') %>", "#set($e=$x.forName('x'))", "$class.inspect('x')"] {
+        assert_eq!(ask(v, "", "").get(&446).map(|t| &t[..]), Some("EXPR"), "{v}");
+        assert!(ask(v, "; filename=\"a.jpg\"\r\nContent-Type: image/jpeg", "").is_empty(), "{v}");
+    }
+    assert!(ask("{{ a", "", "|attr(x)").is_empty());
 }
 
 /// How far each reads: what it looks for at the very end of that, and a byte further on.

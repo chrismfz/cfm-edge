@@ -498,7 +498,7 @@ they were released that day.
   long word list, a form read through the text already decoded, and that text kept between rules.
 - **The answers:** 33,160 generated requests before and after, no difference but the new hits. Of the labelled corpora
   (above), 7 of 7 CRLF requests are said now (before 0), 9 of 24 of template injection (before 4, by rule 335) and 9 of 24
-  server-side includes (before 0); 12 of each 24 are base64, which these rules do not open. The benign requests held up are the same 203 of 33,219 and 1 of 141.
+  server-side includes (before 0). The benign requests held up are the same 203 of 33,219 and 1 of 141.
 
 ## Earlier readings
 

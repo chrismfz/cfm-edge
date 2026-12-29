@@ -2525,7 +2525,7 @@ pub(crate) struct Run<'r, 'a> {
     /// `Request::raw`, lowercased
     lower: OnceCell<Vec<u8>>,
     /// how many of its first bytes a rule read as `lua_normalize` leaves them,
-    /// and those: several rules read as many, and CFM's read 2, 8 or 32 KB
+    /// and those: several rules read as many, and CFM's read 2 or 32 KB
     normal: [OnceCell<(usize, Out)>; 3],
     left: Cell<usize>,
     /// What the regular expressions may still compute ([`crate::rx`]): their

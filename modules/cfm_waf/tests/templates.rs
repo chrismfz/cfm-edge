@@ -101,31 +101,48 @@ fn an_engine_made_to_run_code() {
         "#{global.process.mainModule.require('child_process')}",
         r#"<!--#exec cmd="id" -->"#,
         r#"<!--#include virtual="/etc/passwd" -->"#,
+        "#set($e=$class.forName('x'))",
+        "#set ($run=$x.getRuntime())",
+        "$class.inspect('x')",
+        "{{''.getClass().forName('x')}}",
+        "${''.getClass()}",
+        "{exec('id')}",
+        "{{exec('id')}}",
+        "{{request|attr(x)}}",
+        r"{{request|attr('\x5f\x5fclass')}}",
     ] {
-        assert_eq!(everywhere(&s, v), ["EXPR", "EXPR", "EXPR_BODY", "EXPR_BODY"], "{v}");
+        assert_eq!(everywhere(&s, v), ["EXPR", "EXPR", "EXPR", "EXPR"], "{v}");
     }
-    // the arithmetic is 335's in a query, and here in a body
+    // the product of two numbers is 335's in a query, and here in a body
     for v in ["{{7*7}}", "{{ 7 * '7' }}", "${1337*1338}", "#{16*8787}", "<%= 7*7 %>"] {
-        assert_eq!(everywhere(&s, v), ["-", "-", "EXPR_BODY", "EXPR_BODY"], "{v}");
-    }
-    // Velocity's, in the path and the query only
-    for v in ["#set($e=$class.forName('x'))", "#set ($run=$x.getRuntime())", "$class.inspect('x')"] {
-        assert_eq!(everywhere(&s, v), ["EXPR", "EXPR", "-", "-"], "{v}");
+        assert_eq!(everywhere(&s, v), ["-", "-", "EXPR", "EXPR"], "{v}");
     }
     // in the path
     assert_eq!(ask(&s, b"/a/%7B%7Bconfig.items()%7D%7D/b", "", b""), "EXPR");
 }
 
-/// How far into a body, and one field at a time.
+/// The kinds of body, each with what each of its legs looks for (a multipart one: `upload_cfm.rs`).
+#[test]
+fn every_kind_of_body() {
+    let s = load(R445);
+    for v in ["{{config.items()}}", "<%= system('id') %>", "#set($e=$x.forName('x'))", "$class.inspect('x')"] {
+        for ct in ["", "application/json", "application/vnd.api+json", "application/xml", "application/soap+xml", "text/plain", "text/xml"] {
+            assert_eq!(ask(&s, b"/x", ct, format!("<a>{v}</a>").as_bytes()), "EXPR", "{v} {ct}");
+        }
+        for ct in ["image/png", "application/octet-stream"] {
+            assert_eq!(ask(&s, b"/x", ct, v.as_bytes()), "-", "{v} {ct}");
+        }
+    }
+}
+
+/// How far into a body.
 #[test]
 fn a_body_to_32_kb() {
     let s = load(R445);
     let e = encoded("{{config.items()}}");
-    for (n, tag) in [(0, "EXPR_BODY"), (9000, "EXPR_BODY"), (32000, "EXPR_BODY"), (32768, "-")] {
+    for (n, tag) in [(0, "EXPR"), (9000, "EXPR"), (32000, "EXPR"), (32768, "-")] {
         assert_eq!(ask(&s, b"/x", FORM, format!("a={}&b={e}", "x".repeat(n)).as_bytes()), tag, "{n}");
     }
-    assert_eq!(ask(&s, b"/x", FORM, b"a=%7b%7bconfig&b=.items()%7d%7d"), "-");
-    assert_eq!(ask(&s, b"/x", "image/png", b"{{config.items()}}"), "-");
 }
 
 /// What templates, editors, scripts and logs have by themselves.
@@ -150,6 +167,13 @@ fn what_is_only_a_template() {
         "x=$((60*60)); .a{width:#{2*3}px}",
         "<%= File.ReadAllText(path) %> <%= system_name %>",
         "<!--#include file=\"../inc/header.asp\"--> <!--#include virtual=\"/inc/a.asp\"-->",
+        // PHP and JavaScript, as an editor saves them
+        "printf( '<%s class=\"x\">', $tag ); error_log( __CLASS__ );",
+        "$h = sprintf(\"<%s>\", $a); $c = $o->getClass(); '<%1$s>' . __CLASS__",
+        "function run(){exec(\"bold\")} b.onclick=()=>{exec('copy')}; if(x){exec($(this).data('id'))}",
+        "function info(){phpinfo();} <% request.getClass() %> <# print(obj.getClass()) #>",
+        "<% var t = `x`; %> <%= `Hello ${name}` %>",
+        "{{ attributes|attr(\"class\") }}",
         "${price} x ${qty} = #{total}, {{count}} * 3, {{ 7 }}*{{ 7 }}",
     ] {
         assert_eq!(everywhere(&s, v), ["-"; 4], "{v}");
@@ -188,5 +212,41 @@ fn what_it_costs_at_worst() {
         }
         // a debug build: twenty times 32 KB
         assert!(started.elapsed() < Duration::from_secs(4), "{p}: {:?}", started.elapsed());
+    }
+}
+
+/// The engine keeps the decoded text of a body's first bytes, by how many: each rule gets as many as it
+/// asked for, whichever asked first, and past the three it keeps too.
+#[test]
+fn the_decoded_text_is_as_long_as_asked() {
+    let heads = [2048, 32768, 8192, 100, 16384];
+    let rule = |n: usize| {
+        format!(
+            r#"{{"id": {}, "name": "a{}", "rev": 1, "tag": "T", "tags": ["WAF_T"], "phase": "body", "legs": [{{"where": [{{"t": "raw"}}], "head": {n}, "tf": ["lua_normalize"], "match": [{{"op": "pm", "v": ["<mark"]}}]}}]}}"#,
+            n + 1,
+            n
+        )
+    };
+    for first in 0..heads.len() {
+        let order: Vec<usize> = (0..heads.len()).map(|i| heads[(first + i) % heads.len()]).collect();
+        let s = load(&order.iter().map(|&n| rule(n)).collect::<Vec<_>>().join(","));
+        for at in [0, 90, 150, 2000, 2500, 8100, 9000, 16000, 20000, 32000, 33000] {
+            let body = format!("{}%253Cmark{}", "x".repeat(at), "y".repeat(40000 - at)).into_bytes();
+            let (hits, nr) = s.eval(&Request {
+                method: b"POST",
+                headers: &[(b"Content-Type", FORM.as_bytes())],
+                raw: &body[..32768],
+                body_len: body.len() as u64,
+                body: Body::Form,
+                body_status: BodyStatus::Ok,
+                whole: None,
+            });
+            assert!(nr.is_empty(), "{nr:?}");
+            let mut got: Vec<usize> = hits.iter().map(|h| h.id as usize - 1).collect();
+            got.sort();
+            let mut want: Vec<usize> = heads.into_iter().filter(|&n| at + 9 <= n).collect();
+            want.sort();
+            assert_eq!(got, want, "at {at}, asked {order:?}");
+        }
     }
 }
