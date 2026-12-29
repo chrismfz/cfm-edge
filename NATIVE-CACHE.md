@@ -125,8 +125,8 @@ S1 and S2 are one deploy with a switch between them, S3 and S4 another.
 **Turning it off:** `SITE_CACHE = 0` and `MICRO_CACHE_ENFORCE = 0`, as today; until S5 also a switch that
 gives the decision back to the Lua.
 
-## To decide
+## Decided (operator, 2026-12-29)
 
-1. May a site opt in to the old copy while the new one is fetched? Proposed: yes, off for existing sites.
-2. Auto-purge on by default for a **new** site with a lifetime over 1 minute? Proposed: yes.
-3. One row for `www.` and the bare name? Proposed: yes; two rows that exist stay two.
+1. A site may opt in to the old copy while the new one is fetched. Off for existing sites.
+2. Auto-purge is on by default for a **new** site with a lifetime over 1 minute.
+3. One row covers `www.` and the bare name; two rows that exist stay two.
