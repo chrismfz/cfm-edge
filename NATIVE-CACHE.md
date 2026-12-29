@@ -1,7 +1,7 @@
 # Site Cache, decided by cfm-edge
 
-**Status, 2026-12-29: S1 and S2 run on all 8 nodes, compared; S3 is built.** The module compares
-itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S4 and S5 are not built. Piece 3 of the road to an edge
+**Status, 2026-12-29: S1 and S2 run on all 8 nodes, compared; S3 and S4 are built.** The module compares
+itself with the Lua, and decides once `SITE_CACHE_NATIVE = 1` (CFM's `detectors.conf`). S5 is not built. Piece 3 of the road to an edge
 without Lua (CFM `docs/ROADMAP.md` §9f).
 
 **In one line:** nginx keeps storing and serving the copies, as today; `ngx_cfm` decides, instead of
@@ -142,6 +142,26 @@ stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble 
 - **Two things the first proof showed:** nginx finds the other variants of a page (`Vary`) by the first stored,
   so with that one gone they are fetched again too; and it looks at `proxy_cache_valid` in whole
   seconds.
+
+**S4 as built.** Off for every site there is; a site turns it on.
+- **An old copy while a new one is fetched** (`stale`): each stored copy carries its own time for it
+  (`cfm_cache_old_v1`; the policy's `o`). nginx has the rest, but gives an old copy to the one who *fetches* only
+  where the whole location has `proxy_cache_background_update on`: one line in nginx
+  (`patches/nginx/0009`) lets the copy's own time do. Lifetime and window together are a day at most.
+- **Pages have a version of their own** (`v`), so that a save empties the pages and not the static files,
+  whose copies are most of what the cache gives.
+- **Auto-purge**: the module says of each request whether it changed the site (`$cfm_cache_wrote`,
+  `cfm_cache::wrote`: 1 a save, 2 an order), the log line carries it to the daemon, and the daemon
+  gives the pages a new version, at most once in 10 s and always after the last save. WordPress and
+  WooCommerce only. Not for a wildcard.
+- **Presets** set these values (Safe, Normal, Shop, Long); **one row** covers `www.` and the bare name,
+  unless something stored speaks of the other.
+- **The numbers** (30 days, people and bots, bytes, the site's time, why a page was not asked for) are
+  counted by the daemon from the log lines it has anyway, not in shared memory as first planned.
+- **Left out:** a path that is never stored or has a lifetime of its own, and the list of sites that would gain. Neither needs
+  a new edge.
+- **HTTP/1.1:** a visitor who got an old copy and asks for the next thing on the same connection waits
+  for the fetch behind it to end (nginx's own behaviour). HTTP/2 and HTTP/3 do not.
 
 ## What could go wrong
 

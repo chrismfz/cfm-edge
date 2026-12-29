@@ -9,6 +9,10 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **An old copy of a page at once, while a new one is fetched** (NATIVE-CACHE.md, S4), for as long as its site
+  says (the policy file's `o`; nginx patch 0009), and pages with a version of their own (`v`), so
+  a purge can leave a site's static files. **`$cfm_cache_wrote`**: 1 when a request saved a change
+  through WordPress' admin or its or WooCommerce's API, 2 for an order, for CFM's auto-purge.
 - **`cfm_cache_keep on;`: a stored page's lifetime is its site's own, and an old copy can be taken out**
   (NATIVE-CACHE.md, S3): any time from 5 s to 24 h instead of the seven of the configuration's
   locations; when a page may not be stored any more, its old copy goes at once. The policy file
