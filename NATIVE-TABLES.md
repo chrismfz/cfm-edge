@@ -221,7 +221,7 @@ speed**, but that nearly every piece still to move asks one of these.
   expiry and are believed as long as the file is: an operator's address does not become a visitor
   because the daemon stopped.
 - **An older cfm-edge refuses a file with lists it does not know.** Its workers keep the last one, but a new worker (a
-  reload) would have none, so the daemon writes the two lists only when the installed cfm-edge knows them.
+  reload) would have none, so the daemon writes the two lists only when the installed cfm-edge and the running one know them.
   `cfm_throttle` still wants cfm-edge upgraded before CFM, or both together. A newer cfm-edge with an older file says "not reported".
 - **Compiled in, whatever the file says:** loopback and 169.254/16 are left alone, `fe80::/10` never is
   (a neighbour on the same network can pick any such address), nor is what does not parse.
@@ -241,7 +241,7 @@ by the daemon's own code, through the Lua and through the built edge: whether th
 proxy's, the counter's key and the ban's key. None differed.
 
 On the nodes every difference is counted, and the edge's error log has an address of it. The Lua reads its files every 30
-seconds (the proxies' every 60) and cfm-edge every second, so the ones in the first 90 seconds of a kind are counted
+seconds (the proxies' every 60), cfm-edge every second, and the daemon the proxies every 2 minutes, so the ones in the first 3 minutes of a kind are counted
 apart: CFM's `edge_health`, `native-tables`.
 
 | One question, in the built edge on a test machine (best of five) | Lua | cfm-edge |
