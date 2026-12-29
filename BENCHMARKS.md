@@ -264,6 +264,29 @@ it. The gain comes when the last rule's Lua goes, and with it the texts it prepa
 From here on the column "lua" of `make bench-waf` is no longer the Lua alone: these six rules
 are the engine's there too.
 
+## 2026-12-29: 32 more rules without their Lua
+
+**What:** as the section "the first six rules without their Lua" above, for the other rules on a
+request's path, headers and query (CFM's `edge-native/0009-waf-query-header-rules`): one
+cfm-edge (1.31.11, engine 18), every rule at `native`, one edge with CFM's Lua before the change and two
+with it after. Two runs; the second did not repeat every row.
+
+| Request | Before | After | After, again | Second run |
+|---|---:|---:|---:|---|
+| GET | 26 µs | 23 µs | 24 µs | |
+| GET, short query | 29 µs | 26 µs | 25 µs | 25 → 22, 23 µs |
+| GET, 190-byte query | 30 µs | 28 µs | 28 µs | 30 → 28, 27 µs |
+| GET, 8 KB query | 476 µs | 468 µs | 463 µs | |
+| GET, a bot of no name | 27 µs | 25 µs | 24 µs | 26 → 24, 24 µs |
+| JSON, 7 bytes | 50 µs | 50 µs | 49 µs | |
+| XML-RPC call, small | 60 µs | 59 µs | 60 µs | |
+| login, 100 bytes | | | | 75 → 76, 73 µs |
+| upload, 9 parts | | | | 120 → 117, 121 µs |
+
+**2 to 3 µs less on a GET**, about a tenth. Not the detectors, which ran on one clean request in 64:
+`check()` no longer reads each of these rules' mode when the engine has said that nothing hit, makes
+three functions less a request, and a smaller table. **Nothing that can be told apart on a POST.**
+
 ## Earlier readings
 
 | Date | What | Result |
