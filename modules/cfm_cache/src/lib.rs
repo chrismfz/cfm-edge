@@ -263,7 +263,7 @@ fn cookies(header: &[u8], p: &Policy) -> Result<(), Why> {
 const CONSENT: &str = "cmplz_";
 
 /// A request's consent cookie that the site's own list lets by: an entry that starts with
-/// [`CONSENT`], a name spelled as the plugin does, and nothing of a session in it. Requests only:
+/// [`CONSENT`], a name spelled as the plugin does, and none of [`NEVER_HAS`] or [`AUTH_ENDS`] in it. Requests only:
 /// an answer that sets one is still the visitor's ([`tracking`]).
 fn consent(name: &[u8], k: &Vec<u8>, p: &Policy) -> bool {
     let ours = |n: &[u8]| n.starts_with(CONSENT.as_bytes());

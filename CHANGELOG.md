@@ -10,7 +10,7 @@ Fixed / Hardened / Security / Removed**.
 
 ### Added
 - **The page cache lets Complianz' consent cookies (`cmplz_*`) by for a site that lists them** (NATIVE-CACHE.md):
-  by default a visitor who answered the banner still passes by it. Requests only; an answer that sets one is not
+  by default a visitor who answered the banner still passes by it. For the request only; an answer that sets one is not
   stored. Needs the CFM that accepts them in a site's list.
 - **An old copy of a page at once, while a new one is fetched** (NATIVE-CACHE.md, S4), for as long as its site
   says (the policy file's `o`; nginx patch 0009), and pages with a version of their own (`v`), so
