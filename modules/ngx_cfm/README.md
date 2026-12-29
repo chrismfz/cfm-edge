@@ -328,12 +328,18 @@ Without it every answer is "not reported". **It stores and serves nothing**: `pr
   served from a stored page, a stored file), `cfm_cache_answer_v1` (may this answer of the site be
   stored; it can take the cookies of ads and statistics out of it). Each with the policy's version,
   which is part of the cache's key, and a reason.
+- `cfm_cache_keep on|off;` (http block, off by default) allows two more, for a header filter while an
+  answer is fetched: `cfm_cache_keep_v1` (good for this many seconds, in place of
+  `proxy_cache_valid`) and `cfm_cache_drop_v1` (the expired copy it was to replace goes, file and
+  all: its page may not be stored any more). A directive of its own so that a cfm-edge without them refuses a
+  configuration whose zones count on them. `tests/t/cfm_cache.t` 8 to 10.
+- A purged path (`p` in the file) has its own version, in the key of its page and its static file.
 - They read the request and the answer themselves, a header's lines joined as nginx's
   `$http_…` has them.
 - A host with a line this build does not know caches nothing: a newer daemon's limit is not
   ignored.
 - The status (`cache`) has the file's content number, how many hosts have static files (`static`), pages
-  (`pages`), neither (`opted_out`), and a line that is not known (`unknown`).
+  (`pages`), neither (`opted_out`), and a line that is not known (`unknown`); `keep` is the directive.
 
 Tests: `tests/t/cfm_cache.t`, `modules/cfm_cache/tests`, `make fuzz-cache`.
 

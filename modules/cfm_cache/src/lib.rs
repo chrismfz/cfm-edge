@@ -15,12 +15,9 @@ pub use policy::{Policies, Policy};
 /// Why not, as one token for a log: `auth:PHPSESSID`.
 pub type Why = String;
 
-/// The lifetimes nginx has a zone and a location for (CFM's `MICRO_BUCKETS`).
-const BUCKETS: [u64; 7] = [5, 10, 30, 60, 90, 120, 300];
-
-/// The bucket nearest to a site's lifetime in seconds, the lower one at a tie; 0: none was given.
-pub fn bucket(secs: u64) -> u64 {
-    BUCKETS.into_iter().min_by_key(|&b| (b.abs_diff(secs), b)).unwrap_or(5)
+/// How long a page is good for, of the seconds a site has: 5 s (none given, too) to a day.
+pub fn lifetime(secs: u64) -> u64 {
+    secs.clamp(5, 86400)
 }
 
 /// What the rules read of a request. A header that is there twice comes joined, as nginx's

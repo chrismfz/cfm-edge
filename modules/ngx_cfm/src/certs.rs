@@ -171,6 +171,8 @@ pub struct MainConf {
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
     pub cache: crate::watch::Conf,
+    /// `cfm_cache_keep on|off`, unset (off) when absent
+    pub cache_keep: ngx::ffi::ngx_flag_t,
     /// `cfm_fp on|off` (fp.rs), unset (on) when absent
     pub fp: ngx::ffi::ngx_flag_t,
     /// some location has `cfm_clear_guard on` (guard.rs): set at the end of the
@@ -200,6 +202,7 @@ impl Default for MainConf {
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),
+            cache_keep: crate::UNSET,
             fp: -1,
             guard: false,
         }

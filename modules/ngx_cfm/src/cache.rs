@@ -1,5 +1,6 @@
-//! `cfm_cache_policy`: CFM's Site Cache, which request may be served from a stored copy and which
-//! answer may be stored (NATIVE-CACHE.md, S1 and S2; the rules are the `cfm_cache` crate's).
+//! `cfm_cache_policy`: CFM's Site Cache, which request may be served from a stored copy, which
+//! answer may be stored and for how long (NATIVE-CACHE.md, S1 to S3; the rules are the `cfm_cache`
+//! crate's).
 //!
 //! With `cfm_cache_policy <path>;` in the http block each worker has the policies the cfm daemon
 //! writes (`/var/lib/cfm/site-cache.policy`; `watch.rs`), and CFM's Lua asks. **Nothing here stores or
@@ -19,6 +20,8 @@
 //! int cfm_cache_asset_v1(void *r, cfm_cache_v1_t *out);
 //! int cfm_cache_answer_v1(void *r, int64_t version, const unsigned char *edge, size_t edge_len,
 //!                         int strip, cfm_cache_v1_t *out);
+//! int cfm_cache_keep_v1(void *r, int64_t secs);
+//! int cfm_cache_drop_v1(void *r);
 //! ```
 //!
 //! -1 not reported; 0 no, `why` says why; 1 yes; 2 the host has no policy. `answer` is for a request
@@ -27,14 +30,25 @@
 //! say whether there was a cookie: `site` does. `edge` is what the edge itself added
 //! (`$cfm_edge_sc`), and with `strip` the tracking lines are taken out of the answer. To be
 //! asked in a header filter, before the headers are sent.
+//!
+//! `cfm_cache_keep on;` (http block, off by default) is for the last two: without it they do nothing (0),
+//! and an older cfm-edge refuses a configuration whose zones count on them. They act on the copy nginx is about to store or to replace, in a header filter too, and
+//! need no policy: 1 done, 0 there is none. `keep`: the answer being fetched, if it is stored, is good for
+//! `secs`, whatever `proxy_cache_valid` says (nginx sends the headers first and works out the
+//! lifetime after, and keeps one that is set). `drop`: the old copy this fetch was to
+//! replace is gone, for the page may not be stored any more; else nginx would go on giving it to whoever
+//! comes while it is fetched again, for as long as someone does.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use cfm_cache::{Answer, CREDENTIAL, FRAGMENT, Line, Policies, Policy, Request, Why, bucket};
-use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_list_part_t, ngx_table_elt_t};
+use cfm_cache::{Answer, CREDENTIAL, FRAGMENT, Line, Policies, Policy, Request, Why, lifetime};
+use ngx::ffi::{
+    NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_MISS, ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_cache_t, ngx_http_request_t,
+    ngx_http_upstream_state_t, ngx_list_part_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
+};
 
 use crate::certs::MainConf;
 use crate::shared::{sha256, str_of};
@@ -80,6 +94,13 @@ impl Held for Policies {
 static mut WORKER: *mut Watch<Policies> = ptr::null_mut();
 /// The directive is there (a worker's, for the status).
 static ON: AtomicBool = AtomicBool::new(false);
+/// `cfm_cache_keep on` in this process' configuration.
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+/// In a new process.
+pub fn start(keep: bool) {
+    KEEP.store(keep, Ordering::Relaxed);
+}
 
 /// # Safety
 /// A new worker with its live cycle.
@@ -87,6 +108,11 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
     // SAFETY: as above
     unsafe { WORKER = Watch::start(cycle, c) };
     ON.store(true, Ordering::Relaxed);
+}
+
+/// `cfm_cache_keep` for the module's status.
+pub fn keeps() -> bool {
+    KEEP.load(Ordering::Relaxed)
 }
 
 /// The part of the module's status: of the worker that is asked.
@@ -116,10 +142,10 @@ pub struct Out {
 const WHY_MAX: usize = 144;
 
 impl Out {
-    fn new(p: &Policy, (tracking, site): (u32, u32), why: &str) -> Self {
+    fn new(p: &Policy, version: u64, (tracking, site): (u32, u32), why: &str) -> Self {
         let mut o = Out {
-            version: i64::try_from(p.version).unwrap_or(0),
-            ttl: p.page.map_or(0, bucket) as i64,
+            version: i64::try_from(version).unwrap_or(0),
+            ttl: p.page.map_or(0, lifetime) as i64,
             tracking,
             site,
             why_len: why.len().min(WHY_MAX) as u32,
@@ -134,13 +160,13 @@ impl Out {
 
 /// # Safety
 /// `out` is the caller's.
-unsafe fn say(out: *mut Out, p: &Policy, cookies: (u32, u32), what: Result<(), Why>) -> c_int {
+unsafe fn say(out: *mut Out, p: &Policy, version: u64, cookies: (u32, u32), what: Result<(), Why>) -> c_int {
     let (code, why) = match what {
         Ok(()) => (YES, Why::new()),
         Err(why) => (NO, why),
     };
     // SAFETY: as above
-    unsafe { out.write(Out::new(p, cookies, &why)) };
+    unsafe { out.write(Out::new(p, version, cookies, &why)) };
     code
 }
 
@@ -187,8 +213,9 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
     unsafe {
         let host = str_of(&(*r).headers_in.server);
         let Some(p) = ps.of(host) else { return NO_POLICY };
+        let version = p.version_of(str_of(&(*r).uri));
         if p.page.is_none() {
-            return say(out, p, (0, 0), Err("unarmed".into()));
+            return say(out, p, version, (0, 0), Err("unarmed".into()));
         }
         let all = lines(&raw const (*r).headers_in.headers.part);
         let text = |name, between: &[u8]| value(&all, name, between).unwrap_or_default();
@@ -207,7 +234,7 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
             fragment: any(&FRAGMENT),
             credential: any(&CREDENTIAL),
         };
-        say(out, p, (0, 0), cfm_cache::page(p, &q))
+        say(out, p, version, (0, 0), cfm_cache::page(p, &q))
     }
 }
 
@@ -222,15 +249,85 @@ pub unsafe extern "C" fn cfm_cache_asset_v1(r: *mut c_void, out: *mut Out) -> c_
     };
     // SAFETY: as above
     unsafe {
-        let host = str_of(&(*(r as *mut ngx_http_request_t)).headers_in.server);
+        let r = r as *mut ngx_http_request_t;
+        let host = str_of(&(*r).headers_in.server);
         let Some(p) = ps.of(host) else { return NO_POLICY };
         let what = match (p.asset, cfm_cache::asset(p, host)) {
             (_, true) => Ok(()),
             (true, _) => Err("panel".into()),
             (false, _) => Err("unarmed".into()),
         };
-        say(out, p, (0, 0), what)
+        say(out, p, p.version_of(str_of(&(*r).uri)), (0, 0), what)
     }
+}
+
+/// The request's place in nginx's cache, if its answer is being fetched for it.
+///
+/// # Safety
+/// `r` is null or a live request.
+unsafe fn fetched(r: *mut c_void) -> Option<(*mut ngx_http_cache_t, bool)> {
+    if !keeps() {
+        return None;
+    }
+    // SAFETY: as above; both live as long as the request
+    unsafe {
+        let r = (r as *mut ngx_http_request_t).as_ref()?;
+        let expired = match r.upstream.as_ref()?.cache_status() as u32 {
+            NGX_HTTP_CACHE_MISS => false,
+            NGX_HTTP_CACHE_EXPIRED => true,
+            _ => return None,
+        };
+        (!r.cache.is_null()).then_some((r.cache, expired))
+    }
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `r` is null or the live request the caller runs for, in a header filter.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_cache_keep_v1(r: *mut c_void, secs: i64) -> c_int {
+    // SAFETY: as above
+    unsafe {
+        let Some((c, _)) = fetched(r).filter(|_| secs > 0) else { return 0 };
+        (*c).valid_sec = ngx_time().saturating_add(secs);
+    }
+    1
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// As [`cfm_cache_keep_v1`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_cache_drop_v1(r: *mut c_void) -> c_int {
+    // SAFETY: as above. The entry is this request's (`node`, which it holds a count of), changed
+    // under the zone's lock, as nginx's own cache manager takes one out: no file any more, its size
+    // given back. nginx frees or refills the entry when the requests that hold it are done, and
+    // those that read the file go on with it
+    unsafe {
+        let Some((c, true)) = fetched(r) else { return 0 };
+        let (cache, node) = ((*c).file_cache, (*c).node);
+        if cache.is_null() || node.is_null() || (*c).file.name.data.is_null() {
+            return 0;
+        }
+        let lock = &raw mut (*(*cache).shpool).mutex;
+        ngx_shmtx_lock(lock);
+        let there = (*node).exists() != 0;
+        if there {
+            (*node).set_exists(0);
+            (*(*cache).sh).size -= (*node).fs_size;
+            (*node).fs_size = 0;
+            // in the lock, so that no new copy is put there first (nginx's name ends in a zero)
+            unlink((*c).file.name.data as *const c_char);
+        }
+        ngx_shmtx_unlock(lock);
+        c_int::from(there)
+    }
+}
+
+unsafe extern "C" {
+    fn unlink(path: *const c_char) -> c_int;
 }
 
 /// See the module's text.
@@ -260,6 +357,7 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
         // the policy it was let in by; when that is long gone, the host's now
         let by = u64::try_from(version).ok().and_then(|v| now.version(v).or_else(|| w.before()?.version(v)));
         let Some(p) = by.or_else(|| now.of(str_of(&(*r).headers_in.server))) else { return NO_POLICY };
+        let version = by.map_or(p.version, |_| version as u64);
         let edge: &[u8] =
             if edge.is_null() || edge_len == 0 { &[] } else { core::slice::from_raw_parts(edge, edge_len) };
         let (mut tracking, mut site, mut cookie) = (0, 0, None);
@@ -303,6 +401,6 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             session: ["cart-token", "woocommerce-session"].iter().any(|n| !text(n).is_empty()),
             cookie: cookie.as_ref(),
         };
-        say(out, p, (tracking, site), cfm_cache::store(&a))
+        say(out, p, version, (tracking, site), cfm_cache::store(&a))
     }
 }
