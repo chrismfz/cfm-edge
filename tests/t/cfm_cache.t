@@ -633,18 +633,19 @@ q{
         header_filter_by_lua_block {
             local v, set = ngx.var, ngx.header["Set-Cookie"]
             ngx.header["Set-Cookie"] = { "own=1", unpack(type(set) == "table" and set or { set }) }
-            ngx.header["X-Says"] = v.upstream_cache_status .. " " .. require("c").answer(11, "own=1", tonumber(v.arg_strip or 1))
+            ngx.header["X-Says"] = v.upstream_cache_status .. " " .. require("c").answer(tonumber(v.arg_v or 11), "own=1", tonumber(v.arg_strip or 1))
         }
     }
 } . ::t(q{
-        local function get(a)
-            local h = c.ask("GET /c/x?" .. a, "Host: a.test\r\n")
+        local function get(a, host)
+            local h = c.ask("GET /c/x?" .. a, "Host: " .. (host or "a.test") .. "\r\n")
             local left = {}
             for l in h:lower():gmatch("set%-cookie: ([^\r]*)") do left[#left + 1] = l end
             ngx.say(h:match("X%-Says: ([^\r]*)"), ": ", table.concat(left, ","))
         end
         local set = "h_set-cookie=WHMCSx%3D2&h_set-cookie=_ga%3D1"
         get(set) get(set) get("strip=0")
+        get("v=99", "gone.test") -- its policy went while it waited
         ngx.sleep(2.1)
         get("status=500")
         get("past=1&" .. set)
@@ -653,5 +654,6 @@ q{
 MISS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2
 HIT 0 11 60 1 site=1 setcookie:WHMCSx: own=1
 HIT 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2,_ga=1
+HIT 2: own=1
 STALE 0 11 60 1 site=1 status:500: own=1
 BYPASS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2

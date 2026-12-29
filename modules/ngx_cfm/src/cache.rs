@@ -428,14 +428,25 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
         }
         // the policy it was let in by; when that is long gone, the host's now
         let by = u64::try_from(version).ok().and_then(|v| now.version(v).or_else(|| w.before()?.version(v)));
-        let Some(p) = by.or_else(|| now.of(str_of(&(*r).headers_in.server))) else { return NO_POLICY };
-        let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
         let edge: &[u8] =
             if edge.is_null() || edge_len == 0 { &[] } else { core::slice::from_raw_parts(edge, edge_len) };
         let copy = matches!(
             (*u).cache_status() as u32,
             NGX_HTTP_CACHE_HIT | NGX_HTTP_CACHE_STALE | NGX_HTTP_CACHE_UPDATING | NGX_HTTP_CACHE_REVALIDATED
         );
+        let Some(p) = by.or_else(|| now.of(str_of(&(*r).headers_in.server))) else {
+            // (it had one when it was let in)
+            if copy && strip != 0 {
+                for h in lines(&raw const (*r).headers_out.headers.part) {
+                    let line = str_of(&h.value);
+                    if named(h, "set-cookie") && !edge.split(|&c| c == b'\n').any(|l| l == line) {
+                        h.hash = 0;
+                    }
+                }
+            }
+            return NO_POLICY;
+        };
+        let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
         let (mut tracking, mut site, mut cookie) = (0, 0, None);
         for h in lines(&raw const (*r).headers_out.headers.part) {
             if !named(h, "set-cookie") {
