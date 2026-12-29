@@ -119,6 +119,16 @@ left="$(grep -nE '/usr/local/openresty|/etc/angie|/etc/cfm-edge|/var/log/cfm-edg
 # A live path left in the config would make -t read (or miss) THIS host's file:
 # map every new prefix in the sed above instead.
 if [ -n "$left" ]; then bad "CFM config names live paths the test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; fi
+# The uploads (below): the policy's own path is the live one, so the directive names another. (A CFM whose Lua does not
+# hand them over to cfm-edge has nothing to check.)
+UP=""
+if grep -q cfm_upload_v1 "$R/lib/lua/cfm_clamav.lua"; then
+    UP="$R/lib/nginx/uploads"; mkdir -p "$UP" "$R/lib/nginx/client_body_temp"; chmod a+rx "$R/lib/nginx"
+    chown nobody "$UP" "$R/lib/nginx/client_body_temp"
+    printf 'cfm-uploads 1\ndir %s\nmax 104857600\nall scan\nhost off.example.com off\nend\n' "$UP" >"$UP.conf"; chmod a+r "$UP.conf"
+    sed -i "0,/^http {/s##http {\n    cfm_uploads $UP.conf;#" "$R/conf/nginx.conf"
+    grep -q "^    cfm_uploads " "$R/conf/nginx.conf" || bad "the test's cfm_uploads line is not in CFM's config"
+fi
 # ngx_cfm is in every build. First CFM's config as most nodes run it, the
 # module in and cfm_body off everywhere: -t, a start, and requests with
 # bodies, answered. The drop-in is there WITHOUT its `cfm_body on;` (its log
@@ -549,6 +559,29 @@ EOF
     check "clearance guard: it is on (native-stats)" \
         bash -c 'grep -q "\"clear\":{\"guard\":true}" <<<"$1"' _ "$(curl -s -m 5 -H "X-CFM-Token: $clr_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
+
+# An upload through CFM's whole request path is handed to the daemon by cfm-edge, small (in memory) and large (nginx's own
+# file), on HTTP/1.1 and h2, whole, with what the WAF made of it; a site that is off has none.
+if [ -n "$UP" ]; then
+    touch "$UP.conf"   # one older than 3 minutes says nothing
+    head -c 3000 /dev/urandom | base64 -w0 >"$R/small.txt"; head -c 3000000 /dev/urandom | base64 -w0 >"$R/large.txt"
+    up_line() { tr -d '\r' <"$1" | awk 'length > 3000' | sha256sum; }
+    for f in small large; do for v in "--http1.1 http://example.com:9080/up" "--http2 https://example.com:9043/up"; do
+        # shellcheck disable=SC2086
+        curl -sk -o /dev/null --max-time 10 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.9' --resolve example.com:9080:127.0.0.1 --resolve example.com:9043:127.0.0.1 -F a=b -F "f=@$R/$f.txt" ${v% *} "${v##* }" || true
+    done; done
+    curl -s -o /dev/null --max-time 10 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.9' -H 'Host: off.example.com' -F "f=@$R/small.txt" http://127.0.0.1:9080/up || true
+    up_n="$(find "$UP" -name '*.note' | wc -l)"; up_ok=0
+    for f in "$UP"/*.note; do
+        grep -q '^{"ip":"203.0.113.9","host":"example.com","uri":"/up","method":"POST","filename":"\(small\|large\).txt","waf":"' "$f" || continue
+        for b in small large; do
+            if grep -q "\"$b.txt\"" "$f" && [ "$(up_line "${f%.note}.body")" = "$(up_line "$R/$b.txt")" ]; then up_ok=$((up_ok + 1)); fi
+        done
+    done
+    check "uploads: cfm-edge hands them over, whole ($up_n notes, $up_ok right, of 4)" test "$up_n $up_ok" = "4 4"
+    [ "$up_ok" = 4 ] || { cat "$UP"/*.note; echo; ls -la "$UP"; } 2>/dev/null | sed 's/^/        /'
+    check "uploads: and none of a site that is off" bash -c '! grep -q off.example.com "$1"/*.note' _ "$UP"
 fi
 
 # The edge tables: a client behind the trusted proxy that the file bans is

@@ -1,0 +1,287 @@
+//! `cfm_upload_v1`: hands a request's upload to the cfm daemon for its ClamAV scan. CFM's
+//! Lua calls it where the WAF is done with a request, with what the WAF made of it.
+//!
+//! ```c
+//! int cfm_upload_v1(void *r, const cfm_upload_t *in);
+//! typedef struct { const unsigned char *data; size_t len; } cfm_upload_str_t;
+//! typedef struct {
+//!     uint32_t size;         /* sizeof of this struct */
+//!     uint32_t reserved;     /* 0 */
+//!     cfm_upload_str_t ip;   /* the client's address */
+//!     cfm_upload_str_t waf;  /* what the WAF did with the request, ... */
+//!     cfm_upload_str_t rule; /* ... by which rule, ... */
+//!     cfm_upload_str_t tag;  /* ... and its reason; data NULL: none */
+//! } cfm_upload_t;
+//! ```
+//!
+//! 0 there is nothing to scan (no multipart POST or PUT, no file in it, a site whose uploads are not
+//! scanned); 1 handed over; 2 this site's uploads wait for their verdict, which this does not
+//! do; 3 the body is not read yet: read it and ask again. Less, and nothing was handed over: -1 there is no policy
+//! (the daemon's file is not there, is not to be used, or is older than 3 minutes: no daemon to take
+//! anything), -2 not a call this engine knows, -5 it could not be written, or too much waits there already (a line at
+//! warn says why).
+//!
+//! **How.** The daemon's file (`cfm_uploads`, by default `/var/lib/cfm/nginx/uploads.conf`) says which sites and into which
+//! directory. A body that nginx wrote to a file of its own is linked there, not copied: nginx removes its
+//! own name when the request ends, and the daemon has the other. One in memory is written there. A second file, `<name>.note`, says
+//! whose it is; it is put in place last, and is what the daemon looks for. Nothing waits for the
+//! daemon, and nothing here says anything of a file.
+//!
+//! A body over the policy's `max` is not handed over: its note says its size, for the daemon's log. No more than
+//! `WAITING` bodies of `WAITING_BYTES` wait there, whatever becomes of the daemon.
+//!
+//! The policy is read again for each multipart request: they are few, and it is small.
+
+use core::ffi::{c_int, c_void};
+use std::cell::Cell;
+use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cfm_tables::uploads::{LABEL_IN, Mode, after_filename, json, label, policy};
+use ngx::ffi::{NGX_HTTP_POST, NGX_HTTP_PUT, NGX_LOG_WARN, ngx_http_request_t, ngx_str_t};
+use ngx::http::HttpModuleMainConf;
+use ngx::ngx_log_error;
+
+use crate::shared::str_of;
+use crate::{Module, content_type};
+
+const NONE: c_int = 0;
+const HANDED: c_int = 1;
+const INLINE: c_int = 2;
+const UNREAD: c_int = 3;
+const NO_POLICY: c_int = -1;
+const BAD_CALL: c_int = -2;
+const FAILED: c_int = -5;
+
+/// The policy without `cfm_uploads`.
+const POLICY: &str = "/var/lib/cfm/nginx/uploads.conf";
+/// The daemon writes it every minute; one older than this has no daemon behind it.
+const STALE: Duration = Duration::from_secs(180);
+/// What may wait for the daemon, which takes it every second.
+const WAITING: usize = 1000;
+const WAITING_BYTES: u64 = 2 << 30;
+const POLICY_MAX: u64 = 4 << 20;
+const URI_MAX: usize = 4096;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Str {
+    data: *const u8,
+    len: usize,
+}
+
+#[repr(C)]
+pub struct In {
+    size: u32,
+    reserved: u32,
+    ip: Str,
+    waf: Str,
+    rule: Str,
+    tag: Str,
+}
+
+impl Str {
+    /// # Safety
+    /// `data` is null or points to `len` bytes that outlive `'a`.
+    unsafe fn get<'a>(self) -> &'a [u8] {
+        // SAFETY: as above
+        if self.data.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(self.data, self.len) } }
+    }
+}
+
+fn read_policy(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.len() > POLICY_MAX {
+        return None;
+    }
+    // (a time in the future is a clock that was set: the daemon is there)
+    if SystemTime::now().duration_since(m.modified().ok()?).is_ok_and(|age| age > STALE) {
+        return None;
+    }
+    let mut s = String::with_capacity(m.len() as usize);
+    f.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+enum Body {
+    Memory(Vec<u8>),
+    File(PathBuf, RawFd),
+}
+
+/// The whole body that was read. None: none was.
+///
+/// # Safety
+/// `r` is a live main request.
+unsafe fn body(r: *mut ngx_http_request_t) -> Option<Body> {
+    // SAFETY: nginx's own body, alive with the request; `name` is the file that nginx made for it
+    unsafe {
+        let rb = (*r).request_body;
+        // (a request whose body nginx threw away has none here. Never ask `discard_body()`: CLAUDE.md, "a request's bits")
+        if rb.is_null() {
+            return None;
+        }
+        let tf = (*rb).temp_file;
+        if !tf.is_null() {
+            let name = str_of(&(*tf).file.name);
+            return (!name.is_empty()).then(|| Body::File(PathBuf::from(OsStr::from_bytes(name)), (*tf).file.fd));
+        }
+        let mut all = Vec::new();
+        let mut cl = (*rb).bufs;
+        while !cl.is_null() {
+            let b = (*cl).buf;
+            if !b.is_null() && !(*b).pos.is_null() && (*b).last > (*b).pos {
+                all.extend_from_slice(core::slice::from_raw_parts((*b).pos, (*b).last.offset_from((*b).pos) as usize));
+            }
+            cl = (*cl).next;
+        }
+        (!all.is_empty()).then_some(Body::Memory(all))
+    }
+}
+
+/// A name no other upload has: the time first, so that names sort by it.
+fn name() -> String {
+    thread_local!(static N: Cell<u32> = const { Cell::new(0) });
+    let n = N.replace(N.get().wrapping_add(1));
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut s = String::new();
+    let _ = write!(s, "{ms:014}-{}-{n}", std::process::id());
+    s
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(bytes)
+}
+
+/// Whether `more` bytes may wait in `dir` with what is there.
+fn room(dir: &Path, more: u64) -> io::Result<bool> {
+    let (mut n, mut bytes) = (0, more);
+    for e in fs::read_dir(dir)? {
+        // (one that the daemon takes meanwhile counts as nothing)
+        bytes = bytes.saturating_add(e?.metadata().map_or(0, |m| m.len()));
+        n += 1;
+    }
+    Ok(n < 2 * WAITING && bytes <= WAITING_BYTES)
+}
+
+/// Puts the body, then its note, into `dir`; on a failure neither stays. Without a body, the note alone.
+fn hand_over(dir: &Path, body: Option<&Body>, size: u64, note: &[u8]) -> io::Result<()> {
+    if !room(dir, if body.is_some() { size } else { 0 })? {
+        return Err(io::Error::other("too much waits for the daemon"));
+    }
+    let name = name();
+    let to = |end: &str| dir.join(format!("{name}{end}"));
+    let (file, part, last) = (to(".body"), to(".part"), to(".note"));
+    let done = match body {
+        None => Ok(()),
+        Some(Body::File(from, _)) => fs::hard_link(from, &file),
+        Some(Body::Memory(b)) => write_new(&file, b),
+    }
+    .and_then(|()| write_new(&part, note))
+    .and_then(|()| fs::rename(&part, &last));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(&file);
+    }
+    done
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `r` is the live request the caller runs for; `in` is its struct, and what it points to is there for the length of
+/// the call. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_int {
+    if r.is_null() || input.is_null() {
+        return BAD_CALL;
+    }
+    // SAFETY: the caller's word (above); `size` is read before anything behind it
+    unsafe {
+        if ((*input).size as usize) < size_of::<In>() {
+            return BAD_CALL;
+        }
+        let input = &*input;
+        let r = (*(r as *mut ngx_http_request_t)).main;
+        let method = (*r).method as u32;
+        if method != NGX_HTTP_POST && method != NGX_HTTP_PUT {
+            return NONE;
+        }
+        const FORM: &[u8] = b"multipart/form-data";
+        let ct = content_type((*r).headers_in.content_type);
+        if !ct.windows(FORM.len()).any(|w| w.eq_ignore_ascii_case(FORM)) {
+            return NONE;
+        }
+        // nginx has it in lower case, without port and last dot; empty: the request names none
+        let host = str_of(&(*r).headers_in.server);
+        let set = Module::main_conf(&*r).map(|c| str_of(&c.uploads)).filter(|p| !p.is_empty());
+        let Some(text) = read_policy(Path::new(OsStr::from_bytes(set.unwrap_or(POLICY.as_bytes())))) else {
+            return NO_POLICY;
+        };
+        let (dir, max) = match policy(&text, host) {
+            None => return NO_POLICY,
+            Some((Mode::Off, ..)) => return NONE,
+            Some((Mode::Inline, ..)) => return INLINE,
+            Some((Mode::Scan, dir, max)) => (Path::new(dir), max),
+        };
+        if (*r).request_body.is_null() {
+            return UNREAD;
+        }
+        let Some(body) = body(r) else { return NONE };
+        let mut head = Vec::new();
+        let shown = match &body {
+            Body::Memory(b) if after_filename(b).is_none() => return NONE,
+            Body::Memory(b) => &b[..],
+            // One in a file is over nginx's buffer: it goes as it is, a file part may be anywhere in it.
+            Body::File(_, fd) if *fd >= 0 => {
+                head.resize(LABEL_IN, 0);
+                // nginx's own descriptor: it stays open
+                let f = std::mem::ManuallyDrop::new(File::from_raw_fd(*fd));
+                let n = f.read_at(&mut head, 0).unwrap_or(0);
+                &head[..n]
+            }
+            Body::File(..) => &[],
+        };
+        let uri = str_of(&(*r).unparsed_uri);
+        let mut note = Vec::with_capacity(512);
+        json(&mut note, "ip", input.ip.get());
+        json(&mut note, "host", host);
+        json(&mut note, "uri", &uri[..uri.len().min(URI_MAX)]);
+        json(&mut note, "method", str_of(&(*r).method_name));
+        json(&mut note, "filename", label(shown));
+        json(&mut note, "reason", input.tag.get());
+        json(&mut note, "waf", input.waf.get());
+        json(&mut note, "waf_rule_id", input.rule.get());
+        let size = match &body {
+            Body::Memory(b) => b.len() as u64,
+            Body::File(path, _) => fs::metadata(path).map_or(0, |m| m.len()),
+        };
+        json(&mut note, "size", size.to_string().as_bytes());
+        note.extend_from_slice(if note.is_empty() { b"{}" } else { b"}" });
+        match hand_over(dir, (size <= max).then_some(&body), size, &note) {
+            Ok(()) => HANDED,
+            Err(e) => {
+                ngx_log_error!(
+                    NGX_LOG_WARN,
+                    (*(*r).connection).log,
+                    "ngx_cfm: cfm_uploads: an upload could not be handed over: {}",
+                    e
+                );
+                FAILED
+            }
+        }
+    }
+}
+
+/// `cfm_uploads`'s value, as the configuration has it.
+pub const fn unset() -> ngx_str_t {
+    ngx_str_t { len: 0, data: core::ptr::null_mut() }
+}

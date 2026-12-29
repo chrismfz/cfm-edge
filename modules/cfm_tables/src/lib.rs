@@ -10,6 +10,7 @@
 //! "not listed".
 
 pub mod keys;
+pub mod uploads;
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use core::cmp::Ordering;
