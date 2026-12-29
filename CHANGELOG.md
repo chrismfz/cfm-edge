@@ -14,9 +14,12 @@ Fixed / Hardened / Security / Removed**.
   answer a change changed. It took the place of CFM's own runner, which went with the last rule's Lua. Nothing in
   the package changes.
 - **PixelYourSite's `pys_start_session` cookie keeps no page out of the page cache** (NATIVE-CACHE.md). The plugin's script
-  sets it in every visitor's browser, and no page depends on it; its name ends like a session's, so whoever carried it passed by
-  the cache (`auth:pys_start_session`). A site's own session list still can name it, and with strict cookies it keeps a page out as
-  any unknown cookie does.
+  writes it in the visitor's browser and no page is made by it, but its name ends like a session's, so whoever carried it passed by
+  the cache (`auth:pys_start_session`). A site's own session list can still name it. With strict cookies it still keeps a page out,
+  and it cannot be listed as a tracking cookie.
+- **PixelYourSite's `pys_advanced_form_data` cookie (a visitor's name, email and phone) now always does**: older versions of
+  the plugin print it into the page, and such a page could be stored for everyone. Who logged in, ordered or filled in a form passes by the cache
+  while the cookie lasts.
 - **The page cache knows WHMCS' session cookie** (`WHMCS<random>`, NATIVE-CACHE.md): a request that carries one is never
   served from a stored page, an answer that sets one is never stored, and no site can list it as a tracking cookie.
 - **A stored page gives nobody another visitor's cookie, whatever the rules were when it was stored**: the site's `Set-Cookie`
