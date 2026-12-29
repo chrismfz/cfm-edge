@@ -611,3 +611,47 @@ q{
 })
 --- response_body
 MISS00/9 -/4 EXPIRED00/9 EXPIRED00 EXPIRED11/4
+
+
+
+=== TEST 16: a cookie of the site in a stored copy is another visitor's: it goes, and the edge's own stays
+--- http_config
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/one;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z16 keys_zone=z16:1m;
+--- user_files eval
+::p(["one", $::ONE])
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z16;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+        proxy_ignore_headers Set-Cookie;
+        proxy_cache_use_stale updating http_500;
+        proxy_cache_bypass $arg_past;
+        header_filter_by_lua_block {
+            local v, set = ngx.var, ngx.header["Set-Cookie"]
+            ngx.header["Set-Cookie"] = { "own=1", unpack(type(set) == "table" and set or { set }) }
+            ngx.header["X-Says"] = v.upstream_cache_status .. " " .. require("c").answer(11, "own=1", tonumber(v.arg_strip or 1))
+        }
+    }
+} . ::t(q{
+        local function get(a)
+            local h = c.ask("GET /c/x?" .. a, "Host: a.test\r\n")
+            local left = {}
+            for l in h:lower():gmatch("set%-cookie: ([^\r]*)") do left[#left + 1] = l end
+            ngx.say(h:match("X%-Says: ([^\r]*)"), ": ", table.concat(left, ","))
+        end
+        local set = "h_set-cookie=WHMCSx%3D2&h_set-cookie=_ga%3D1"
+        get(set) get(set) get("strip=0")
+        ngx.sleep(2.1)
+        get("status=500")
+        get("past=1&" .. set)
+})
+--- response_body
+MISS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2
+HIT 0 11 60 1 site=1 setcookie:WHMCSx: own=1
+HIT 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2,_ga=1
+STALE 0 11 60 1 site=1 status:500: own=1
+BYPASS 0 11 60 1 site=1 setcookie:WHMCSx: own=1,whmcsx=2

@@ -30,7 +30,8 @@
 //! that was let in as a page, by the policy with `version`; one long gone gets the host's present
 //! policy, and `version` in the answer says so. `why` is the first reason of several, so it does not
 //! say whether there was a cookie: `site` does. `edge` is what the edge itself added
-//! (`$cfm_edge_sc`), and with `strip` the tracking lines are taken out of the answer. To be
+//! (`$cfm_edge_sc`), and with `strip` the tracking lines are taken out of the answer; out of a stored copy
+//! the site's too: one it was stored with is another visitor's, whatever the rules were then. To be
 //! asked in a header filter, before the headers are sent.
 //!
 //! `cfm_cache_keep on;` (http block, off by default) is for the last three: without it they do nothing (0),
@@ -55,7 +56,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use cfm_cache::{Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Request, Why, Wrote, lifetime};
 use ngx::ffi::{
-    NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_MISS, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
+    NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_HIT, NGX_HTTP_CACHE_MISS, NGX_HTTP_CACHE_REVALIDATED, NGX_HTTP_CACHE_STALE,
+    NGX_HTTP_CACHE_UPDATING, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
     ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
 };
 use ngx::core::Status;
@@ -430,6 +432,10 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
         let version = by.map_or_else(|| p.page_version_of(str_of(&(*r).uri)), |_| version as u64);
         let edge: &[u8] =
             if edge.is_null() || edge_len == 0 { &[] } else { core::slice::from_raw_parts(edge, edge_len) };
+        let copy = matches!(
+            (*u).cache_status() as u32,
+            NGX_HTTP_CACHE_HIT | NGX_HTTP_CACHE_STALE | NGX_HTTP_CACHE_UPDATING | NGX_HTTP_CACHE_REVALIDATED
+        );
         let (mut tracking, mut site, mut cookie) = (0, 0, None);
         for h in lines(&raw const (*r).headers_out.headers.part) {
             if !named(h, "set-cookie") {
@@ -445,6 +451,9 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
                 Line::Edge => (),
                 line => {
                     site += 1;
+                    if copy && strip != 0 {
+                        h.hash = 0;
+                    }
                     cookie = cookie.or(Some(line));
                 }
             }
