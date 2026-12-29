@@ -268,7 +268,7 @@ fn cookies(header: &[u8], p: &Policy, hidden: bool) -> Result<(), Why> {
 
 /// Complianz' cookies, what a visitor answered to its banner. The browser acts on them, but the
 /// site can too (its consent areas, plugins that ask for the consent), so a page fetched with
-/// them may be good for this visitor alone. Hidden from the site ([`without_consent`]) the page is
+/// them may be good for this visitor alone. Hidden from the site ([`for_everyone`]) the page is
 /// the one of a visitor who did not answer, good for everyone.
 const CONSENT: &str = "cmplz_";
 /// The same answer for other plugins to read: WP Consent API's, WP Go Maps', WP DoNotTrack's. They never kept

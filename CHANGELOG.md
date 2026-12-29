@@ -14,7 +14,8 @@ Fixed / Hardened / Security / Removed**.
   Nothing changes until CFM's daemon writes the line. An older cfm-edge caches nothing for such a site, its static files included, so **upgrade
   cfm-edge before you start a trial**.
 - **A site can have WooCommerce's "recently viewed" cookie ignored** (NATIVE-CACHE.md; the policy file's `r 1`): its product pages can then be
-  stored. `$cfm_cache_cookie` never has the cookie, so no stored page is made from a visitor's list; the widget is empty in stored pages. Nothing
+  stored. `$cfm_cache_cookie` never has the cookie, so no stored page is made from a visitor's list; the widget is empty in stored pages, and
+  does not remember what was seen on them. Nothing
   changes until CFM's daemon writes the line. An older cfm-edge caches nothing for such a site, so **upgrade cfm-edge first**.
 - **cfm-edge knows which clients CFM leaves alone** (the node's own addresses, `IGNORE_IPS`, `IGNORE_NETS`), **which addresses are a
   trusted proxy's, and under which key a client is counted** (NATIVE-TABLES.md, "The addresses left alone"): two more lists in the

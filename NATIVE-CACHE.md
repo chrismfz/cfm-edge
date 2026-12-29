@@ -195,7 +195,7 @@ shop with it has no stored product page. With `r 1` in a site's policy (`Policy:
 no page out and its `Set-Cookie` line is taken out like a tracking one. The safeguard is the consent's: `$cfm_cache_cookie` never has it, so
 each copy is the page of a visitor who saw nothing yet. It is hidden **whatever the policy says**: a request waits up to 5 s for the cache lock, and a
 policy that changes meanwhile must not put its visitor's list in everyone's page. The exact name only, and nothing where
-`cfm_cache_hide_consent` is off. The price is the widget: empty for who gets stored pages. An older cfm-edge caches nothing for such a site.
+`cfm_cache_hide_consent` is off. The price is the widget: empty in stored pages, and products seen on them are not on the visitor's list. An older cfm-edge caches nothing for such a site.
 
 ## What could go wrong
 
