@@ -107,7 +107,7 @@ GET /t
 1
 2 N-N-N.body N-N-N.note true
 true
-{"ip":"192.0.2.7","host":"shop.test","uri":"/ask/a%20b?q=1","method":"POST","filename":"x.php","reason":"WAF_\"X\"","waf":"logonly","waf_rule_id":"605","size":"103"}
+{"ip":"192.0.2.7","host":"shop.test","uri":"/ask/a%20b?q=1","method":"POST","filename":"x.php","reason":"WAF_\"X\"","waf":"logonly","waf_rule_id":"605","size":"85"}
 4
 --- no_error_log
 [error]
@@ -348,7 +348,7 @@ $::Ask . q{
 --- request
 GET /t
 --- response_body
-1 1 2 "size":"170" "size":"2097222"
+1 1 2 "size":"172" "size":"2097224"
 1 -5 5
 -5 2000
 --- timeout: 10

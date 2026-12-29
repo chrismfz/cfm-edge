@@ -565,7 +565,8 @@ fi
 # file), on HTTP/1.1 and h2, whole, with what the WAF made of it; a site that is off has none.
 if [ -n "$UP" ]; then
     touch "$UP.conf"   # one older than 3 minutes says nothing
-    head -c 3000 /dev/urandom | base64 -w0 >"$R/small.txt"; head -c 3000000 /dev/urandom | base64 -w0 >"$R/large.txt"
+    # (nothing random: 4 MB of random base64 hold a word of the WAF's now and then)
+    seq 1000 | tr '\n' ' ' >"$R/small.txt"; seq 600000 | tr '\n' ' ' >"$R/large.txt"
     up_line() { tr -d '\r' <"$1" | awk 'length > 3000' | sha256sum; }
     for f in small large; do for v in "--http1.1 http://example.com:9080/up" "--http2 https://example.com:9043/up"; do
         # shellcheck disable=SC2086
