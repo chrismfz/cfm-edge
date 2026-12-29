@@ -120,6 +120,9 @@ Set-Cookie rule. **Still the Lua's:** the marks of pages that could not be store
 choice of location, the debug stamp, and both kill switches. The maps of CFM's configuration still
 decide the other reasons not to store an answer; the module's word on them is compared.
 
+One consent family a site may let by, `cmplz_*` (Complianz), when its own list has it: `consent` in the crate,
+`consent_name` in the Lua. For the request only.
+
 Before any node: 2.25 million random questions, cookies most of all, to the Lua and the crate, none
 answered differently; 566 of them are both repositories' test (`tests/cases.txt`). Where the two
 have another policy for a moment (the Lua asks the daemon once a minute, the module sees the

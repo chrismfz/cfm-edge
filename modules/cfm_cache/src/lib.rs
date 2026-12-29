@@ -245,6 +245,9 @@ fn cookies(header: &[u8], p: &Policy) -> Result<(), Why> {
     }
     for name in header.split(|&c| c == b';').filter_map(name_of) {
         let k = key(name);
+        if consent(name, &k, p) {
+            continue;
+        }
         if session(&k) || p.auth.contains(&k) {
             return Err(token("auth:", name, 64));
         }
@@ -253,6 +256,21 @@ fn cookies(header: &[u8], p: &Policy) -> Result<(), Why> {
         }
     }
     Ok(())
+}
+
+/// Complianz' cookies: a page may differ by them, so they count as a session's ([`AUTH_STARTS`])
+/// unless the site's list has them.
+const CONSENT: &str = "cmplz_";
+
+/// A request's consent cookie that the site's own list lets by: an entry that starts with
+/// [`CONSENT`], a name spelled as the plugin does, and nothing of a session in it. Requests only:
+/// an answer that sets one is still the visitor's ([`tracking`]).
+fn consent(name: &[u8], k: &Vec<u8>, p: &Policy) -> bool {
+    let ours = |n: &[u8]| n.starts_with(CONSENT.as_bytes());
+    ours(name)
+        && plain(name)
+        && (p.tracking.iter().any(|t| name == &t[..]) || p.tracking_starts.iter().any(|t| ours(&t[..]) && name.starts_with(t)))
+        && !(ends(k) || contains(k, &NEVER_HAS) || p.auth.contains(k))
 }
 
 /// Whether a cookie the site sets is one of ads or statistics.
