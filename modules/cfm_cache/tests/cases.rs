@@ -128,7 +128,7 @@ fn as_the_daemon() {
         let (host, rest) = l.split_once('\t').unwrap();
         let (path, want) = rest.split_once('\t').unwrap();
         let got = p.of(host.as_bytes()).map_or("none".into(), |p| {
-            format!("{} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()))
+            format!("{} {} {} {} {}", p.version_of(&dec(path)), p.asset as u8, p.page.map_or("-".into(), |t| t.to_string()), p.old, p.page_version_of(&dec(path)))
         });
         assert_eq!(got, want, "{host} {path}");
         n += 1;

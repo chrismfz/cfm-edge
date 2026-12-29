@@ -594,6 +594,7 @@ http {
         location /ad { add_header Set-Cookie "_ga=1; path=/"; return 200 "\$request_id\n"; }
         location /own { add_header Set-Cookie "PHPSESSID=1; path=/"; return 200 "\$request_id\n"; }
         location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
+        location /late { if (-f $R/origin2/late) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
     }
 }
@@ -618,7 +619,7 @@ EOF
         # that begins to set a cookie: its old copy goes
         sc_put 3 1758585600002 7; sleep 1.5
         sc_shop="$(sc_get /shop/a)"; sc_b1="$(sc_get /b)"; sc_get /turn >/dev/null
-        sc_turn() { grep -rlaE '^KEY: .*/turn$' "$R/cache/cfm_micro_60s" | wc -l; }
+        sc_turn() { { grep -rlaE '^KEY: .*/turn$' "$R/cache/cfm_micro_60s" || true; } | wc -l; }
         sc_turn1="$(sc_turn)"
         sc_put 4 1758585600002 7 'p 1758585600003 /shop/*'; sleep 1.5
         [ "$(sc_get /shop/a)" = "$sc_shop" ] && sc_one=kept || sc_one=gone
@@ -627,6 +628,17 @@ EOF
         touch "$R/origin2/turned"
         sleep 2.6; [ "$(sc_get /b)" = "$sc_b1" ] && sc_life="$sc_life/kept" || sc_life="$sc_life/gone"
         sc_turned="$(sc_two /turn)/$sc_turn1/$(sc_turn)"
+        # an old copy for 30 s after its 5: whoever comes first gets it, and the next one the new
+        # page; one that begins to set a cookie is given once more, and never stored
+        sc_put 5 1758585600004 5 'o 30'; sleep 1.5
+        sc_o1="$(sc_get /old)"; sc_l1="$(sc_get /late)"
+        touch "$R/origin2/late"; sleep 7
+        sc_o2="$(sc_get /old)"; sc_l2="$(sc_get /late)"; sleep 0.5
+        sc_o3="$(sc_get /old)"
+        [ -n "$sc_o1" ] && [ "$sc_o1" = "$sc_o2" ] && sc_old=kept || sc_old=gone
+        [ "$sc_o2" != "$sc_o3" ] && [ "$sc_o3" = "$(sc_get /old)" ] && sc_old="$sc_old/new" || sc_old="$sc_old/same"
+        [ -n "$sc_l1" ] && [ "$sc_l1" = "$sc_l2" ] && sc_late=kept || sc_late=gone
+        sc_late="$sc_late/$(sc_two /late)"
         sc_st="$(sc_seen)"
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
         rm -f "$R/lib/lua/cfm_bridge_config.lua"
@@ -634,7 +646,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""; sc_one=""; sc_life=""; sc_turned=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: the Lua decides by default, and has no policy ($sc_lua)" test "$sc_lua" = site
@@ -648,6 +660,8 @@ EOF
     check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"
     check "site cache: a purge of /shop/* takes that and nothing else ($sc_one)" test "$sc_one" = gone/kept
     check "site cache: a page is good for its site's 7 s ($sc_life)" test "$sc_life" = kept/gone
+    check "site cache: an old copy at once, the new page behind it ($sc_old)" test "$sc_old" = kept/new
+    check "site cache: but no page that sets a cookie now is stored behind one ($sc_late)" test "$sc_late" = kept/site
     check "site cache: the old copy of a page that sets a cookie now is gone ($sc_turned)" test "$sc_turned" = site/1/0
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi

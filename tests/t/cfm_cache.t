@@ -528,3 +528,30 @@ q{
 })
 --- response_body
 1 - - - 1 2
+
+
+
+=== TEST 14: an answer that went on elsewhere: nginx let the entry go, and nothing is done to it
+--- http_config
+    cfm_cache_keep on;
+    proxy_cache_path $TEST_NGINX_HTML_DIR/z14 keys_zone=z14:1m;
+--- config eval
+q{
+    location /c/ {
+        proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        proxy_cache z14;
+        proxy_cache_key $uri;
+        proxy_cache_valid 200 1s;
+    }
+    location @on { return 200 "elsewhere"; }
+    header_filter_by_lua_block {
+        if ngx.var.arg_do then ngx.header["X-Did"] = ngx.var.upstream_cache_status .. require("c").keep(9) .. require("c").drop() end
+    }
+} . ::t(q{
+        local function get(a) local h, b = c.ask("GET /c/x?" .. a, "Host: a.test\r\n") return (h:match("X%-Did: (%S+)") or "-") .. "/" .. #b end
+        ngx.print(get("do=1&h_X-Accel-Redirect=@on"), " ", get("a=1"), " ")
+        ngx.sleep(2.1)
+        ngx.say(get("do=1&h_X-Accel-Redirect=@on"), " ", get("do=1&h_X-Accel-Redirect=@none"):match("^[^/]*"), " ", get("do=1"))
+})
+--- response_body
+MISS00/9 -/4 EXPIRED00/9 EXPIRED00 EXPIRED11/4
