@@ -424,6 +424,28 @@ requests got a hit that only logs, of rules the Lua never had or the runner did 
 **What it does not show:** how good the rules are. That is the first column, and cfm's `docs/waf.md` ("Labelled
 corpora") reads it. The move changed nothing in it, which was the point. `make waf-corpus` runs it again.
 
+## 2026-12-29: a long body asked about twice (`body_scan_wide`)
+
+**What:** as above, one `waf.check()` in microseconds, CFM before and with `body_scan_wide`: a body longer than the rules
+read is asked about once more with the 32 KB the edge holds, for the log only, while that is a burn-in. The same
+cfm-edge (engine 18) ran both.
+
+| Request | with | before | change |
+|---|---:|---:|---:|
+| login, 100 bytes | 55 µs | 54 µs | +1 % |
+| form, 2 KB | 84 µs | 82 µs | +3 % |
+| JSON, 38 KB | 504 µs | 506 µs | 0 % |
+| form, 36 KB | 1.29 ms | 0.72 ms | +80 % |
+| form, 32 KB base64 | 2.53 ms | 1.27 ms | +99 % |
+| multipart, 300 parts | 880 µs | 520 µs | +69 % |
+| photo, 200 KB | 898 µs | 504 µs | +78 % |
+
+**The verdicts:** 31,354 requests on a running edge: but for the new hits, which only log, no difference.
+
+**It is paid where the body is long:** a form over 8 KB, multipart and XML over 16, text over 2. JSON was read to 32 KB
+already. Of 731,000 forms of a day on four nodes 1.7 % were over 8 KB. Reading 32 KB in one question instead, which is what comes after the
+burn-in, cost a form nothing that could be told from the noise and a photo 0.1 to 0.2 ms.
+
 ## Earlier readings
 
 | Date | What | Result |
