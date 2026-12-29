@@ -127,10 +127,10 @@ const AUTH: [&str; 32] = [
     "cookie_notice_accepted", "hu-consent", "viewed_cookie_policy", "moove_gdpr_popup", "jsessionid",
     "asp_net_sessionid", "connect_sid", "sessionid",
 ];
-const AUTH_STARTS: [&str; 15] = [
+const AUTH_STARTS: [&str; 16] = [
     "wordpress_logged_in_", "wordpress_sec_", "wp-postpass_", "comment_author_", "woocommerce_",
     "wp_woocommerce_session_", "wp_edd_session_", "prestashop-", "horde_", "mage-", "cmplz_", "age_gate",
-    "sess", "ssess", "_aspnetcore_",
+    "sess", "ssess", "_aspnetcore_", "whmcs",
 ];
 const AUTH_ENDS: [&str; 2] = ["_session", "_sid"];
 const AUTH_HAS: [&str; 2] = ["csrf", "xsrf"];
@@ -154,8 +154,8 @@ const NEVER: [&str; 15] = [
     "cookie_notice_accepted", "hu-consent", "viewed_cookie_policy", "moove_gdpr_popup", "_icl_current_language",
     "wmc_current_currency", "woocs_current_currency", "aelia_cs_selected_currency",
 ];
-const NEVER_STARTS: [&str; 9] =
-    ["sess", "ssess", "wp_", "wp-", "age_gate", "cmplz_", "horde", "mage-", "prestashop-"];
+const NEVER_STARTS: [&str; 10] =
+    ["sess", "ssess", "wp_", "wp-", "age_gate", "cmplz_", "horde", "mage-", "prestashop-", "whmcs"];
 const NEVER_HAS: [&str; 13] = [
     "sessid", "auth", "login", "logged", "token", "csrf", "xsrf", "cart", "wordpress", "woocommerce", "cfm_",
     "nonce", "remember",
