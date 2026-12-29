@@ -5,7 +5,7 @@
 //! - a list of bans made of the input: each of its addresses is found, and one next to it is
 //!   only where it is listed too.
 #![no_main]
-use cfm_tables::{address, keys, Answer, Tables, HEADER};
+use cfm_tables::{address, client, keys, Answer, Tables, HEADER};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use libfuzzer_sys::fuzz_target;
 use std::collections::BTreeSet;
@@ -47,6 +47,11 @@ fuzz_target!(|d: &[u8]| {
                     t.denied(ip, Some([d[1], d[2]]), Some(u32::from(d[3])), now);
                     t.denied(ip, None, None, now);
                 }
+                t.proxy(ip);
+                if t.alone(ip) == Some(true) {
+                    assert_eq!(client(ip, Some(&t)), None);
+                }
+                assert!(client(ip, None).is_none_or(|k| k.len() <= 48));
             }
             for h in d[HEADER..].split(|&c| c == 0) {
                 t.locked_down(h, 0);
@@ -82,5 +87,35 @@ fuzz_target!(|d: &[u8]| {
         assert!(yes(Ipv6Addr::from(u128::from(*a) << 64 | 5).into()));
         let next = a ^ 1;
         assert_eq!(yes(Ipv6Addr::from(u128::from(next) << 64 | 5).into()), v6.contains(&next));
+    }
+
+    // networks made of the input, those inside another left out, as the daemon does: an address is in the list
+    // exactly where it is in one of them
+    let mut nets: Vec<(u32, u32)> = d.chunks_exact(5).take(40).map(|c| {
+        let bits = u32::from(c[4] % 33);
+        let size = if bits == 0 { u32::MAX } else { u32::MAX.checked_shr(bits).unwrap_or(0) };
+        (u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & !size, size)
+    }).collect();
+    nets.sort_by_key(|&(a, size)| (a, u32::MAX - size));
+    let mut apart: Vec<(u32, u32)> = Vec::new();
+    for n in nets {
+        if apart.last().is_none_or(|l| n.0 > (l.0 | l.1)) {
+            apart.push(n);
+        }
+    }
+    let mut b = vec![0; HEADER];
+    (b[272], b[273]) = (1, 2);
+    b[288..292].copy_from_slice(&(apart.len() as u32).to_le_bytes());
+    for &(a, size) in &apart {
+        b.extend(a.to_le_bytes());
+        b.extend([0, 0, 0, 0, size.leading_zeros() as u8, 0, 0, 0]);
+    }
+    seal(&mut b);
+    let t = Tables::open(b, sum).expect("a good file of networks");
+    for &(a, size) in &apart {
+        for ip in [a, a | size, a.wrapping_sub(1), (a | size).wrapping_add(1), a | size / 2] {
+            let want = apart.iter().any(|&(n, s)| ip & !s == n);
+            assert_eq!(t.alone(Ipv4Addr::from(ip).into()), Some(want));
+        }
     }
 });

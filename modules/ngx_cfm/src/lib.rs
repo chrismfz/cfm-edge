@@ -329,7 +329,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 12] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 13] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -396,6 +396,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 12] = [
         set: Some(ngx_conf_set_flag_slot),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: core::mem::offset_of!(certs::MainConf, cache_keep),
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_throttle"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_FLAG) as ngx_uint_t,
+        set: Some(waf_rate::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
         post: ptr::null_mut(),
     },
     ngx_command_t {
@@ -602,6 +610,8 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: init_process, before any connection
     unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };
     guard::start(mcf.is_some_and(|m| m.guard), log);
+    // SAFETY: init_process: the zone of this worker's own cycle
+    unsafe { waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.throttle), &waf_rate::THROTTLE) };
     cache::start(mcf.is_some_and(|m| m.cache_keep == 1), mcf.is_some_and(|m| m.cache_hide == 1));
     if worker {
         status::READY.store(true, Ordering::Relaxed);

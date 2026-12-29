@@ -349,12 +349,19 @@ Without it every answer is "not reported". **It stores and serves nothing**: `pr
 
 Tests: `tests/t/cfm_cache.t`, `modules/cfm_cache/tests`, `make fuzz-cache`.
 
+## The throttles (`cfm_throttle`)
+
+`cfm_throttle on|off;` in the http block (off by default): a store of counts in shared memory (576 KB, `src/waf_rate.rs`), for
+CFM's rules that let only so many requests a window through. `cfm_throttle_v1` counts one request of
+`who` for `what` and says 0, it may pass, or the seconds until its window is over; less than 0, not counted.
+A reload keeps the counts. The native status has `"throttle":{"lost":N}`, `null` without the directive.
+
 ## The edge tables (`cfm_tables`)
 
 `cfm_tables <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block (default
 off) reads CFM's edge bans, client denies, vhost lockdowns, clearances taken back, fingerprint
-policies and user-agent rules from the file its daemon writes (`/var/lib/cfm/edge-tables.bin`;
-NATIVE-TABLES.md). CFM's Lua asks and refuses; nothing here refuses anybody.
+policies, user-agent rules, the clients it leaves alone and the trusted proxies' ranges from the file its
+daemon writes (`/var/lib/cfm/edge-tables.bin`; NATIVE-TABLES.md). CFM's Lua asks and refuses; nothing here refuses anybody.
 
 - Each worker looks at the file every `interval` (default 1s, 100ms at least) and reads another
   one into its own memory, up to `max` (default 8m, 64k to 64m). It has it before it takes its
@@ -370,7 +377,7 @@ NATIVE-TABLES.md). CFM's Lua asks and refuses; nothing here refuses anybody.
   user-agent rules stay until each one's own end; denies and fingerprint policies until 10 minutes
   after the daemon last confirmed them.
 - The functions CFM asks, for LuaJIT's FFI, are in `src/tables.rs`: `cfm_tables_ban_v1`,
-  `_revoked_v1`, `_lockdown_v1`, `_deny_v1`, `_fp_v1`, `_ua_v1`. -1 is "not reported", which is never "not listed".
+  `_revoked_v1`, `_lockdown_v1`, `_deny_v1`, `_fp_v1`, `_ua_v1`, `_addr_v1`, `_client_v1`. For the first six -1 is "not reported", which is never "not listed".
   CFM looks for the first name in the binary to know that the directive is there.
 - `cfm_native_status_v1` has a `tables` part: `state` (`on`, `off`), `path`, `loaded` (the
   content number, when it was written and read, whether it is the spare, how many of each) or null, `trouble`.

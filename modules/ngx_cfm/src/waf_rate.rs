@@ -17,8 +17,21 @@
 //! workers: 576 KB, 512 of them entries, whatever is asked of it. A reload keeps them; a
 //! restart and a hot upgrade begin anew. A store that cannot be made in it is none, and nothing
 //! is counted; only a machine without the memory itself fails the configuration, as for any zone.
+//!
+//! `cfm_throttle on;` (http block, off by default) makes a second store of the same size, for CFM's
+//! traffic rules and user-agent emergency rules that throttle, so that neither pushes out the
+//! other's counts:
+//!
+//! ```c
+//! int cfm_throttle_v1(const unsigned char *what, size_t what_len,
+//!                     const unsigned char *who, size_t who_len, uint32_t limit, uint32_t window_ms);
+//! ```
+//!
+//! One more request of `who` (a client's key, or nothing: one budget for all) for `what` (the rule, the host).
+//! 0 it may pass, `limit` a window have not; more, the seconds until its window is over. Less than 0,
+//! not counted, as above: the caller lets it pass.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
@@ -26,7 +39,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use cfm_waf::rate::Rates;
 use ngx::core::Status;
 use ngx::ffi::{
-    ngx_conf_t, ngx_current_msec, ngx_int_t, ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_str_t,
+    ngx_command_t, ngx_conf_t, ngx_current_msec, ngx_int_t, ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_str_t,
 };
 
 const NO_STORE: c_int = -1;
@@ -34,7 +47,6 @@ const BAD_CALL: c_int = -2;
 const NO_ROOM: c_int = -3;
 
 const ENTRIES: usize = 65_536;
-const NAME: &[u8] = b"cfm_waf_rates";
 const MAGIC: u64 = 0x4346_4d52_4154_4531; // "CFMRATE1"
 
 #[repr(C)]
@@ -45,15 +57,44 @@ pub struct Store {
     entries: *const AtomicU64,
 }
 
-/// This worker's, from its own cycle.
-static STORE: AtomicPtr<Store> = AtomicPtr::new(ptr::null_mut());
+/// A store of this worker's, from its own cycle, and its zone's name.
+pub struct Counts(AtomicPtr<Store>, &'static [u8]);
 
-/// The zone, for `cfm_waf_rules`; null: there is none.
+/// `cfm_waf_rules`'s.
+pub static WAF: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_waf_rates");
+/// `cfm_throttle`'s.
+pub static THROTTLE: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_throttle");
+
+/// `cfm_throttle on|off;`
+///
+/// # Safety
+/// nginx calls it with the configuration being parsed and this module's main conf.
+pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t, conf: *mut c_void) -> *mut c_char {
+    // SAFETY: as above; NGX_CONF_FLAG: one argument
+    unsafe {
+        let mcf = &mut *(conf as *mut crate::certs::MainConf);
+        if mcf.throttle_set {
+            return c"is duplicate".as_ptr() as *mut c_char;
+        }
+        mcf.throttle_set = true;
+        let args = core::slice::from_raw_parts((*(*cf).args).elts as *const ngx_str_t, (*(*cf).args).nelts);
+        match args.get(1).map(|a| crate::shared::str_of(a)) {
+            Some(b"on") => {
+                mcf.throttle = add(cf, &THROTTLE);
+                if mcf.throttle.is_null() { c"has no memory".as_ptr() as *mut c_char } else { ptr::null_mut() }
+            }
+            Some(b"off") => ptr::null_mut(),
+            _ => c"takes on or off".as_ptr() as *mut c_char,
+        }
+    }
+}
+
+/// The zone of `of`; null: there is none.
 ///
 /// # Safety
 /// `cf` is the configuration being parsed.
-pub unsafe fn add(cf: *mut ngx_conf_t) -> *mut ngx_shm_zone_t {
-    let mut name = ngx_str_t { len: NAME.len(), data: NAME.as_ptr() as *mut u8 };
+pub unsafe fn add(cf: *mut ngx_conf_t, of: &Counts) -> *mut ngx_shm_zone_t {
+    let mut name = ngx_str_t { len: of.1.len(), data: of.1.as_ptr() as *mut u8 };
     // SAFETY: as above; the name is static. An eighth more for the pool's own pages
     unsafe {
         let size = ENTRIES * size_of::<AtomicU64>() / 8 * 9;
@@ -91,21 +132,37 @@ unsafe extern "C" fn init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_i
 ///
 /// # Safety
 /// `zone` is null or the zone of the worker's own cycle.
-pub unsafe fn init_worker(zone: *mut ngx_shm_zone_t) {
+pub unsafe fn init_worker(zone: *mut ngx_shm_zone_t, of: &Counts) {
     // SAFETY: as above
     let store = if zone.is_null() { ptr::null_mut() } else { unsafe { (*zone).data as *mut Store } };
-    STORE.store(store, Ordering::Relaxed);
+    of.0.store(store, Ordering::Relaxed);
 }
 
-fn store() -> Option<&'static Store> {
-    // SAFETY: the zone outlives the worker's cycle, and only its atomics change
-    unsafe { STORE.load(Ordering::Relaxed).as_ref() }
+impl Counts {
+    fn store(&self) -> Option<&'static Store> {
+        // SAFETY: the zone outlives the worker's cycle, and only its atomics change
+        unsafe { self.0.load(Ordering::Relaxed).as_ref() }
+    }
+
+    /// How many counts were given up with their window still open, a flood's own most of all;
+    /// None: there is no store.
+    pub fn lost(&self) -> Option<u64> {
+        self.store().map(|s| s.lost.load(Ordering::Relaxed))
+    }
 }
 
-/// How many counts were given up with their window still open, a flood's own most of all;
-/// None: there is no store.
-pub fn lost() -> Option<u64> {
-    store().map(|s| s.lost.load(Ordering::Relaxed))
+impl Store {
+    /// Its counts, and nginx's clock.
+    ///
+    /// # Safety
+    /// In a worker's own thread.
+    unsafe fn rates(&self) -> (Rates<'_>, u64) {
+        // SAFETY: the entries `init` made; nginx's clock, written by this thread alone
+        let (entries, now) = unsafe {
+            (core::slice::from_raw_parts(self.entries, ENTRIES), ptr::addr_of!(ngx_current_msec).read())
+        };
+        (Rates { secret: self.secret, entries, lost: &self.lost }, now as u64)
+    }
 }
 
 /// See the module's text.
@@ -121,22 +178,41 @@ pub unsafe extern "C" fn cfm_waf_rate_v1(
     client_len: usize,
     window_ms: u32,
 ) -> c_int {
-    let Some(s) = store() else {
+    let Some(s) = WAF.store() else {
         return NO_STORE;
     };
     if kind.is_null() || client.is_null() || client_len == 0 || window_ms == 0 {
         return BAD_CALL;
     }
-    // SAFETY: the caller's bytes; the entries `init` made; nginx's clock, written by this
-    // thread alone
-    let (kind, client, entries, now) = unsafe {
-        (
-            core::slice::from_raw_parts(kind, kind_len),
-            core::slice::from_raw_parts(client, client_len),
-            core::slice::from_raw_parts(s.entries, ENTRIES),
-            ptr::addr_of!(ngx_current_msec).read(),
-        )
+    // SAFETY: the caller's bytes; this thread's worker
+    let (kind, client, (rates, now)) =
+        unsafe { (core::slice::from_raw_parts(kind, kind_len), core::slice::from_raw_parts(client, client_len), s.rates()) };
+    rates.count(rule, kind, client, now, window_ms.into()).map_or(NO_ROOM, |n| n as c_int)
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `what` and `who` point to their bytes, or are null with a length of 0. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_throttle_v1(
+    what: *const u8,
+    what_len: usize,
+    who: *const u8,
+    who_len: usize,
+    limit: u32,
+    window_ms: u32,
+) -> c_int {
+    let Some(s) = THROTTLE.store() else {
+        return NO_STORE;
     };
-    let rates = Rates { secret: s.secret, entries, lost: &s.lost };
-    rates.count(rule, kind, client, now as u64, window_ms.into()).map_or(NO_ROOM, |n| n as c_int)
+    if what.is_null() || what_len == 0 || (who.is_null() && who_len != 0) || window_ms == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: the caller's bytes; this thread's worker
+    let (what, who, (rates, now)) = unsafe {
+        let who: &[u8] = if who.is_null() { &[] } else { core::slice::from_raw_parts(who, who_len) };
+        (core::slice::from_raw_parts(what, what_len), who, s.rates())
+    };
+    rates.throttle(what, who, limit, now, window_ms.into()).map_or(NO_ROOM, |n| n as c_int)
 }
