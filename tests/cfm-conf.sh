@@ -584,8 +584,8 @@ if [ -n "${TAB:-}" ]; then
 fi
 
 # The Site Cache with cfm-edge's own rules deciding, through CFM's real configuration: the
-# Lua has no policy here (there is no daemon to give it one), so what is stored is cfm-edge's
-# doing. An origin whose every answer is another one shows what came from a copy.
+# Lua has no policy of its own (nor, in a CFM from before S5, a daemon to give it one), so what is stored is
+# cfm-edge's doing. An origin whose every answer is another one shows what came from a copy.
 if [ -n "${SC:-}" ]; then
     sc_tok="site-cache-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$sc_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
@@ -616,12 +616,16 @@ EOF
         # copy PATH...: "copy" when two requests for it get one answer, else "site"
         sc_two() { local a b; a="$(sc_get "$@")"; b="$(sc_get "$@")"; if [ -z "$a" ] || [ -z "$b" ]; then echo none; elif [ "$a" = "$b" ]; then echo copy; else echo site; fi; }
         sc_seen() { curl -s -m 5 -H "X-CFM-Token: $sc_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true; }
-        sc_native() { printf 'return { site_cache = true, micro_cache_enforce = true, site_cache_native = %s }\n' "$1" >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5; }
+        # SITE_CACHE, and who decides (a CFM from before S5 reads that)
+        sc_native() { printf 'return { site_cache = %s, micro_cache_enforce = true, site_cache_native = %s }\n' "$1" "$2" >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5; }
         [ ! -e "$R/lib/lua/cfm_bridge_config.lua" ] || cp -p "$R/lib/lua/cfm_bridge_config.lua" "$R/bridge_config.before"
-        sc_native false
-        sc_lua="$(sc_two /lua)"; sc_st0="$(sc_seen)"
-        sc_native true
+        sc_native false true
+        sc_lua="$(sc_two /lua)"
+        sc_native true true
         sc_a="$(sc_two /page)"; sc_ad="$(sc_two /ad)"; sc_own="$(sc_two /own)"; sc_priv="$(sc_two /private)"
+        # the site's own cookie: the page is remembered, and the next request does not ask the cache
+        sc_get /own >/dev/null; sleep 0.3
+        sc_mark="$(grep -rhaE ' uri=/own ' "$R/logs" | grep -c 'mwhy="uncacheable:setcookie:PHPSESSID"' || true)"
         sc_line="$(sc_get /ad -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
         sc_in="$(sc_two /page -H 'Cookie: wordpress_logged_in_x=1')"; sc_auth="$(sc_two /page -H 'Authorization: x')"
         # (a static file is stored at its second request)
@@ -658,15 +662,16 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
-    check "site cache: the Lua decides by default, and has no policy ($sc_lua)" test "$sc_lua" = site
-    check "site cache: and says so, with cfm-edge ready (native-stats)" \
-        bash -c 'st="$(grep -o "\"cache_seen\":{.*" <<<"$1")"; grep -q "\"native\":true" <<<"$st" && grep -q "\"decides\":false" <<<"$st"' _ "$sc_st0"
+    check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
+    check "site cache: CFM's Lua sees cfm-edge's rules (native-stats)" \
+        bash -c 'grep -o "\"cache_seen\":{.*" <<<"$1" | grep -q "\"native\":true"' _ "$sc_st"
     check "site cache: cfm-edge decides, and a page comes from its copy" test "$sc_a" = copy
     check "site cache: so does one that sets an ad's cookie, and the cookie is gone" test "$sc_ad/$sc_line" = copy/0
     check "site cache: never one that sets the site's own, nor a private one" test "$sc_own/$sc_priv" = site/site
+    check "site cache: a page that sets the site's own is remembered ($sc_mark)" test "$sc_mark" -ge 1
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
     check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"

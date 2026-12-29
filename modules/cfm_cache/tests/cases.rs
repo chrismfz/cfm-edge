@@ -1,6 +1,13 @@
-//! `cases.txt`: questions CFM's `cfm_cache.lua` answered (CFM's scripts/tests/cache_cases.lua says what the
-//! fields are; its scripts/tests/cfm_cache_cases_test.lua runs the same file). CACHE_CASES names another file
-//! of the same form.
+//! `cases.txt`: the rules as questions and answers, first given by CFM's Lua (its edge-native/0015-site-cache-rules); CFM has the
+//! same file (scripts/tests/fixtures/site_cache_cases.txt). CACHE_CASES names another file of the same form.
+//!
+//! A line: fields with a TAB between, %XX for a byte that is not printable or is a %, the last one the answer.
+//!   page    policy method path args host cookie authorization range accept flags   ok | why
+//!   set     policy edge line                                                        tracking | edge | site:<name or ?>
+//!   store   status length cache-control x-accel-expires x-accel-buffering vary session cookie-why    ok | why
+//!   key     name                                                                    the name as `key` has it
+//!   lifetime  ttl in s                                                               how long a page is good for, in s
+//! policy: letters s (strict), and a=name / t=name, with a comma between; flags: f (a fragment header), c (a credential one).
 use cfm_cache::{Answer, Line, Policies, Request, key, lifetime, page, set_cookie, store};
 
 #[path = "../../cfm_waf/src/sha256.rs"]
