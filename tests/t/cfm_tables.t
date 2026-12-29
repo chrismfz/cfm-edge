@@ -85,7 +85,7 @@ our $HTTP = q{
                 local seen, n = {}, 0
                 for _ = 1, 200 do
                     local s = assert(ngx.socket.tcp())
-                    assert(s:connect("127.0.0.1", ngx.var.server_port))
+                    assert(s:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_4))
                     assert(s:send("GET /ban?" .. ip .. " HTTP/1.0\r\n\r\n"))
                     local pid, v = assert(s:receive("*a")):match("(%d+) (%-?%d+)\n$")
                     s:close()
@@ -100,6 +100,12 @@ our $HTTP = q{
             end
             return M
         end
+    }
+    # reuseport: the kernel deals the connections out by their port, so both workers get
+    # some; from one socket they may all go to the worker that has less to do
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 reuseport;
+        location = /ban { content_by_lua_block { ngx.say(ngx.worker.pid(), " ", require("tab").ban(ngx.var.args)) } }
     }
 };
 our $BAN = q{

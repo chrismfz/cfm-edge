@@ -257,6 +257,22 @@ EOF
     else
         bad "ngx_cfm: CFM's config does not have cfm_tables with its spare (NATIVE-TABLES.md, T4)"
     fi
+    # The Site Cache's policies (NATIVE-CACHE.md): one host with both tiers on.
+    SC=""
+    if grep -qE "^[[:space:]]*cfm_cache_policy[[:space:]]+$R/lib/site-cache\.policy[[:space:]]+spare=$R/spare/site-cache\.policy;" "$R/conf/nginx.conf"; then
+        # sc_put NUMBER VERSION
+        sc_put() {
+            local about rows
+            about="$1 $(date +%s)"; rows="$(printf 'h example.com %s 1 60 0\nend 1' "$2")"
+            printf 'CFMCACHE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$R/lib/site-cache.new"
+            chmod 0644 "$R/lib/site-cache.new"; mv "$R/lib/site-cache.new" "$R/lib/site-cache.policy"
+        }
+        sc_put 1 1758585600001
+        SC=1
+        ok "ngx_cfm: the Site Cache's policies are in place"
+    else
+        bad "ngx_cfm: CFM's config does not have cfm_cache_policy with its spare (NATIVE-CACHE.md)"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -552,6 +568,70 @@ if [ -n "${TAB:-}" ]; then
     rm -f "$R/spare/edge-tables.bin"
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     check "edge tables: no file, nobody refused" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
+
+# The Site Cache with cfm-edge's own rules deciding, through CFM's real configuration: the
+# Lua has no policy here (there is no daemon to give it one), so what is stored is cfm-edge's
+# doing. An origin whose every answer is another one shows what came from a copy.
+if [ -n "${SC:-}" ]; then
+    sc_tok="site-cache-check-of-this-run-only-0123456789"
+    printf 'return "%s"\n' "$sc_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    mkdir -p "$R/origin2/logs"
+    cat >"$R/origin2/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/origin2/nginx.pid;
+error_log $R/origin2/error.log;
+events {}
+http {
+    access_log off;
+    server {
+        listen 127.0.0.1:80;
+        listen 127.0.0.1:443 ssl;
+        ssl_certificate $R/lib/certs/selfsigned/fullchain.pem;
+        ssl_certificate_key $R/lib/certs/selfsigned/privkey.pem;
+        location / { return 200 "\$request_id\n"; }
+        location /ad { add_header Set-Cookie "_ga=1; path=/"; return 200 "\$request_id\n"; }
+        location /own { add_header Set-Cookie "PHPSESSID=1; path=/"; return 200 "\$request_id\n"; }
+        location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
+    }
+}
+EOF
+    if "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" 2>"$R/origin2/start.log"; then
+        sc_get() { curl -sk --max-time 8 --interface 127.0.0.77 --resolve example.com:9043:127.0.0.1 -H 'CF-Connecting-IP: 203.0.113.90' -H 'Accept-Encoding: gzip' "https://example.com:9043$1" "${@:2}" || true; }
+        # copy PATH...: "copy" when two requests for it get one answer, else "site"
+        sc_two() { local a b; a="$(sc_get "$@")"; b="$(sc_get "$@")"; if [ -z "$a" ] || [ -z "$b" ]; then echo none; elif [ "$a" = "$b" ]; then echo copy; else echo site; fi; }
+        sc_seen() { curl -s -m 5 -H "X-CFM-Token: $sc_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true; }
+        sc_native() { printf 'return { site_cache = true, micro_cache_enforce = true, site_cache_native = %s }\n' "$1" >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5; }
+        [ ! -e "$R/lib/lua/cfm_bridge_config.lua" ] || cp -p "$R/lib/lua/cfm_bridge_config.lua" "$R/bridge_config.before"
+        sc_native false
+        sc_lua="$(sc_two /lua)"; sc_st0="$(sc_seen)"
+        sc_native true
+        sc_a="$(sc_two /page)"; sc_ad="$(sc_two /ad)"; sc_own="$(sc_two /own)"; sc_priv="$(sc_two /private)"
+        sc_line="$(sc_get /ad -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
+        sc_in="$(sc_two /page -H 'Cookie: wordpress_logged_in_x=1')"; sc_auth="$(sc_two /page -H 'Authorization: x')"
+        # (a static file is stored at its second request)
+        sc_get /a.css >/dev/null; sc_css="$(sc_two /a.css)"
+        sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
+        sc_st="$(sc_seen)"
+        "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
+        rm -f "$R/lib/lua/cfm_bridge_config.lua"
+        [ ! -e "$R/bridge_config.before" ] || mv "$R/bridge_config.before" "$R/lib/lua/cfm_bridge_config.lua"
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    else
+        sed 's/^/        /' "$R/origin2/start.log"
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_st0=""
+    fi
+    echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
+    check "site cache: the Lua decides by default, and has no policy ($sc_lua)" test "$sc_lua" = site
+    check "site cache: the two are compared (native-stats)" \
+        bash -c 'grep -o "\"page\":{[^}]*}" <<<"$1" | grep -q "\"policy\":[1-9]"' _ "$sc_st0"
+    check "site cache: cfm-edge decides, and a page comes from its copy" test "$sc_a" = copy
+    check "site cache: so does one that sets an ad's cookie, and the cookie is gone" test "$sc_ad/$sc_line" = copy/0
+    check "site cache: never one that sets the site's own, nor a private one" test "$sc_own/$sc_priv" = site/site
+    check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
+    check "site cache: a static file does" test "$sc_css" = copy
+    check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

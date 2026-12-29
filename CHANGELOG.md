@@ -9,6 +9,12 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_cache_policy <path> [spare=<path>];`: the rules of CFM's Site Cache, answered by cfm-edge**
+  (NATIVE-CACHE.md, S1 and S2): which request may be served from a stored page or static file and
+  which answer may be stored, by the policies CFM's daemon writes. nginx stores and serves the
+  copies as before. CFM's Lua asks and compares, or with its `SITE_CACHE_NATIVE = 1` takes the
+  answer. Off unless the config says so. The next CFM's does, and **needs this cfm-edge**: upgrade
+  cfm-edge before it, or both together.
 - **`cfm_tables`: `spare=<path>`**, a second file for a daemon that cannot write the first (a full
   disk); the newer of the two is used. An old file is answered from again: a stopped daemon's bans
   stay until each one's end, its denies and policies for ten minutes. The next CFM, whose Lua no

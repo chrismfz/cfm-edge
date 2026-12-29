@@ -1,0 +1,5 @@
+h *.a.gr 1 1 60 0
+a x
+t foo*
+h b.gr 2 0 - 0
+end 2
