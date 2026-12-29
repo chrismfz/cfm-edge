@@ -1,0 +1,132 @@
+# Site Cache, decided by cfm-edge
+
+**Status, 2026-12-29: measured and planned. Nothing is built.** Piece 3 of the road to an edge
+without Lua (CFM `docs/ROADMAP.md` §9f).
+
+**In one line:** nginx keeps storing and serving the copies, as today; `ngx_cfm` decides, instead of
+CFM's Lua, what may be stored, for how long and when a copy is dropped. That also lifts the 5-minute
+limit, and lets a site's own changes empty its cache.
+
+What Site Cache is and why each of its rules exists: CFM's `docs/site-cache-design.md`. None of them
+is loosened here.
+
+## Measured, 2026-12-28, five nodes, read only
+
+The access logs of one rotation per node (1 to 24 hours), counted on the node. No address, name or URL
+left it. "People" and "bots" are told apart by a rough look at the user agent. Page tier: 40 host names
+have it on.
+
+| Node (hours) | Page requests of people | Served from a copy | A copy up to 5 min old | Up to 1 h | 5 min, then the old copy for up to 1 h while a new one is fetched |
+|---|---|---|---|---|---|
+| orion (10) | 27,868 | 15.3 % | 31.0 % | 50.9 % | 31.0 + 24.5 % |
+| titan (10) | 22,511 | 2.2 % | 10.6 % | 31.1 % | 10.6 + 25.8 % |
+| virgo (24) | 15,544 | 17.2 % | 26.9 % | 33.0 % | 26.9 + 7.8 % |
+| rigel (5) | 5,954 | 0.9 % | 5.8 % | 13.2 % | 5.8 + 8.7 % |
+| earth (1) | 369 | 3.0 % | 5.8 % | 9.7 % | 5.8 + 3.9 % |
+| **Together** | 72,246 | **10.4 %** | 21.6 % | 37.6 % | 21.6 + 19.9 % |
+
+The columns after the third replay the same requests against another lifetime. They are an upper
+bound: a page that may not be stored is counted as if it could.
+
+- **The buckets themselves cost almost nothing.** 37 s instead of 30 s gives 18.7 % instead of
+  17.9 % on orion, 3.2 instead of 3.0 on titan. **Their ceiling does:** nothing may live longer than 5 minutes.
+- **Bots are 63 % of the fetches** and ask for a URL once: 1 hour would serve 10 to 25 % of them.
+- **What a fetch costs:** half of people's take under 0.04 to 1.2 s, by node; on virgo one in ten takes
+  over 15 s.
+- **Pages outside the page tier:** about 637,000 requests of people in the same logs, against 72,000 in
+  it. 20 to 31 % of them repeat a URL within 5 minutes (logged-in visitors included, so
+  again an upper bound).
+- **Static tier:** 89 % of the requests for its sites are hits. 2.7 million requests were for sites
+  that do not have it on.
+
+**What a site's own changes would cost.** If each write to a site (its admin pages, the WordPress and
+WooCommerce REST API) emptied its cache:
+
+| Copies up to 1 h, people | Never emptied | Emptied on a write | And on an order |
+|---|---|---|---|
+| orion | 50.9 % | 50.4 % | 50.4 % |
+| titan (one shop writes ~1,550 times in 10 h) | 31.1 % | 25.6 % | 25.5 % |
+| virgo | 33.0 % | 33.0 % | 33.0 % |
+
+So a long lifetime that ends when the owner saves keeps most of its gain. This was one holiday-week
+Monday; the canary measures ordinary days.
+
+## What changes for the operator
+
+Kept as they are: the CLI, API, MCP and cfm-admin page, the hit and miss counts, the kill switches,
+off until a site turns it on, every stored setting.
+
+| | Today | Proposed |
+|---|---|---|
+| Lifetime | 5, 10, 30, 60, 90, 120, 300 s; anything else goes to the nearest | any, 5 s to 24 h |
+| When it ends | the next visitor waits for the site | optional: the old copy at once, the new one fetched behind (`stale`, at most N minutes) |
+| The owner saves a change | visitors see it when the copy ends | the site's copies go at once (`auto-purge`) |
+| Purge | the whole site, up to 60 s | the site in ~2 s; also one URL or a path prefix |
+| `www.` and bare name | two rows, which drift: one site has two different settings | one row covers both, unless a row of its own says otherwise |
+| Recipes | labels: the name changes nothing | presets that set real values (below) |
+| Paths | none | per site: a path never stored, or with its own lifetime |
+| Numbers | live totals of both tiers, lost on a restart | also per tier, people and bots, bytes and origin time saved, why a page was not stored; 30 days |
+| Which site to turn on | by feel | a list from the node's own traffic: what the site would gain, and rows whose site gets no traffic here any more |
+
+Presets, all editable: **Safe** (60 s, nothing old served), **Normal** (5 min, old copy up to 1 h,
+auto-purge), **Shop** (as Normal; also emptied by an order), **Long** (1 h, old copy up to 6 h,
+auto-purge). An existing site keeps its lifetime and gets none of this until someone turns it on.
+
+## The design
+
+- **nginx's own cache stays**: its files, zones, lock, `Vary` and LRU. A cache of our own would be new
+  code around every visitor's page for no gain.
+- **The policy** is one file the daemon writes, read as the edge tables are (`cfm_tables`: shared
+  memory, one copy per node). Not the same file: bans change it every few seconds.
+- **The request side** (`micro_decision`, the cookie rules, `static_gate`) becomes a pure Rust crate,
+  `cfm_cache`, run against the Lua's own fixtures, fuzzed. It answers: store or not, the key's
+  version, the lifetime, and why not.
+- **The answer side** is a header filter: the Set-Cookie rule, what may be stored, and the lifetime.
+  No nginx patch: `ngx_http_upstream_send_response()` sends the headers before it works out how long the copy is
+  valid, and keeps a `valid_sec` that is already set (read in 1.31.11; proven by a test first).
+  So seven locations and zones become one.
+- **Old copy while fetching.** CFM keeps nginx's background refresh off for pages for a reason: when the new answer may
+  not be stored (the page now sets a cookie, or is gone), the old copy would be served for as long as someone
+  asks. Here such an answer moves that URL's version, so its old copy is never found again. Until
+  that has a test, the window stays 0.
+- **Purge is still a version in the key**, never a walk over the disk: one per site, and one per purged URL
+  or prefix, kept as long as a copy may live.
+- **Auto-purge.** A POST, PUT, PATCH or DELETE to the admin or REST write paths of an app that is
+  known, with a login cookie or credential, that the site answered with success and not by sending it to its
+  login page. At most one per site in 10 s; one asked for sooner is done when they end, so the last save always counts. Someone who fakes it empties a cache; no page of anyone is shown to another.
+  **It does not see everything:** changes by cron, by command line, straight in the database, or
+  through `admin-ajax.php`, whose URL does not say what it did. So the lifetime is still the limit, with the time an old copy may be served added to it:
+  1 h 5 min for **Normal**, 7 h for **Long**.
+- **Counts** move into the module's shared memory and its status; the daemon reads them and keeps the
+  history.
+
+## Steps
+
+| Step | What | It is done when |
+|---|---|---|
+| **S1** | The crate and the policy file; the module answers next to the Lua, which decides | the same decision, reason and lifetime for every request compared on 8 nodes, and the same "may be stored" for every answer |
+| **S2** | The module decides, the Lua is behind it | hits and reasons as before; no page of a logged-in visitor in the cache (a test on a site of ours) |
+| **S3** | One zone, any lifetime, purge in seconds, one URL | the same settings give the same hits; a purge test on every node |
+| **S4** | Old copy while fetching, auto-purge, presets, one row per site, the new numbers | a canary on 2 to 3 sites, chosen by the operator, for a few ordinary days |
+| **S5** | The Lua goes (~1,000 lines, two shared dicts, six zones), with its record in CFM's `edge-native/` | |
+
+S1 and S2 are one deploy with a switch between them, S3 and S4 another.
+
+## What could go wrong
+
+| | |
+|---|---|
+| **One visitor sees another's page** | the only fault here that cannot be taken back. Every rule of the design's table (§4) keeps its test; in doubt the answer is "do not store". S1 compares before anything decides |
+| An owner does not see a change | auto-purge, the lifetime as the limit, purge of one URL; the preset says what it does not see |
+| A long lifetime and WordPress's one-time tokens | they live 12 h or more; the longest preset ends at 7 h, and a longer setting warns |
+| Fuller disks | copies live longer: the zone keeps its size limit and the 2 GB floor. All page zones together hold under 60 MB a node today |
+| The module fails | nothing is stored, sites are served as without a cache |
+
+**Turning it off:** `SITE_CACHE = 0` and `MICRO_CACHE_ENFORCE = 0`, as today; until S5 also a switch that
+gives the decision back to the Lua.
+
+## To decide
+
+1. May a site opt in to the old copy while the new one is fetched? Proposed: yes, off for existing sites.
+2. Auto-purge on by default for a **new** site with a lifetime over 1 minute? Proposed: yes.
+3. One row for `www.` and the bare name? Proposed: yes; two rows that exist stay two.
