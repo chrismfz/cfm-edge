@@ -558,7 +558,7 @@ fn not_reported_keeps_the_legs_order() {
     // no parser (cfm_body off): a hit before the leg it needs stands ...
     let r = |b: &'static [u8]| hits(&set, &mp(b, Body::Unread));
     assert_eq!(r(b"--b <?php"), "402:PHP_TAG;t=raw;o=4;past=0");
-    // ... and one after it does not: the Lua decides 402, 416 is answered
+    // ... and one after it does not: 402 is not reported, 416 is answered
     assert_eq!(r(b"--b push graphic-context"), "nr=402");
     assert_eq!(r(b"--b"), "nr=402");
     assert_eq!(

@@ -11,7 +11,7 @@ customer site, no address, no recipe for a gap.
 
 **Doing it again:** `make package deb bench-waf BASE_DIR=` (docker, CFM's checkout next to this one
 or `CFM_DIR=`, and another one as it was before the change), on a machine with nothing else to do.
-It takes about three minutes: first that the WAF says what it said (`tools/waf-verdict.py`), then what
+It takes several minutes: first that the WAF says what it said (`tools/waf-verdict.py`), then what
 a check costs, now and before (`tools/waf-speed.py`, which also holds the requests). Compare the
 columns of one run; the microseconds are of the machine it ran on. The sections up to 2026-12-29
 have the Lua in a column: no rule has one any more, so the tools do not compare with it either.
@@ -374,6 +374,32 @@ chunked, and handed over as a POST put back after a challenge), these rules by t
 difference but in the uploads that `NATIVE-WAF.md`, "How it ended", lists, in a body with its own delimiter in a
 file (420 blocks it), and of several files that hit, which one is named. The comparison found one mistake in
 the change itself, which no test of CFM's had seen (where the held blocks begin); it is fixed and tested there.
+
+## 2026-12-29: the last three rules without their Lua (501, 502, 512)
+
+**What:** as above, with CFM as it was that day in one column (the engine decided, the Lua of the rules that count
+stood behind it and was compared on one request in 64) and without any rule's Lua in the other. The same cfm-edge
+(engine 18) ran both. The machine was slower that hour than in the sections above: compare the columns only.
+
+| Request | without | before | change | Hit by |
+|---|---:|---:|---:|---|
+| GET | 17 µs | 17 µs | +1 % | - |
+| GET, 190-byte query | 24 µs | 24 µs | +1 % | - |
+| GET, 980 headers | 93 µs | 100 µs | -7 % | 609 |
+| login, 100 bytes | 80 µs | 80 µs | +1 % | 501 |
+| XML-RPC call, small | 62 µs | 77 µs | -19 % | 512 |
+| form, 2 KB | 146 µs | 144 µs | +2 % | - |
+| JSON, 38 KB | 498 µs | 522 µs | -5 % | - |
+| multipart, 300 parts | 514 µs | 474 µs | +8 % | - |
+| photo, 200 KB | 458 µs | 461 µs | -1 % | - |
+| a PHP file uploaded | 112 µs | 125 µs | -11 % | 402 |
+| PHP in a form | 41 µs | 45 µs | -10 % | 404 |
+
+**Nothing that can be told from the noise** (28 requests, -19 % to +8 %): since the engine decides, the Lua behind it
+cost only the sampled requests, and the first quartile leaves those out. What went is code, 1,300 lines of it.
+
+**The verdicts:** 9,398 to 16,217 requests a run on a running edge, bursts of logins from IPv4 and IPv6 clients among them, and
+480,000 random ones in an independent review: no difference.
 
 ## Earlier readings
 

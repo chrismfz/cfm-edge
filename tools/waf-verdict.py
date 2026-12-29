@@ -87,6 +87,7 @@ class Edges:
         self.control = [http.client.HTTPConnection("127.0.0.1", p, timeout=60) for p in ports]
         self.said = None
         self.count, self.rules, self.differ = collections.Counter(), collections.Counter(), []
+        self.burst = collections.Counter()
 
     def say(self, about):
         """What the next request's client and body are, where the wire cannot say it."""
@@ -121,11 +122,13 @@ class Edges:
         got = [self.ask(p, raw) for p in self.ports]
         if not all(g.startswith(b"HTTP/1.1 200") for g in got):
             self.count[what, "refused by nginx"] += 1
-            if len({g[9:12] for g in got}) != 1:
+            # nothing: the refusal was cut short. (A worker that died is in the edge's log.)
+            if len({g[9:12] for g in got if g}) != 1:
                 self.differ.append((what, raw[:200], got))
             return
         # the chunk's length and the time go
-        said = [re.sub(rb"^[0-9a-f]+\r\n[0-9.]+ ", b"", g.split(b"\r\n\r\n", 1)[1]) for g in got]
+        said = [re.sub(rb"^(?:[0-9a-f]+\r\n)?[0-9.]+ ", b"", (re.findall(rb"\r\nX-Said: ([^\r]*)", g) or g.split(b"\r\n\r\n", 1)[1:])[0])
+                for g in got]
         self.count[what, "compared"] += 1
         self.differ += [(what, raw[:600], (about.get("body") or b"")[:400], said[was][:400], said[now][:400])
                         for now, was in ((0, 1), (2, 3)) if said[was] != said[now]]
@@ -272,6 +275,7 @@ def uploads(e, seed, secs):
 def bursts(e):
     """What counts (501, 502's HEAD, 512), past its limit: a client on its own address, one that
     changes it inside its /64, two that share neither, and one on Jetpack's."""
+    before = collections.Counter(e.rules)
     form = [(b"User-Agent", BROWSER), (b"Content-Type", b"application/x-www-form-urlencoded")]
     kinds = [wire(b"POST", b"/wp-login.php", form, b"log=a&pwd=b"), wire(b"POST", b"/admin/index.php", form, b"username=a&password=b"),
              wire(b"HEAD", b"/wp-login.php", [(b"User-Agent", BROWSER), (b"Accept", b"*/*")]),
@@ -281,6 +285,7 @@ def bursts(e):
         for raw in kinds:
             for i in range(12):
                 e.compare("bursts", raw, {"ip": client(i), "peer": client(i)})
+    e.burst = e.rules - before
 
 
 def main():
@@ -305,7 +310,10 @@ def main():
     for d in e.differ[:8]:
         print("DIFFERS", *d, sep="\n   ")
     print(f"different: {len(e.differ)}")
-    if e.differ or not compared or not e.rules:
+    lost = [i for i in (b"501", b"502", b"512") if not e.burst[i]]
+    if lost:  # the same on both sides, and yet no answer
+        print("no burst was a hit of", b", ".join(lost).decode() + ": nothing counts here")
+    if e.differ or lost or not compared or not e.rules:
         sys.exit(1)
 
 

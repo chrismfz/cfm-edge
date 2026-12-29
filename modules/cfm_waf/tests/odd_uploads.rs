@@ -30,7 +30,8 @@ impl Drop for Server {
 }
 
 fn start() -> Server {
-    let port = 33000 + (std::process::id() % 12000) as u16;
+    // below the ports the system gives to connections (32768 on), one of which may be taken
+    let port = 10000 + (std::process::id() % 10000) as u16;
     let set = ["post_max_size=64M", "upload_max_filesize=64M", "max_file_uploads=1000", "max_input_vars=100000", "file_uploads=1", "display_errors=0"];
     let child = Command::new("php")
         .arg("-n")

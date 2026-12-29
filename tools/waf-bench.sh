@@ -39,6 +39,11 @@ for f in "$CFM/configs/lua/cfm_waf.lua" "$CFM/configs/cfm-waf.rules" "$BIN" "$BA
     [ -f "$f" ] || { echo "waf-bench: no $f" >&2; exit 2; }
 done
 
+if [ "$WHAT" = verdict ] && cmp -s "$BIN" "$BASE_BIN" && diff -rq "$CFM/configs/lua" "$BASE/configs/lua" >/dev/null \
+    && cmp -s "$CFM/configs/cfm-waf.rules" "$BASE/configs/cfm-waf.rules"; then
+    echo "waf-bench: the two checkouts have the same WAF, and the same cfm-edge runs both: nothing to compare" >&2; exit 2
+fi
+
 T="$(mktemp -d /tmp/cfm-waf-bench.XXXXXX)"
 chmod 0755 "$T"
 stop_all() {
@@ -65,7 +70,7 @@ http {
   access_log off; keepalive_requests 1000000; client_max_body_size 0; client_body_buffer_size 4m;
   large_client_header_buffers 8 64k; lingering_close off; underscores_in_headers on; ignore_invalid_headers off;
   cfm_waf_rules $cfm/configs/cfm-waf.rules; cfm_body on;
-  lua_package_path "$r/lua/?.lua;;"; lua_shared_dict cfm_waf 10m;
+  lua_package_path "$r/lua/?.lua;;"; lua_shared_dict cfm_waf 10m; lua_shared_dict cfm_metrics 1m;
   init_by_lua_block {
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
     ov = {}   -- what the driver says of the next request's client and body
@@ -115,7 +120,9 @@ http {
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
       for _, h in ipairs(hits or {}) do o[#o + 1] = h.waf_rule_id .. "=" .. h.reason .. "=" .. h.ttl .. "=" .. h.action end
-      ngx.say(string.format("%.1f ", t), table.concat(o, "|"))
+      local said = string.format("%.1f ", t) .. table.concat(o, "|")
+      if c.method == "HEAD" then ngx.header["X-Said"] = said end -- it has no body to say it in
+      ngx.say(said)
     } }
   }
 }
@@ -142,7 +149,8 @@ else
 fi
 
 # An engine that could not answer, or could not count, makes the numbers another thing's.
-grep -ahE '\[(error|crit|alert|emerg)\]|kind=waf_(parity|request_error)[^_]' "$T"/*/logs/e.log >"$T/bad" || [ $? = 1 ]
+# (what=body is no fault here: some recorded bodies are told as unread, so no engine reads them.)
+grep -ahE '\[(error|crit|alert|emerg)\]|kind=waf_(parity |request_error |no_answer what=(rules|request|gave_up) )' "$T"/*/logs/e.log >"$T/bad" || [ $? = 1 ]
 if [ -s "$T/bad" ]; then
     echo "waf-bench: $(wc -l <"$T/bad") lines in the edges' logs that should not be there, the first:" >&2
     head -8 "$T/bad" | cut -c1-300 >&2

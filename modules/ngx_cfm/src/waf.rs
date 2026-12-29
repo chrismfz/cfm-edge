@@ -9,8 +9,7 @@
 //! JSON, of an unknown `version` or of a newer `engine_min` loads no rule (a
 //! warn line says why); a rule this engine cannot run is left out
 //! (`not_loaded=` in the load line). The Lua asks `cfm_waf_loaded_v1` before it trusts a
-//! hit: of a rule left out its own twin decides, where it still has one (three have, since
-//! 2026-12-29), and else nobody does. The load line is at warn (nginx copies only warn and above to the
+//! hit: of a rule left out nobody says anything. The load line is at warn (nginx copies only warn and above to the
 //! stderr of `cfm-edge -t`, where CFM reads it), once per configuration load.
 //!
 //! Per request it keeps the body's first bytes ([`Capture`], in ngx_cfm's body
