@@ -698,6 +698,18 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
+    # A static file (cfm_flow, NATIVE-FLOW.md; an older CFM asks its Lua there): the same bans, by cfm-edge itself; and what is no
+    # read goes through cfm.lua, which says so in a header.
+    if grep -qE '^[[:space:]]*cfm_flow[[:space:]]+static[[:space:]]+@cfm_static_write;' "$R/conf/nginx.conf"; then
+        fl_get() { curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $1" -H 'Host: example.com' "${@:3}" "$2/a/style.css" | tr -d '\r' | grep -icE '^(HTTP/[0-9.]+ 403|cache-control: private, no-store$|x-cfm-edge-ban: 1$|x-cfm-action:)' || true; }
+        fl_got=""
+        for u in http://127.0.0.1:9080 https://127.0.0.1:9043; do
+            fl_got="$fl_got $(fl_get 203.0.113.10 "$u") $(fl_get 2001:db8::77 "$u") $(fl_get 203.0.113.11 "$u") $(fl_get 203.0.113.11 "$u" -d a=1)"
+        done
+        check "static files: a banned client gets cfm-edge's refusal, another the file, a POST goes through cfm.lua ($fl_got)" test "$fl_got" = " 4 4 0 1 4 4 0 1"
+        fl_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' | grep -oE '"[a-z_]+":(true|false|[0-9]+)' | sort | tr -d '"\n' || true)"
+        check "static files: counted ($fl_st)" test "$fl_st" = failed:0refused:4static:truewould_refuse:0writes:2
+    fi
     # the addresses, which cfm-edge alone answers for (in a CFM from before that, cfm_selfip.lua does); and a rule
     # that throttles is counted by cfm-edge
     if grep -qE '^[[:space:]]*cfm_throttle[[:space:]]+on;' "$R/conf/nginx.conf"; then

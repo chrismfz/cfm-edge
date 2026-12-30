@@ -111,6 +111,7 @@ a canary**.
   `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1` and `cfm_waf_decide_v1`) that
   panics costs its own answer, not the worker.
   So does one in the line of a request (`cfm_log`): that request has none.
+  `cfm_flow` (a static file's way, NATIVE-FLOW.md) catches its own too: that request gets CFM's `cfm.lua`.
   Everywhere else a panic still ends the worker, so nothing else may count on
   being caught, and a panic is a bug to fix wherever it is. `cfm_certs_shadow` (the certificate store,
   `NATIVE-CERTS.md`) is off unless set, like `cfm_body`, and answers handshakes

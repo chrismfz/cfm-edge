@@ -31,7 +31,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed|waf-corpus>..."
+usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed|waf-corpus|flow-speed>..."
 EL="${1:?$usage}"
 MODE="${2:?$usage}"
 shift
@@ -116,11 +116,11 @@ extra=""   # packages a test needs besides the common ones
 for t in "$@"; do
     case "$EL:$t" in
     *:smoke) ;;
-    *:cfm-conf|deb:waf-speed|deb:waf-verdict|deb:waf-corpus)
+    *:cfm-conf|deb:flow-speed|deb:waf-speed|deb:waf-verdict|deb:waf-corpus)
         # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
         [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
-        case "$t" in waf-*) extra="$extra python3" ;; esac
+        case "$t" in waf-*|flow-*) extra="$extra python3" ;; esac
         [ "$t" != waf-verdict ] || [ -n "${BASE_DIR:-}" ] || { echo "waf-verdict compares with BASE_DIR=, another cfm checkout" >&2; exit 2; }
         [ "$t" != waf-corpus ] || [ -n "${CORPORA:-}" ] || { echo "waf-corpus needs CORPORA= (tools/waf-corpora.sh)" >&2; exit 2; }
         [ -z "${BASE_DIR:-}" ] || [ -f "$BASE_DIR/configs/cfm-waf.rules" ] || { echo "BASE_DIR=$BASE_DIR is not a cfm checkout" >&2; exit 2; } ;;
@@ -202,6 +202,10 @@ for t in "$@"; do
                 fi
                 run "${own[@]}" -e ONLY -e SEED -e SECS -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
                     bash /src/tools/waf-bench.sh "${t#waf-}" /cfm ${BASE_DIR:+/base} || rc=1 ;;
+    flow-speed) base=(); [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
+                [ -z "${BASE_BIN:-}" ] || base+=(-e BASE_BIN=/base-edge -v "${BASE_BIN}:/base-edge:ro${Z}")
+                run "${own[@]}" -e ONLY -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
+                    bash /src/tools/flow-bench.sh /cfm ${BASE_DIR:+/base} || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
     esac
 done
