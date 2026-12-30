@@ -182,7 +182,7 @@ module can refuse by itself then, without a request reaching Lua.
 
 # The addresses left alone, and a client's key 
 
-**Status, 2026-12-30: A2 built, not deployed.** cfm-edge decides: the next CFM has neither `cfm_selfip.lua` (359 lines) nor
+**Status, 2026-12-30: done, on all 8 nodes since 19:50 (Athens).** cfm-edge decides: CFM has neither `cfm_selfip.lua` (359 lines) nor
 `cfm_ipkey.lua` (117) (its `edge-native/0019-addresses-uploads`). A1 ran on all 8 nodes from 2026-12-30 03:43 (Athens): 13.3 million answers
 compared in nine hours, none differed. They answered four questions about an address:
 
@@ -249,7 +249,11 @@ apart.
 | Left alone, IPv4 / IPv6 (cfm-edge: a proxy too, in the same answer) | 1,144 / 4,023 ns | 187 / 229 ns |
 | The counter's key, IPv4 / IPv6 | 314 / 7,323 ns | 176 / 478 ns |
 
-# The throttles (built 2026-12-29, not deployed)
+# The throttles
+
+**Status, 2026-12-30:** cfm-edge counts on all 8 nodes since 03:43 (Athens), and the next CFM has no counter of its own behind it (its
+`edge-native/0020-throttle-counters`). Tried on a node that day with a rule of 5 requests in 10 s: of three rounds of 8 requests, 5 were answered and 3 had 429
+each time.
 
 A traffic rule or a user-agent emergency rule can let only so many requests a window through. The daemon says
 which rule applies; the edge only counts. `cfm_throttle on;` gives cfm-edge a memory for that which all
@@ -257,7 +261,7 @@ workers share, and `cfm_throttle_v1` counts one request and says whether it may 
 
 - **The WAF's counter, in a memory of its own** (`modules/cfm_waf/src/rate.rs`, 576 KB), so a flood on a throttled site does
   not push out the counts of failed logins.
-- **cfm-edge decides at once, with CFM's Lua counter behind it** where cfm-edge does not count (an older one). There is nothing to
+- **cfm-edge decided at once, with CFM's Lua counter behind it** where cfm-edge did not count. There was nothing to
   compare: two counters whose windows begin at different moments never agree to the request.
 - **What changes:** a window opens with a client's first request, not at every tenth second. As before, close to two budgets
   can pass around the moment one ends. A budget over 3,595 a window is counted in shorter windows of the same rate.
