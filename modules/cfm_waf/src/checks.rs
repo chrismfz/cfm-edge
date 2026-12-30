@@ -403,7 +403,7 @@ fn of_whole(name: &str) -> Option<Check> {
         "xmlrpc_post" => (|r, _| login::xmlrpc_post(r), RPC, &[]),
         "xmlrpc_multicall" => (|r, _| login::xmlrpc_call(r, true), RPC, &[]),
         "xmlrpc_pingback" => (|r, _| login::xmlrpc_call(r, false), RPC, &[]),
-        "facts_past" => (|r, _| facts::past(r), At(Place::Facts, &["past=1"]), &[]),
+        "facts_past" => (|r, _| facts::past(r), At(Place::Facts, &["past=1", "!"]), &[]),
         "facts_disguise" => (|r, _| facts::disguise(r), At(Place::Facts, &["~mm", "!"]), &[]),
         "facts_glued" => (|r, _| facts::glued(r), At(Place::Facts, &["glued=1"]), &[]),
         "litespeed_cookie" => (|r, _| plugins::litespeed(r), At(Cookie, &["litespeed_hash=", "litespeed_role="]), &[]),

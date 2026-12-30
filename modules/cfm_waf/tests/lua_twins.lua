@@ -4,7 +4,8 @@
 -- tests/upload_cfm.rs: CFM's own functions, for the
 -- transforms and checks that are twins of them, or what they were (frozen_request.lua,
 -- frozen_body.lua, frozen_upload.lua, frozen_cve.lua, frozen_login.lua, and frozen_util.lua, which
--- these read with). CFM's own are its reader of a form's fields and the gates it keeps. Run by them with LuaJIT:
+-- these read with; the reader of a form's fields they all ask is frozen_fields.lua). CFM's own are the
+-- gates it keeps. Run by them with LuaJIT:
 --   luajit lua_twins.lua <a checkout of chrismfz/cfm>
 -- One `<name>\t<hex>` a line in, the value in hex (`nil`: none) out; a check's
 -- answer is 1 or 0, a rule's its tag.
@@ -52,6 +53,11 @@ local function inner(f, name)
   end
   error("no " .. name .. ": renamed? the checks of rules 402 and 415 have to follow")
 end
+-- the reader of the fields that CFM has no more, in front of what it has
+det = setmetatable(assert(loadfile(here .. "frozen_fields.lua"))(function(host)
+  return require("cfm_panel_hosts").is_proxy_panel_host(host) or false
+end), { __index = det })
+package.loaded["cfm_waf_detectors"] = det
 -- the detectors CFM has no more (`up.`, `gone.`, `logins.` and `frozen.` below)
 local up = assert(loadfile(here .. "frozen_upload.lua"))(det, inner)
 local short_echo = inner(up.detect_upload_content, "has_php_short_echo")
@@ -474,10 +480,38 @@ function checks.fields(s)
   end
   return table.concat(out, " ")
 end
--- the requests CFM keeps with what a real PHP registered of each: how many, and one
+-- tests/files.rs: the leave of rule 415 on WordPress's pages, and that of rule 333, as frozen_fields.lua
+-- has them: <n>:<bytes> each of method, raw_uri, query, cookie, nonce ("-": none), Content-Type, body
+function checks.leaves(s)
+  local v, at = {}, 1
+  while at <= #s do
+    local n, e = s:match("^(%d+):()", at)
+    v[#v + 1], at = s:sub(e, e + n - 1), e + n
+  end
+  local h = { ["content-type"] = v[6], cookie = v[4], ["x-wp-nonce"] = v[5] ~= "-" and v[5] or nil }
+  return bit[det.upload_chance_let_go(v[7], h, v[2], v[3], "www.example.com")]
+    .. bit[det.is_wp_all_import_upload(v[2]:match("^[^?]*"), v[1], v[3], v[7], h)]
+end
+-- fields::named: the names (a `,` between two) in front of the request, which is as for `fields`; those the
+-- body has, and the first one's value if every one is the same, as CFM's log-cfm.lua read them
+function checks.named(s)
+  local all, at = {}, 1
+  while at <= #s do
+    local n, e = s:match("^(%d+):()", at)
+    all[#all + 1], at = s:sub(e, e + n - 1), e + n
+  end
+  local ct, want, names, out = { unpack(all, 5) }, {}, {}, {}
+  for n in all[1]:gmatch("[^,]+") do want[n], names[#names + 1] = true, n end
+  local f = det.php_request_fields(all[2]:lower(), "", all[4], { ["content-type"] = #ct > 1 and ct or ct[1] }, want)
+  for i, n in ipairs(names) do if f[n] then out[#out + 1] = i end end
+  local v = f[names[1]]
+  for i = 2, v and #v or 0 do if v[i] ~= v[1] then v = nil break end end
+  return table.concat(out, ",") .. "=" .. (v and tohex(v[1]) or "-")
+end
+-- the requests CFM kept with what a real PHP registered of each: how many, and one
 local kept
 function checks.fields_kept(s)
-  kept = kept or dofile(arg[1] .. "/scripts/tests/fixtures/php_request_fields.lua")
+  kept = kept or dofile(here .. "fixtures/php_request_fields.lua")
   if s == "0" then return tostring(#kept) end
   local c = kept[tonumber(s)]
   local out = { tohex(c.method), tohex(c.query), tohex(c.ct), tohex(c.body) }

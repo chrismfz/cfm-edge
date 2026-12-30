@@ -1,4 +1,4 @@
 {"id": 418, "name": "rule_body_facts_past",
- "description": "PHP behind what CFM's Lua reads of a body, as cfm_body found it",
+ "description": "PHP past the first 32 KB of a body, or in an uploaded file, as cfm_body found it",
  "rev": 1, "tag": "PAST", "tags": ["WAF_PHP_WEBSHELL_BODY"], "engine_min": 14, "phase": "request",
  "where": [{"t": "request"}], "match": [{"op": "check", "v": "facts_past"}]}

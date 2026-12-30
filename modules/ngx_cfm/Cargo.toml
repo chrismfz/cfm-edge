@@ -28,7 +28,8 @@ ngx = { version = "=0.5.1", default-features = false, features = ["std"] }
 # calls is `extern "C"`, where one that arrives aborts the worker (the master
 # starts a new one). Only what the WAF answers the Lua catches its own before that:
 # the request rules, a rule each (cfm_waf/src/request.rs), for they run on every
-# request, and a fault there would let anyone end workers with a GET; and a body the
-# Lua holds (src/waf_body.rs). Nothing else is to rely on it.
+# request, and a fault there would let anyone end workers with a GET; a body the
+# Lua holds (src/waf_body.rs), and a hit's file and a form's names (src/waf_request.rs).
+# Nothing else is to rely on it.
 panic = "unwind"
 codegen-units = 1

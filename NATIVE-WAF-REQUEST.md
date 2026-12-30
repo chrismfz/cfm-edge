@@ -181,7 +181,7 @@ only then ask whether it should read otherwise. **A move never changes a rule.**
 
 ## 3. The fields PHP sees
 
-The Lua reader (`php_request_fields`) is checked against a real PHP: 414 recorded
+The Lua reader (`php_request_fields`, gone since engine 19) was checked against a real PHP: 414 recorded
 requests in CI, and a random run by hand. The native reader:
 
 - **reads the buffer the call was given**, also when `cfm_body` is off: the twin

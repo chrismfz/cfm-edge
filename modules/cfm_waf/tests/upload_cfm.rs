@@ -249,7 +249,12 @@ fn what_cfm_asked_of_the_facts() {
         assert!(a.unread.is_empty() && a.faults.is_empty(), "{a:?}");
         let mut all: Vec<String> = a.hits.iter().map(|h| format!("{}={}", h.id, h.tag)).collect();
         all.sort();
-        assert_eq!(all.join(" "), f[4], "{:?} {:?}", v[0].escape_ascii().to_string(), v[1].escape_ascii().to_string());
+        // but for 418's EARLY_…_FILE, which the Lua did not know: in front of what 418 only logged
+        let blocks = |w: &str| w.ends_with("_FILE") && !w.contains("_SG_");
+        let early = all.iter().any(|w| w.starts_with("418=EARLY_"));
+        all.retain(|w| !w.starts_with("418=EARLY_"));
+        let want: Vec<&str> = f[4].split(' ').filter(|w| !early || !w.starts_with("418=") || blocks(w)).filter(|w| !w.is_empty()).collect();
+        assert_eq!(all, want, "{:?} {:?}", v[0].escape_ascii().to_string(), v[1].escape_ascii().to_string());
         a.hits.iter().for_each(|h| *n.entry(h.id).or_insert(0) += 1);
         asked.push(("facts_cfm", asked_of(&v)));
         said.push(f[4]);

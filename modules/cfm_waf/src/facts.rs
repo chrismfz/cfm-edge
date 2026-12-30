@@ -18,7 +18,7 @@ struct Part<'a> {
     /// its name or its type says another format than its bytes
     other: bool,
     marks: Vec<&'a [u8]>,
-    /// those of them that end behind what CFM's Lua reads
+    /// those of them that end behind the first 32 KB of the body
     past: Vec<&'a [u8]>,
 }
 
@@ -196,9 +196,13 @@ fn facts<'a>(r: &Req<'_, 'a>) -> Option<Facts<'a>> {
     read(line)
 }
 
-/// Rule 418: PHP behind what CFM's Lua reads of a body.
+/// Rule 418: PHP behind what the rules on a body's bytes read of it, and in a file wherever it
+/// stands ([`early`]).
 pub fn past(r: &Req) -> Option<Said> {
-    let f = facts(r).filter(|f| f.past)?;
+    let f = facts(r)?;
+    if !f.past {
+        return early(&f);
+    }
     let editor = editor(r, &f);
     let mut logged = None;
     for p in &f.parts {
@@ -232,7 +236,15 @@ pub fn past(r: &Req) -> Option<Said> {
         }
         logged = logged.or(Some(said));
     }
-    logged.or_else(|| f.hidden.then(|| Said::tag("HIDDEN")))
+    // a file's is the clearer word than a field's
+    early(&f).or(logged).or_else(|| f.hidden.then(|| Said::tag("HIDDEN")))
+}
+
+/// PHP in a file with no mark of its own past the window: `EARLY_<mark>_FILE`. CFM asks it behind
+/// rules 402 and 415, whose block ends the check, so what it logs is what those let through.
+fn early(f: &Facts) -> Option<Said> {
+    let mark = f.parts.iter().filter(|p| p.file).find_map(|p| p.php(!p.binary(), |_| true))?;
+    Some(Said { tag: Cow::Owned(format!("EARLY_{}_FILE", mark.to_ascii_uppercase())), ..Said::tag("") })
 }
 
 /// Rule 419: a file that is not what it says it is.

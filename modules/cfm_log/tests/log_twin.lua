@@ -81,6 +81,19 @@ ngx.req = {
     return t
   end,
 }
+-- CFM's reader of a form is cfm-edge's own (cfm_waf_fields_v1): here the Lua it was, which cfm_waf's tests keep
+do
+  local reader = assert(loadfile(arg[0]:match("^(.*/)") .. "../../cfm_waf/tests/frozen_fields.lua"))(function() return false end)
+  require("cfm_waf_native_request").fields = function(body, names)
+    local want, list, has = {}, {}, {}
+    for n in names:gmatch("[^,]+") do want[n], list[#list + 1] = true, n end
+    local f = reader.php_request_fields("post", "", body, ngx.req.get_headers(1000), want)
+    for n, name in ipairs(list) do has[n] = f[name] and true or nil end
+    local all = f[list[1]]
+    for n = 2, all and #all or 0 do if all[n] ~= all[1] then all = nil break end end
+    return has, all and all[1]
+  end
+end
 local m = require "log-cfm"
 for l in io.lines() do
   req, sent, timers = {}, nil, {}

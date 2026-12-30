@@ -86,10 +86,21 @@ our $HttpConfig = <<'_EOC_';
             } cfm_waf_answer_t;
             int cfm_waf_request_v1(void *r, const cfm_waf_request_t *q, cfm_waf_answer_t *out);
             int cfm_waf_loaded_v1(const unsigned char *set, size_t len, unsigned int id);
+            typedef struct { uint32_t size, leave; cfm_waf_str_t name; } cfm_waf_upload_t;
+            int cfm_waf_upload_v1(void *r, const cfm_waf_request_t *q, uint32_t id, size_t at, cfm_waf_upload_t *out);
+            typedef struct { uint32_t size, reserved; uint64_t names; cfm_waf_str_t first; } cfm_waf_fields_t;
+            int cfm_waf_fields_v1(void *r, const unsigned char *body, size_t len, const unsigned char *names, size_t names_len, cfm_waf_fields_t *out);
         ]]
-        function ask(of)
-            local q, a = ffi.new("cfm_waf_request_t"), ffi.new("cfm_waf_answer_t")
-            q.size, a.size = of.size or ffi.sizeof(q), of.out or ffi.sizeof(a)
+        -- cfm_waf_fields_v1: what it returns, the names' bits and the first one's value
+        function fields(body, names, size)
+            local o = ffi.new("cfm_waf_fields_t")
+            o.size = size or ffi.sizeof(o)
+            local n = ffi.C.cfm_waf_fields_v1(base.get_request(), body, body and #body or 0, names, #names, o)
+            return n .. " " .. tonumber(o.names) .. " " .. (o.first.data ~= nil and ffi.string(o.first.data, o.first.len) or "nil")
+        end
+        local function given(of)
+            local q = ffi.new("cfm_waf_request_t")
+            q.size = of.size or ffi.sizeof(q)
             q.max_headers, q.body_budget = of.max or 0, of.budget or 0
             q.body_flags, q.body_read = of.flags or 0, of.read or 0
             q.client_flags = of.proxy or 0
@@ -97,6 +108,18 @@ our $HttpConfig = <<'_EOC_';
                 local v = of[k]
                 if v then q[k].data, q[k].len = ffi.cast("const unsigned char *", v), #v end
             end
+            return q
+        end
+        -- cfm_waf_upload_v1: what it returns, the leave and the name
+        function upload(of, id, at)
+            local q, o = given(of), ffi.new("cfm_waf_upload_t")
+            o.size, o.leave = of.out or ffi.sizeof(o), 9
+            local n = ffi.C.cfm_waf_upload_v1(base.get_request(), q, id, at, o)
+            return n .. " " .. o.leave .. " " .. (o.name.data ~= nil and ffi.string(o.name.data, o.name.len) or "nil")
+        end
+        function ask(of)
+            local q, a = given(of), ffi.new("cfm_waf_answer_t")
+            a.size = of.out or ffi.sizeof(a)
             local n = ffi.C.cfm_waf_request_v1(base.get_request(), q, a)
             local s = { tostring(n) }
             if n > 0 then
@@ -606,7 +629,7 @@ my $far = ("x" x 33000) . '<?php system($_GET[1]);';
  ::parts("/", [["a", "a.php", "\xff\xd8\xff\xe0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0"]]),
  ::post("/wp-admin/admin-ajax.php", "newcontent=$far"), ::post("/", "a=$far"), ::post("/thirteen", "a=$far"), ::post("/", "a=1")]
 --- response_body eval
-["1 418:PAST_PHP_TAG_FILE\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "1 419:DISGUISE\n", "0\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "0\n"]
+["1 418:PAST_PHP_TAG_FILE\n", "1 418:PAST_PHP_TAG_FIELD\n", "1 418:EARLY_PHP_TAG_FILE\n", "1 419:DISGUISE\n", "0\n", "1 418:PAST_PHP_TAG_FIELD\n", "0\n", "0\n"]
 --- no_error_log
 [error]
 
@@ -644,3 +667,123 @@ GET /t
 2 614:FAULT#1=2@1 nr:2
 1 nr:2
 --- expects_crit
+
+
+
+=== TEST 23: cfm_waf_upload_v1: the file of a hit, and WordPress's own upload
+--- http_config eval: $::HttpConfig
+--- config
+    client_body_buffer_size 64k;
+    access_by_lua_block {
+        ngx.req.read_body()
+        local b = ngx.req.get_body_data()
+        local q = this()
+        q.raw_uri, q.query, q.body, q.cookie = ngx.var.request_uri, ngx.var.args, b, ngx.var.http_cookie
+        local at = (b:find("<?", 1, true) or 0) - 1
+        ngx.say(upload(q, 415, at), " | ", upload(q, 401, 0), " | ", upload(q, 414, 0), " | ", upload(q, 426, #b))
+        ngx.exit(200)
+    }
+--- raw_requests eval
+my @wp = ("Cookie: wordpress_logged_in_1=a", "X-WP-Nonce: 0a1b");
+my $photo = [["post", undef, "1"], ["file", "a-1.jpg", "\xff\xd8\xff<?=x"]];
+[::parts("/wp-json/wp/v2/media/7/sideload", $photo, @wp), ::parts("/", [["file", "b.jpg", "x"], ["f", "s.PHP7", "x"]], @wp),
+ ::parts("/wp-json/wp/v2/media?rest_route=/x", $photo, @wp), ::parts("/wp-json/wp/v2/media", $photo, "X-WP-Nonce: 0a1b"),
+ ::parts("/", [["f", "a.zip", "PK\3\4" . "\0" x 22 . "\5\0\0\0a.php"]]), ::post("/", "a=1")]
+--- response_body eval
+["0 1 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n", "0 0 nil | 0 0 s.PHP7 | 0 0 nil | 0 0 nil\n",
+ "0 0 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n", "0 0 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n",
+ "0 0 nil | 0 0 nil | 0 0 a.php | 0 0 nil\n", "0 0 nil | 0 0 nil | 0 0 nil | 0 0 nil\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 24: cfm_waf_upload_v1: a call it does not know, and a caller without a body
+--- http_config eval: $::HttpConfig
+--- config
+    location = /t {
+        content_by_lua_block {
+            local q = { uri = "/", body = "x" }
+            local size = require("ffi").offsetof("cfm_waf_request_t", "body")
+            ngx.say(upload({ uri = "/", out = 8 }, 415, 0))
+            ngx.say(upload({ uri = "/", size = size }, 415, 0))
+            ngx.say(upload({ uri = "/" }, 401, 0), " ", upload(q, 414, 0), " ", upload(q, 415, 0))
+            local C = require("ffi").C
+            ngx.say(C.cfm_waf_upload_v1(nil, nil, 401, 0, nil))
+        }
+    }
+--- request
+GET /t
+--- response_body
+-2 9 nil
+-2 0 nil
+0 0 nil 0 0 nil 0 0 nil
+-2
+--- no_error_log
+[error]
+
+
+
+=== TEST 25: cfm_waf_fields_v1: which names a form carries, in the log phase too
+--- http_config eval: $::HttpConfig
+--- config
+    client_body_buffer_size 64k;
+    access_by_lua_block {
+        ngx.req.read_body()
+        local b = ngx.req.get_body_data() or ""
+        ngx.say(fields(b, "action,email,log"), " | ", fields(b, "email"), " | ", fields(nil, "a"), " ", fields(b, "a", 8))
+        ngx.exit(200)
+    }
+    log_by_lua_block { ngx.log(ngx.WARN, "logged: ", fields(ngx.req.get_body_data() or "", "action,email,log"), ";") }
+--- raw_requests eval
+[::post("/?log=1", "Email=a&action=x+y&action=x%20y"), ::parts("/", [["log", undef, "a"], ["email", "a.txt", "x"], ["action", undef, "1"], ["action", undef, "2"]]),
+ ::post("/", "{\"email\":1}", "application/json"), ::get("/")]
+--- response_body eval
+["0 3 x y | 0 1 a | -2 0 nil -2 0 nil\n", "0 5 nil | 0 0 nil | -2 0 nil -2 0 nil\n",
+ "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n", "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n"]
+--- error_log eval
+qr/logged: 0 (3 x y|5 nil|0 nil);/
+--- no_error_log
+[error]
+logged: -
+
+
+
+=== TEST 26: both on a kept connection: each request's own headers
+--- http_config eval: $::HttpConfig
+--- config
+    location = /t {
+        content_by_lua_block {
+            local sock = ngx.socket.tcp()
+            assert(sock:connect("127.0.0.1", ngx.var.server_port))
+            local form = '--x\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\n\r\nabc\r\n--x--\r\n'
+            for _, r in ipairs{ { "multipart/form-data; boundary=x", form, "0a" }, { "application/x-www-form-urlencoded", "email=1" },
+                                { "multipart/form-data; boundary=x", form }, { "multipart/form-data; boundary=x", form, "0b" } } do
+                assert(sock:send("POST /wp-json/wp/v2/media HTTP/1.1\r\nHost: t\r\nCookie: wordpress_logged_in_1=a\r\nContent-Type: " .. r[1]
+                    .. (r[3] and "\r\nX-WP-Nonce: " .. r[3] or "") .. "\r\nContent-Length: " .. #r[2] .. "\r\n\r\n" .. r[2]))
+                assert(sock:receiveuntil("\r\n\r\n"))()
+                assert(sock:receive("*l"))
+                ngx.say(assert(sock:receive("*l")))
+                assert(sock:receive(7) == "\r\n0\r\n\r\n")
+            end
+            sock:close()
+        }
+    }
+    location /wp-json/ {
+        client_body_buffer_size 64k;
+        content_by_lua_block {
+            ngx.req.read_body()
+            local q = this()
+            q.raw_uri, q.query, q.body, q.cookie = ngx.var.request_uri, ngx.var.args, ngx.req.get_body_data(), ngx.var.http_cookie
+            ngx.print(upload(q, 415, (q.body:find("abc", 1, true) or 1) - 1), " | ", fields(q.body, "email,file"), "\n")
+        }
+    }
+--- request
+GET /t
+--- response_body
+0 1 a.jpg | 0 0 nil
+0 0 nil | 0 1 1
+0 0 a.jpg | 0 0 nil
+0 1 a.jpg | 0 0 nil
+--- no_error_log
+[error]

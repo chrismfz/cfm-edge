@@ -55,6 +55,8 @@ check "exports the cfm_tables answers for FFI" bash -c "for f in ban revoked loc
 check "exports cfm_waf_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_v1"
 check "exports cfm_waf_request_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_request_v1"
 check "exports cfm_waf_body_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_body_v1"
+check "exports cfm_waf_upload_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_upload_v1"
+check "exports cfm_waf_fields_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_fields_v1"
 for f in cfm_log_compare_v1 cfm_upload_v1 cfm_throttle_v1 cfm_tables_addr_v1 cfm_tables_client_v1; do
     check "exports $f for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw $f"
 done
