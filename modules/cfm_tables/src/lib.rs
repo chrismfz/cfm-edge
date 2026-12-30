@@ -9,6 +9,7 @@
 //! An answer is [`Answer::NotReported`] when the file does not have the list, which is never
 //! "not listed".
 
+pub mod said;
 pub mod keys;
 pub mod uploads;
 

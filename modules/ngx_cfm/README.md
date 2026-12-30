@@ -477,6 +477,13 @@ always exist, and the module decides nothing from them (CFM's Lua may, where
 - A cfm-edge older than the directive refuses it at `-t`. `cfm edge geo on`
   writes it.
 
+## `cfm_flow`
+
+`cfm_flow static @writes;` (location only, never inherited; off without it) does for a static file what CFM's Lua did: the edge
+ban, `@writes` for what is no plain read, `$cfm_cache_skip` and `$cfm_cache_gen` by the site's policy. No Lua of the access phase runs for such a
+request. It needs `$cfm_upstream`, `$cfm_cache_skip` and `$cfm_cache_gen` in the configuration, and is nothing without `cfm_tables` and
+`cfm_cache_policy`: nobody is refused then, and nothing cached. `NATIVE-FLOW.md`, "Step 1".
+
 ## The clearance cookie (`cfm_clear`)
 
 `cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and

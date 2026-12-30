@@ -1,0 +1,143 @@
+# A request's way through the edge, natively
+
+What happens to a request is still decided by CFM's `cfm.lua`: whom to leave alone, whom to refuse, when to ask the WAF, the clearance and the
+daemon, when to challenge. It joins what cfm-edge already answers natively. This plan moves that into `ngx_cfm`, then the panel ports, and
+then lua-nginx-module leaves the build.
+
+**Status (2026-12-30): step 1 is built (`cfm_flow static`, `modules/ngx_cfm/src/flow.rs`), not deployed. The rest is a plan, with the
+measurements it rests on.**
+
+## What there is
+
+14,714 lines of Lua are left in CFM (`configs/lua`, comments included; 2026-12-30), and about 300 inside `cfm-edge.conf`.
+
+| Part | Lines | Who |
+|---|---:|---|
+| The WAF's shell: `cfm_waf*.lua` | 6,042; 1,500 since the verdict's Lua went, that night | `NATIVE-WAF-DECIDE.md`, and the excludes per site |
+| The flow: `cfm.lua`, `cfm_decision`, `cfm_cfg`, `cfm_bridge_cfg`, `cfm_filecache` | 3,417 | this plan |
+| What asks cfm-edge for it: `cfm_tables`, `cfm_clearance`, `cfm_cache`, `cfm_tlsfp`, `cfm_native`, `cfm_edgeban`, `cfm_fppolicy`, `cfm_rules`, `cfm_pcw`, `cfm_clamav`, `cfm_hostmatch`, `cfm_shdict` | 2,038 | goes with it: a native flow calls the Rust itself |
+| The panel ports: `cfm_panel`, `cfm_panel_tunnel`, `cfm_panel_hosts` | 2,109 | this plan, last |
+| Around them: `cfm_origin_ka`, `cfm_h3_config`, `cfm_stats`, `cfm_purge`, `cfm_certs` | 1,108 | this plan, one at a time |
+
+## What was measured (2026-12-30, evening, all 8 nodes)
+
+**Which way requests go.** The last 250,000 lines of each node's access log, weighted by its rate (413 requests/s together):
+
+| | Share |
+|---|---:|
+| Static files: a location of their own, a few lines of Lua (is the client banned, is it a read, may it come from the cache) | 48 % |
+| To the site, through `cfm.lua` | 33 % |
+| The edge's own pages (the challenge and its check) | 10 % |
+| Challenged | 6 % |
+| Refused | 2 % |
+
+**The CPU.** All workers of all nodes together use 0.8 of one core. On titan `perf` saw 1,311 samples in 45 s (3,500 requests): **LuaJIT
+7.6 %** of them, the rest cfm-edge itself with OpenSSL (53 %), the kernel (31 %), libc (8 %). What nginx does on the Lua's behalf is in the 53 % and
+cannot be told apart. So the Lua is of the order of a tenth of a core for the fleet.
+
+**The wait.** Of the GETs that go through `cfm.lua` to the site, 28 to 70 % (by node) take under 1 ms: mostly, the decision came from the edge's own copy. The others take 1 to
+2 ms on six nodes, 2 to 3 ms on the two with 72 cores. 0.2 to 1.1 % take over 5 ms. One question asked on its own, over the same socket: 0.4 to 0.5 ms (virgo); the
+daemon's handler has under 1 ms at its 99th percentile. The rest of the wait was not taken apart.
+
+**What does not run anywhere:**
+
+- The bypass for cPanel and webmail at the top (`cfm_panel_trusted_bypass`): no node's configuration sets its variables.
+- Lines logged at `info`: the edge logs from `warn` on. A blocked request's line is the one that is written: 39,000 and 60,000 on two nodes that day.
+- On the same two nodes: no error in the flow, none in the WAF's check, no request whose body could not be read. The daemon was counted as away 5 times, at its restarts.
+
+`ORIGIN_KEEPALIVE` is on on 7 of 8 nodes, and all three switches of the panel ports are at `enforce` on all 8: both have to move whole.
+
+## What it is for
+
+**An edge without Lua**: one language less in the way of every request, one place that says what happens to it, and no LuaJIT whose version, garbage
+collector and LTO rule the build has to follow. **Not speed**: there is about a tenth of a core to win.
+
+## How
+
+**From the front, not all at once.** nginx runs `ngx_cfm`'s access handler before the Lua's (lua-nginx-module puts its own last). So the native flow can take the first
+steps, end the requests that end there, and leave the others to `cfm.lua`, which then starts after them. Each step moves the border.
+The other way, a complete native flow behind a switch, would be 3,400 lines that run for the first time on one day.
+
+- The native handler says in a variable (`$cfm_flow`) what it did. `cfm.lua` returns at once for a request that is done, and skips the steps that were taken.
+- **`cfm_flow off | compare | on;`**, by location. `compare`: the native side works out its verdict and changes nothing; the Lua decides, and a difference is
+  counted and logged by step, without anything the client sent.
+- **By site first**: `on` can be limited to some hosts, so a step decides on one of the operator's own domains before it does for a node.
+- The steps themselves are a crate without nginx (`modules/cfm_flow`): facts in, verdict out, as `cfm_log` and `judge.rs`. It can be compared with the real `cfm.lua` on made-up
+  requests, by the hundred thousand.
+
+**The daemon still decides what it decides today.** The question, its address and its answer stay as they are, so either side can be the older one.
+What is new is who asks: a client in `ngx_cfm`, with connections it keeps, that never blocks a worker. The breaker (3 failures in a row, 3 s of rest) and
+"no answer lets it through" stay.
+
+**Nothing waits that need not.** Of the messages that only tell the daemon something, a visitor waits for each today. They go like the log's lines do. One
+stays in front of the answer: the mark of a challenged client, since the challenge page asks for it.
+
+**What is dead is not moved**: it goes first, in a change of its own.
+
+## Steps
+
+Each is built, compared, then on for one site, one node, eight; its Lua goes one release later, with its record in CFM's `edge-native/`.
+
+| | What | Requests that no Lua decides about then | Needs |
+|---|---|---|---|
+| 1 | **Static files, and what does not run.** The Lua of the static location; the dead bypass of `cfm.lua` goes. *Built: "Step 1" below* | 48 % | - |
+| 2 | **The first steps**: the bypass list with a site's lockdown, banned clients, the node's own addresses, `/.well-known/`, user agents under an emergency rule, a fingerprint's deny | a few % more, and all that is refused there | - |
+| 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice | - | - |
+| 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
+| 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
+| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header, the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
+| 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
+| 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
+
+1, 2, 3 and 6 do not touch the WAF's files.
+
+## Step 1: static files
+
+```nginx
+location ~* \.(css|js|…)$ { cfm_flow static @cfm_static_write; … }    # in both servers of CFM's configuration
+```
+
+A handler of the access phase, in this order: a banned client behind a trusted proxy is refused; what is not a GET, HEAD or OPTIONS, and a GET with
+`cfm_rt`, goes to the named location, where `cfm.lua` runs; the file may come from the cache where the site's policy says so.
+
+- **It decides at once**, with nothing to compare: each of the three answers was cfm-edge's own already (`cfm_tables`, `cfm_cache_policy`), and the Lua only
+  asked. `tests/t/cfm_flow.t` and `tests/cfm-conf.sh` ("static files") hold the rest.
+- **It ends the phase**, so the server's `cfm.lua`, which the location inherits, does not run. For that it puts itself behind all other access handlers (`deny`,
+  `auth_request`) and in front of the Lua's.
+- **A panic is caught**: that request gets `cfm.lua`, all of it, and is counted (`flow.failed` in the native status).
+- **A location inside such a one does not inherit it**, and there the Lua runs as anywhere.
+- **What the cache of static files does not see**: a file made for one visitor whose answer has neither `Set-Cookie` nor a private `Cache-Control` would be
+  given to others on a site with it on (accepted; CFM's `docs/site-cache-design.md`).
+- `SITE_CACHE = 0` is in the policy file for static files: CFM's daemon writes that none may be cached.
+- The header filter and the log phase still have their Lua, a few lines each: step 6.
+
+## It must not get slower
+
+Measured for each step, before it decides anywhere, and written into `BENCHMARKS.md`:
+
+- **In a container, both sides in one run** (`make bench-flow`, built with step 1): the same cfm-edge and the same requests, once by the Lua and once natively, through the whole edge with
+  a daemon and a site that answer at once. The CPU of a request, and how long it takes: a static file, a page, a page of a cleared visitor, a refused client, a POST.
+  **A kind of request that costs more than the Lua, beyond the noise of the run, stops the step** until it does not.
+- **On the nodes**, `tools/edge-cost.sh` before and after a deploy, at the same hour: CPU a request, and the wait in the flow. It is coarse, and shows
+  only a large mistake.
+- **The workers' memory**, as at every deploy.
+- **The hostile case too**: the longest path, the most headers, a daemon that does not answer.
+
+While a step is at `compare` both sides run, so a request costs more then. That is why it is `compare` for days and not for weeks.
+
+## What can go wrong
+
+- **A step that ends a request too early lets it past the WAF.** So the order is the crate's own and tested as such: a banned client is refused before every exemption
+  but the bypass list, and a site under lockdown exempts nobody.
+- **nginx's request flags cannot be read from Rust** (the bindings have them 2 bits off): what is needed of them is asked through nginx's functions or variables.
+- **Two waits in one handler** (a body, the daemon): the request can end in between. Both get cases in `tests/t` where the client leaves, and an ASan run.
+- **A panic ends a worker.** The flow is caught as the log line is: the request goes on to the Lua while there is one. What it does after that has to be
+  decided before step 5: today an error in `cfm.lua` lets the request through.
+- **The copy of answers and the kept POSTs** share one memory with 90 s and 64 MB today. Each gets its own, so that POSTs cannot push the answers out.
+- **The panel ports** are where a mistake locks people out of cPanel: last, and with a site's own login as the test.
+
+## To be decided by the operator
+
+1. **Neighbours in a private network.** A client that connects from 10/8, 172.16/12 or 192.168/16 passes without WAF and challenge
+   (CFM's `docs/ROADMAP.md`, open since 2026-11-19). Move it as it is, or narrow it to a list before step 2?
+2. **After step 5, an error in the flow itself:** let the request through, as today, or refuse it?

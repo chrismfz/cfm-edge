@@ -500,6 +500,56 @@ they were released that day.
   (above), 7 of 7 CRLF requests are said now (before 0), 9 of 24 of template injection (before 4, by rule 335) and 9 of 24
   server-side includes (before 0). The benign requests held up are the same 203 of 33,219 and 1 of 141.
 
+## 2026-12-30, night: what a request costs a node, before the flow moves
+
+**What:** the CPU of all of nginx's workers over 45 s, divided by the requests of the same 45 s: TLS, compression, the WAF, the Lua, everything. And
+how long a GET is in the flow (`cfm.lua`) before it goes to the site. The start for `NATIVE-FLOW.md`: `tools/edge-cost.sh`.
+
+**Where:** the 8 nodes, once, between 20:30 and 21:30 (Athens), cfm-edge 1.31.11-20261230.172809, cfm 2026.12.30-1.183052.
+
+| Node | Requests/s | CPU a request | Of a core | Static | GETs of the flow under 1 ms | The others, on average |
+|---|---:|---:|---:|---:|---:|---:|
+| orion | 77 | 1.63 ms | 12.5 % | 50 % | 42 % | 1.1 ms |
+| titan | 75 | 1.27 ms | 9.5 % | 51 % | 55 % | 1.0 ms |
+| rigel | 153 | 0.87 ms | 13.3 % | 77 % | 36 % | 1.2 ms |
+| mars | 52 | 2.65 ms | 13.9 % | 30 % | 39 % | 1.2 ms |
+| earth | 38 | 2.93 ms | 11.2 % | 33 % | 28 % | 1.3 ms |
+| qualityweb | 47 | 4.10 ms | 19.2 % | 43 % | 45 % | 2.0 ms |
+| virgo | 18 | 5.40 ms | 9.7 % | 26 % | 36 % | 2.1 ms |
+| speedhost | 11 | 1.01 ms | 1.1 % | 56 % | 80 % | 1.0 ms |
+
+Together 21,199 requests, 1.9 ms each, 0.9 of a core. LuaJIT was 7.6 % of the workers' CPU on titan (`perf`, 1,311 samples in 45 s, the same evening).
+
+**What it does not show:** 45 s are one moment, and what a request costs follows what is asked for (a node with few static files pays more). A change of
+a tenth of a millisecond drowns in that. It is there to catch a large mistake; whether the native side is slower is asked in a container, both sides in one run.
+
+## 2026-12-30, night: a static file without Lua
+
+**What:** the whole edge with CFM's real configuration, with `cfm_flow static` (`NATIVE-FLOW.md`, step 1) and as it was before, when a few lines of Lua
+decided there. The CPU of a request in nginx's worker.
+
+**Where:** `make bench-flow BASE_DIR=`, a Debian 13 container on a build machine with 4 cores (Xeon at 2.6 GHz), one cfm-edge (1.31.11, engine 22) for both
+sides. The site and the daemon answer at once.
+
+| Request | Now | Before | |
+|---|---:|---:|---:|
+| static file | 214 µs | 238 µs | −10 % |
+| static file, TLS | 1239 µs | 1271 µs | −2 % |
+| static file, from the cache | 98 µs | 141 µs | −30 % |
+| static file, a banned client | 62 µs | 80 µs | −22 % |
+| POST to a static file's name | 537 µs | 556 µs | −3 % |
+| page, the daemon asked | 1615 µs | 1610 µs | 0 % |
+| page, the daemon's answer kept | 1508 µs | 1493 µs | +1 % |
+| page, a banned client | 148 µs | 173 µs | −15 % |
+| page, refused by the daemon | 505 µs | 519 µs | −3 % |
+| form, 2 KB | 1836 µs | 1843 µs | 0 % |
+
+**20 to 40 µs less for a static file.** Two runs before it said the same of the first and the third row (−10 and −11 %, −24 and −21 %). Pages did not change, so what they
+show is the noise: up to 3 % in most rows, up to 15 % either way in "page, a banned client".
+
+**What it does not show:** what a node saves. With TLS to the site, as most are asked, most of the time is that handshake; and the header filter's Lua still runs for
+every request.
+
 ## Earlier readings
 
 | Date | What | Result |

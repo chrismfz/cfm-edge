@@ -1,0 +1,92 @@
+#!/bin/bash
+# flow-bench.sh /path/to/cfm [/path/to/another-cfm] — what a request costs the whole edge, with CFM's real configuration and
+# Lua, now and before a change (NATIVE-FLOW.md "It must not get slower"; BENCHMARKS.md).
+#
+# `make bench-flow BASE_DIR=…` runs it in a Debian container without a network (tools/container-build.sh); never on a node:
+# it wants the CPU to itself, and ports 80 and 443. BASE_BIN=/path/to/cfm-edge: that binary runs the other checkout, for a
+# change that needs a new cfm-edge.
+#
+# Each side is an edge of its own, one worker. In place of CFM's daemon and of the site there is an nginx that answers at
+# once, so what is measured is the edge's. The time is the CPU of its worker, from /proc.
+#
+# ONLY='static;page'  only the requests with one of these in their name
+#
+# It FAILS when a request is not answered as it should be, or an edge logs an error.
+set -euo pipefail
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
+CFM="${1:?usage: $0 /path/to/cfm [/path/to/another-cfm]}"
+BASE="${2:-}"
+BIN="${BIN:-/usr/sbin/cfm-edge}"
+BASE_BIN="${BASE_BIN:-$BIN}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for f in "$CFM/configs/cfm-edge.conf" ${BASE:+"$BASE/configs/cfm-edge.conf"} "$BIN" "$BASE_BIN"; do
+    [ -f "$f" ] || { echo "flow-bench: no $f" >&2; exit 2; }
+done
+T="$(mktemp -d /tmp/cfm-flow-bench.XXXXXX)"
+chmod 0755 "$T"
+stop_all() {
+    for p in "$T"/*/pid; do [ -s "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
+    rm -rf "$T"
+}
+trap 'stop_all || true' EXIT
+group="$(id -gn nobody)"
+aff() { if [ "$(nproc)" -ge 4 ]; then echo "worker_cpu_affinity $1;"; fi; }
+pin=(); [ "$(nproc)" -lt 4 ] || pin=(taskset -c 1)
+
+mkdir -p "$T/site/logs" "$T/pem"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=www.example.gr" -keyout "$T/pem/privkey.pem" -out "$T/pem/fullchain.pem" 2>/dev/null
+# The site, and the daemon: it allows everybody but one host.
+cat >"$T/site/n.conf" <<N
+user nobody $group; worker_processes 1; pid $T/site/pid; error_log $T/site/logs/e.log warn; $(aff 1000)
+events { worker_connections 4096; }
+http {
+  access_log off; keepalive_requests 1000000; client_max_body_size 0;
+  map \$arg_host \$said { default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}'; "~^refused" '{"clrrv":0,"ip_action":"block","vhost_action":"allow"}'; }
+  server { listen 127.0.0.1:80; listen 127.0.0.1:443 ssl; ssl_certificate $T/pem/fullchain.pem; ssl_certificate_key $T/pem/privkey.pem;
+    location / { add_header Cache-Control "max-age=600"; default_type text/css; return 200 "body{color:#123456}\n"; } }
+  server { listen unix:$T/daemon.sock; default_type application/json;
+    location = /nginx/decision { return 200 \$said; }
+    location = /nginx/ippolicy { return 200 '{"action":"","armed":false,"ttl":30}'; }
+    location = /nginx/waf/excludes { return 200 '{"entries":[]}'; }
+    location / { return 200 '{}'; } }
+}
+N
+"$BIN" -p "$T/site" -c "$T/site/n.conf"
+
+# edge NAME PLAIN TLS BIN CFM
+edge() {
+    local r="$T/$1" plain="$2" tls="$3" bin="$4" cfm="$5"
+    mkdir -p "$r"/{conf,logs,lib/lua,lib/nginx,lib/certs/selfsigned,run,cache}
+    cp "$T"/pem/*.pem "$r/lib/certs/selfsigned/"
+    cp "$cfm"/configs/lua/*.lua "$r/lib/lua/"
+    cp /etc/cfm-edge/mime.types "$cfm/configs/challenge_waf_bypass.conf" "$cfm/configs/cfm-waf.rules" "$cfm/configs/trusted_proxies.conf" "$r/conf/"
+    # a visitor who is not this machine: what 127.0.0.77 sends is of the address it names, as from Cloudflare
+    echo 'set_real_ip_from 127.0.0.77;' >>"$r/conf/trusted_proxies.conf"
+    echo "cfm_waf_rules $r/conf/cfm-waf.rules;" >"$r/conf/cfm-waf.conf"
+    echo 'cfm_body on;' >"$r/conf/cfm-body.conf"
+    : >"$r/conf/cfm-panel-listeners.conf"
+    echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
+    echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
+      post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
+    python3 -I "$HERE/flow-speed.py" files "$cfm/scripts/tests/fixtures/edge_tables.bin" "$r/lib"
+    local paths=(-e "s#/var/run/cfm/cfm_nginx.sock#$T/daemon.sock#g" -e "s#/var/lib/cfm/#$r/lib/#g" -e "s#/run/cfm/#$r/run/#g")
+    sed -i "${paths[@]}" "$r"/lib/lua/*.lua
+    sed "${paths[@]}" -e "s#/etc/cfm-edge/#$r/conf/#g" -e "s#/var/log/cfm-edge/#$r/logs/#g" -e "s#/var/cache/nginx/#$r/cache/#g" \
+        -e "s#^user cfm;#user nobody $group; pid $r/pid; $(aff 0100)#" -e 's#^worker_processes .*#worker_processes 1;#' \
+        -e '/^worker_rlimit_nofile /d' -e "s#listen 9080;#listen 127.0.0.1:$plain;#" -e "s#listen 9043 ssl;#listen 127.0.0.1:$tls ssl;#" -e '/listen 9043 quic/d' \
+        "$cfm/configs/cfm-edge.conf" >"$r/conf/nginx.conf"
+    chown -R nobody "$r/lib/nginx" "$r/cache" "$r/run"
+    "$bin" -p "$r" -c "$r/conf/nginx.conf"
+}
+edge now 19080 19043 "$BIN" "$CFM"
+[ -z "$BASE" ] || edge before 29080 29043 "$BASE_BIN" "$BASE"
+for r in "$T"/*/; do
+    for _ in $(seq 50); do [ -s "$r/pid" ] && break; case "$r" in */pem/) break ;; esac; sleep 0.1; done
+done
+sleep 2.5   # both have read the daemon's files
+"${pin[@]}" python3 -I "$HERE/flow-speed.py" run "$T/now/pid" 19080 19043 ${BASE:+"$T/before/pid" 29080 29043}
+# (nobody listens for the log's lines, and there is no site's certificate)
+said="$(cat "$T/now/logs/error.log" ${BASE:+"$T/before/logs/error.log"} | awk '/\[(error|crit|alert|emerg)\]/ && !/ingest\.sock|cfm_certs_/' )"
+if [ -n "$said" ]; then
+    head -5 <<<"$said"; echo "flow-bench: an edge logged this" >&2; exit 1
+fi

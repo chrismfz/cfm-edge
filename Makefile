@@ -128,7 +128,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-geo fuzz-fp fuzz-log fuzz-syn fuzz-waf test-rust bench-waf waf-corpus
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-geo fuzz-fp fuzz-log fuzz-syn fuzz-waf test-rust bench-waf bench-flow waf-corpus
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -306,6 +306,9 @@ cfm-conf-el8 cfm-conf-el9 cfm-conf-el10: ## CFM's real edge config + Lua on that
 # A measurement, not a gate: nothing else runs it, and the machine should be quiet.
 bench-waf: ## CFM's WAF check on the .deb in dist/deb: with BASE_DIR= (another cfm checkout) the same verdicts, then the times (BENCHMARKS.md; CFM_DIR=, BASE_BIN=, ONLY=, SEED=, SECS=)
 	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb $(if $(BASE_DIR),waf-verdict) waf-speed
+
+bench-flow: ## What a request costs the whole edge with CFM's real configuration, on the .deb in dist/deb: with BASE_DIR= (another cfm checkout) now and before (BENCHMARKS.md; CFM_DIR=, BASE_BIN=, ONLY=)
+	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb flow-speed
 
 # What the WAF catches of labelled attacks, and what it holds up that is none (docs/waf.md in cfm).
 waf-corpus: ## BlazeHTTP's and GoTestWAF's labelled requests against CFM's WAF on the .deb in dist/deb (fetched once; go; CFM_DIR=, BASE_DIR= / BASE_BIN= names what changed, CORPUS=blazehttp|gotestwaf, OUT_DIR=)

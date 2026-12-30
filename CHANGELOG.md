@@ -9,6 +9,9 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_flow static @writes;`: a request for a static file is decided by cfm-edge itself** (NATIVE-FLOW.md, step 1): the edge ban of a client behind a
+  trusted proxy, what is no plain read, and whether the file may come from the Site Cache. CFM's Lua did it. **The next CFM needs this cfm-edge**: upgrade it first.
+- `make bench-flow`: what a request costs the whole edge with CFM's real configuration, now and before a change; `tools/edge-cost.sh`: the same of a node.
 - **Native WAF engine 19: CFM's Lua needs no reader of a form of its own** (NATIVE-WAF.md, "Engine 19"). `cfm_waf_upload_v1` says of a
   hit on an uploaded file what the file is called and whether it is WordPress's own media upload; `cfm_waf_fields_v1` which of some names a form carries; rule 333 lets WP All Import's upload go by
   itself. **The next CFM needs this cfm-edge**: upgrade it first.

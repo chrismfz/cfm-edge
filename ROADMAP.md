@@ -313,6 +313,9 @@ it): measured and planned 2026-12-29, `NATIVE-CACHE.md`. Not built.
 **Native log line** (the line of each request that CFM's daemon lives on, `log-cfm.lua`): made and sent by `cfm_log`, 2026-12-30,
 `NATIVE-LOG.md`.
 
+**Native flow** (what happens to a request: CFM's `cfm.lua`, the question to the daemon, the panel ports; then lua-nginx-module leaves the
+build): measured and planned 2026-12-30, `NATIVE-FLOW.md`. Not built.
+
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
 cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`
