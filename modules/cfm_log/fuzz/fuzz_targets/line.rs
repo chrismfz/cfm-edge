@@ -1,6 +1,6 @@
 //! Any bytes as what a client and a site send: a line of its columns, and nothing of theirs that ends one early.
 #![no_main]
-use cfm_log::{differences, line, Request};
+use cfm_log::{line, Request};
 use libfuzzer_sys::fuzz_target;
 
 struct Req<'a> {
@@ -66,6 +66,4 @@ fuzz_target!(|d: &[u8]| {
             assert!(ext.starts_with(b"{\"") && ext.ends_with(b"}") && ext.iter().all(ok));
         }
     }
-    assert!(differences(&l, &l).is_empty());
-    differences(&l, d);
 });

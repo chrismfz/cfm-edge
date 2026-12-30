@@ -6,7 +6,7 @@ description = "The line cfm-edge reports of a request to CFM's daemon"
 license = "MIT"
 publish = false
 
-# Run its tests with `cargo test` here; with CFM_WAF_LUA=<a checkout of chrismfz/cfm> they ask CFM's Lua too.
+# Run its tests with `cargo test` here.
 [lib]
 crate-type = ["rlib"]
 

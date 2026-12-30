@@ -173,6 +173,8 @@ pub struct MainConf {
     pub throttle_set: bool,
     /// `cfm_uploads` (uploads.rs); empty when absent
     pub uploads: ngx_str_t,
+    /// `cfm_log` (log.rs)
+    pub log: crate::log::Conf,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
@@ -210,6 +212,7 @@ impl Default for MainConf {
             throttle: ptr::null_mut(),
             throttle_set: false,
             uploads: crate::uploads::unset(),
+            log: Default::default(),
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),

@@ -14,10 +14,11 @@ Fixed / Hardened / Security / Removed**.
   itself. **The next CFM needs this cfm-edge**: upgrade it first.
 - **Rule 418 also names PHP that `cfm_body` found in any uploaded file** (`EARLY_…_FILE`, which CFM only logs): a second reading next to
   402's and 415's. It costs nothing, for `cfm_body` has read the file already.
+- **`cfm_log <socket>;`: cfm-edge sends CFM's daemon the line of each request** (NATIVE-LOG.md), which a Lua module did. It keeps the lines while the
+  daemon restarts, up to 2 minutes and 4 MB a worker. Off without the directive; the next CFM's config has it, and **needs this
+  cfm-edge**. An older CFM goes on with its Lua.
 - **A twin in Rust of CFM's decision on the WAF's hits** (`modules/cfm_waf/src/judge.rs`, NATIVE-WAF-DECIDE.md): which rule counts, what it does, and
   which one heads it. Only its tests use it: CFM's Lua decides as before.
-- **cfm-edge makes the line that CFM's daemon gets of each request** (`cfm_log_compare_v1`; NATIVE-LOG.md): CFM's Lua still sends its own, and
-  compares the two. Nothing else changes.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
   that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
   knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.

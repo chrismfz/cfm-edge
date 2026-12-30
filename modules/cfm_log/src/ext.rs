@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::{crc32, has, plain, some, space, trim_start, Request};
+use crate::{crc32, has, plain, some, space, trim_start, Request, Tls};
 
 struct Object(Vec<u8>);
 
@@ -279,8 +279,9 @@ fn proxied(r: &dyn Request) -> Object {
     o
 }
 
-fn direct(r: &dyn Request) -> Object {
+fn direct(r: &dyn Request) -> (Object, Option<Tls>) {
     let mut o = Object(Vec::new());
+    let mut tls = None;
     let bits = browser_bits(r);
     if bits > 0 {
         o.number("sf", bits);
@@ -298,11 +299,16 @@ fn direct(r: &dyn Request) -> Object {
                 _ => {}
             }
         }
-        if let Some(j) = some(r, "cfm_ja4").and(some(r, "cfm_ja4n")).filter(|j| ja4n(j)) {
+        let j = some(r, "cfm_ja4").and(some(r, "cfm_ja4n")).filter(|j| ja4n(j));
+        let q = r.var("cfm_qtp").filter(|q| j.is_some() && qtp(q));
+        if let Some(j) = j {
             o.word("j", j.to_vec());
-            if let Some(q) = r.var("cfm_qtp").filter(|q| qtp(q)) {
-                o.word("qt", q.to_vec());
-            }
+        }
+        if let Some(q) = q {
+            o.word("qt", q.to_vec());
+        }
+        if r.var("https") == Some(b"on") {
+            tls = Some(Tls { ja4: j.is_some(), qtp: q.is_some() });
         }
         if let Some(v) = r.var("cfm_tls_rtt").filter(|v| rtt(v)) {
             o.word("rtt", v.to_vec());
@@ -330,16 +336,16 @@ fn direct(r: &dyn Request) -> Object {
         page_hints(r, &mut o);
     }
     cache(r, &mut o);
-    o
+    (o, tls)
 }
 
-pub fn column(r: &dyn Request) -> Option<Vec<u8>> {
+pub fn column(r: &dyn Request) -> (Option<Vec<u8>>, Option<Tls>) {
     let (peer, addr) = (some(r, "realip_remote_addr"), some(r, "remote_addr"));
     let relayed = peer.is_some() && addr.is_some() && peer != addr;
-    let mut o = if relayed { proxied(r) } else { direct(r) };
+    let (mut o, tls) = if relayed { (proxied(r), None) } else { direct(r) };
     if o.0.is_empty() {
-        return None;
+        return (None, tls);
     }
     o.0.push(b'}');
-    Some(o.0)
+    (Some(o.0), tls)
 }

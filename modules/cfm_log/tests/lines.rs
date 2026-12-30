@@ -1,9 +1,6 @@
-//! The line next to CFM's own (`log_twin.lua` runs its `log-cfm.lua`), on requests made of the pieces that file looks for.
-//! Without `CFM_WAF_LUA=<a checkout of chrismfz/cfm>` only that no request ends it.
-use cfm_log::{differences, line, Request};
+//! The line of made-up requests is the one that CFM's Lua made of them, while there was one.
+use cfm_log::{line, Request};
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 type Lines = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -248,80 +245,48 @@ fn made_up(g: &mut Gen) -> Req {
     r
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|c| format!("{c:02x}")).collect()
+/// Any 64 bits of a hundred lines (FNV-1a).
+fn sum(lines: &[Vec<u8>]) -> u64 {
+    lines.iter().flatten().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// The request as `log_twin.lua` reads it.
-fn spelled(r: &Req) -> String {
-    let lines = |l: &Lines| l.iter().flat_map(|(k, v)| [&k[..], b"\x02", v, b"\x01"].concat()).collect::<Vec<u8>>();
-    let mut s: Vec<String> = r.vars.iter().map(|(k, v)| format!("{k}={}", hex(v))).collect();
-    s.push(format!("%headers={}", hex(&lines(&r.headers))));
-    s.push(format!("%answer={}", hex(&lines(&r.answer))));
-    s.push(format!("%args={}", hex(&r.args)));
-    s.extend(r.body.iter().map(|b| format!("%body={}", hex(b))));
-    s.extend(r.unstorable.iter().map(|b| format!("%unstorable={}", hex(b))));
-    s.join("\t") + "\n"
-}
-
-fn of_lua(all: &[Req]) -> Option<Vec<Vec<u8>>> {
-    let cfm = std::env::var("CFM_WAF_LUA").ok()?;
-    let mut child = Command::new("luajit")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/log_twin.lua"))
-        .arg(cfm)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("CFM_WAF_LUA is set but `luajit` does not run");
-    let input: String = all.iter().map(spelled).collect();
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output().unwrap();
-    let _ = writer.join();
-    assert!(out.status.success(), "log_twin.lua failed");
-    let unhex = |l: &str| (0..l.len()).step_by(2).map(|i| u8::from_str_radix(&l[i..i + 2], 16).unwrap()).collect();
-    Some(String::from_utf8(out.stdout).unwrap().lines().map(unhex).collect())
-}
-
+/// 40,000 requests made of the pieces the line looks for: each line as CFM's `log-cfm.lua` made it, on 2026-12-30, its last day.
+/// `tests/lines.txt` has the first 300 whole, `tests/sums.txt` a number for each hundred. A line that is to be another from
+/// now on is recorded with `CFM_LOG_RECORD=1`; look at what that changes in `lines.txt` first.
 #[test]
-fn as_the_lua_does() {
-    let n: u64 = std::env::var("CFM_LOG_N").map_or(40_000, |n| n.parse().unwrap());
-    let round: u64 = std::env::var("CFM_LOG_ROUND").map_or(0, |n| n.parse().unwrap());
-    let one = |seed: u64| {
-        let seed = seed + 4 * round;
-        let mut g = Gen(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
-        let all: Vec<Req> = (0..n / 4).map(|_| made_up(&mut g)).collect();
-        let ours: Vec<Vec<u8>> = all.iter().map(|r| { let mut l = Vec::new(); line(r, &mut l); l }).collect();
-        let Some(theirs) = of_lua(&all) else { return [0; 3] };
-        assert_eq!(ours.len(), theirs.len());
-        let mut seen = [0; 3];
-        for ((r, a), b) in all.iter().zip(&ours).zip(&theirs) {
-            assert!(a == b, "{:?}\nours   {}\ntheirs {}\n{r:?}", differences(a, b), a.escape_ascii(), b.escape_ascii());
-            for (i, c) in a.split(|&c| c == b'\t').skip(14).enumerate() {
-                seen[i] += usize::from(c != b"-");
-            }
-        }
-        seen
+fn as_the_lua_did() {
+    let mut g = Gen(0x9e37_79b9_7f4a_7c15);
+    let mut seen = [0; 4];
+    let made = |r: &Req| {
+        let mut l = Vec::new();
+        let tls = line(r, &mut l);
+        (l, tls)
     };
-    let seen = std::thread::scope(|s| {
-        let all: Vec<_> = (1..=4).map(|i| s.spawn(move || one(i))).collect();
-        all.into_iter().map(|t| t.join().unwrap()).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
-    });
-    println!("{n} requests: {seen:?} with a login's, a form's, the readings' column");
-    if std::env::var("CFM_WAF_LUA").is_ok() {
-        assert!(seen.iter().all(|&s| s > n as usize / 100), "{seen:?}");
+    let mut lines = Vec::new();
+    for _ in 0..40_000 {
+        let (l, tls) = made(&made_up(&mut g));
+        for (i, c) in l.split(|&c| c == b'\t').skip(14).enumerate() {
+            seen[i] += usize::from(c != b"-");
+        }
+        seen[3] += usize::from(tls.is_some_and(|t| t.ja4));
+        lines.push(l);
     }
-}
-
-#[test]
-fn what_differs() {
-    let a = b"1\tip\th\t-\t{\"sf\":1,\"cr\":2}\n";
-    assert!(differences(a, a).is_empty());
-    let l = |ext: &str| ["x"; 16].join("\t") + "\t" + ext + "\n";
-    let d = |a: &str, b: &str| differences(l(a).as_bytes(), l(b).as_bytes());
-    assert_eq!(d("{\"sf\":1,\"cr\":2}", "{\"sf\":2,\"cr\":2,\"ck\":0}"), ["ext.sf", "ext.ck"]);
-    assert_eq!(d("{\"sf\":1,\"cr\":2}", "{\"cr\":2,\"sf\":1}"), ["ext"]);
-    assert!(d("{\"cr\":1,\"trt\":9}", "{\"cr\":1,\"trt\":8}").is_empty());
-    assert_eq!(d("{\"cr\":1,\"trt\":9}", "{\"cr\":1}"), ["ext.trt"]);
-    assert_eq!(differences(b"1\ta\n", b"1\tb\tc\n"), ["ip", "host"]);
+    assert!(seen.iter().all(|&s| s > 300), "{seen:?} with a login's, a form's, the readings' column, a fingerprint");
+    let first = lines[..300].concat();
+    let sums: String = lines.chunks(100).map(|c| format!("{:016x}\n", sum(c))).collect();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/");
+    if std::env::var("CFM_LOG_RECORD").is_ok() {
+        std::fs::write(format!("{dir}lines.txt"), &first).unwrap();
+        std::fs::write(format!("{dir}sums.txt"), &sums).unwrap();
+    }
+    let want = std::fs::read(format!("{dir}lines.txt")).unwrap();
+    for (i, (a, b)) in first.split(|&c| c == b'\n').zip(want.split(|&c| c == b'\n')).enumerate() {
+        assert!(a == b, "line {}\nis  {}\nwas {}", i + 1, a.escape_ascii(), b.escape_ascii());
+    }
+    assert_eq!(first.len(), want.len());
+    let want = std::fs::read_to_string(format!("{dir}sums.txt")).unwrap();
+    for (i, (a, b)) in sums.lines().zip(want.lines()).enumerate() {
+        assert!(a == b, "one of the lines {} to {} is another than it was", i * 100 + 1, i * 100 + 100);
+    }
+    assert_eq!(sums.len(), want.len());
 }
