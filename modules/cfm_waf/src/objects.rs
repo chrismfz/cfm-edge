@@ -164,8 +164,8 @@ fn all_import(r: &Req) -> bool {
     }
     rest.extend_from_slice(&body[from..]);
     let q = r.query();
-    // no file: nothing here is the plugin's upload
-    from > 0 && !object(&lua_normalize(&[q, &rest].join(&b'&'))) && !encoded(q) && !encoded(&rest)
+    // of a body without a file that is all of it, object and all
+    !object(&lua_normalize(&[q, &rest].join(&b'&'))) && !encoded(q) && !encoded(&rest)
 }
 
 /// Of a WordPress login (333), or of anyone else (329).

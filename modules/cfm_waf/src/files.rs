@@ -1,7 +1,7 @@
 //! The uploaded files of a request on which a rule has hit, for CFM's Lua, which has no reader of
 //! its own (`cfm_waf_upload_v1`): what the file is called, for the log, and whether a hit that
-//! only chance may have made stands on WordPress's own media upload. It decides nothing, and
-//! nothing here is asked of a request without a hit.
+//! only chance may have made stands on WordPress's own media upload, where CFM lets it go. Nothing
+//! here is asked of a request without a hit.
 
 use std::borrow::Cow;
 
@@ -89,10 +89,9 @@ fn is_media(name: &[u8]) -> bool {
 ///     sends one by one since WordPress 7.1.
 ///
 /// WordPress's own code there refuses who may not upload files and keeps a file only under an
-/// allowed extension. The edge cannot tell that the site runs WordPress: on one whose front
-/// controller takes every path and stores uploads without a login, a sender who forges all this
-/// has it too, which is why it is asked only of a hit that chance may have made. WordPress takes a REST
-/// route from a `rest_route` parameter before the path, so there may be none.
+/// allowed extension. The edge cannot check the login, which is why this is asked only of a hit
+/// that chance may have made. WordPress takes a REST route from a `rest_route` parameter before
+/// the path, so there may be none.
 pub fn wordpress_media(q: &Asked) -> bool {
     let raw = q.raw_uri.unwrap_or(b"");
     let (path, query) = match memchr::memchr(b'?', raw) {

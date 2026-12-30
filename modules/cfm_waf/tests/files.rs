@@ -221,6 +221,9 @@ fn an_import_of_a_shop() {
     long.body.truncate(long.body.len() - b"\r\n--b--\r\n".len());
     assert!(!hits_333(&s, &long));
     assert!(hits_333(&s, &Req { ct: "application/x-www-form-urlencoded".into(), body: format!("a={OBJECT}").into(), ..long.clone() }));
+    // without a login it is rule 329's, and no upload of the plugin's
+    let s329 = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, include_str!("fixtures/rule-329.json")).as_bytes());
+    assert!(hits_333(&s329, &Req { cookie: "a=1".into(), ..long.clone() }) && !hits_333(&s329, &long));
     // what comes behind another application's route
     for raw in ["/customer/address_file/upload/wp-admin/admin.php", "/index.php/wp-admin/admin.php"] {
         assert!(hits_333(&s, &Req { raw: IMPORT.replace("/wp-admin/admin.php", raw), ..long.clone() }), "{raw}");

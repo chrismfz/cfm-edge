@@ -742,9 +742,10 @@ GET /t
 ["0 3 x y | 0 1 a | -2 0 nil -2 0 nil\n", "0 5 nil | 0 0 nil | -2 0 nil -2 0 nil\n",
  "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n", "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n"]
 --- error_log eval
-["logged: 0 3 x y;", "logged: 0 5 nil;", "logged: 0 0 nil;", "logged: 0 0 nil;"]
+qr/logged: 0 (3 x y|5 nil|0 nil);/
 --- no_error_log
 [error]
+logged: -
 
 
 

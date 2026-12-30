@@ -281,10 +281,9 @@ exclusion):
   - The result is complete after `ngx.req.read_body`.
   - A regex or named check runs only on a part whose needles hit.
 - **URI, args, headers.** These are read after nginx parses the request,
-  decoded as PHP decodes them. This is phase 3. CFM's `php_request_fields`
-  and its PHP oracle (`scripts/tests/php_request_fields_oracle.py`) define
-  "as PHP reads it". The native reader must pass the same fixture, or a
-  field the edge reads differently from PHP is a bypass.
+  decoded as PHP decodes them. This is phase 3. A real PHP defines "as PHP reads it"
+  (`cfm_waf/tests/fields.rs`, with what CFM recorded of one): a field the edge
+  reads differently from PHP is a bypass.
 
   The Lua's `normalize()` URL-decodes **twice** (`cfm_waf_util.lua`), which
   PHP never does. A rule moving to `php` therefore reads differently from
@@ -731,8 +730,8 @@ field, a rule that uses it is not loaded:
   against PHP. A JSON body larger than the capture is `nr=`, never
   `malformed`: a block-editor save is often over 32 KB.
 - **`uri`, `query`, `cookie`:** in engine 7, for a rule on a request without its
-  body (`NATIVE-WAF-REQUEST.md`). **`args*`, a cookie by name:** once the native
-  reader passes CFM's PHP oracle (`php_request_fields_oracle.py`).
+  body (`NATIVE-WAF-REQUEST.md`). **`args*`, a cookie by name:** by the
+  native reader (`fields.rs`).
 - **`sqli`, `xss`:** scorers, so named checks of phase 3's rules.
 - **`xml`, `weight`:** no rule asks for them.
 
@@ -1175,19 +1174,15 @@ code follows, `<jsp:`. Block since 2026-11-24, its ban held. The rule is
 - **Why two.** On two upload endpoints that need a login (Roundcube's
   attachments, WordPress's media) the Lua lets such a chance match go;
   everywhere else it blocks. Whether a request is one of those depends on its
-  path, host, cookies and fields, so it stays in the Lua. The engine names what
+  path, host, cookies and fields: Roundcube's is the Lua's to say, WordPress's this module's when the
+  Lua asks for it (`files.rs`, since engine 19; the Lua's before). The engine names what
   it found: `UPLOAD_PHP_TAG_DEEP` and `UPLOAD_JSP_TAG_DEEP` count everywhere,
   `UPLOAD_PHP_TAG_CHANCE` only where the Lua does not let it go. That leg is the
   last one, so chance bytes in one file never hide what the others find in
   another.
-- **What stays in the Lua:** those two endpoints; on WordPress's, the file's
-  extension, which has to be a media type's; the extension in the tag that is
-  logged; `legit_archive_upload`.
-- **Before a hit decides (stage 3):** a `_CHANCE` hit names one file, the first,
-  and the Lua lets files go one by one. So on WordPress's endpoint the hit alone
-  never lets a request go: the Lua runs its own detector on every hit and
-  decides it, at `native` too; only the engine's clean answer is taken (built
-  2026-12-25). CFM's tests have the case.
+- **What stays in the Lua:** Roundcube's endpoint, what is done with a chance match, `legit_archive_upload`.
+- **A `_CHANCE` hit names one file, the first.** So on WordPress's endpoint every file of the body has to have a
+  media type's extension.
 - **Where the twins can disagree,** beside what 402 lists:
   - the tag, when more than one thing is there. The Lua reads file by file and
     names the first; a rule reads leg by leg. Both hit. And a chance `<?` in
@@ -1633,7 +1628,7 @@ body that was read whole, and these attacks are in a GET's query. Query
 targets are phase 3, which decision 4 put off. An exported function that the
 Lua calls per value needs none of that:
 
-- CFM's `php_request_fields` already reads a query as PHP does, and has an
+- CFM's `php_request_fields` (gone since; the engine's `fields.rs` now) already reads a query as PHP does, and has an
   oracle;
 - an edge without the symbol answers "not reported", as with
   `cfm_waf_loaded_v1`;

@@ -6,6 +6,7 @@
 // No rule may panic (a
 // fuzz build aborts on one), every rule must answer within the budget (the longest
 // request there is: tests/heads.rs, the_budget), and a hit's value stays short.
+use cfm_waf::fields::{named, Posted};
 use cfm_waf::files;
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
@@ -182,5 +183,13 @@ fuzz_target!(|data: &[u8]| {
     let at = data.iter().map(|&b| usize::from(b)).sum::<usize>() % (body.map_or(0, <[u8]>::len) + 2);
     let names = [files::refused(&q), files::zipped(&q), files::at(&q, at).map(Into::into)];
     assert!(names.iter().flatten().all(|n| n.len() <= data.len()));
-    assert!(!files::wordpress_media(&q) || files::at(&q, usize::MAX).is_none());
+    // no file of WordPress's upload has a name that rule 401 refuses, or none
+    if files::wordpress_media(&q) {
+        let files = Posted::of(&q);
+        let Posted::Multipart(p) = &files else { panic!() };
+        assert!(p.parts.iter().filter_map(|p| p.filename.as_ref()).all(|n| n.contains(&b'.') && !n.to_ascii_lowercase().ends_with(b".php")));
+    }
+    // a form's names, as rules read them
+    let (found, first) = named(&q, &[b"a", b"action", b"x"]);
+    assert!(first.is_none() || found & 1 == 1);
 });

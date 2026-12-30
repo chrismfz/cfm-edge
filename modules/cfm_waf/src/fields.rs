@@ -1,15 +1,15 @@
 //! The fields of a request as PHP registers them ($_GET, and $_POST of a POST), read from
-//! the bytes the engine was given: CFM's `php_request_fields`
-//! (`cfm_waf_detectors.lua`), whose rules read a request by its fields' names.
+//! the bytes the engine was given: what `php_request_fields` of CFM's Lua was (its
+//! `edge-native/0017-php-field-reader`; frozen in `tests/frozen_fields.lua`).
 //!
 //! A field the edge reads otherwise than PHP is a way past the rule, so this reads at
 //! least what a PHP with its limits as they ship does, with PHP's value, and may read more:
 //! every value of a name sent twice, a part PHP's limits may or may not have skipped. (Two
-//! things it leaves out, as the Lua does: [`parts`], [`RESCUE_LINES`].) Each step is that of the C it
-//! names. `tests/fields.rs` compares it with what a real PHP registered, with CFM's Lua
+//! things it leaves out, as the Lua did: [`parts`], [`RESCUE_LINES`].) Each step is that of the C it
+//! names. `tests/fields.rs` compares it with what a real PHP registered, with that Lua
 //! and with `cfm_body`'s scanner. That one follows `rfc1867.c` too, but over a stream,
 //! looking at every byte of the content on the way, and it follows one PHP where a file
-//! was cut short; this gives what the Lua gives, in its order, and copies no value.
+//! was cut short; this gives what the Lua gave, in its order, and copies no value.
 //!
 //! Every step is linear in what it reads, and [`READS`] bounds how often that is. (The
 //! bytes of files are not read here, and may lie over one another.)
@@ -162,7 +162,7 @@ fn pairs(s: &[u8], from: From) -> impl Iterator<Item = Field<'_>> {
 /// The name PHP registers a variable under (`php_register_variable_ex`): up to a NUL,
 /// without the spaces in front, a space and a `.` a `_`, up to its first `[`; one no `]`
 /// follows is a `_` too, and so is every space, `.` and `[` behind it. Where PHP
-/// registers none this gives what the Lua does (`""`, and `_x` of `[x`).
+/// registers none this gives what the Lua did (`""`, and `_x` of `[x`).
 pub fn php_name(name: &[u8]) -> Cow<'_, [u8]> {
     if !name.iter().any(|c| b"\0 .[".contains(c)) {
         return Cow::Borrowed(name);
@@ -260,8 +260,7 @@ struct Head {
 /// limit is each host's own: a body with more files than PHP's default is read once more
 /// as if all of them were taken. And a field `MAX_FILE_SIZE` cuts the files behind it
 /// short, where PHP goes on in the middle of one: then each part any line of the body
-/// opens is read as well ([`Reader::rescue`]). Not followed, as in the Lua, which says more
-/// of them: a host that takes no files at all, or fewer than PHP's default, and one whose
+/// opens is read as well ([`Reader::rescue`]). Not followed, as in the Lua: a host that takes no files at all, or fewer than PHP's default, and one whose
 /// `upload_max_filesize` cuts a file short.
 pub fn parts(body: &[u8], ct: &[u8]) -> Parts {
     let Some(boundary) = boundary(ct) else {

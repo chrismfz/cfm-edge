@@ -54,7 +54,7 @@
 //!
 //! `cfm_waf_upload_v1`: of a request on whose uploaded files a rule on a body has hit, what CFM's
 //! Lua needs beside the hit and has no reader of its own for. Asked of nothing else, so it costs a
-//! request without such a hit nothing. It decides nothing either.
+//! request without such a hit nothing. What `leave` is worth is the caller's to decide.
 //!
 //! ```c
 //! typedef struct {
