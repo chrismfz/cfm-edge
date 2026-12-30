@@ -16,7 +16,7 @@
 //!
 //! 0 there is nothing to scan (no multipart POST or PUT, no file in it, a site whose uploads are not
 //! scanned); 1 handed over; 2 this site's uploads wait for their verdict, which this does not
-//! do; 3 the body is not read yet: read it and ask again. Less, and nothing was handed over: -1 there is no policy
+//! do (a panel's account transfer, `/acctxfer*`, never waits: it is handed over); 3 the body is not read yet: read it and ask again. Less, and nothing was handed over: -1 there is no policy
 //! (the daemon's file is not there, is not to be used, or is older than 3 minutes: no daemon to take
 //! anything), -2 not a call this engine knows, -5 it could not be written, or too much waits there already (a line at
 //! warn says why).
@@ -27,8 +27,11 @@
 //! whose it is; it is put in place last, and is what the daemon looks for. Nothing waits for the
 //! daemon, and nothing here says anything of a file.
 //!
-//! A body over the policy's `max` is not handed over: its note says its size, for the daemon's log. No more than
-//! `WAITING` bodies of `WAITING_BYTES` wait there, whatever becomes of the daemon.
+//! A body over the policy's `max` is not handed over: its note says its size, for the daemon's log. Whatever becomes of the
+//! daemon, no more wait there than `WAITING` bodies, and next to them `LARGE_WAITING` of over 1 MB, `LARGE_BYTES` together.
+//! The large ones have a queue of their own in the daemon, a slow one: they must not take the small ones' place here.
+//!
+//! What was not handed over is not scanned, so it is counted (`log.rs`'s counts): the native status has `uploads`.
 //!
 //! The policy is read again for each multipart request: they are few, and it is small.
 
@@ -66,7 +69,10 @@ const POLICY: &str = "/var/lib/cfm/nginx/uploads.conf";
 const STALE: Duration = Duration::from_secs(180);
 /// What may wait for the daemon, which takes it every second.
 const WAITING: usize = 1000;
-const WAITING_BYTES: u64 = 2 << 30;
+/// The daemon's own line between the two (CFM `internal/clam/queue.go`).
+const LARGE: u64 = 1 << 20;
+const LARGE_WAITING: usize = 500;
+const LARGE_BYTES: u64 = 2 << 30;
 const POLICY_MAX: u64 = 4 << 20;
 const URI_MAX: usize = 4096;
 
@@ -161,15 +167,27 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)
 }
 
-/// Whether `more` bytes may wait in `dir` with what is there.
-fn room(dir: &Path, more: u64) -> io::Result<bool> {
-    let (mut n, mut bytes) = (0, more);
+/// A panel's account transfer: no verdict holds it up, whatever the site's mode. `path` as nginx routes it (decoded, no
+/// `..`), so that no other upload passes for one.
+fn never_waits(path: &[u8]) -> bool {
+    path.starts_with(b"/acctxfer")
+}
+
+/// Whether a body of `size` may wait in `dir` with what is there.
+fn room(dir: &Path, size: u64) -> io::Result<bool> {
+    let (mut large, mut bytes, mut rest) = (0, size, 0);
     for e in fs::read_dir(dir)? {
-        // (one that the daemon takes meanwhile counts as nothing)
-        bytes = bytes.saturating_add(e?.metadata().map_or(0, |m| m.len()));
-        n += 1;
+        // (one that the daemon takes meanwhile counts as a small one)
+        match e?.metadata().map_or(0, |m| m.len()) {
+            n if n > LARGE => {
+                large += 1;
+                bytes = bytes.saturating_add(n);
+            }
+            _ => rest += 1,
+        }
     }
-    Ok(n < 2 * WAITING && bytes <= WAITING_BYTES)
+    // (`rest` has the notes too, those of the large ones among them)
+    Ok(if size > LARGE { large < LARGE_WAITING && bytes <= LARGE_BYTES } else { rest < 2 * WAITING + LARGE_WAITING })
 }
 
 /// Puts the body, then its note, into `dir`; on a failure neither stays. Without a body, the note alone.
@@ -224,13 +242,17 @@ pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_in
         let host = str_of(&(*r).headers_in.server);
         let set = Module::main_conf(&*r).map(|c| str_of(&c.uploads)).filter(|p| !p.is_empty());
         let Some(text) = read_policy(Path::new(OsStr::from_bytes(set.unwrap_or(POLICY.as_bytes())))) else {
+            crate::log::upload_lost(false);
             return NO_POLICY;
         };
         let (dir, max) = match policy(&text, host) {
-            None => return NO_POLICY,
+            None => {
+                crate::log::upload_lost(false);
+                return NO_POLICY;
+            }
             Some((Mode::Off, ..)) => return NONE,
-            Some((Mode::Inline, ..)) => return INLINE,
-            Some((Mode::Scan, dir, max)) => (Path::new(dir), max),
+            Some((Mode::Inline, ..)) if !never_waits(str_of(&(*r).uri)) => return INLINE,
+            Some((Mode::Inline | Mode::Scan, dir, max)) => (Path::new(dir), max),
         };
         if (*r).request_body.is_null() {
             return UNREAD;
@@ -275,6 +297,7 @@ pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_in
                     "ngx_cfm: cfm_uploads: an upload could not be handed over: {}",
                     e
                 );
+                crate::log::upload_lost(true);
                 FAILED
             }
         }

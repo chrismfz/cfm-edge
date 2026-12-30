@@ -11,12 +11,14 @@
 #   7     the last part of a large body in memory, a PUT, calls it does not know;
 #   8     without the directive: the daemon's own path, where there is nothing here;
 #   9     a kept connection, in memory and in a file;
-#   10    a body the scanner does not take, and too much that waits.
+#   10    a body the scanner does not take, and too much that waits;
+#   12    what was not handed over, in the native status.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 no_shuffle();
 repeat_each(1);
+master_on();    # without a master nothing is counted
 no_long_string();
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 
@@ -201,7 +203,30 @@ GET /t
 
 
 
-=== TEST 5: no policy to go by
+=== TEST 5: a panel's account transfer never waits for a verdict
+--- http_config eval: $::Http
+--- config eval
+$::Ask . q{
+    location /acctxfer { content_by_lua_block { ngx.req.read_body() ngx.say(call()) } }
+    location /x { content_by_lua_block { ngx.req.read_body() ngx.say(call()) } }
+    location = /t { content_by_lua_block {
+        local up = form('name="a"; filename="x"', "1")
+        scan("host shop.test inline\nhost off.test off\n")
+        ngx.say(send("/acctxfer/a", up), " ", send("/%61cctxfer1/a", up), " ", #files())
+        ngx.say(send("/acctxfer/../x", up), " ", send("/x/acctxfer", up), " ", send("/acctxfer/a", up, nil, nil, "off.test"), " ", #files())
+    } }
+}
+--- request
+GET /t
+--- response_body
+1 1 4
+2 2 0 4
+--- no_error_log
+[error]
+
+
+
+=== TEST 6: no policy to go by
 --- http_config eval: $::Http
 --- config eval
 $::Ask . q{
@@ -233,7 +258,7 @@ GET /t
 
 
 
-=== TEST 6: a directory that is not there
+=== TEST 7: a directory that is not there
 --- http_config eval: $::Http
 --- config eval
 $::Ask . q{
@@ -254,7 +279,7 @@ an upload could not be handed over: No such file or directory
 
 
 
-=== TEST 7: a file at the end of a large body in memory, a PUT, unknown calls
+=== TEST 8: a file at the end of a large body in memory, a PUT, unknown calls
 --- http_config eval: $::Http
 --- config eval
 $::Ask . q{
@@ -283,7 +308,7 @@ GET /t
 
 
 
-=== TEST 8: without the directive
+=== TEST 9: without the directive
 --- http_config eval: $::Lua
 --- config eval
 $::Ask . q{
@@ -298,7 +323,7 @@ GET /t
 
 
 
-=== TEST 9: a kept connection
+=== TEST 10: a kept connection
 --- http_config eval: $::Http
 --- config eval
 $::Ask . q{
@@ -326,7 +351,7 @@ GET /t
 
 
 
-=== TEST 10: a body the scanner does not take, and too much that waits
+=== TEST 11: a body the scanner does not take, and too much that waits
 --- http_config eval: $::Http
 --- config eval
 $::Ask . q{
@@ -337,22 +362,59 @@ $::Ask . q{
         local f = files()
         ngx.say(" ", #f, " ", read(f[1]):match('"size":"%d+"'), " ", read(f[2]):match('"size":"%d+"'))
         scan()
-        os.execute("truncate -s 2147483000 " .. dir .. "/big")
-        ngx.print(send("/ask", up), " ")
-        os.execute("truncate -s 2147483648 " .. dir .. "/big")
-        ngx.say(send("/ask", up), " ", #files())
-        os.execute("rm " .. dir .. "/* && cd " .. dir .. " && seq 2000 | xargs touch")
-        ngx.say(send("/ask", up), " ", #files())
+        -- the large ones have a limit of their own, by size and by number, and it is not the small ones'
+        local large = form('name="a"; filename="x"', ("x"):rep(2^20))
+        os.execute("truncate -s 2146000000 " .. dir .. "/big")
+        ngx.print(send("/ask", large), " ")
+        os.execute("truncate -s 2147000000 " .. dir .. "/big")
+        ngx.say(send("/ask", large), " ", send("/ask", up), " ", #files())
+        os.execute("rm " .. dir .. "/* && cd " .. dir .. " && seq 500 | xargs truncate -s 1048577")
+        ngx.say(send("/ask", large), " ", send("/ask", up), " ", #files())
+        os.execute("rm " .. dir .. "/* && cd " .. dir .. " && seq 2500 | xargs touch")
+        ngx.say(send("/ask", large), " ", send("/ask", up), " ", #files())
     } }
 }
 --- request
 GET /t
 --- response_body
 1 1 2 "size":"172" "size":"2097224"
-1 -5 5
--5 2000
+1 -5 1 7
+-5 1 502
+1 -5 2502
 --- timeout: 10
 --- error_log
 an upload could not be handed over: too much waits for the daemon
+--- no_error_log
+[error]
+
+
+
+=== TEST 12: what was not handed over is counted
+--- http_config eval: $::Http . "    cfm_log \$TEST_NGINX_HTML_DIR/none.sock;\n"
+--- config eval
+$::Ask . q{
+    location = /t { content_by_lua_block {
+        local ffi = require "ffi"
+        pcall(ffi.cdef, "int cfm_native_status_v1(unsigned char *out, size_t cap);")
+        local function status()
+            local out = ffi.new("unsigned char[8192]")
+            local s = ffi.string(out, ffi.C.cfm_native_status_v1(out, 8192)):match('"uploads":(%b{})')
+            return (s:gsub('"(%w+_at)":(%d+)', function(k, v) return k .. (tonumber(v) > 1700000000 and " now" or " " .. v) end))
+        end
+        local up = form('name="a"; filename="x"', "1")
+        ngx.say(send("/ask", up), " ", status())
+        policy("nothing")
+        ngx.say(send("/ask", up), " ", send("/ask", up, "GET"), " ", status())
+        scan()
+        os.execute("cd " .. dir .. " && seq 2500 | xargs touch")
+        ngx.say(send("/ask", up), " ", status())
+    } }
+}
+--- request
+GET /t
+--- response_body
+1 {"failed":0,failed_at 0,"unknown":0,unknown_at 0}
+-1 0 {"failed":0,failed_at 0,"unknown":1,unknown_at now}
+-5 {"failed":1,failed_at now,"unknown":1,unknown_at now}
 --- no_error_log
 [error]

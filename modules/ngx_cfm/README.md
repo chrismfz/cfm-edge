@@ -381,14 +381,17 @@ scan. CFM's Lua calls it once the WAF is done with the request. It decides nothi
 
 - **The policy** is a small text file the daemon writes every minute: `/var/lib/cfm/nginx/uploads.conf`, or
   `cfm_uploads <path>;` in the http block. It names the directory and each site's mode: `scan`, `off`, or `inline` (the visitor
-  waits for the verdict: CFM's Lua does that), and the largest body the scanner takes (`max`): of a larger one only a note
+  waits for the verdict: CFM's Lua does that, but for a panel's account transfer, `/acctxfer*`, which never waits), and the largest body the scanner takes (`max`): of a larger one only a note
   goes, for the daemon's log. Without the file, or with one that is older than 3 minutes or
   not whole, nothing is handed over, and the function says so. So it is off until a daemon turns it on.
-- **The directory holds about 1,000 bodies and 2 GB** (each worker looks before it adds one), whatever becomes of the daemon; then it is a failure, as below.
+- **The directory holds about 1,000 bodies, and next to them 500 of over 1 MB, 2 GB together** (each worker looks before it adds one), whatever becomes of the
+  daemon; then it is a failure, as below. The large ones wait for a slow queue of their own, and never take the small ones' place.
 - **The body**: one that nginx wrote to a file is linked into the directory (`<name>.body`), which must be on the same mount as
   `client_body_temp_path`. One in memory is written there, up to `client_body_buffer_size`. `<name>.note`
   (JSON: the client, the site, the address, the file's name, what the WAF did) comes last, by a rename.
-- A failure (a full disk) is a line at `warn`, neither file stays, and CFM's Lua tries its own way.
+- A failure (a full disk) is a line at `warn`, and neither file stays: that upload is not scanned.
+- **The native status counts what was not handed over** (`"uploads"`, `null` without `cfm_log`, whose memory it uses): `failed`, and `unknown`: a form that came
+  while there was no policy to go by. Each with the time of the last.
 - It opens files in the worker, like nginx's own temporary files.
 
 What it reads and writes is in `modules/cfm_tables/src/uploads.rs`, and `make fuzz-tables` covers it. Tests: `tests/t/cfm_uploads.t`.

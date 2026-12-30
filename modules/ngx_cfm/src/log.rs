@@ -93,6 +93,11 @@ struct Counts {
     failed_at: AtomicI64,
     /// the last time the daemon was not there
     away_at: AtomicI64,
+    /// uploads that could not be handed over, and forms that came while there was no policy to go by (uploads.rs)
+    uploads_failed: AtomicU64,
+    uploads_failed_at: AtomicI64,
+    uploads_unknown: AtomicU64,
+    uploads_unknown_at: AtomicI64,
     /// whether a TLS connection's first request had cfm-edge's fingerprints
     fp: [AtomicU64; FP.len()],
     /// the lines that workers left when they ended, whole ones; under the pool's lock
@@ -382,6 +387,28 @@ fn dropped(d: Dropped) {
         c.dropped.fetch_add(d.lines, Relaxed);
         c.dropped_at.store(now(), Relaxed);
     }
+}
+
+/// A form that was not handed over for its scan: it could not be (`failed`), or there was no policy to go by.
+pub fn upload_lost(failed: bool) {
+    if let Some(c) = counts() {
+        let (n, at) = if failed { (&c.uploads_failed, &c.uploads_failed_at) } else { (&c.uploads_unknown, &c.uploads_unknown_at) };
+        n.fetch_add(1, Relaxed);
+        at.store(now(), Relaxed);
+    }
+}
+
+/// `null` without `cfm_log`: nothing is counted.
+pub fn uploads_status(o: &mut String) {
+    let Some(c) = counts() else { return o.push_str("null") };
+    let _ = write!(
+        o,
+        r#"{{"failed":{},"failed_at":{},"unknown":{},"unknown_at":{}}}"#,
+        c.uploads_failed.load(Relaxed),
+        c.uploads_failed_at.load(Relaxed),
+        c.uploads_unknown.load(Relaxed),
+        c.uploads_unknown_at.load(Relaxed),
+    );
 }
 
 const SUN_PATH: usize = 108;

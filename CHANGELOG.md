@@ -14,6 +14,10 @@ Fixed / Hardened / Security / Removed**.
   itself. **The next CFM needs this cfm-edge**: upgrade it first.
 - **Rule 418 also names PHP that `cfm_body` found in any uploaded file** (`EARLY_…_FILE`, which CFM only logs): a second reading next to
   402's and 415's. It costs nothing, for `cfm_body` has read the file already.
+- **An account transfer (`/acctxfer*`) on a site whose visitors wait for ClamAV's verdict is handed over like any other site's**: it never waits. The next
+  CFM's Lua hands nothing over itself. **The next CFM needs this cfm-edge.**
+- **Large uploads that wait for ClamAV no longer take the place of small ones**: 500 of over 1 MB may wait, next to 1,000 others. The native status counts what could
+  not be handed over (`uploads`).
 - **`cfm_log <socket>;`: cfm-edge sends CFM's daemon the line of each request** (NATIVE-LOG.md), which a Lua module did. It keeps the lines while the
   daemon restarts, up to 2 minutes and 4 MB a worker. Off without the directive; the next CFM's config has it, and **needs this
   cfm-edge**. An older CFM goes on with its Lua.
