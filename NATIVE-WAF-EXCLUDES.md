@@ -101,15 +101,16 @@ entries is normal (another scope, other rules), and so is a number that no rule 
 - A pattern and a path are compared folder by folder, so they have the same number of `/`. No regular expression; the time is bounded by the two lengths.
 - Plain values: a host takes itself and what is under it, a path itself and what is under it.
 
-**Limits** (X0): 2,000 entries on a node, 256 hosts and 1,024 bytes in one, 1 MB for the file. A new entry over one is refused. The daemon leaves out of a host
-entry's scope the hosts that its value cannot match (a site owner's entry names all of the account's), which changes nothing it takes. What is stored already and does
-not fit is left out of the file, the newest of the site owners' first, never the operator's, and named.
+**Limits** (X0): 2,000 entries on a server and 1 MB for the file, of which site owners may fill 1,500 and three quarters, so that the operator always has room; 1,000
+hosts and 1,024 bytes in one entry. An add over one is refused. The daemon leaves out of a host entry's scope the hosts that its value cannot match (a site
+owner's entry names all of the account's), which changes nothing it takes. What is stored already and does not fit, or is no entry by today's reading, is left out of the file, the
+operator's before the site owners' first in, and counted in `edge_health`.
 
 **The question.** One function for CFM's Lua, until the main flow is native too:
 
 ```c
-typedef struct { uint32_t size, flags; cfm_waf_str_t host, uri, client; } cfm_waf_excluded_in_t; /* flags 1: country and network count */
-typedef struct { uint32_t size, critical, n, ids[2048]; } cfm_waf_excluded_t;                      /* the caller's memory */
+typedef struct { uint32_t size, flags; cfm_waf_str_t host, uri; } cfm_waf_excluded_in_t; /* flags 1: the client's country and network count */
+typedef struct { uint32_t size, critical, n, reserved; uint64_t seq; uint32_t ids[2048]; } cfm_waf_excluded_t; /* the caller's memory */
 /* 1: the whole WAF is off; 0: it runs, without `ids`, and only the kept families where `critical`; -1: not reported */
 int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
 ```
@@ -121,8 +122,8 @@ of the answer may be the engine's memory: the Lua copies it at once. A panic in 
 **Where the code goes:** the reader and the matcher in the `cfm_waf` crate (`src/excludes.rs`), without nginx; the directive `cfm_waf_excludes` and the
 function in `ngx_cfm`. In CFM, `internal/webdetector/edge_excludes.go` writes the file when the list changes, at once for a removal as for an addition.
 
-Entries are found by the host's name and its parents, and by the path's first folder, not one after the other: a node with 2,000 of them must cost a
-request no more than one with 9. The daemon's writer for the site cache's file (number, spare, one put back from a backup) becomes a shared piece.
+Entries are found by the host's name and its parents, a path's by the sites it is for or else by its first folder, not one after the other: what site owners write costs
+a request the same with 2,000 of them as with 9 (under 0.2 µs). Only patterns and paths for every host, the operator's, are gone through. The daemon's writer for the site cache's file (number, spare, one put back from a backup) becomes a shared piece.
 
 ## How it is proven
 
@@ -135,7 +136,8 @@ request no more than one with 9. The daemon's writer for the site cache's file (
 5. **Through nginx:** an entry added, removed, expired; the daemon gone; a damaged file; a reload; a kept connection; an upload on a site whose WAF is off is
    still not held back.
 6. **On the nodes:** the Lua answers, asks cfm-edge too, and counts whether the two are the same (`edge_health`, `native-waf-excludes`), by kind: nothing excluded, all,
-   critical, rules. The Lua is up to 10 seconds behind and empty now and then, so a difference counts only if it still stands 25 seconds later. That proves that the list
+   critical, rules. The Lua is up to 10 seconds behind and empty now and then, so the two are compared only while both have the same list: the daemon says with its
+   answer to the Lua which content number that list has in the file, and cfm-edge from which it answers. Then any difference is a real one, and counts at once. That proves that the list
    arrives, not what it means: no live entry has a country, an expiry or `critical`. Those get a test entry each, on a test domain.
 
 ## Steps
@@ -166,5 +168,9 @@ the two agreed: a matter of what was seen, not of days. The deploy of X2 waits f
 An independent reviewer ran 89 values through the Lua and the daemon's matcher. The draft said "the daemon's reading counts"; that would have refused visitors whom
 the edge lets through today (a pattern with a Greek letter), so there is one reading now, and the daemon is brought to it. "A list never gets too old" was
 wrong while the daemon is there. New with the review: the limits, a list that cannot be read or saved, the order of the packages and the bridge's question for one more
-release, the answer in the caller's memory, the country and the network under today's condition, and the comparison after 25 seconds. A list inside `edge-tables.bin`
+release, the answer in the caller's memory, and the country and the network under today's condition. A list inside `edge-tables.bin`
 was looked at again and left: an older cfm-edge refuses that whole file for a list it does not know, and the bans with it.
+
+A second one, of the code of X0 and X1, asked 900,000 questions of its own and found no difference between the two matchers. What it changed: the comparison kept differences by request and lost
+them on a busy site, so it goes by the list's number now; a change that could not be saved was undone by a config reload, so it is kept and saved again; a few accounts could take all the
+room; the checks said "the same" where nothing had been compared or the file was refused; and entries on one path for many sites were gone through one by one.

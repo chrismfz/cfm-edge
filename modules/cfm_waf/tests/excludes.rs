@@ -241,13 +241,20 @@ fn many_and_long() {
         _ => format!("e path rules 0 1 1 0 0 /folder{i}/x\nr 402\ns s{i}.gr\n"),
     }).collect();
     let x = of(&format!("{rows}end 2000\n"));
-    let t = std::time::Instant::now();
-    for _ in 0..20_000 {
-        assert_eq!(x.ask(b"www.some-shop.gr", b"/product/some-thing/x", 0, &mut nobody()), runs(&[]));
+    // and as the owners of the sites write them, all on the same path
+    let same: String = (0..2000).map(|i| format!("e path rules 0 1 2 0 0 /wp-admin/admin-ajax.php\nr 402\ns s{i}.gr\ns www.s{i}.gr\n")).collect();
+    let y = of(&format!("{same}end 2000\n"));
+    for (what, x, path) in [("each its own folder", &x, &b"/product/some-thing/x"[..]), ("the same path", &y, b"/wp-admin/admin-ajax.php")] {
+        let t = std::time::Instant::now();
+        for _ in 0..20_000 {
+            assert_eq!(x.ask(b"www.some-shop.gr", path, 0, &mut nobody()), runs(&[]));
+        }
+        let each = t.elapsed().as_nanos() / 20_000;
+        println!("2,000 entries, {what}, none matches: {each} ns a request");
+        assert!(each < 20_000, "{each} ns");
     }
-    let each = t.elapsed().as_nanos() / 20_000;
-    println!("2,000 entries, none matches: {each} ns a request");
-    assert!(each < 20_000, "{each} ns");
+    assert_eq!(y.ask(b"WWW.s7.gr", b"/wp-admin/admin-ajax.php", 0, &mut nobody()), runs(&[402]));
+    assert_eq!(y.ask(b"x.s7.gr", b"/wp-admin/admin-ajax.php", 0, &mut nobody()), runs(&[]));
     let x = of(&format!("e path all 0 0 0 0 0 /{}b\nend 1\n", "a*".repeat(500)));
     let t = std::time::Instant::now();
     let long = [b"/".to_vec(), b"a".repeat(8000)].concat();

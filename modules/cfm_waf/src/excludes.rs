@@ -1,6 +1,6 @@
 //! The WAF's excludes (NATIVE-WAF-EXCLUDES.md): the file the cfm daemon writes (CFM's
 //! `internal/webdetector/edge_excludes.go`), and what it excludes for a request. How a value is read is
-//! written once more in CFM's `waf_exclude_match.go`; `tests/fixtures/waf_exclude_*.txt` are its files.
+//! written once more in CFM's `waf_exclude_match.go`; `tests/excludes/` are its files.
 //!
 //! ```text
 //! CFMEXCL1 <content number> <written, Unix seconds> <SHA-256>
@@ -74,7 +74,10 @@ pub struct Excludes {
     left: usize,
     /// plain hosts, by name
     hosts: HashMap<Vec<u8>, Vec<u32>>,
-    /// paths by their first folder, where that is plain
+    /// paths for some hosts, by each of those, where they are plain: a site's owner writes such ones, and all
+    /// sites have the same folders
+    sites: HashMap<Vec<u8>, Vec<u32>>,
+    /// the other paths by their first folder, where that is plain
     paths: HashMap<Vec<u8>, Vec<u32>>,
     /// the others, compared one by one
     rest: Vec<u32>,
@@ -346,6 +349,11 @@ impl Excludes {
         let folder = first(v).filter(|f| !f.iter().any(|c| b"*?".contains(c)) && &v[..] != b"/");
         match (e.host, folder) {
             (true, _) if !e.value.wild => self.hosts.entry(v.clone()).or_default().push(at),
+            _ if e.scoped && e.wild.is_empty() => {
+                for h in &e.exact {
+                    self.sites.entry(h.clone()).or_default().push(at);
+                }
+            }
             (false, Some(f)) => self.paths.entry(f.to_vec()).or_default().push(at),
             _ => self.rest.push(at),
         }
@@ -362,9 +370,12 @@ impl Excludes {
         // the name itself, then what follows each of its dots
         let names = core::iter::once(0).chain(host.iter().enumerate().filter(|(_, c)| **c == b'.').map(|(i, _)| i + 1));
         let by_host = names.filter_map(|i| self.hosts.get(&host[i..]));
+        // (a site takes its www. too)
+        let site = host.strip_prefix(b"www.").and_then(|h| self.sites.get(h));
+        let by_site = self.sites.get(&host[..]).into_iter().chain(site);
         let by_path = first(&path).and_then(|f| self.paths.get(f));
         let (mut critical, mut rules) = (false, Vec::new());
-        for &at in by_host.chain(by_path).chain([&self.rest]).flatten() {
+        for &at in by_host.chain(by_site).chain(by_path).chain([&self.rest]).flatten() {
             let e = &self.entries[at as usize];
             if !e.takes(&host, &path, now, who) {
                 continue;

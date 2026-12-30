@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
     if let Said::Runs { rules, .. } = x.ask(host, path, 1_800_000_000, &mut Who) {
         assert!(rules.windows(2).all(|w| w[0] < w[1]));
     }
-    // a path below what an entry takes is taken too, and one of another folder is not asked about it
+    // (the case of a host does not count)
     let said = x.ask(host, b"/", 1_800_000_000, &mut Who);
     assert_eq!(said, x.ask(&host.to_ascii_uppercase(), b"/", 1_800_000_000, &mut Who));
 });

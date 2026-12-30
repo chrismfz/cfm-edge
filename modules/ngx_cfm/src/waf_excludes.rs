@@ -15,7 +15,9 @@
 //! typedef struct {
 //!     uint32_t size;        /* sizeof of this struct */
 //!     uint32_t critical;    /* only the kept families count */
-//!     uint32_t n;           /* how many of these */
+//!     uint32_t n;           /* how many ids */
+//!     uint32_t reserved;    /* 0 */
+//!     uint64_t seq;         /* the content number of the list this is from */
 //!     uint32_t ids[2048];   /* rules that do not count, ascending */
 //! } cfm_waf_excluded_t;
 //! int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
@@ -60,6 +62,8 @@ pub struct Out {
     size: u32,
     critical: u32,
     n: u32,
+    reserved: u32,
+    seq: u64,
     ids: [u32; IDS],
 }
 
@@ -167,10 +171,11 @@ pub unsafe extern "C" fn cfm_waf_excluded_v1(r: *mut c_void, input: *const In, o
             return BAD_CALL;
         }
         let out = &mut *out;
-        (out.critical, out.n) = (0, 0);
+        (out.critical, out.n, out.reserved, out.seq) = (0, 0, 0, 0);
         let Some(x) = worker().and_then(Watch::held) else {
             return NOT_REPORTED;
         };
+        out.seq = x.seq();
         let r = r as *mut ngx_http_request_t;
         let input = &*input;
         let said = catch_unwind(AssertUnwindSafe(|| {

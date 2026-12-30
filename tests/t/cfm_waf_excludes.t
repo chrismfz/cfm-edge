@@ -38,7 +38,7 @@ our $HTTP = q{
                 int cfm_native_status_v1(unsigned char *out, size_t cap);
                 typedef struct { const unsigned char *data; size_t len; } cfm_waf_str_t;
                 typedef struct { uint32_t size, flags; cfm_waf_str_t host, uri; } cfm_waf_excluded_in_t;
-                typedef struct { uint32_t size, critical, n, ids[2048]; } cfm_waf_excluded_t;
+                typedef struct { uint32_t size, critical, n, reserved; uint64_t seq; uint32_t ids[2048]; } cfm_waf_excluded_t;
                 int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
             ]]
             local C = ffi.C
@@ -114,7 +114,7 @@ __DATA__
         ngx.say(x.said("www.off.test", "/x"), ", ", x.said("a.test", "/api/x/y"), ", ", x.said("b.test", "/API/x"), ", ", x.said("b.test", "/api"), ", ", x.said("owner.test", "/api/x"))
         ngx.say(x.said("", "/api/x"), ", ", x.said(nil, nil), ", ", x.said("_", "/api/x"))
         x.put("none")
-        ngx.say(x.wait(function() return x.ask("off.test", "/") == 0 end), " ", x.status().loaded.seq)
+        ngx.say(x.wait(function() return x.ask("off.test", "/") == 0 end), " ", x.status().loaded.seq, " ", tonumber(x.o.seq))
 })
 --- response_body
 -1 No such file or directory (os error 2)
@@ -122,7 +122,7 @@ true
 on 1 1 1 2 0 0 true
 1, 0 402,415, 0 402, 0, 0 critical 402
 0, 0, 0 402
-true 2
+true 2 2
 
 
 
