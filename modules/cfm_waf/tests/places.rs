@@ -33,15 +33,15 @@ fn ask(s: &RuleSet, raw: &str) -> String {
 fn a_php_file_in_a_folder_of_data() {
     let s = load();
     for (tag, paths) in [
-        ("UPLOADS", &["/wp-content/uploads/x.php", "/wp-content/uploads/2026/12/a.phtml", "/blog/wp-content/uploads/x.php?c=id", "/wp-content/uploads/index.php"][..]),
+        ("UPLOADS", &["/wp-content/uploads/x.php", "/wp-content/uploads/2026/12/a.phtml", "/wp-content/uploads/a.phtm", "/cpsess1/wp-content/uploads/x.php", "/blog/wp-content/uploads/x.php?c=id", "/wp-content/uploads/index.php"][..]),
         ("CACHE", &["/wp-content/cache/x.php", "/wp-content/cache/min/1/a.php7", "/wp-content/cache/autoptimize/shell.php", "/wp-content/cache/autoptimize/autoptimize_1.php/x"]),
         ("MU_PLUGINS", &["/wp-content/mu-plugins/x.php", "/wp-content/mu-plugins/a/b.php"]),
         ("CONTENT_DATA", &["/wp-content/languages/x.php", "/wp-content/upgrade/a/x.php", "/wp-content/fonts/x.pht", "/wp-content/backups-dup-lite/x.php", "/wp-content/blogs.dir/2/files/x.php"]),
         ("CONTENT", &["/wp-content/shop.php", "/wp-content/index.php", "/wp-content/webpc-passthru.php/x", "/wp-content/xwebpc-passthru.php"]),
-        ("INCLUDES", &["/wp-includes/ID3/about.php", "/wp-includes/version.php", "/a/b/wp-includes/js/tinymce/themes/home.php"]),
+        ("INCLUDES", &["/wp-includes/ID3/about.php", "/wp-includes/version.php", "/a/b/wp-includes/js/tinymce/themes/home.php", "/wp-includes/js/tinymce/wp-tinymce.php/x"]),
         ("ADMIN", &["/wp-admin/images/admin.php", "/wp-admin/css/colors/x.php", "/wp-admin/js/x.phar", "/wp-admin/includes/class-ftp.php", "/wp-admin/maint/x.php"]),
         ("WELL_KNOWN", &["/.well-known/file.php", "/.well-known/acme-challenge/x.php", "/.well-known/pki-validation/x.php?a=1"]),
-        ("SITE_DIR", &["/images/x.php", "/images/a/b.php", "/tmp/x.php", "/temp/x.php", "/files/x.php", "/uploads/x.php", "/logs/x.php", "/backup/x.php", "/sites/default/files/x.php"]),
+        ("SITE_DIR", &["/images/x.php", "/images/a/b.php", "/tmp/x.php", "/temp/x.php", "/files/x.php", "/uploads/x.php", "/logs/x.php", "/backup/x.php", "/temp/wp-admin/admin-ajax.php", "/sites/default/files/x.php"]),
     ] {
         for p in paths {
             assert_eq!(ask(&s, p), tag, "{p}");
@@ -70,7 +70,7 @@ fn what_sites_are_asked_for() {
         // PHP that visitors do run: scripts and styles through Autoptimize, images through WebP Converter
         "/wp-content/cache/autoptimize/autoptimize_single_0a1b2c.php", "/wp-content/cache/autoptimize/js/autoptimize_0a1b.php?ver=1",
         "/wp-content/cache/autoptimize/2/css/autoptimize_0a1b.php", "/wp-content/webpc-passthru.php?src=/wp-content/uploads/a.jpg",
-        "/wp-content/webp-express/webp-on-demand.php", "/wp-admin/maint/repair.php",
+        "/wp-content/webp-express/webp-on-demand.php", "/wp-admin/maint/repair.php", "/wp-includes/js/tinymce/wp-tinymce.php?c=1",
         // of plugins and themes
         "/wp-content/plugins/a/uploads/x.php", "/wp-content/plugins/a/images/x.php", "/wp-content/plugins/litespeed-cache/guest.vary.php", "/wp-content/themes/a/css/style.php", "/wp-content/plugins/a/cache/x.php",
         // of Joomla and others: media, cache, a template's folders, and these names further down
@@ -80,8 +80,6 @@ fn what_sites_are_asked_for() {
         "/wp-content-old/uploads/x.php",
         // another script runs, and has the rest as its path
         "/index.php/wp-content/uploads/x.php", "/remote.php/dav/files/a/wp-content/uploads/x.php", "/pluginfile.php/1/a/files/x.php", "/index.php/.well-known/x.php",
-        // cPanel's own pages
-        "/cpsess0123456789/wp-content/uploads/x.php",
     ] {
         assert_eq!(ask(&s, p), "-", "{p}");
     }
@@ -99,6 +97,25 @@ fn a_folder_called_like_a_script() {
     assert_eq!(ask(&s, "/wp-content/a.php/wp-content/webpc-passthru.php"), "CONTENT");
     assert_eq!(ask(&s, "/wp-admin/css/a.php/wp-admin/maint/repair.php"), "ADMIN");
     assert_eq!(ask(&s, "/blog/wp-content/cache/autoptimize/autoptimize_1.php"), "-");
+}
+
+/// Whatever stands behind a script, the hit's tag is its own folder's or one before it in the rule:
+/// so a step up by tag, in this order, cannot be taken back by the client.
+#[test]
+fn a_tag_is_never_one_further_down() {
+    let s = load();
+    let folders = [
+        ("UPLOADS", "wp-content/uploads"), ("CACHE", "wp-content/cache"), ("MU_PLUGINS", "wp-content/mu-plugins"), ("CONTENT_DATA", "wp-content/fonts"),
+        ("INCLUDES", "wp-includes"), ("ADMIN", "wp-admin/css"), ("WELL_KNOWN", ".well-known"), ("SITE_DIR", "images"), ("CONTENT", "wp-content"),
+    ];
+    for (i, (_, own)) in folders.iter().enumerate() {
+        for (_, other) in &folders {
+            let p = format!("/{own}/x.php/{other}/");
+            let tag = ask(&s, &p);
+            let at = folders.iter().position(|f| f.0 == tag);
+            assert!(at.is_some_and(|n| n <= i), "{p}: {tag}");
+        }
+    }
 }
 
 /// Long paths, written against its patterns.
