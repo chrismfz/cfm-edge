@@ -407,14 +407,35 @@ fn by_hand() {
         (facts("enc=mp bytes=99999 past=1 pm=1 f:a:-:-:text:99!php_tag+eval+past_eval"), ""),
         (facts("enc=mp past=1 f:a:-:-:text:99!eval+sg_get F:b:.php:-:text:9!php_tag"), "418=PAST_PHP_TAG_FILE"),
         (facts("enc=mp past=1 hidden=2"), "418=HIDDEN"),
+        // a file's PHP, none of it past the window
+        (facts("enc=mp bytes=24000 past=0 pm=1 f:a:-:-:text:9 F:a:.txt:text/plain:text:23000!php_tag+system"), "418=EARLY_PHP_TAG_FILE"),
+        (facts("enc=mp bytes=99999 past=1 pm=1 F:a:.txt:-:text:23000!php_echo F:b:.txt:-:text:70000!eval+past_eval"), "418=EARLY_PHP_ECHO_FILE"),
+        (facts("enc=mp bytes=99999 past=1 pm=1 F:a:.txt:-:text:23000!php_tag f:b:-:-:text:70000!php_tag+past_php_tag"), "418=EARLY_PHP_TAG_FILE"),
+        (facts("enc=mp bytes=99999 past=1 pm=1 F:a:.txt:-:text:23000!php_tag F:b:.txt:-:text:70000!php_tag+past_php_tag"), "418=PAST_PHP_TAG_FILE"),
+        (facts("enc=mp past=0 pm=1 F:a:.dat:-:bin:23000!php_short+eval F:b:.dat:-:bin:9!php_echo"), ""),
+        (facts("enc=mp past=0 pm=1 F:a:.dat:-:bin:23000!php_echo+eval"), "418=EARLY_PHP_ECHO_FILE"),
+        (facts("enc=mp past=0 pm=1 F:a:.txt:-:text:23000!eval+sg_get"), ""),
+        (facts("enc=mp past=0 pm=1 f:a:-:-:text:23000!php_tag hidden=1"), ""),
         (facts("enc=mp F:a:.php:image/jpeg:jpeg:9~mm"), "419=DISGUISE"),
-        (facts("enc=mp glued=1 F:a:.jpg:image/jpeg:jpeg:9!php_tag"), "419=POLYGLOT 420=GLUED"),
+        (facts("enc=mp glued=1 F:a:.jpg:image/jpeg:jpeg:9!php_tag"), "418=EARLY_PHP_TAG_FILE 419=POLYGLOT 420=GLUED"),
         (Req { uri: b"/wp-admin/admin-ajax.php".to_vec(), ..facts("enc=form past=1 f:newcontent:-:-:text:99!php_tag") }, ""),
         (Req { method: "HEAD".into(), uri: b"/wp-login.php".to_vec(), ..Req::default() }, "502=AUTH_WP_LOGIN_HEAD/1"),
         (Req { headers: vec![("Accept".into(), b"*/*".to_vec()), ("User-Agent".into(), b"Mozilla/5.0".to_vec())], method: "HEAD".into(), uri: b"/wp-login.php".to_vec(), ..Req::default() }, "502=AUTH_WP_LOGIN_HEAD"),
         (Req { method: "GET".into(), query: b"add_to_wishlist=1".to_vec(), uri: b"/".to_vec(), ..Req::default() }, "531=NO_REFERER"),
     ] {
         assert_eq!(told(&s, &r), want, "{r:?}");
+    }
+}
+
+/// Whether the Lua said the same, but for 418's `EARLY_…_FILE`, which it did not know: that goes in
+/// front of what 418 only logged.
+fn same(ours: &str, lua: &str) -> bool {
+    let blocks = |w: &str| w.ends_with("_FILE") && !w.contains("_SG_");
+    let but = |s: &str, f: &dyn Fn(&str) -> bool| s.split(' ').filter(|w| !f(w)).collect::<Vec<_>>().join(" ");
+    let early = |w: &str| w.starts_with("418=EARLY_");
+    match ours.split(' ').any(early) {
+        true => but(ours, &early) == but(lua, &|w| w.starts_with("418=") && !blocks(w)),
+        false => ours == lua,
     }
 }
 
@@ -425,7 +446,8 @@ fn recorded() {
     for l in include_str!("fixtures/clients.tsv").lines().filter(|l| !l.starts_with('#')) {
         let (hex, want) = l.split_once('\t').unwrap();
         let r = read(hex);
-        assert_eq!(told(&s, &r), want, "{r:?}");
+        let ours = told(&s, &r);
+        assert!(same(&ours, want), "{ours} {want} {r:?}");
         want.split(' ').for_each(|w| *n.entry(w).or_default() += 1);
     }
     assert!(n.len() > 40, "{} {n:?}", n.len());
@@ -476,9 +498,29 @@ fn as_the_lua_says() {
     }
     let q: Vec<(&str, Vec<u8>)> = said.iter().map(|(r, _)| ("clients", sent(r))).collect();
     let Some(lua) = lua::ask(&q) else { return };
-    let wrong: Vec<_> = said.iter().zip(&lua).filter(|((_, t), l)| t != *l).collect();
+    let wrong: Vec<_> = said.iter().zip(&lua).filter(|((_, t), l)| !same(t, l)).collect();
     wrong.iter().take(8).for_each(|((r, t), l)| eprintln!("[{t}], the Lua [{l}]: {r:?}"));
     assert!(wrong.is_empty(), "{} of {}", wrong.len(), said.len());
+    // and 418 says `EARLY` of the file that it would say `PAST` of, were it far down the body
+    let past = |r: &Req| {
+        let l = String::from_utf8_lossy(&r.facts).replace(" pm=1", "").replace("past=0", "past=1");
+        let l = if l.contains("past=1") { l } else { l + " past=1" };
+        (!r.facts.is_empty() && !l.contains(" cut=1")).then(|| Req { facts: l.into_bytes(), ..r.clone() })
+    };
+    let far: Vec<_> = said.iter().filter_map(|(r, t)| Some((past(r)?, t))).collect();
+    let lua = lua::ask(&far.iter().map(|(r, _)| ("clients", sent(r))).collect::<Vec<_>>()).unwrap();
+    let mut early = 0;
+    for ((r, t), l) in far.iter().zip(&lua) {
+        let of = |s: &str| s.split(' ').find_map(|w| w.strip_prefix("418=").map(str::to_string)).unwrap_or_default();
+        let blocks = |w: &str| w.ends_with("_FILE") && !w.contains("_SG_");
+        let (ours, theirs) = (of(t), of(l));
+        let is = |w: &str| if blocks(w) { w.split_once('_').unwrap().1.to_string() } else { String::new() };
+        if !ours.starts_with("PAST_") || !blocks(&ours) {
+            assert_eq!(is(&ours), is(&theirs), "{t} [{l}] {r:?}");
+            early += usize::from(blocks(&ours));
+        }
+    }
+    assert!(early * 20 > rounds, "{early}");
     let few: Vec<_> = RULES.iter().filter(|r| kinds.iter().filter(|k| k.0.starts_with(&format!("{}=", r.0))).map(|k| k.1).sum::<usize>() * 20 < rounds).map(|r| r.0).collect();
     assert!(few.is_empty(), "{few:?} {kinds:?}");
     if std::env::var("CFM_WAF_LUA_RECORD").is_ok() {

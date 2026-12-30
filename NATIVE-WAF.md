@@ -1540,6 +1540,26 @@ Now the first `max_headers` lines are read, as the Lua reads them; `header_flood
 
 An engine before 18 leaves the rule out, as any that is for a later one.
 
+### Engine 19
+
+For CFM's Lua, which gives up its own reader of a form's fields and files (chrismfz/cfm
+`edge-native/0017-php-field-reader`). No rule needs it in its `engine_min`.
+
+- **Rule 333 lets WP All Import's upload go by itself** (`cfm_waf/src/objects.rs`, `all_import`): a shop's
+  product export, whose PHP object stands in the uploaded file and nowhere else, on the plugin's
+  own page. It was the Lua's to say.
+- **`cfm_waf_upload_v1`** answers, of a request on whose uploaded files a rule has hit, what the
+  file is called, for the log, and for rule 415 whether the request is WordPress's own media
+  upload (`cfm_waf/src/files.rs`, `modules/ngx_cfm/src/waf_request.rs`). Asked on such a hit only.
+- **`cfm_waf_fields_v1`** answers which of some names a form carries: CFM logs that of registrations and
+  contact forms (its `log-cfm.lua`), for the daemon's form-abuse counts.
+- **Rule 418 says `EARLY_<mark>_FILE`** of PHP that `cfm_body` found in an uploaded file, where none of
+  the file's marks is past the window: next to 402 and 415, a second reading of the same files. CFM
+  logs the tag and blocks nothing by it. It costs no reading: `cfm_body` has read the file already.
+
+`tests/files.rs`, `fields.rs` and `clients.rs` compare them with the Lua they are from
+(`tests/frozen_fields.lua`).
+
 ## libinjection in shadow: `cfm_sqli_v1` (plan, 2026-12-22)
 
 SQL tokenizing for query values, per value, **recorded in a log line and

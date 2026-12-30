@@ -9,6 +9,11 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **Native WAF engine 19: CFM's Lua needs no reader of a form of its own** (NATIVE-WAF.md, "Engine 19"). `cfm_waf_upload_v1` says of a
+  hit on an uploaded file what the file is called and whether it is WordPress's own media upload; `cfm_waf_fields_v1` which of some names a form carries; rule 333 lets WP All Import's upload go by
+  itself. **The next CFM needs this cfm-edge**: upgrade it first.
+- **Rule 418 also names PHP that `cfm_body` found in any uploaded file** (`EARLY_…_FILE`, which CFM only logs): a second reading next to
+  402's and 415's. It costs nothing, for `cfm_body` has read the file already.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
   that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
   knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.

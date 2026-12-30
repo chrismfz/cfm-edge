@@ -23,6 +23,7 @@ mod customizer;
 pub mod entities;
 mod facts;
 pub mod fields;
+pub mod files;
 pub mod form;
 mod gate;
 mod heads;

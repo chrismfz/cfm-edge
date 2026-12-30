@@ -6,6 +6,7 @@
 // No rule may panic (a
 // fuzz build aborts on one), every rule must answer within the budget (the longest
 // request there is: tests/heads.rs, the_budget), and a hit's value stays short.
+use cfm_waf::files;
 use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
 
@@ -177,4 +178,9 @@ fuzz_target!(|data: &[u8]| {
     for h in &a.hits {
         assert!(h.value.len() <= 128 && !h.tag.is_empty());
     }
+    // what is asked of its files when one is hit (src/files.rs)
+    let at = data.iter().map(|&b| usize::from(b)).sum::<usize>() % (body.map_or(0, <[u8]>::len) + 2);
+    let names = [files::refused(&q), files::zipped(&q), files::at(&q, at).map(Into::into)];
+    assert!(names.iter().flatten().all(|n| n.len() <= data.len()));
+    assert!(!files::wordpress_media(&q) || files::at(&q, usize::MAX).is_none());
 });

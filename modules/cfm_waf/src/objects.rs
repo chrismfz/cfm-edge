@@ -1,11 +1,12 @@
 //! Rules 329 and 333: a PHP object in a request (`detect_php_object_injection` of CFM's
 //! `cfm_waf_detectors.lua`), but for the two that Joomla's own updates send
-//! (`is_akeeba_restore_endpoint`, `is_joomla_autoupdate_request`).
+//! (`is_akeeba_restore_endpoint`, `is_joomla_autoupdate_request`), and the one in the file of WP
+//! All Import's upload (`is_wp_all_import_upload`).
 
 use crate::checks::Said;
-use crate::fields::Posted;
+use crate::fields::{php_name, From, Posted, READS};
 use crate::req::{has, Req};
-use crate::tf::lua_base64;
+use crate::tf::{lua_base64, lua_normalize};
 
 fn digits(s: &[u8]) -> usize {
     s.iter().take_while(|c| c.is_ascii_digit()).count()
@@ -129,6 +130,44 @@ fn autoupdate(r: &Req) -> bool {
     routed && Posted::Form.each(r.q).all(fine) && seen[3]
 }
 
+/// WP All Import's own file upload, a shop's product export with serialized meta in its cells: a
+/// POST to `wp-admin/admin.php?page=pmxi-admin-settings&action=upload` whose object stands inside
+/// an uploaded file and nowhere else. WordPress asks for the login and the nonce before the
+/// plugin sees it. Kept narrow, since the edge cannot check the login: the exact script, in the
+/// document root or one directory below it (a front controller that routes on the path's segments
+/// needs more of them in front to reach an upload), one `page` and one `action`, and an
+/// object in the query, in a field or in a file's name still counts.
+fn all_import(r: &Req) -> bool {
+    let path = r.sent_path();
+    let dir = path.strip_suffix(b"/wp-admin/admin.php").map(|d| d.strip_prefix(b"/").unwrap_or(d));
+    let word = |d: &[u8]| d.iter().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(c));
+    if !has(r.query(), "pmxi-admin-settings") || !dir.is_some_and(word) || path.starts_with(b"//") {
+        return false;
+    }
+    let (mut page, mut action) = (Vec::new(), Vec::new());
+    r.each_of(From::Query, |f| match &php_name(&f.name).to_ascii_lowercase()[..] {
+        b"page" => page.push(f.value().into_owned()),
+        b"action" => action.push(f.value().into_owned()),
+        _ => {}
+    });
+    if page != [b"pmxi-admin-settings"] || action != [b"upload"] || !r.multipart() || !r.pay(READS * r.body().len()) {
+        return false;
+    }
+    // everything but what the files hold
+    let (body, mut rest, mut from) = (r.body(), Vec::new(), 0);
+    for p in r.parts().iter().flat_map(|p| &p.parts).filter(|p| p.filename.is_some()) {
+        if p.at.start >= from {
+            rest.extend_from_slice(&body[from..p.at.start]);
+            rest.push(b'\n');
+            from = p.at.end;
+        }
+    }
+    rest.extend_from_slice(&body[from..]);
+    let q = r.query();
+    // no file: nothing here is the plugin's upload
+    from > 0 && !object(&lua_normalize(&[q, &rest].join(&b'&'))) && !encoded(q) && !encoded(&rest)
+}
+
 /// Of a WordPress login (333), or of anyone else (329).
 pub fn injected(r: &Req, login: bool) -> Option<Said> {
     if r.logged_in() != login {
@@ -143,5 +182,5 @@ pub fn injected(r: &Req, login: bool) -> Option<Said> {
         _ if encoded(query) || encoded(body) => "BASE64",
         _ => return None,
     };
-    (!restores(r.path()) && !autoupdate(r)).then(|| Said::tag(tag))
+    (!restores(r.path()) && !autoupdate(r) && !(login && all_import(r))).then(|| Said::tag(tag))
 }

@@ -7,6 +7,7 @@
 //! No name is copied into a tag: it says the kind, and CFM's side has the body.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
@@ -192,20 +193,28 @@ fn parameters(s: &[u8]) -> Vec<Parameter> {
     FILENAME.find_iter(s).filter_map(of).collect()
 }
 
-/// Rule 401 on a multipart body's bytes: every way the Lua reads a name in them,
+/// Rule 401 on a multipart body's bytes: every way the Lua read a name in them,
 /// one after the other, whatever part of the body it stands in.
 pub fn filenames(s: &[u8]) -> Suffix {
+    refused(s).map(|(kind, _)| kind)
+}
+
+/// The same, and the name it is said of, as it was sent.
+pub fn refused(s: &[u8]) -> Option<(Cow<'static, str>, &[u8])> {
     let ps = parameters(s);
-    // the names of one reading: the next is looked for behind the one before it
-    let first = |star: bool, read: &dyn Fn(&[u8]) -> Option<(usize, Suffix)>| {
+    // the names of one reading, each with how long it is and where in that the name stands: the
+    // next is looked for behind the one before it
+    type Name = (usize, Range<usize>, Suffix);
+    let first = |star: bool, read: &dyn Fn(&[u8]) -> Option<Name>| {
         let mut from = 0;
         for p in ps.iter().filter(|p| p.star == star) {
             if p.at < from {
                 continue;
             }
-            if let Some((len, hit)) = read(&s[p.value..]) {
-                if hit.is_some() {
-                    return hit;
+            let v = &s[p.value..];
+            if let Some((len, name, hit)) = read(v) {
+                if let Some(kind) = hit {
+                    return Some((kind, &v[name]));
                 }
                 from = p.value + len;
             }
@@ -214,9 +223,8 @@ pub fn filenames(s: &[u8]) -> Suffix {
     };
     let quoted = |q: u8| {
         move |v: &[u8]| {
-            let v = v.strip_prefix(&[q])?;
-            let n = at(v, |b| b == q).filter(|&n| n > 0)?;
-            Some((n + 2, filename(&v[..n])))
+            let n = at(v.strip_prefix(&[q])?, |b| b == q).filter(|&n| n > 0)?;
+            Some((n + 2, 1..n + 1, filename(&v[1..n + 1])))
         }
     };
     let upto = |v: &[u8], end: fn(u8) -> bool| {
@@ -225,19 +233,19 @@ pub fn filenames(s: &[u8]) -> Suffix {
     };
     let plain = |v: &[u8]| {
         let n = upto(v, |b| space(b) || matches!(b, b';' | b'"' | b'\''))?;
-        Some((n, filename(&v[..n])))
+        Some((n, 0..n, filename(&v[..n])))
     };
     // charset'language'value
     let extended = |v: &[u8]| {
         let n = upto(v, |b| space(b) || matches!(b, b';' | b'"'))?;
         let mut parts = v[..n].splitn(3, |&b| b == b'\'');
         let value = parts.nth(2).unwrap_or(&v[..n]);
-        Some((n, filename(&percent(value))))
+        Some((n, 0..n, filename(&percent(value))))
     };
     // PHP ends a name elsewhere than its closing quote now and then
     let line = |v: &[u8]| {
         let n = upto(v, |b| matches!(b, b'\r' | b'\n'))?;
-        Some((n, filename(&v[..n])))
+        Some((n, 0..n, filename(&v[..n])))
     };
     first(false, &quoted(b'"'))
         .or_else(|| first(false, &quoted(b'\'')))
@@ -328,6 +336,11 @@ pub const ZIP: [&str; 2] = ["pk\x03\x04", "pk\x01\x02"];
 /// Rule 414: a zip somewhere in the bytes names a file PHP would run, or one
 /// that says what PHP runs. A zip's names are never compressed.
 pub fn zip_entry(s: &[u8]) -> Suffix {
+    zipped(s).map(|(kind, _)| kind)
+}
+
+/// The same, and the name it is said of.
+pub fn zipped(s: &[u8]) -> Option<(Cow<'static, str>, &[u8])> {
     let mut read: Option<(Vec<u8>, Entries)> = None;
     // the header's first bytes, where the name's length is in it, and the name
     for (header, length, name) in [(LOCAL, 26, 30), (CENTRAL, 28, 46)] {
@@ -350,7 +363,7 @@ pub fn zip_entry(s: &[u8]) -> Suffix {
                 let name = &low[a..z];
                 let kinds = extensions(name).filter_map(|(at, w)| entry(name, at, w));
                 let k = kinds.map(|(k, _)| k).min()?;
-                return Some(Cow::Borrowed(ENTRIES[k]));
+                return Some((Cow::Borrowed(ENTRIES[k]), &s[a..z]));
             }
         }
     }

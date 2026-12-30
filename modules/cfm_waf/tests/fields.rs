@@ -1,8 +1,8 @@
 //! The reader of a request's fields (`src/fields.rs`): by hand, and on made-up requests
-//! against `cfm_body`'s scanner, with `CFM_WAF_LUA` against CFM's own reader and the
-//! requests it keeps with what PHP registered of each, and with `CFM_BODY_PHP=1` against
+//! against `cfm_body`'s scanner, with `CFM_WAF_LUA` against the reader CFM had (`frozen_fields.lua`) and the
+//! requests it kept with what PHP registered of each, and with `CFM_BODY_PHP=1` against
 //! a real PHP (`make test-rust` sets both; what they need missing FAILS then).
-use cfm_waf::fields::{php_name, From, Parts, Posted};
+use cfm_waf::fields::{named, php_name, From, Parts, Posted};
 use cfm_waf::{form, Asked};
 use lua::{hex, unhex, Gen};
 use std::collections::BTreeMap;
@@ -373,7 +373,54 @@ fn as_php(r: &Req, php: &Php, from_known: bool) {
     }
 }
 
-/// The requests CFM keeps with what PHP 8.3 registered of each.
+fn has(r: &Req, names: &str) -> String {
+    let all: Vec<&[u8]> = names.split(',').map(str::as_bytes).collect();
+    let (found, first) = with(r, |q| named(q, &all));
+    let at: Vec<_> = (0..64).filter(|i| found >> i & 1 == 1).map(|i| (i + 1).to_string()).collect();
+    format!("{}={}", at.join(","), first.map_or("-".into(), |v| hex(&v)))
+}
+
+#[test]
+fn names_of_a_form() {
+    let of = |ct: &str, body: &str| has(&Req { query: b"action=q&log=1".to_vec(), ..post(ct, body) }, "action,email,your-name,log");
+    assert_eq!(of(FORM, "Email=a&your-name[]=b&x=1"), "2,3=-");
+    assert_eq!(of(FORM, "action=a+b&log&ACTION=a%20b"), "1,4=612062");
+    assert_eq!(of(FORM, "action=a&action=b"), "1=-");
+    assert_eq!(of(FORM, "action="), "1=");
+    assert_eq!((&of("application/json", "{\"action\":1}")[..], &of(FORM, "")[..]), ("=-", "=-"));
+    let parts = "--b\r\nContent-Disposition: form-data; name=action\r\n\r\ngo\r\n--b\r\nContent-Disposition: form-data; name=email; filename=a\r\n\r\nx\r\n--b--";
+    assert_eq!(of("multipart/form-data; boundary=b", parts), "1=676f");
+    // of more than 64 names the first
+    let many: Vec<String> = (0..70).map(|i| format!("n{i}")).collect();
+    let r = post(FORM, "n63=1&n64=1&n69=1");
+    assert_eq!(has(&r, &many.join(",")), "64=-");
+    // and as CFM's log had them
+    let mut g = Gen(seed());
+    let made: Vec<Req> = (0..count("FIELDS_N", 3000)).map(|_| made(&mut g, false)).collect();
+    // what the made ones are called
+    let mut called = BTreeMap::new();
+    for r in &made {
+        for (_, k, _) in read(r).0.iter().filter(|f| f.0 == From::Body) {
+            *called.entry(php_name(k).to_ascii_lowercase()).or_insert(0) += 1;
+        }
+    }
+    let mut called: Vec<_> = called.into_iter().filter(|(k, _)| !k.is_empty() && k.iter().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(c))).collect();
+    called.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let names: Vec<String> = called.into_iter().take(20).map(|(k, _)| String::from_utf8(k).unwrap()).collect();
+    assert!(names.len() > 5, "{names:?}");
+    let names = names.join(",");
+    let ask = |r: &Req| ("named", [format!("{}:{names}", names.len()).into_bytes(), sent(r)].concat());
+    let Some(lua) = lua::ask(&made.iter().map(ask).collect::<Vec<_>>()) else { return };
+    let mut some = [0; 2];
+    for (r, l) in made.iter().zip(&lua) {
+        assert_eq!(&has(r, &names), l, "{names} {r:?}");
+        some[0] += usize::from(!l.starts_with('='));
+        some[1] += usize::from(!l.ends_with('-'));
+    }
+    assert!(some.iter().all(|n| n * 20 > made.len()), "{some:?} of {}", made.len());
+}
+
+/// The requests CFM kept with what PHP 8.3 registered of each.
 #[test]
 fn as_php_recorded() {
     let Some(n) = lua::ask(&[("fields_kept", b"0".to_vec())]) else { return };

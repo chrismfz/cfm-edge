@@ -126,6 +126,27 @@ impl Posted {
     }
 }
 
+/// Which of these names (lowercase) the body carries as a field, a bit each, and the value of the
+/// first of them if every one it was sent with is the same. The names are read in lowercase,
+/// where to PHP they are other fields. For CFM's log (`cfm_waf_fields_v1`): no rule asks it.
+pub fn named(q: &Asked, names: &[&[u8]]) -> (u64, Option<Vec<u8>>) {
+    let posted = Posted::of(q);
+    let (mut found, mut value, mut same) = (0u64, None, true);
+    for f in posted.each(&Asked { query: None, ..*q }) {
+        let name = php_name(&f.name).to_ascii_lowercase();
+        let Some(i) = names.iter().take(64).position(|n| *n == &name[..]) else {
+            continue;
+        };
+        found |= 1 << i;
+        if i == 0 {
+            let v = f.value().into_owned();
+            same &= value.as_ref().is_none_or(|w| *w == v);
+            value = Some(v);
+        }
+    }
+    (found, value.filter(|_| same))
+}
+
 /// `add_post_var`: an empty pair is none.
 fn pairs(s: &[u8], from: From) -> impl Iterator<Item = Field<'_>> {
     let all = form::pairs(s).filter(|p| !p.name.is_empty() || p.value_at > p.name_at);

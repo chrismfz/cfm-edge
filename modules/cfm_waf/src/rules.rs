@@ -114,6 +114,9 @@
 //! others could not say. More header lines than the caller reads are no reason to answer
 //! nothing any more: the first ones are read, as the Lua's.
 //!
+//! Since engine 19: `facts_past` says `EARLY_…_FILE` too, `php_object_login` lets WP All Import's
+//! upload go, and the caller can ask of a hit's file ([`crate::files`]).
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
@@ -145,7 +148,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 18;
+pub const ENGINE: i64 = 19;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.

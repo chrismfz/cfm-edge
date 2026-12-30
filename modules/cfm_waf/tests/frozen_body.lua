@@ -2490,11 +2490,11 @@ function _M.check(c)
   end
   st[605] = _M.detect_crlf_injection(args, body)
   st[606] = _M.detect_http_smuggling(args, body)
-  -- 329, or with a WordPress login's cookie 333
+  -- 329, or with a WordPress login's cookie 333 (WP All Import's leave is the engine's since 2026-12-30)
   if not _M.is_akeeba_restore_endpoint(uri) and not _M.is_joomla_autoupdate_request(uri, args, body, headers) then
     local wp_cookie = lower(cookie):find("wordpress_logged_in_", 1, true) ~= nil
     local tag = _M.detect_php_object_injection(get_norm_ab(), args, body)
-    if tag and wp_cookie and not c.bare and det.is_wp_all_import_upload(uri, m_lower, args, body, headers) then tag = nil end
+    if tag and wp_cookie and det.is_wp_all_import_upload(uri, m_lower, args, body, headers) then tag = nil end
     st[wp_cookie and 333 or 329] = tag
   end
   if body_inspect_ok then st[304] = _M.detect_b64_injection(body) end
