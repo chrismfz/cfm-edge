@@ -294,6 +294,8 @@ EOF
         ok "ngx_cfm: the WAF's excludes are in place"
     elif grep -qE '^[[:space:]]*cfm_waf_excludes[[:space:]]' "$R/conf/nginx.conf"; then
         bad "ngx_cfm: CFM's config has a cfm_waf_excludes line this test does not know: it would not be checked"
+    elif [ -f "$CFM/configs/lua/cfm_waf_excluded.lua" ]; then
+        bad "ngx_cfm: CFM's Lua asks cfm-edge what is excluded, and its config has no cfm_waf_excludes line"
     fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
