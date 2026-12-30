@@ -103,8 +103,8 @@ use ngx::ngx_log_error;
 use crate::shared::str_of;
 use crate::waf::{WORKER_SET, headers};
 
-const NO_RULES: c_int = -1;
-const BAD_CALL: c_int = -2;
+pub(crate) const NO_RULES: c_int = -1;
+pub(crate) const BAD_CALL: c_int = -2;
 const PANICKED: c_int = -4;
 
 #[repr(C)]
@@ -125,7 +125,7 @@ impl Str {
 
     /// # Safety
     /// `data` is null or points to `len` bytes that outlive `'a`.
-    unsafe fn get<'a>(self) -> Option<&'a [u8]> {
+    pub(crate) unsafe fn get<'a>(self) -> Option<&'a [u8]> {
         if self.data.is_null() {
             return None;
         }
@@ -154,6 +154,17 @@ pub struct In {
     facts: Str,
     client_flags: u32,
     reserved2: u32,
+}
+
+impl In {
+    /// The caller's struct has every field that this engine knows.
+    ///
+    /// # Safety
+    /// `q` points to one whose `size` can be read.
+    pub(crate) unsafe fn whole(q: *const In) -> bool {
+        // SAFETY: as above
+        unsafe { (*q).size as usize >= FOURTH_IN }
+    }
 }
 
 /// Engine 9's struct ends here, engine 10's and engine 11's there.
@@ -193,10 +204,24 @@ struct Held {
     hits: Vec<Hit>,
     out: Vec<HitOut>,
     unread: Vec<u32>,
+    /// the request it was about, and the hits of the answer before it
+    of: usize,
+    before: (usize, Vec<Hit>, Vec<u32>),
 }
 
 thread_local! {
     static HELD: RefCell<Held> = RefCell::default();
+}
+
+/// The last answer's hits and what could not say, for the judge; `twice`: those of the one
+/// before it, and the hits of the last next to them. `None`: it was about another request.
+pub(crate) fn with_answers<T>(r: *mut ngx_http_request_t, twice: bool, f: impl FnOnce(&[Hit], &[u32], &[Hit]) -> T) -> Option<T> {
+    HELD.with_borrow(|h| match twice {
+        _ if h.of != r as usize => None,
+        false => Some(f(&h.hits, &h.unread, &[])),
+        true if h.before.0 != h.of => None,
+        true => Some(f(&h.before.1, &h.before.2, &h.hits)),
+    })
 }
 
 /// What the caller says of its request, with the header lines it reads.
@@ -204,7 +229,7 @@ thread_local! {
 /// # Safety
 /// `r` is a live request, `q` points to an [`In`] whose `size` is at least [`FIRST_IN`], and its strings to
 /// their bytes, for the length of the call.
-unsafe fn asked<T>(r: *mut ngx_http_request_t, q: *const In, f: impl FnOnce(&Asked) -> T) -> T {
+pub(crate) unsafe fn asked<T>(r: *mut ngx_http_request_t, q: *const In, f: impl FnOnce(&Asked) -> T) -> T {
     // SAFETY: as above; no reference to `q`: the caller's may be the shorter one
     unsafe {
         let size = (*q).size as usize;
@@ -293,12 +318,12 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
                 if *last { ", nor for any other in this worker" } else { "" }
             );
         }
-        if a.hits.is_empty() && a.unread.is_empty() {
-            return 0;
-        }
         HELD.with_borrow_mut(|h| {
-            h.hits = a.hits;
-            h.unread = a.unread;
+            h.before = (h.of, std::mem::replace(&mut h.hits, a.hits), std::mem::replace(&mut h.unread, a.unread));
+            h.of = r as usize;
+            if h.hits.is_empty() && h.unread.is_empty() {
+                return 0;
+            }
             h.out.clear();
             h.out.extend(h.hits.iter().map(|x| HitOut {
                 id: x.id,
@@ -319,7 +344,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
 
 /// # Safety
 /// `r` is a live request.
-unsafe fn panicked(r: *mut ngx_http_request_t, what: &str) -> c_int {
+pub(crate) unsafe fn panicked(r: *mut ngx_http_request_t, what: &str) -> c_int {
     let level = NGX_LOG_CRIT;
     // SAFETY: as above
     let log = unsafe { (*(*r).connection).log };
@@ -336,6 +361,15 @@ pub struct UploadOut {
 }
 
 const LEAVE_WORDPRESS: u32 = 1;
+
+/// The name of the file that a rule's hit is in.
+pub(crate) fn file_name(q: &Asked, id: u32, at: usize) -> Option<Vec<u8>> {
+    match id {
+        401 => files::refused(q).map(|n| n.into_owned()),
+        414 => files::zipped(q).map(|n| n.into_owned()),
+        _ => files::at(q, at),
+    }
+}
 
 thread_local! {
     /// What the last answer's string is: a file's name or a field's value.
@@ -370,12 +404,7 @@ pub unsafe extern "C" fn cfm_waf_upload_v1(
         let r = r as *mut ngx_http_request_t;
         let said = catch_unwind(AssertUnwindSafe(|| {
             asked(r, input, |q| {
-                let name = match id {
-                    401 => files::refused(q).map(|n| n.into_owned()),
-                    414 => files::zipped(q).map(|n| n.into_owned()),
-                    _ => files::at(q, at),
-                };
-                (name, if id == 415 && files::wordpress_media(q) { LEAVE_WORDPRESS } else { 0 })
+                (file_name(q, id, at), if id == 415 && files::wordpress_media(q) { LEAVE_WORDPRESS } else { 0 })
             })
         }));
         let Ok((name, leave)) = said else {

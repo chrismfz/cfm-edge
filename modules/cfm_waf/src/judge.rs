@@ -306,6 +306,81 @@ struct Held {
     reason: Vec<u8>,
 }
 
+/// The hits of a body, as `$cfm_waf_hits` says them ([`crate::RuleSet::line`]): the judge is
+/// given the line, for that of a POST put back after a challenge comes from another place.
+#[derive(Debug, Default)]
+pub struct Line {
+    pub hits: Vec<Hit>,
+    pub nr: Vec<u32>,
+}
+
+impl Line {
+    /// `None`: not a line of these rules, or not a whole one.
+    pub fn read(line: &[u8], set: &str) -> Option<Line> {
+        let line = std::str::from_utf8(line).ok()?;
+        let mut words = line.split(' ');
+        if words.next()? != "v=1" || words.next()?.strip_prefix("set=")? != set || words.next()? != "done=1" {
+            return None;
+        }
+        let mut l = Line::default();
+        for (i, word) in words.enumerate() {
+            if let Some(ids) = word.strip_prefix("nr=").filter(|_| i == 0) {
+                for id in ids.split(',') {
+                    let id = id.parse().ok().filter(|id| !l.nr.contains(id))?;
+                    l.nr.push(id);
+                }
+                continue;
+            }
+            let (id, rest) = word.split_once(':')?;
+            let mut parts = rest.split(';');
+            let tag = parts.next()?;
+            let _target = parts.next()?.strip_prefix("t=")?;
+            let mut next = parts.next()?;
+            let mut key = None;
+            if let Some(k) = next.strip_prefix("k=") {
+                key = Some(unescape(k)?);
+                next = parts.next()?;
+            }
+            let hit = Hit {
+                id: id.parse().ok()?,
+                tag: tag.into(),
+                target: "line",
+                key,
+                offset: next.strip_prefix("o=")?.parse().ok()?,
+                past: match parts.next()? {
+                    "past=0" => false,
+                    "past=1" => true,
+                    _ => return None,
+                },
+                value: Vec::new(),
+                number: 0,
+            };
+            let twice = l.hits.iter().any(|h| (h.id, h.past) == (hit.id, hit.past));
+            if parts.next().is_some() || twice || tag.is_empty() || (!hit.past && l.nr.contains(&hit.id)) {
+                return None;
+            }
+            l.hits.push(hit);
+        }
+        Some(l)
+    }
+}
+
+/// `%XX` alone: what [`escape`] writes.
+fn unescape(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut b = s.bytes();
+    while let Some(c) = b.next() {
+        out.push(match c {
+            b'%' => {
+                let mut digit = || char::from(b.next()?).to_digit(16);
+                (digit()? * 16 + digit()?) as u8
+            }
+            c => c,
+        });
+    }
+    Some(out)
+}
+
 /// The rules, by their place.
 #[derive(Clone, Debug, Default)]
 pub struct Judge {
@@ -321,8 +396,9 @@ fn get<'v>(m: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
 impl Judge {
     /// From the rules of a file whose shape was read already. What this engine does not
     /// know of a rule costs that rule: without a mode it is none, without a place that it
-    /// understands it stands where a rule without one does. Both are in `problems`, but for
-    /// a rule that says it is for a newer engine: this one asks no such rule.
+    /// understands it stands where a rule without one does. Both are in `problems`, if the
+    /// rule has a `cfm`; not for one that says it is for a newer engine: this one asks no such
+    /// rule.
     pub fn read(rules: &Value) -> Judge {
         let mut j = Judge::default();
         let mut taken = HashMap::new();
@@ -332,7 +408,9 @@ impl Judge {
                 j.problems.push("a rule: expected an object".into());
                 continue;
             };
+            // nor of one that does not say how it is judged
             let newer = matches!(get(r, "engine_min"), Some(Value::Int(n)) if *n > i64::from(ENGINE));
+            let bare = get(r, "cfm").is_none();
             let mut problems = Vec::new();
             if let Some(rule) = judged(r, &mut problems) {
                 if rule.placed {
@@ -346,7 +424,7 @@ impl Judge {
                     problems.push("twice".into());
                 }
             }
-            if !newer {
+            if !newer && !bare {
                 let id = if let Some(Value::Int(id)) = get(r, "id") { *id } else { 0 };
                 j.problems.extend(problems.into_iter().map(|p| format!("rule {id}: {p}")));
             }

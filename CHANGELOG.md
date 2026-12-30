@@ -18,7 +18,8 @@ Fixed / Hardened / Security / Removed**.
   daemon restarts, up to 2 minutes and 4 MB a worker. Off without the directive; the next CFM's config has it, and **needs this
   cfm-edge**. An older CFM goes on with its Lua.
 - **A twin in Rust of CFM's decision on the WAF's hits** (`modules/cfm_waf/src/judge.rs`, NATIVE-WAF-DECIDE.md): which rule counts, what it does, and
-  which one heads it. Only its tests use it: CFM's Lua decides as before.
+  which one heads it. `cfm_waf_judge_v1` (engine 20) answers with it, and the next CFM compares it with its own verdict on each request with a hit: CFM's
+  Lua decides as before.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
   that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
   knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.

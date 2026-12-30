@@ -686,7 +686,8 @@ fn a_rule_that_is_not_understood() {
     let plain = [(5, 301), (8999, 302)];
     assert_eq!((order(&file("")), file("").problems().len()), (plain.to_vec(), 0));
     for (rule, place, problem) in [
-        (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"]}"#, None, "rule 9: no id, no mode this engine knows, or no family"),
+        (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"]}"#, None, ""),
+        (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"], "cfm": {}}"#, None, "rule 9: no id, no mode this engine knows, or no family"),
         (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"], "engine_min": 9999}"#, None, ""),
         (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 7, "not_for": 1}, "engine_min": 9999}"#, Some(7), ""),
         (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 7, "not_for": 1}}"#, Some(7), "rule 9: cfm.not_for: not in this engine"),
@@ -694,8 +695,8 @@ fn a_rule_that_is_not_understood() {
         (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 0}}"#, Some(4999), "rule 9: cfm.pos: not in this engine"),
         (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": 1}"#, Some(4999), "rule 9: cfm: expected an object"),
         (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"say": "WAF_CVE:X"}}"#, Some(4999), "rule 9: cfm.say: not of its family WAF_X"),
-        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "modes": {"A": 1}}"#, Some(4999), "rule 9: modes.A"),
-        (r#"{"id": 302, "mode": "block", "tags": ["WAF_X"]}"#, None, "rule 302: twice"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "modes": {"A": 1}, "cfm": {}}"#, Some(4999), "rule 9: modes.A"),
+        (r#"{"id": 302, "mode": "block", "tags": ["WAF_X"], "cfm": {}}"#, None, "rule 302: twice"),
         ("7", None, "a rule: expected an object"),
     ] {
         let j = file(&format!(", {rule}"));
@@ -706,6 +707,57 @@ fn a_rule_that_is_not_understood() {
         assert_eq!(j.problems().join("; "), problem, "{rule}");
     }
     assert!(Judge::read(&Value::Null).order().next().is_none());
+}
+
+/// A body's hits come as `$cfm_waf_hits` has them: read back, they are what the engine found.
+#[test]
+fn a_line_is_read_back() {
+    use cfm_waf::judge::Line;
+    let read = |l: &str| Line::read(l.as_bytes(), "0123456789ab");
+    let l = read("v=1 set=0123456789ab done=1 nr=402,403 401:UPLOAD_FNAME_PHP;t=part;k=a%5B0%5D;o=7;past=0 426:X;t=raw;o=0;past=1 426:Y;t=raw;o=1;past=0").unwrap();
+    assert_eq!(l.nr, [402, 403]);
+    let of = |h: &Hit| (h.id, h.tag.clone(), h.key.clone(), h.offset, h.past);
+    let want = [(401, "UPLOAD_FNAME_PHP", Some(b"a[0]".to_vec()), 7, false), (426, "X", None, 0, true), (426, "Y", None, 1, false)];
+    assert_eq!(l.hits.iter().map(of).collect::<Vec<_>>(), want.map(|(id, tag, key, at, past)| (id, tag.to_string(), key, at, past)));
+    assert!(read("v=1 set=0123456789ab done=1").unwrap().hits.is_empty());
+    for bad in [
+        "",
+        "v=1 set=0123456789ab done=0",
+        "v=1 set=0123456789ac done=1",
+        "v=2 set=0123456789ab done=1",
+        "v=1 set=0123456789ab done=1 ",
+        "v=1 set=0123456789ab done=1 nr=",
+        "v=1 set=0123456789ab done=1 nr=1,1",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;o=0;past=0 nr=1",
+        "v=1 set=0123456789ab done=1 nr=401 401:A;t=raw;o=0;past=0",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;o=0;past=0 401:B;t=raw;o=0;past=0",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;o=0;past=2",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;o=0;past=0;x=1",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;k=%4;o=0;past=0",
+        "v=1 set=0123456789ab done=1 401:A;t=raw;past=0",
+        "v=1 set=0123456789ab done=1 401:;t=raw;o=0;past=0",
+        "v=1 set=0123456789ab done=1 -1:A;t=raw;o=0;past=0",
+    ] {
+        assert!(read(bad).is_none(), "{bad}");
+    }
+    // a real one, by the engine itself
+    let Some(cfm) = cfm() else { return };
+    let set = cfm_waf::RuleSet::load(&std::fs::read(format!("{cfm}/configs/cfm-waf.rules")).unwrap());
+    assert_eq!((set.judge.problems(), set.judge.order().count()), (&[][..], set.loaded()));
+    assert!(!set.summary().contains("judge="), "{}", set.summary());
+    let raw = b"<?php system($_GET['c']);";
+    let headers = [(&b"content-type"[..], &b"text/plain"[..])];
+    let line = set.line(&cfm_waf::Request {
+        method: b"POST",
+        headers: &headers,
+        raw,
+        body_len: raw.len() as u64,
+        body: cfm_waf::Body::Other,
+        body_status: cfm_waf::BodyStatus::Ok,
+        whole: None,
+    });
+    let l = Line::read(line.as_bytes(), &set.set_id()).unwrap_or_else(|| panic!("{line}"));
+    assert!(l.hits.iter().any(|h| h.id == 416), "{line}");
 }
 
 /// Hostile headers: its time grows with them, not with their square.

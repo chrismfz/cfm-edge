@@ -78,6 +78,7 @@ mod tables;
 mod watch;
 mod waf;
 mod waf_body;
+mod waf_judge;
 mod waf_rate;
 mod waf_request;
 use core::ptr;
