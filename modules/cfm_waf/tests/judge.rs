@@ -7,7 +7,7 @@
 //! and by pairs, then by threes of those that look at each other, then at random. A last
 //! test plants mistakes in the rules file and wants each of them found.
 use cfm_waf::json::{self, Value};
-use cfm_waf::judge::{evidence_text, Case, Host, Judge, Mode, Names, Node};
+use cfm_waf::judge::{evidence_text, high_risk, After, Case, Host, Judge, Mode, Names, Node, Recorded, Verdict};
 use cfm_waf::{escape, Asked, Hit};
 use lua::Gen;
 use std::collections::{BTreeSet, HashSet};
@@ -324,6 +324,7 @@ impl Asks {
             node: &node,
         };
         let v = judge.judge(&case, &mut host);
+        never_less_when_it_falls_over(judge, &case, &v);
         let one = |r: &cfm_waf::judge::Recorded| {
             let mut s = format!("{} {} {} ", r.id, r.action.name(), r.ttl);
             for c in &r.reason {
@@ -338,6 +339,13 @@ impl Asks {
         };
         let mut out = vec![v.headline().map_or("-".into(), one)];
         out.extend(v.hits.iter().map(one));
+        use Mode::{Block, Challenge, ChallengeV2, Logonly};
+        for (challenge, high) in [(Logonly, Block), (Logonly, Logonly), (Block, Block), (Challenge, ChallengeV2)] {
+            out.push(judge.cleared(&v, After { challenge, high_risk: high }).map_or("cleared -".into(), |c| {
+                let h = one(&v.hits[c.head]);
+                format!("cleared {} {} {} {}", v.hits[c.head].id, c.action.name(), c.converted, h.splitn(4, ' ').nth(3).unwrap())
+            }));
+        }
         let evidence: Vec<String> = v.evidence.iter().map(|(id, e)| format!("{id}={}", evidence_text(e))).collect();
         out.push(format!("evidence {}", evidence.join("\u{1}")));
         out.push(format!("asked {}", host.asked.join(" ")));
@@ -350,6 +358,26 @@ fn names(page: &Page) -> Names {
     Names {
         panel: ["cpanel", "webmail"].contains(&first),
         webdisk: first == "webdisk",
+    }
+}
+
+/// What stands in for a verdict lets nobody through that the judge would have stopped, with a solved
+/// challenge or without one. Not of a login over its limit, for which nobody was asked.
+fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
+    for high in [Mode::Block, Mode::Logonly] {
+        let after = After { challenge: Mode::Logonly, high_risk: high };
+        let (instead, cleared) = judge.strongest(case, after);
+        let said = instead.headline().map_or(Mode::Disabled, |h| h.action);
+        let for_cleared = cleared.map_or(Mode::Disabled, |c| c.action);
+        // 614's own hit is of rules that said nothing here
+        let mut left = v.hits.iter().filter(|h| ![501, 502, 512, 614].contains(&h.id));
+        assert!(left.clone().all(|h| h.action <= said.max(Mode::Logonly)), "{:?} {v:?} {instead:?}", case.request);
+        let of = |h: &Recorded| match h.action {
+            Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if high_risk(&h.reason) => after.high_risk,
+            Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick => after.challenge,
+            m => m,
+        };
+        assert!(left.all(|h| of(h) <= for_cleared.max(Mode::Logonly)), "{:?} {v:?} {cleared:?}", case.request);
     }
 }
 
@@ -424,7 +452,10 @@ fn ask(cfm: &str, node: &str, pages: &[Page], cases: &[Asks]) -> Vec<String> {
         let of_cases = lines.split_off(pages.len());
         for (page, said) in pages.iter().zip(lines) {
             let names = names(page);
-            assert_eq!(said, format!("panel={} webdisk={}", names.panel, names.webdisk), "{page:?}");
+            let of = Node::default();
+            let limits: Vec<String> = [501, 502, 512].iter().filter_map(|id| of.limit(*id)).map(|(s, n)| format!("{s}/{n}")).collect();
+            let want = format!("panel={} webdisk={} limits={}", names.panel, names.webdisk, limits.join(","));
+            assert_eq!(said, want, "{page:?}");
         }
         of_cases
     };
@@ -484,6 +515,7 @@ fn other() -> (&'static str, Node) {
         php_multipart: Mode::Challenge,
         jetpack: vec![([203, 0, 113, 0].into(), 24), ([10, 0, 0, 0].into(), 8)],
         modes: Default::default(),
+        ..Node::default()
     };
     ("other", node)
 }
@@ -998,4 +1030,71 @@ fn tags(v: &Value, to: &mut Vec<String>) {
         Value::Arr(l) => l.iter().for_each(|v| tags(v, to)),
         _ => {}
     }
+}
+
+/// What the judge says when it could not judge, and which rules it says could not say.
+#[test]
+fn when_it_falls_over() {
+    let rule = |id: u32, mode: &str, family: &str, more: &str| format!(r#"{{"id": {id}, "mode": "{mode}", "tags": ["{family}"]{more}}}"#);
+    let file = [
+        rule(104, "block", "WAF_SECRET_FILE", r#", "hold": true, "modes": {"SOFT": "logonly"}"#),
+        rule(201, "challenge_v2", "WAF_BAD_UA", ""),
+        rule(302, "challenge_v2", "WAF_XSS", ""),
+        rule(410, "challenge", "WAF_WEBSHELL", ""),
+        rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(502, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(512, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(607, "challenge_v2", "WAF_HDR", ""),
+        rule(612, "logonly", "WAF_FETCH_METADATA", ""),
+        rule(614, "challenge_v2", "WAF_UNREAD", ""),
+    ];
+    let judge = Judge::read(&json::parse(format!("[{}]", file.join(",")).as_bytes(), json::Limits::default()).unwrap());
+    let hit = |id: u32, tag: &'static str| Asks::found(&One { id, tag, value: b"", number: 9, body: false, key: None, past: false });
+    // the hits on the request and on its body; the action, the time, and what is left of it after a challenge
+    let most = |hits: &[Hit], body: &[Hit], skip: &[u32], critical_only: bool, node: &Node| {
+        let case = Case {
+            asked: &Asked::default(),
+            names: Names::default(),
+            request: hits,
+            request_nr: &[],
+            body,
+            body_nr: &[],
+            skip: &skip.iter().copied().collect(),
+            critical_only,
+            node,
+        };
+        let (v, cleared) = judge.strongest(&case, After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        assert!(v.hits.iter().all(|h| (h.id, &h.reason[..]) == (614, &b"WAF_UNREAD:JUDGE"[..])) && v.hits.len() < 2);
+        assert_eq!(v.head.is_some(), cleared.is_some());
+        v.headline().zip(cleared).map(|(h, c)| (h.action.name(), h.ttl, c.action.name(), c.converted))
+    };
+    let node = Node::default();
+    let all = [hit(612, "X"), hit(302, "X"), hit(104, "X"), hit(410, "X"), hit(501, "X"), hit(502, "X"), hit(512, "X"), hit(614, "X"), hit(999, "X")];
+    let block = Some(("block", 10, "block", false));
+    let soft = Some(("challenge_v2", 600, "logonly", true));
+    assert_eq!(most(&all, &[], &[], false, &node), block);
+    assert_eq!(most(&all, &[], &[104], false, &node), Some(("challenge_v2", 600, "block", true)), "410 is of high risk, though 302 asks for more");
+    assert_eq!(most(&all, &[], &[104, 410], false, &node), soft);
+    assert_eq!(most(&all, &[], &[], true, &node), Some(("challenge", 600, "block", true)), "a webshell stays on");
+    assert_eq!(most(&all[..1], &[], &[], false, &node), Some(("logonly", 600, "logonly", false)));
+    assert_eq!(most(&[hit(104, "SOFT")], &[], &[], false, &node), Some(("logonly", 600, "logonly", false)));
+    // a login is no attack, nor what 614 says of others
+    assert_eq!(most(&all[4..], &[], &[], false, &node), None);
+    let off = Node { modes: [(302, Mode::Disabled)].into(), ..Node::default() };
+    assert_eq!(most(&all[1..2], &[], &[], false, &off), None);
+    // the body's count too, but not what was found past what the rules read
+    assert_eq!(most(&[], &all[1..2], &[], false, &node), soft);
+    assert_eq!(most(&all[..1], &[Hit { past: true, ..hit(302, "X") }], &[], false, &node), Some(("logonly", 600, "logonly", false)));
+    // what blocks whatever its mode says: a scanner by its name or its score, and 607
+    let scored = |n: u32, tag: &'static str| Hit { number: n, ..hit(201, tag) };
+    assert_eq!(most(&[scored(0, "UA_SQLMAP")], &[], &[], false, &node), block);
+    assert_eq!(most(&[scored(99, "UA_X")], &[], &[], false, &node), block);
+    assert_eq!(most(&[scored(5, "UA_EMPTY+URI_ENV")], &[], &[], false, &node), block);
+    assert_eq!(most(&[scored(5, "UA_EMPTY")], &[], &[], false, &node), soft);
+    assert_eq!(most(&[hit(607, "X")], &[], &[], false, &node), block);
+
+    assert_eq!(judge.silent(&[302, 104, 999], None), [104, 302]);
+    assert_eq!(judge.silent(&[302, 104], Some((b"302.7", 2))), [104]);
+    assert_eq!(judge.silent(&[302, 104], Some((b"302", 9))), [0; 0], "more than it names: the request's own doing");
+    assert_eq!(judge.silent(&[], None), [0; 0]);
 }

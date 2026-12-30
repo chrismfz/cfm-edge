@@ -553,3 +553,30 @@ whole batches of 32.
 
 **What it does not show:** what of CFM's settings the nodes use, for each edge here has those that ship, no excludes and no panel's host. That is
 what the comparison on the nodes is for.
+
+## 2026-12-30, evening: the engine decides, against the Lua
+
+**What:** the whole check with CFM's `WAF_JUDGE = native`, one call into the engine for the rules and the verdict (`cfm_waf_decide_v1`, engine 21;
+`NATIVE-WAF-DECIDE.md`, step 4), against the Lua deciding on the engine's hits (`WAF_JUDGE = lua`, what every node did until this day).
+
+**Where:** `NOW_JUDGE=native BASE_JUDGE=lua make bench-waf`, a Debian 13 container on a build machine with 4 cores (Xeon at 2.6 GHz), the same
+cfm-edge and the same CFM on both sides. The machine was not as quiet as in the section above: compare the columns, not the sections.
+
+| Request | The engine | The Lua | | Hit by |
+|---|---:|---:|---:|---|
+| GET | 21 µs | 24 µs | −12 % | - |
+| GET, 190-byte query | 26 µs | 30 µs | −14 % | - |
+| GET, 8 KB query | 479 µs | 588 µs | −19 % | - |
+| GET, a file of secrets | 28 µs | 33 µs | −13 % | 104 |
+| login, 100 bytes | 81 µs | 87 µs | −8 % | 501 |
+| XML-RPC call, small | 86 µs | 90 µs | −5 % | 512 |
+| form, 2 KB | 127 µs | 126 µs | +1 % | - |
+| form, 36 KB | 1.79 ms | 1.79 ms | 0 % | - |
+| photo, 200 KB | 1.38 ms | 1.39 ms | −1 % | - |
+| a PHP file uploaded | 105 µs | 105 µs | 0 % | 402 |
+| PHP in a form | 84 µs | 81 µs | +4 % | 404 |
+
+A body's time is its rules', which were native already.
+
+**Whether they agree:** 36,040 requests, no difference: every hit, the headline, and what a client gets who has solved a challenge. Each request
+that hit was asked again with that rule excluded, with the WAF switched off by the site's owner, and on a panel's host. The engine had a verdict on each.

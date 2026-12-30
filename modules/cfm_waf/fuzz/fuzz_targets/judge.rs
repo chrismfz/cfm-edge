@@ -5,11 +5,14 @@
 //   is never behind anything;
 // - nothing of an excluded rule is recorded, nor what a site's owner switched off;
 // - nobody is counted twice.
+// - who has solved a challenge gets none, and what was refused stays refused;
+// - what stands in for a verdict is one hit of 614's, and none where every rule is excluded;
+// - a rule that could not say is said to be one only if it could not;
 // - a line of hits on the body, whatever is in it, gives each rule at most once a side, and none that could
 //   not say has a hit.
 // The first five pieces, `\xff` between them, are the page; then 5 bytes a hit.
 use cfm_waf::json::{self, Limits};
-use cfm_waf::judge::{Case, Host, Judge, Line, Mode, Names, Node};
+use cfm_waf::judge::{After, Case, Host, Judge, Line, Mode, Names, Node};
 use cfm_waf::{Asked, Hit};
 use libfuzzer_sys::fuzz_target;
 use std::collections::HashSet;
@@ -138,6 +141,22 @@ fuzz_target!(|data: &[u8]| {
         node: &node,
     };
     let v = judge().judge(&case, &mut Caller { bits: *bits, counted: HashSet::new(), wide });
+    let after = After { challenge: MODES[usize::from(*moded) % 6], high_risk: MODES[usize::from(*bits) % 6] };
+    let (instead, stands) = judge().strongest(&case, after);
+    assert!(instead.hits.len() < 2 && instead.hits.iter().all(|h| h.id == 614 && h.action != Mode::Disabled));
+    assert_eq!(stands.is_some(), instead.head.is_some());
+    // never less than what it stands for, but for what counts and what 614 says
+    let least = instead.headline().map_or(Mode::Logonly, |h| h.action.max(Mode::Logonly));
+    assert!(v.hits.iter().all(|h| h.action <= least || [501, 502, 512, 614].contains(&h.id)), "{v:?} {instead:?}");
+    let silent = judge().silent(case.request_nr, Some((header, uri.len() % 4)));
+    assert!(silent.iter().all(|id| case.request_nr.contains(id)));
+    let cleared = judge().cleared(&v, after);
+    assert_eq!(cleared.is_some(), v.head.is_some());
+    if let (Some(c), Some(h)) = (cleared, v.headline()) {
+        assert!(!matches!(c.action, Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick) && c.head < v.hits.len());
+        assert!(c.converted || c.action == h.action);
+        assert!(h.action != Mode::Block || !c.converted);
+    }
     let Some(head) = v.headline() else {
         assert!(v.hits.is_empty());
         return;

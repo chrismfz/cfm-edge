@@ -37,7 +37,10 @@
 #         exclude, the site owner's switch, a panel's host and its web disk, each count that the caller made;
 #   28    the second question with more of the body;
 #   29    calls it does not know, and a question about another request;
-#   30    on a kept connection: each request's own headers.
+#   30    on a kept connection: each request's own headers;
+#   31    cfm_waf_decide_v1, the same in one call: the hits, the headline, a cleared client's;
+#   32    its counts, on a kept connection: over the limit, nobody to count, another client;
+#   33    its second look, the rules that could not say, and calls it does not know.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -113,6 +116,11 @@ our $HttpConfig = <<'_EOC_';
             typedef struct { uint32_t id, reserved; cfm_waf_str_t text; } cfm_waf_note_t;
             typedef struct { uint32_t size, hits, notes, head, asked, reserved; const cfm_waf_ruling_t *hit; const cfm_waf_note_t *note; } cfm_waf_verdict_t;
             int cfm_waf_judge_v1(void *r, const cfm_waf_request_t *q, const cfm_waf_judge_t *how, cfm_waf_verdict_t *out);
+            typedef struct { uint32_t size, flags; cfm_waf_str_t line; const uint32_t *skip; size_t skips; cfm_waf_str_t count_as; size_t wide;
+                             uint32_t after_challenge, after_high_risk; } cfm_waf_decide_t;
+            typedef struct { uint32_t size, hits, notes, silents, head, cleared, cleared_head, turned, uncounted, failed;
+                             const cfm_waf_ruling_t *hit; const cfm_waf_note_t *note; const uint32_t *silent; } cfm_waf_decision_t;
+            int cfm_waf_decide_v1(void *r, const cfm_waf_request_t *q, const cfm_waf_decide_t *how, cfm_waf_decision_t *out);
         ]]
         -- cfm_waf_fields_v1: what it returns, the names' bits and the first one's value
         function fields(body, names, size)
@@ -157,6 +165,31 @@ our $HttpConfig = <<'_EOC_';
                     s[#s + 1] = h.id .. "/" .. h.action .. "/" .. h.ttl .. "/" .. ffi.string(h.reason.data, h.reason.len)
                 end
                 for i = 0, v.notes - 1 do s[#s + 1] = "note:" .. v.note[i].id .. "=" .. ffi.string(v.note[i].text.data, v.note[i].text.len) end
+            end
+            return table.concat(s, " ")
+        end
+        -- cfm_waf_decide_v1: what it returns, the head, a cleared client's (the action, the head, whether it was a
+        -- challenge), each hit, note and rule that could not say
+        function decide(of, how)
+            local q, j, v = given(of), ffi.new("cfm_waf_decide_t"), ffi.new("cfm_waf_decision_t")
+            j.size, v.size = how.size or ffi.sizeof(j), how.out or ffi.sizeof(v)
+            j.flags, j.wide, j.after_challenge, j.after_high_risk = how.flags or 0, how.wide or 0, how.ch or 1, how.hi or 5
+            for _, k in ipairs{ "line", "count_as" } do
+                if how[k] then j[k].data, j[k].len = ffi.cast("const unsigned char *", how[k]), #how[k] end
+            end
+            local skip = ffi.new("uint32_t[?]", #(how.skip or {}) + 1, how.skip or {})
+            j.skip, j.skips = skip, how.skips or #(how.skip or {})
+            local n = ffi.C.cfm_waf_decide_v1(base.get_request(), q, j, v)
+            local s = { tostring(n) }
+            if n == 0 then
+                s[2] = "head=" .. v.head .. " cleared=" .. v.cleared .. "/" .. v.cleared_head .. "/" .. v.turned
+                if v.uncounted + v.failed > 0 then s[3] = "uncounted=" .. v.uncounted .. " failed=" .. v.failed end
+                for i = 0, v.hits - 1 do
+                    local h = v.hit[i]
+                    s[#s + 1] = h.id .. "/" .. h.action .. "/" .. h.ttl .. "/" .. ffi.string(h.reason.data, h.reason.len)
+                end
+                for i = 0, v.notes - 1 do s[#s + 1] = "note:" .. v.note[i].id .. "=" .. ffi.string(v.note[i].text.data, v.note[i].text.len) end
+                for i = 0, v.silents - 1 do s[#s + 1] = "nr:" .. v.silent[i] end
             end
             return table.concat(s, " ")
         end
@@ -959,5 +992,112 @@ GET /t
 0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
 0 head=0 asked=0
 0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
+--- no_error_log
+[error]
+
+
+
+=== TEST 31: cfm_waf_decide_v1: the hits, the headline, and what a client who has solved a challenge gets
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED, ::judged(322, ::on_line("wget"), "challenge_v2", "WAF_RCE", '{"pos": 36}'))
+--- config
+    client_body_buffer_size 64k;
+    access_by_lua_block {
+        ngx.req.read_body()
+        local q = this()
+        q.raw_uri, q.query, q.body, q.client, q.peer = ngx.var.request_uri, ngx.var.args or "", ngx.req.get_body_data(), "203.0.113.9", "192.0.2.1"
+        local a = ngx.req.get_uri_args()
+        ngx.say(decide(q, { line = q.body and ngx.var.cfm_waf_hits, skip = a.skip and { 7, tonumber(a.skip) }, flags = tonumber(a.flags), ch = tonumber(a.ch), hi = tonumber(a.hi) }))
+        ngx.exit(200)
+    }
+--- raw_requests eval
+[::get("/?a=1"), ::get("/?a=env+union+script"), ::get("/?a=script"), ::get("/?a=script&ch=5"), ::get("/?a=wget"), ::get("/?a=wget&hi=1"),
+ ::get("/?a=wget+env"), ::get("/?a=wget+env&hi=1"), ::get("/?a=script&skip=302"), ::get("/?a=union&flags=1"), ::get("/?a=env&flags=4"),
+ ::get("/cpsess1/?a=svg&flags=2"), ::post("/?a=script", "x=<?php")]
+--- response_body eval
+["0 head=0 cleared=0/0/0\n",
+ "0 head=1 cleared=5/1/0 301/5/10/WAF_SQLI 104/5/10/WAF_SECRET_FILE:T104\n",
+ "0 head=1 cleared=1/1/1 302/3/600/WAF_XSS:T302\n", "0 head=1 cleared=5/1/1 302/3/600/WAF_XSS:T302\n",
+ "0 head=1 cleared=5/1/1 322/3/600/WAF_RCE:T322\n", "0 head=1 cleared=1/1/1 322/3/600/WAF_RCE:T322\n",
+ "0 head=2 cleared=5/1/0 322/3/600/WAF_RCE:T322 104/5/10/WAF_SECRET_FILE:T104\n",
+ "0 head=2 cleared=5/2/0 322/3/600/WAF_RCE:T322 104/5/10/WAF_SECRET_FILE:T104\n",
+ "0 head=0 cleared=0/0/0\n", "0 head=0 cleared=0/0/0\n", "0 head=0 cleared=0/0/0\n", "0 head=0 cleared=0/0/0\n",
+ "0 head=2 cleared=5/2/0 302/3/600/WAF_XSS:T302 404/5/10/WAF_PHP_WEBSHELL_BODY:T404\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 32: cfm_waf_decide_v1 counts by itself, on a kept connection
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED)
+--- config
+    location = /t {
+        content_by_lua_block {
+            local sock = ngx.socket.tcp()
+            assert(sock:connect("127.0.0.1", ngx.var.server_port))
+            local function get(args, client)
+                assert(sock:send("GET /j?" .. args .. " HTTP/1.1\r\nHost: shop.test\r\nX-Client: " .. client .. "\r\n\r\n"))
+                assert(sock:receiveuntil("\r\n\r\n"))()
+                assert(sock:receive("*l"))
+                local said = assert(sock:receive("*l"))
+                assert(sock:receive(7) == "\r\n0\r\n\r\n")
+                return said:match("head=(%d)")
+            end
+            local function many(args, client, n)
+                local t = {}
+                for i = 1, n do t[i] = get(args, client) end
+                return table.concat(t)
+            end
+            ngx.say("501 ", many("login", "a", 9), " another ", get("login", "b"), " nobody ", many("login", "", 9))
+            ngx.say("502 ", many("hd", "a", 4), " 512 ", many("rpc", "a", 7), " no login ", get("a=1", "a"), " the owner's switch ", get("login&flags=1", "a"))
+            sock:close()
+        }
+    }
+    location /j {
+        content_by_lua_block {
+            local q = this()
+            q.query, q.client = ngx.var.args, "203.0.113.9"
+            ngx.print(decide(q, { count_as = ngx.var.http_x_client, flags = tonumber(ngx.var.arg_flags) }), "\n")
+        }
+    }
+--- request
+GET /t
+--- response_body
+501 000000011 another 0 nobody 000000000
+502 0011 512 0000011 no login 0 the owner's switch 0
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: cfm_waf_decide_v1: the second look, rules that could not say, and calls it does not know
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'), ::judged(427, '"phase": "body", "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["nothing here"]}]', "logonly", "WAF_PADDED", '{"pos": 6070}'))
+--- config
+    client_body_buffer_size 64k;
+    access_by_lua_block {
+        ngx.req.read_body()
+        local q = this()
+        q.query, q.body, q.budget = ngx.var.args or "", ngx.req.get_body_data(), 8192
+        ngx.say(decide(q, { wide = 32768 }))
+        ngx.say(decide(q, {}))
+        q.budget = 9012
+        ngx.say(decide(q, { wide = 32768 }))
+        q.budget = 8192
+        local set = ngx.var.cfm_waf_hits:match("set=(%w+)")
+        ngx.say(decide(q, { line = "v=1 set=" .. set .. " done=1 nr=404,1" }))
+        ngx.say(decide(q, { line = "v=1 set=000000000000 done=1" }), " ", decide(q, { size = 8 }), " ", decide(q, { out = 8 }), " ", decide(q, { skips = 5000 }), " ",
+            decide(q, { ch = 3 }), " ", decide(q, { hi = 0 }), " ", decide({ uri = "/", size = 100 }, {}), " ", require("ffi").C.cfm_waf_decide_v1(nil, nil, nil, nil))
+        ngx.exit(200)
+    }
+--- raw_requests eval
+[::post("/?a=script", "a=1&" . "x" x 9000 . "&b=proto")]
+--- response_body eval
+["0 head=1 cleared=1/1/1 302/3/600/WAF_XSS:T302 427/1/600/WAF_PADDED:WIDE:303 note:427=wide=303:T303 len=9012\n"
+ . "0 head=1 cleared=1/1/1 302/3/600/WAF_XSS:T302\n"
+ . "0 head=2 cleared=5/2/0 302/3/600/WAF_XSS:T302 303/5/10/WAF_JS_PROTO:T303\n"
+ . "0 head=1 cleared=1/1/1 302/3/600/WAF_XSS:T302 nr:404\n"
+ . "-5 -2 -2 -2 -2 -2 -2 -2\n"]
 --- no_error_log
 [error]

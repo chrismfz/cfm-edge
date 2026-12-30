@@ -7,7 +7,9 @@ so no hit ends the check and all of them are compared). The requests are those t
 tests recorded (modules/cfm_waf/tests/fixtures), then random mixes of what the rules look for and
 random uploads, sent with their bodies (SEED, SECS). A recorded body is told, and handed to the
 engine as a POST that is put back after a challenge.
-Compared: the rule, the reason, the time and the action of every hit.
+Compared: the rule, the reason, the time and the action of every hit, and what a client gets who has solved a challenge.
+Each request that hit is asked again with that rule excluded, with the WAF switched off by the site's owner, and on a
+panel's host.
 Fails on a difference, and when nothing was compared.
 """
 import base64
@@ -85,7 +87,7 @@ class Edges:
     def __init__(self, ports):
         self.ports = ports
         self.control = [http.client.HTTPConnection("127.0.0.1", p, timeout=60) for p in ports]
-        self.said = None
+        self.said, self.asked = None, 0
         self.count, self.rules, self.differ = collections.Counter(), collections.Counter(), []
         self.burst = collections.Counter()
 
@@ -118,6 +120,24 @@ class Edges:
         return got
 
     def compare(self, what, raw, about):
+        """The request; then as a vhost has it that excludes the rule that headed it, and the one behind
+        that; whose owner switched the WAF off; and on the names of a panel, which a node knows."""
+        hit = self.once(what, raw, about)
+        if what == "bursts":
+            return
+        self.asked += 1
+        skip = []
+        while hit and hit not in skip and len(skip) < 3:
+            skip.append(hit)
+            hit = self.once("excluded", raw, {**about, "skip": skip})
+        if skip:
+            self.once("owner's off", raw, {**about, "critical": True})
+        if skip or self.asked % 20 == 0:
+            name = PANEL[self.asked % len(PANEL)]
+            self.once("panel host", re.sub(rb"(?im)^(host:) *[^\r]*", rb"\1 " + name, raw, count=1), about)
+
+    def once(self, what, raw, about):
+        """The id of the rule that heads it as shipped; 0: none."""
         self.say(about)
         got = [self.ask(p, raw) for p in self.ports]
         if not all(g.startswith(b"HTTP/1.1 200") for g in got):
@@ -126,14 +146,17 @@ class Edges:
             # that died is in the edge's log.)
             if len({g[9:12] for g in got if g}) > 1:
                 self.differ.append((what, raw[:200], got))
-            return
+            return 0
         # the chunk's length and the time go
         said = [re.sub(rb"^(?:[0-9a-f]+\r\n)?[0-9.]+ ", b"", (re.findall(rb"\r\nX-Said: ([^\r]*)", g) or g.split(b"\r\n\r\n", 1)[1:])[0])
                 for g in got]
         self.count[what, "compared"] += 1
         self.differ += [(what, raw[:600], (about.get("body") or b"")[:400], said[was][:400], said[now][:400])
                         for now, was in ((0, 1), (2, 3)) if said[was] != said[now]]
-        self.rules.update(h.split(b"=")[0] for h in said[2].split(b"|")[5:])
+        if "skip" not in about:
+            self.rules.update(h.split(b"=")[0] for h in said[2].split(b"|")[5:] if h[:1].isdigit())
+        first = said[0].split(b"|")
+        return int(first[4]) if first[0] == b"true" and first[4].isdigit() else 0
 
 
 def recorded(e, fixtures):
@@ -190,6 +213,7 @@ def mixed(e, seed, secs):
         e.compare("random", wire(method, esc(url), headers, body), {"ip": client, "peer": client})
 
 
+PANEL = [b"cpanel.example.com", b"webmail.example.com", b"webdisk.example.com", b"whm.example.com"]
 WHERE = [b"/"] * 6 + [b"/wp-admin/async-upload.php", b"/wp-admin/async-upload.php", b"/wp-admin/admin-ajax.php", b"/wp-admin/admin-post.php",
          b"/wp-admin/post.php", b"/wp-admin/theme-editor.php", b"/wp-admin/update.php?action=upload-plugin", b"/wp-json/code-snippets/v1/snippets",
          b"/wp-json/string-locator/v1/save", b"/index.php?option=com_x&task=asset.upload", b"/administrator/index.php?option=com_y&task=asset.upload",

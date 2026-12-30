@@ -103,12 +103,12 @@ a canary**.
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms. No rule has a Lua behind it (since 2026-12-29): what the
   engine does not say, nobody does. What is done with a hit is still CFM's `check()`; `modules/cfm_waf/src/judge.rs` is its twin
-  (`NATIVE-WAF-DECIDE.md`) and decides nothing yet. `make test-rust` compares the two against CFM's main, and CFM's Lua on every node
+  (`NATIVE-WAF-DECIDE.md`) and decides where CFM's `WAF_JUDGE = native` asks it to (`cfm_waf_decide_v1`). `make test-rust` compares the two against CFM's main, and CFM's Lua on every node
   (`cfm_waf_judge_v1`): a change to one is a change to both, CFM's first. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
-  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1`) that
+  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1` and `cfm_waf_decide_v1`) that
   panics costs its own answer, not the worker.
   So does one in the line of a request (`cfm_log`): that request has none.
   Everywhere else a panic still ends the worker, so nothing else may count on

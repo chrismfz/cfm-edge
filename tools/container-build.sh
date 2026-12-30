@@ -186,6 +186,7 @@ for t in "$@"; do
     cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1 ;;
     waf-*)      base=()
                 [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
+                base+=(-e "NOW_JUDGE=${NOW_JUDGE:-}" -e "BASE_JUDGE=${BASE_JUDGE:-}")
                 [ -z "${BASE_BIN:-}" ] || base+=(-e BASE_BIN=/base-edge -v "${BASE_BIN}:/base-edge:ro${Z}")
                 if [ "$t" = waf-corpus ]; then
                     dirs=""

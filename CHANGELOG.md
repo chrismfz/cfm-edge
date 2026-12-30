@@ -24,6 +24,8 @@ Fixed / Hardened / Security / Removed**.
 - **A twin in Rust of CFM's decision on the WAF's hits** (`modules/cfm_waf/src/judge.rs`, NATIVE-WAF-DECIDE.md): which rule counts, what it does, and
   which one heads it. `cfm_waf_judge_v1` (engine 20) answers with it, and the next CFM compares it with its own verdict on each request with a hit: CFM's
   Lua decides as before.
+- **cfm-edge can decide on the WAF's hits alone** (`cfm_waf_decide_v1`, engine 21): the rules, the counts of logins and the verdict in one call. Nobody asks
+  it until a CFM with `WAF_JUDGE = native` does.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
   that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
   knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.

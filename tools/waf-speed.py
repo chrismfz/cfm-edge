@@ -159,7 +159,7 @@ def main():
         row = [f"{first[n]:.0f} µs" if first[n] < 1000 else f"{first[n] / 1000:.2f} ms" for n in names]
         if "before" in names:
             row.append(f"{100 * (first['now'] / first['before'] - 1):+.0f} %")
-        hits = [h.split("=")[0] for h in said["now"].split("|")[5:]]
+        hits = [h.split("=")[0] for h in said["now"].split("|")[5:] if h[0].isdigit()]
         print(f"| {label} | " + " | ".join(row) + f" | {' '.join(hits) or '-'} |", flush=True)
 
 

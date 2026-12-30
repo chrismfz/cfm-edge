@@ -125,7 +125,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   a worker that rule is not run there again. A panic in what they share, before
   the first of them, leaves that request's rules all unreported, and counts the
   same way. For this the module is built to
-  unwind. But for `cfm_waf_body_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1` and `cfm_waf_judge_v1` (next), everywhere else a panic ends the worker: every function nginx
+  unwind. But for `cfm_waf_body_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`, `cfm_waf_judge_v1` and `cfm_waf_decide_v1` (next), everywhere else a panic ends the worker: every function nginx
   calls is `extern "C"`, which lets none through.
 - **A body the Lua holds.** `int cfm_waf_body_v1(void *r, const unsigned char *body, size_t
   len, cfm_waf_lines_t *out)` (since engine 16; `src/waf_body.rs`) answers with the two lines,
@@ -145,6 +145,10 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   cfm_waf_verdict_t *out)` (since engine 20; `src/waf_judge.rs`, `cfm_waf/src/judge.rs`) gives the verdict on the hits of the last
   `cfm_waf_request_v1`, next to CFM's own, which counts. It is told what the caller's counts said and counts nothing. A panic costs
   that answer (-4).
+- **All of it at once.** `int cfm_waf_decide_v1(void *r, const cfm_waf_request_t *in, const cfm_waf_decide_t *how,
+  cfm_waf_decision_t *out)` (since engine 21; the same two files) asks the rules, counts the login, looks at more of the body where
+  the verdict needs it, and decides, for a client with and without a solved challenge. A judge that panics costs its verdict: the
+  strongest action of the hits stands in for it.
 - **Off costs nothing.** Without the directive nothing of it runs; each
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).

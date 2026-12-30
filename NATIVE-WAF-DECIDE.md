@@ -5,7 +5,7 @@ The engine says what a request hits (`NATIVE-WAF.md`, `NATIVE-WAF-REQUEST.md`). 
 
 **Status (2026-12-30): approved by the operator, reviewed twice before a line was written (the reviews changed it: last section). Steps 1 and 2
 are built: `modules/cfm_waf/src/judge.rs`, `tests/judge.rs`. Step 3 is built: `cfm_waf_judge_v1`, which CFM's Lua asks after each request with
-a hit and compares. Nothing here decides anything yet.**
+a hit and compares. Step 4 is built, and off: `cfm_waf_decide_v1`.**
 
 ## What there is
 
@@ -62,10 +62,15 @@ questions are asked through its caller, so that a test can answer them and nothi
    fail on one difference.
    **What ends it is what was seen, not a day**: a list of the rules and actions that occurred, in front and behind, and no difference that is
    not explained. What never occurs in some days is written down as tested here only.
-4. **The engine decides.** What a cleared client gets is decided there too (today `cfm.lua` picks once more, by the same lists).
-   - A judge that fails is never switched off by that, or a sender could do it. The request then gets the strongest action of its hits, without
-     a ban.
-   - The way back is the switch, for one release.
+4. **The engine decides** (`WAF_JUDGE = native`): one call, `cfm_waf_decide_v1` (engine 21), asks the rules, counts, takes the second look and
+   says the verdict, and also what it is for a client who has solved a challenge (`Judge::cleared`; before it `cfm.lua` picked once more). The
+   Lua's `check()` does not run then.
+   - Built; the default stays `compare` until the counts of step 3 say that the rules and actions that the fleet sees agree.
+   - A judge that panics gives the strongest action of the hits (`Judge::strongest`), as a hit of rule 614 (`WAF_UNREAD:JUDGE`), and for a client who
+     has solved a challenge what is left of the strongest: a sender must not get through by it. It reads hit by hit, so one that is what fell over does not take the others with
+     it. `tests/judge.rs` asks for each compared case that it is never less than the verdict. Logins are left out, for their hit is every login's. By
+     CFM's defaults nobody is banned for it.
+   - The way back is the switch, for one release. In that release the Lua also decides where the engine gives no verdict at all.
 5. **The Lua goes**, with its record in CFM's `edge-native/`, once the workers of all 8 nodes answer with this engine: the package is not
    enough, an edge that did not restart runs the old one. An engine that is missing is then an alarm, not a warning.
 

@@ -22,6 +22,8 @@
 # ONLY='GET;login'  speed: only the requests with one of these in their name
 # SEED=1 SECS=30    verdict: which random requests, and for how long
 # CORPORA='DIR DIR' corpus: the labelled requests (tools/waf-corpora.sh gets them; `make waf-corpus`)
+# NOW_JUDGE=native BASE_JUDGE=lua   who decides on a hit, on each side: CFM's WAF_JUDGE (compare | native | lua); without
+#                   it what CFM does by itself. The checkout and the binary may then be the same twice.
 # OUT=DIR           corpus: a line for every request, in there
 #
 # It FAILS when it cannot measure what it says: no rule loaded, a rule left out, an error in
@@ -44,7 +46,8 @@ for f in "$CFM/configs/lua/cfm_waf.lua" "$CFM/configs/cfm-waf.rules" "$BIN" "$BA
     [ -f "$f" ] || { echo "waf-bench: no $f" >&2; exit 2; }
 done
 
-if [ "$WHAT" != speed ] && [ -n "$BASE" ] && cmp -s "$BIN" "$BASE_BIN" && diff -rq "$CFM/configs/lua" "$BASE/configs/lua" >/dev/null \
+NOW_JUDGE="${NOW_JUDGE:-}" BASE_JUDGE="${BASE_JUDGE:-}"
+if [ "$WHAT" != speed ] && [ -n "$BASE" ] && [ "$NOW_JUDGE" = "$BASE_JUDGE" ] && cmp -s "$BIN" "$BASE_BIN" && diff -rq "$CFM/configs/lua" "$BASE/configs/lua" >/dev/null \
     && cmp -s "$CFM/configs/cfm-waf.rules" "$BASE/configs/cfm-waf.rules"; then
     echo "waf-bench: the two checkouts have the same WAF, and the same cfm-edge runs both: nothing to compare" >&2; exit 2
 fi
@@ -66,10 +69,10 @@ if [ "$WHAT" != corpus ] && [ "$(nproc)" -ge 3 ]; then affinity="worker_cpu_affi
 names="underscores_in_headers on; ignore_invalid_headers off;"
 [ "$WHAT" != corpus ] || names=""
 
-# edge NAME PORT BIN CFM MODES: an edge in $T/NAME. MODES: shipped | logonly (every rule only
+# edge NAME PORT BIN CFM MODES [JUDGE]: an edge in $T/NAME. MODES: shipped | logonly (every rule only
 # logs, so no hit ends the check).
 edge() {
-    local port="$2" bin="$3" cfm="$4" modes="$5" r="$T/$1"
+    local port="$2" bin="$3" cfm="$4" modes="$5" judge="${6:-}" r="$T/$1"
     mkdir -p "$r/logs"
     cp -r "$cfm/configs/lua" "$r/lua"
     rm -f "$r/lua/cfm_waf_config.lua"
@@ -82,7 +85,15 @@ http {
   cfm_waf_rules $cfm/configs/cfm-waf.rules; cfm_body on;
   lua_package_path "$r/lua/?.lua;;"; lua_shared_dict cfm_waf 10m; lua_shared_dict cfm_metrics 1m;
   init_by_lua_block {
+    if "$judge" ~= "" then
+      -- in place of the file that CFM's daemon writes
+      local cfg = require "cfm_bridge_cfg"
+      local get = cfg.get
+      cfg.get = function(...) local c = get(...); c.waf_judge = "$judge"; return c end
+    end
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
+    -- as on a cPanel node, whose Apache hands every such name to the panel
+    require("cfm_panel_hosts").proxy_hosts_reach_panel = function() return true end
     ov = {}   -- what the driver says of the next request's client and body
     replays = 0  -- bodies the engine was handed, and read
     ffi.cdef[[struct bench_ts { long s; long n; }; int clock_gettime(int, struct bench_ts *);
@@ -110,7 +121,8 @@ http {
     location = /__judge { content_by_lua_block {
       local ok, m = pcall(require, "cfm_waf_judge")
       local st = ok and m.native_stats()
-      ngx.say(st and st.agree .. " " .. st.differ .. " " .. st.failed .. " " .. tostring(st.what) or ok and "none" or "no")
+      ngx.say(st and (st.by == "native" and "native " .. (st.decided or 0) or st.agree .. " " .. st.differ) .. " " .. st.failed .. " " .. tostring(st.what or st.off)
+        or ok and "none" or "no")
     } }
     location / { content_by_lua_block {
       -- A labelled request comes from an address of its own, and its body is read as cfm.lua
@@ -139,11 +151,27 @@ http {
         method = ngx.req.get_method(), host = ngx.var.host, cookie = ngx.var.http_cookie or "",
         ip = ov.ip or own or "194.36.27.9", peer = ov.peer or own or "194.36.27.9", shdict = ngx.shared.cfm_waf,
         body = ov.body or (not unread and ngx.req.get_body_data() or ""):sub(1, 32768), headers = util.waf_request_headers(),
-        body_unread = ov.unread, no_body_length = ov.unmeasured }
+        body_unread = ov.unread, no_body_length = ov.unmeasured, critical_only = ov.critical or nil }
+      if ov.skip then
+        c.skip_rule_ids = {}
+        for _, id in ipairs(ov.skip) do c.skip_rule_ids[id] = true end
+      end
       c.body_facts_line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
       local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
       for _, h in ipairs(hits or {}) do o[#o + 1] = h.waf_rule_id .. "=" .. h.reason .. "=" .. h.ttl .. "=" .. h.action end
+      if hit then
+        -- as cfm.lua goes on with a client who has solved a challenge
+        local to, turned
+        if waf.after_clearance then
+          to, reason, ttl, id, turned = waf.after_clearance(hits, action, reason, ttl, id, "logonly", "block")
+        else
+          local h = action == "block" and waf.cleared_headline(hits, id, "block")
+          if h then reason, ttl, id = h.reason, h.ttl or ttl, h.waf_rule_id end
+          to, turned = waf.post_clearance_action(action, reason, "logonly", "block")
+        end
+        o[#o + 1] = "cleared=" .. table.concat({ to, reason, ttl, id or "-", tostring(turned) }, "=")
+      end
       local said = string.format("%.1f ", t) .. table.concat(o, "|")
       if own or c.method == "HEAD" then ngx.header["X-Said"] = said end -- a HEAD has no body to say it in
       ngx.say(said)
@@ -158,10 +186,10 @@ N
 
 echo "cfm-edge: $("$BIN" -v 2>&1 | head -1); $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2- | xargs), $(nproc) CPUs"
 rc=0 engine=""
-edge now 9601 "$BIN" "$CFM" shipped
+edge now 9601 "$BIN" "$CFM" shipped "$NOW_JUDGE"
 echo "the engine: $engine"
 if [ -n "$BASE" ]; then
-    edge base 9602 "$BASE_BIN" "$BASE" shipped
+    edge base 9602 "$BASE_BIN" "$BASE" shipped "$BASE_JUDGE"
     echo "before: $("$BASE_BIN" -v 2>&1 | head -1); $engine"
 fi
 if [ "$WHAT" = speed ]; then
@@ -181,7 +209,20 @@ fi
 # rule of another mode than shipped is not compared.)
 for p in "now 9601" ${BASE:+"base 9602"}; do
     read -r agree differ failed what < <(exec 3<>"/dev/tcp/127.0.0.1/${p#* }"; printf 'GET /__judge HTTP/1.0\r\n\r\n' >&3; tr -d '\r' <&3 | tail -1) || true
+    # asked to decide, and did not: the numbers are the Lua's
+    judge="$NOW_JUDGE"; [ "${p% *}" = now ] || judge="$BASE_JUDGE"
+    if [ "$judge" = native ] && [ "$agree" != native ]; then
+        echo "waf-bench: ${p% *}: the engine was to decide, and does not ($agree $what)" >&2; rc=1; continue
+    fi
     case "$agree" in
+        native)
+            echo "the engine decides, ${p% *}: $differ requests, $failed without its verdict"
+            if [ "$differ" = 0 ] || [ "$failed" != 0 ]; then
+                echo "waf-bench: ${p% *}: the engine did not decide on every request" >&2
+                grep -ah 'kind=waf_judge_' "$T/${p% *}/logs/e.log" | sed 's/.*kind=/kind=/' | cut -c1-300 | head -5 >&2
+                rc=1
+            fi ;;
+        0) [ "$what" = WAF_JUDGE ] && echo "the engine's judge, ${p% *}: not asked (WAF_JUDGE = lua)" || { echo "waf-bench: ${p% *}: the judge agreed on nothing" >&2; rc=1; } ;;
         no) echo "the engine's judge, ${p% *}: this CFM does not ask it" ;;
         none) [ "$WHAT" = speed ] || { echo "waf-bench: ${p% *}: the engine's judge was asked about no hit" >&2; rc=1; } ;;
         *[!0-9]*|'') echo "waf-bench: ${p% *}: no answer about the engine's judge" >&2; rc=1 ;;
