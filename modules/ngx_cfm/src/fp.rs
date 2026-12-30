@@ -130,6 +130,11 @@ pub unsafe fn init(on: bool, log: *mut ngx_log_t) {
     }
 }
 
+/// Whether this process reads each ClientHello.
+pub fn on() -> bool {
+    INDEX.load(Ordering::Relaxed) > 0
+}
+
 /// `{"state":"on","tuple":true}` (there is a `$cfm_tls_tuple`), or `"off"` or
 /// `"failed"` alone, for `cfm_native_status_v1`.
 pub fn status(o: &mut String) {

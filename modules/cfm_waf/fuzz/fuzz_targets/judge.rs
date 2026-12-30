@@ -5,9 +5,11 @@
 //   is never behind anything;
 // - nothing of an excluded rule is recorded, nor what a site's owner switched off;
 // - nobody is counted twice.
+// - a line of hits on the body, whatever is in it, gives each rule at most once a side, and none that could
+//   not say has a hit.
 // The first five pieces, `\xff` between them, are the page; then 5 bytes a hit.
 use cfm_waf::json::{self, Limits};
-use cfm_waf::judge::{Case, Host, Judge, Mode, Names, Node};
+use cfm_waf::judge::{Case, Host, Judge, Line, Mode, Names, Node};
 use cfm_waf::{Asked, Hit};
 use libfuzzer_sys::fuzz_target;
 use std::collections::HashSet;
@@ -65,7 +67,17 @@ fn judge() -> &'static Judge {
     })
 }
 
+fn line(data: &[u8]) {
+    for whole in [data.to_vec(), [b"v=1 set=0123456789ab done=1 ", data].concat()] {
+        let Some(l) = Line::read(&whole, "0123456789ab") else { continue };
+        let mut had = HashSet::new();
+        assert!(l.hits.iter().all(|h| had.insert((h.id, h.past)) && !h.tag.is_empty()));
+        assert!(l.nr.iter().all(|id| !had.contains(&(*id, false))));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
+    line(data);
     let mut of = data.splitn(6, |&b| b == 0xff);
     let mut next = || of.next().unwrap_or(b"");
     let (uri, query, cookie, header, more, rest) = (next(), next(), next(), next(), next(), next());

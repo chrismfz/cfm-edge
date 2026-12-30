@@ -49,6 +49,9 @@
 //! `$cfm_tls_tuple`, on by default. CFM logs the first three and compares the
 //! last with its Lua's; nothing decides from them.
 //!
+//! `cfm_log <socket>;` (http block) sends CFM's daemon a line of every request (`log.rs`, NATIVE-LOG.md); without it
+//! nothing is installed.
+//!
 //! `cfm_clear_guard on;` (`guard.rs`, NATIVE-CLEARANCE.md) takes the challenge's cookies out
 //! of a site's own `Set-Cookie` lines. Off, and without a filter, by default.
 //!
@@ -281,6 +284,10 @@ impl HttpModule for Module {
                 guard::install();
             }
         }
+        // SAFETY: the configuration being finished
+        if !unsafe { Module::main_conf(&*cf).is_none_or(|m| log::install(cf, &m.log)) } {
+            return Status::NGX_ERROR.into();
+        }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
@@ -332,7 +339,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 14] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 15] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -418,6 +425,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 14] = [
         post: ptr::null_mut(),
     },
     ngx_command_t {
+        name: ngx_string!("cfm_log"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(log::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
         name: ngx_string!("cfm_cache_hide_consent"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_FLAG) as ngx_uint_t,
         set: Some(ngx_conf_set_flag_slot),
@@ -482,6 +497,7 @@ unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
         certs::exit_worker();
         geo::exit_worker();
     }
+    log::exit_worker();
 }
 
 /// One line per process (workers, the cache manager and loader, a single
@@ -624,6 +640,10 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: init_process: the zone of this worker's own cycle
     unsafe { waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.throttle), &waf_rate::THROTTLE) };
     cache::start(mcf.is_some_and(|m| m.cache_keep == 1), mcf.is_some_and(|m| m.cache_hide == 1));
+    if let Some(m) = mcf.filter(|_| worker) {
+        // SAFETY: a worker with its live cycle
+        unsafe { log::init_worker(cycle, &m.log) };
+    }
     if worker {
         status::READY.store(true, Ordering::Relaxed);
     }

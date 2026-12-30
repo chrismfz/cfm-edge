@@ -375,7 +375,7 @@ nm -D --defined-only "$bin" | grep -qw cfm_waf_fields_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_judge_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_upload_v1
-nm -D --defined-only "$bin" | grep -qw cfm_log_compare_v1
+grep -qaF "a line of each request to" "$bin"
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
 # ASan in, statically (no libasan to install), and nginx without its pool

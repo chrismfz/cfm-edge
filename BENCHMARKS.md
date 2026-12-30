@@ -521,3 +521,35 @@ they were released that day.
   form on an ordinary path: 91 %.
 - **Measure the hostile case, not only the ordinary one.** A pattern that is fine on a page
   can take seconds on 32 KB written for it; each rule has a budget and a timing test.
+
+## 2026-12-30: each verdict on a hit, asked of the engine too
+
+**What:** CFM decides on the WAF's hits in Lua (`check()`), and from now on asks the engine's own judge about the same hits and
+compares (`cfm_waf_judge_v1`, engine 20; `NATIVE-WAF-DECIDE.md`, step 3). What the comparison costs, and whether the two agree.
+
+**Where:** `make bench-waf`, a Debian 13 container on a build machine with 4 cores (Xeon at 2.6 GHz), the same cfm-edge
+(engine 20) on both sides; before is CFM's main of that day, which does not compare.
+
+| Request | Compared | Before | | Hit by |
+|---|---:|---:|---:|---|
+| GET | 22 µs | 23 µs | −3 % | - |
+| GET, 8 KB query | 536 µs | 536 µs | 0 % | - |
+| form, 36 KB | 1.61 ms | 1.61 ms | 0 % | - |
+| photo, 200 KB | 1.27 ms | 1.28 ms | −1 % | - |
+| GET, a file of secrets | 36 µs | 26 µs | +10 µs | 104 |
+| XML-RPC call, small | 67 µs | 55 µs | +12 µs | 512 |
+| login, 100 bytes | 71 µs | 56 µs | +15 µs | 501 |
+| POST, a bot of no name | 129 µs | 113 µs | +16 µs | 201 |
+| a PHP file uploaded | 122 µs | 101 µs | +21 µs | 402 |
+| GET, 980 headers | 102 µs | 81 µs | +21 µs | 609 |
+| PHP in a form | 95 µs | 68 µs | +27 µs | 404 |
+
+A request without a hit pays nothing: it is not judged. One with a hit pays 8 to 27 µs, for as long as both decide; it is gone
+with the Lua's own decision.
+
+**Whether they agree:** 21,248 verdicts in the comparison before that (27,478 requests, 135 of the 142 rules hit), 21,600 in the
+timing itself, 608 on BlazeHTTP's and GoTestWAF's labelled requests (`make waf-corpus`, 34,697 of them): no difference. The counts are of
+whole batches of 32.
+
+**What it does not show:** what of CFM's settings the nodes use, for each edge here has those that ship and no excludes. That is
+what the comparison on the nodes is for.

@@ -10,10 +10,55 @@ local util = require("cfm_waf_util")
 local lower, has, cap, normalize, header_string = util.lower, util.has, util.cap, util.normalize, util.header_string
 local each_request_field = inner(det.php_request_fields, "each_request_field")
 local php_content_type, php_media_type = inner(each_request_field, "php_content_type"), inner(each_request_field, "php_media_type")
-local auth_endpoint_tag, is_jetpack_ip = det.auth_endpoint_tag, det.is_jetpack_ip
+local is_jetpack_ip = det.is_jetpack_ip
 local shd = { incr = function(_, key) return count(key) end }
 local CFG = { max_scan_len = 2048 }
 local _M = { php_request_fields = det.php_request_fields, client_key = function(ip) return ip end }
+
+-- The login endpoints: CFM's until 2026-12-30, when the line of the log left its Lua too.
+local function auth_endpoint_tag(uri, method)
+  uri = lower(uri or "")
+  method = lower(method or "get")
+
+  if has(uri, "/wp-login.php") then return "AUTH_WP_LOGIN" end
+  -- phpMyAdmin's index.php serves every action, so not login-only: a POST
+  -- there counts only with a password field (pma_password on its login
+  -- form; none of its other forms posts one).
+  if has(uri, "phpmyadmin") and method == "post" then return "AUTH_PHPMYADMIN" end
+  if has(uri, "/xmlrpc.php")   then return "AUTH_WP_XMLRPC" end
+  if has(uri, "/user/login") then return "AUTH_DRUPAL_LOGIN" end
+
+
+if has(uri, "/administrator/index.php") then
+  -- Treat Joomla admin as auth only for real login-ish flows,
+  -- not every authenticated backend/template/ajax request.
+  if method == "post" then
+    return "AUTH_JOOMLA_ADMIN"
+  end
+
+  if has(uri, "option=com_login") then
+    return "AUTH_JOOMLA_ADMIN"
+  end
+
+  if has(uri, "view=login") then
+    return "AUTH_JOOMLA_ADMIN"
+  end
+end
+
+
+
+  if has(uri, "/admin") and (has(uri, "login") or has(uri, "auth")) then
+    return "AUTH_MAGENTO_ADMIN"
+  end
+  if has(uri, "/admin/") and (has(uri, "index.php") or has(uri, "login")) then
+    return "AUTH_OPENCART_ADMIN"
+  end
+
+  if has(uri, "/admin/login") then return "AUTH_ADMIN_LOGIN" end
+  if has(uri, "/login") and method == "post" then return "AUTH_LOGIN_POST" end
+
+  return nil
+end
 
 -- A fixed-window hit counter: the count of hits on key in the window its
 -- first hit opened (`win` seconds). cfm_shdict.incr: one atomic incr, the
