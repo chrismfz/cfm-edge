@@ -60,6 +60,8 @@ pub use rules::{
     escape, Body, BodyStatus, Hit, Needs, Part, Request, Rule, RuleSet, BUDGET, CLASSES, ENGINE,
     FILE_VERSION, WINDOW_DEFAULT,
 };
+/// Which login a POST is to, for CFM's access log (`cfm_log`) too.
+pub use login::endpoint as login_endpoint;
 pub use request::{Answer, Asked, SHARED};
 pub use whole::Whole;
 

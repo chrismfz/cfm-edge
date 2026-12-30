@@ -1,0 +1,18 @@
+[package]
+name = "cfm-log"
+version = "0.1.0"
+edition = "2021"
+description = "The line cfm-edge reports of a request to CFM's daemon"
+license = "MIT"
+publish = false
+
+# Run its tests with `cargo test` here; with CFM_WAF_LUA=<a checkout of chrismfz/cfm> they ask CFM's Lua too.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+cfm-waf = { path = "../cfm_waf" }
+memchr = { version = "=2.7.4", default-features = false, features = ["std"] }
+
+[profile.release]
+panic = "abort"

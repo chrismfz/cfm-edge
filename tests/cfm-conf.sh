@@ -946,6 +946,33 @@ if [ "$NGX_CFM" = 1 ] && [ "$CERTS_SHIPPED" = 1 ]; then
         bash -c "! grep -aqE 'cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|own=on: the store cannot)' '$R'/logs/error.log"
 fi
 
+# The line of each request (cfm_log, NATIVE-LOG.md): CFM's Lua compares its own with cfm-edge's, and every request so
+# far, of whatever kind, was one. Here some of the kinds that have the later columns, and enough on one connection
+# for the count (by 256 per worker). A CFM without the comparison is older than this edge: skipped, and said.
+if [ "$NGX_CFM" = 1 ] && grep -q cfm_log_compare_v1 "$R/lib/lua/log-cfm.lua"; then
+    log_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    printf 'return "%s"\n' "$log_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    log_of() { curl -sk -o /dev/null --max-time 20 --resolve example.com:9043:127.0.0.1 -H 'Accept-Language: el-GR' -H 'Cookie: a=1; b=2' "$@" || true; }
+    for v in --http1.1 --http2; do
+        log_of "$v" 'https://example.com:9043/?log=[1-600]'
+        log_of "$v" -d 'log=me&pwd=it' https://example.com:9043/wp-login.php
+        log_of "$v" -d 'email=a&action=wpforms_submit' 'https://example.com:9043/wp-admin/admin-ajax.php?x=1'
+        log_of "$v" -F your-email=a -F your-message=b https://example.com:9043/contact/
+        log_of "$v" -H 'Content-Type: application/json' -d '{"email":"a"}' https://example.com:9043/my-account/
+        log_of "$v" -d "email=$(head -c 100000 /dev/zero | tr '\0' x)" https://example.com:9043/register
+        log_of "$v" -H 'X-Forwarded-For: 203.0.113.9' -H 'CF-Connecting-IP: 203.0.113.9' -H 'CF-Visitor: {"scheme":"https"}' https://example.com:9043/
+        log_of "$v" -A $'a\tb' -e $'c\td' 'https://example.com:9043/%CE%B5?a=%zz'
+    done
+    log_st="$(curl -s -m 5 -H "X-CFM-Token: $log_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"log_seen":{[^}]*}' || true)"
+    check "the log line: cfm-edge's is the Lua's (${log_st:-no log_seen})" \
+        bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && ! grep -q "\"failed\":[1-9]" <<<"$1"' _ "$log_st"
+    check "the log line: no difference in the whole run" bash -c "! grep -aE \"cfm-edge's line differs|not compared with cfm-edge\" '$R'/logs/error.log | head -5 | grep ."
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+elif [ "$NGX_CFM" = 1 ]; then
+    echo "  skip  the log line (this CFM does not compare it)"
+fi
+
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
 # Only ENTRY scripts may fail at require time (they run request logic at load:
 # cfm.lua & co, named by a *_by_lua_file in the config, plus the panel ones the

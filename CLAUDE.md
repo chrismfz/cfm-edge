@@ -83,7 +83,7 @@ a canary**.
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, a `cfm_fp` change `make fuzz-fp`, a
-  `cfm_tables` change `make fuzz-tables` and a `cfm_cache` change `make fuzz-cache` (the files in
+  `cfm_tables` change `make fuzz-tables`, a `cfm_log` change `make fuzz-log` and a `cfm_cache` change `make fuzz-cache` (the files in
   their `tests/` are CFM's fixtures too: change them there first), and a `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
   `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
   `clearance_setcookies.txt`: change both). A
@@ -108,6 +108,7 @@ a canary**.
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
   `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`) that
   panics costs its own answer, not the worker.
+  So does one in the line that is only compared (`cfm_log_compare_v1`).
   Everywhere else a panic still ends the worker, so nothing else may count on
   being caught, and a panic is a bug to fix wherever it is. `cfm_certs_shadow` (the certificate store,
   `NATIVE-CERTS.md`) is off unless set, like `cfm_body`, and answers handshakes

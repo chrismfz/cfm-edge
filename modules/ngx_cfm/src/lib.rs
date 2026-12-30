@@ -66,6 +66,7 @@ mod clear;
 mod fp;
 mod geo;
 mod guard;
+mod log;
 mod shared;
 mod status;
 mod uploads;
