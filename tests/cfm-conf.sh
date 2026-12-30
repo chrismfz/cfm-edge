@@ -689,12 +689,13 @@ EOF
         # (a static file is stored at its second request)
         sc_get /a.css >/dev/null; sc_css="$(sc_two /a.css)"
         # A WebSocket handshake (status, the answer's Upgrade, what came after it), on a site with the page cache on;
-        # and an `Upgrade: h2c`, which must not reach the origin: past it the edge would see nothing.
+        # and an `Upgrade: h2c`, which must not reach the origin: past it the edge would see nothing. That one as a visitor
+        # who is logged in: the page cache's location never has an Upgrade, and it is `location /` that must not pass it on.
         ws_ask() { local u; u="$([ "$1" = 9043 ] && echo https || echo http)"
             curl -sk -i -N --http1.1 --max-time 4 --interface 127.0.0.77 --resolve "example.com:$1:127.0.0.1" -H 'CF-Connecting-IP: 203.0.113.90' -H 'Accept-Encoding: gzip' \
-                -H 'Connection: Upgrade' -H "Upgrade: $2" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$u://example.com:$1/ws" \
+                -H 'Connection: Upgrade' -H "Upgrade: $2" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "${@:3}" "$u://example.com:$1/ws" \
                 | tr -d '\r' | grep -iE '^HTTP/|^upgrade:|^through|^no hand' | tr '\n' '|' || true; }
-        ws_got="$(ws_ask 9080 websocket) $(ws_ask 9043 websocket)"; ws_h2c="$(ws_ask 9080 h2c) $(ws_ask 9043 h2c)"
+        ws_got="$(ws_ask 9080 websocket) $(ws_ask 9043 websocket)"; ws_in=(-H 'Cookie: wordpress_logged_in_x=1'); ws_h2c="$(ws_ask 9080 h2c "${ws_in[@]}") $(ws_ask 9043 h2c "${ws_in[@]}")"
         sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
         # a lifetime of 7 s, which no location of the configuration has; /shop/ purged alone; and a page
         # that begins to set a cookie: its old copy goes
