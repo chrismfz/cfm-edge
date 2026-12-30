@@ -1,13 +1,12 @@
 # The WAF's decision, natively
 
-The engine says what a request hits (`NATIVE-WAF.md`, `NATIVE-WAF-REQUEST.md`). What is done with that is still CFM's Lua: `check()` in
-`configs/lua/cfm_waf.lua`. This plan moves it into the engine.
+The engine says what a request hits (`NATIVE-WAF.md`, `NATIVE-WAF-REQUEST.md`). What is done with that was CFM's Lua: `check()` in
+`configs/lua/cfm_waf.lua`. This plan moved it into the engine.
 
-**Status (2026-12-30): approved by the operator, reviewed twice before a line was written (the reviews changed it: last section). Steps 1 and 2
-are built: `modules/cfm_waf/src/judge.rs`, `tests/judge.rs`. Step 3 is built: `cfm_waf_judge_v1`, which CFM's Lua asks after each request with
-a hit and compares. Step 4 is built, and off: `cfm_waf_decide_v1`.**
+**Status (2026-12-30): done.** The engine decides (`cfm_waf_decide_v1`; the code is `modules/cfm_waf/src/judge.rs`), and CFM's Lua has no verdict of its own any
+more (step 5; its `edge-native/0021-waf-verdict`). Approved by the operator, and reviewed twice before a line was written (the reviews changed it: last section).
 
-## What there is
+## What there was
 
 `check_impl` is 1,160 lines, about 120 blocks of one shape: did the rule hit, what is its mode, record it, stop if that blocks. Around it stand
 the modes (144 lines, generated from `cfm-waf.rules`), the excludes (212) and the calls to the engine (438).
@@ -71,12 +70,23 @@ questions are asked through its caller, so that a test can answer them and nothi
      it. `tests/judge.rs` asks for each compared case that it is never less than the verdict. Logins are left out, for their hit is every login's. By
      CFM's defaults nobody is banned for it.
    - The way back is the switch, for one release. In that release the Lua also decides where the engine gives no verdict at all.
-5. **The Lua goes**, with its record in CFM's `edge-native/`, once the workers of all 8 nodes answer with this engine: the package is not
-   enough, an edge that did not restart runs the old one. An engine that is missing is then an alarm, not a warning.
+5. **The Lua is gone**, with its record in CFM's `edge-native/0021-waf-verdict`. What that asked of the engine (22):
+   - **A node's own settings** (`cfm_waf_node_v1`): the modes, times and limits of CFM's `cfm_waf_config.lua`, told by each worker before its first
+     request. Before, such a node was the Lua's to decide.
+   - **No verdict without a hit of 614**: where even the rules could not be asked, for something in the request made the engine fall over, the
+     answer is rule 614's hit (`WAF_UNREAD:ENGINE`), not -4. CFM's Lua gave up on the engine after three errors, and went on alone; now a worker
+     always asks, for a sender who found an error could switch the WAF off with it. So it is with a panic in what the rules on a request share; one rule
+     that panics three times is still given up alone (`cfm edge check` says so).
+   - A client who has solved a challenge gets a hit of 614 logged only, as the operator decided for that rule, `ENGINE` too.
+   - An engine that is missing is an alarm in CFM (`waf-native-rules` critical), not a warning, and the request passes.
+   - `tests/judge.rs` compares with the Lua in CFM's record, with today's modes. A rule that came since is left out by itself; one that is judged
+     otherwise on purpose goes into `OTHERWISE`, with a test of its own.
+   - `cfm_waf_judge_v1`, `cfm_waf_request_v1`, `cfm_waf_upload_v1` and `cfm_waf_fields_v1` have no caller in this CFM. They stay for the CFM before
+     it, which is the way back, and go after that.
 
-**Not here: the excludes and a node's own modes.** They have a matcher, a scope, an expiry and a writer of their own; the judge gets their result
-from the Lua. Their plan comes after step 4. For it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
-file with a known list of keys.
+**Not here: the excludes.** They have a matcher, a scope, an expiry and a writer of their own; the judge gets their result
+from the Lua. Their plan comes next. With it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
+file; the known list of its keys is `Node::set`.
 
 ## What can go wrong
 

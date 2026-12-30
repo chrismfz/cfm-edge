@@ -40,7 +40,8 @@
 #   30    on a kept connection: each request's own headers;
 #   31    cfm_waf_decide_v1, the same in one call: the hits, the headline, a cleared client's;
 #   32    its counts, on a kept connection: over the limit, nobody to count, another client;
-#   33    its second look, the rules that could not say, and calls it does not know.
+#   33    its second look, the rules that could not say, and calls it does not know;
+#   34    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -121,6 +122,7 @@ our $HttpConfig = <<'_EOC_';
             typedef struct { uint32_t size, hits, notes, silents, head, cleared, cleared_head, turned, uncounted, failed;
                              const cfm_waf_ruling_t *hit; const cfm_waf_note_t *note; const uint32_t *silent; } cfm_waf_decision_t;
             int cfm_waf_decide_v1(void *r, const cfm_waf_request_t *q, const cfm_waf_decide_t *how, cfm_waf_decision_t *out);
+            int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);
         ]]
         -- cfm_waf_fields_v1: what it returns, the names' bits and the first one's value
         function fields(body, names, size)
@@ -1099,5 +1101,50 @@ GET /t
  . "0 head=2 cleared=5/2/0 302/3/600/WAF_XSS:T302 303/5/10/WAF_JS_PROTO:T303\n"
  . "0 head=1 cleared=1/1/1 302/3/600/WAF_XSS:T302 nr:404\n"
  . "-5 -2 -2 -2 -2 -2 -2 -2\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 34: cfm_waf_node_v1: what a node sets for itself, for every request after it on a kept connection
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED)
+--- config
+    location = /t {
+        content_by_lua_block {
+            local C = require("ffi").C
+            local function set(name, value) return C.cfm_waf_node_v1(name, #name, value, #value) end
+            local sock = ngx.socket.tcp()
+            assert(sock:connect("127.0.0.1", ngx.var.server_port))
+            local function get(args)
+                assert(sock:send("GET /j?" .. args .. " HTTP/1.1\r\nHost: shop.test\r\n\r\n"))
+                assert(sock:receiveuntil("\r\n\r\n"))()
+                assert(sock:receive("*l"))
+                local said = assert(sock:receive("*l"))
+                assert(sock:receive(7) == "\r\n0\r\n\r\n")
+                return said
+            end
+            ngx.say(get("a=union"))
+            ngx.say(set("301", "logonly"), set("302", "disabled"), set("default_ttl_sec", "71"), set("auth_burst_threshold", "3"),
+                set("301", "maybe"), set("no_such", "1"), set("", ""), C.cfm_waf_node_v1(nil, 3, nil, 3), C.cfm_waf_node_v1("301", 3, nil, 5))
+            ngx.say(get("a=union+script"))
+            ngx.say(get("login"):match("head=%d"), " ", get("login"):match("head=%d"), " ", get("login"))
+            sock:close()
+        }
+    }
+    location /j {
+        content_by_lua_block {
+            local q = this()
+            q.query, q.client = ngx.var.args, "203.0.113.9"
+            ngx.print(decide(q, { count_as = "c" }), "\n")
+        }
+    }
+--- request
+GET /t
+--- response_body
+0 head=1 cleared=5/1/0 301/5/10/WAF_SQLI
+111100000
+0 head=1 cleared=1/1/0 301/1/71/WAF_SQLI
+head=0 head=0 0 head=1 cleared=1/1/1 501/3/600/WAF_AUTH_BURST:T501
 --- no_error_log
 [error]

@@ -27,7 +27,9 @@ use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
 pub const BUDGET: usize = 20 << 20;
-/// How many times a rule may panic in one worker.
+/// How many times a rule may panic in one worker: then it is asked no more there, for what it does to every
+/// visitor's request is worse than its loss. What all of them share is always asked again: without it there is no
+/// rule at all, and a sender who found such a request would switch the WAF off with three of them.
 pub const FAULTS: u8 = 3;
 
 /// What the Lua says of a request. `None`: it does not say (an empty value is
@@ -143,21 +145,17 @@ impl RuleSet {
         };
         let texts = Texts::default();
         let shared = self.request.len();
-        let seen = match self.dropped.is(shared) {
-            true => None,
-            false => {
-                let seen = catch_unwind(AssertUnwindSafe(|| {
-                    (self.seen(q.method, q.headers), gated.then(|| self.gates.look(q, &texts)))
-                }));
-                if seen.is_err() {
-                    out.faults.push((SHARED, self.dropped.fault(shared)));
-                }
-                seen.ok()
+        let seen = catch_unwind(AssertUnwindSafe(|| {
+            (self.seen(q.method, q.headers), gated.then(|| self.gates.look(q, &texts)))
+        }));
+        let Ok((seen, gate)) = seen else {
+            // the first few are said
+            if !self.dropped.is(shared) {
+                self.dropped.fault(shared);
+                out.faults.push((SHARED, false));
             }
-        };
-        let Some((seen, gate)) = seen else {
             out.unread.extend(self.request.iter().map(|r| r.id));
-            self.unsaid(&mut out);
+            self.unsaid(&mut out, true);
             return out;
         };
         let run = Run::asked(self, q, &req, &texts, budget);
@@ -179,20 +177,20 @@ impl RuleSet {
                 at.set(at.get() + 1);
             }
         }
-        self.unsaid(&mut out);
+        self.unsaid(&mut out, false);
         out
     }
 
-    /// The hit on the rules that could not say ([`crate::unanswered`]).
-    fn unsaid(&self, out: &mut Answer) {
+    /// The hit on the rules that could not say ([`crate::unanswered`]); `all`: what they share panicked.
+    fn unsaid(&self, out: &mut Answer, all: bool) {
         let Some(u) = self.unanswered.as_ref().filter(|_| !out.unread.is_empty()) else {
             return;
         };
         let faulted = |id: u32| out.faults.iter().any(|(f, _)| *f == id);
         let mut why = Why::default();
-        if faulted(SHARED) {
+        if all {
             why.fault = out.unread.clone();
-        } else if !self.dropped.is(self.request.len()) {
+        } else {
             for (i, r) in self.request.iter().enumerate().filter(|(_, r)| out.unread.contains(&r.id)) {
                 if faulted(r.id) {
                     why.fault.push(r.id);
@@ -209,8 +207,8 @@ impl RuleSet {
 mod tests {
     use super::*;
 
-    /// A panic in what the rules share costs that request all of them, blames none,
-    /// and three times: the rules are not run again, however many come.
+    /// A panic in what the rules share costs that request all of them, blames none, and costs no
+    /// other request any, however many come. Three of them are said.
     #[test]
     fn a_shared_fault() {
         let hook = std::panic::take_hook();
@@ -228,25 +226,26 @@ mod tests {
             (a.hits.len(), a.unread, a.faults)
         };
         assert_eq!(ask(b"GET"), (2, vec![], vec![]));
-        for last in [false, false, true] {
-            assert_eq!(ask(b"FAULT"), (0, vec![1, 2], vec![(SHARED, last)]));
-            assert_eq!(ask(b"GET"), if last { (0, vec![1, 2], vec![]) } else { (2, vec![], vec![]) });
+        for _ in 0..FAULTS {
+            assert_eq!(ask(b"FAULT"), (0, vec![1, 2], vec![(SHARED, false)]));
+            assert_eq!(ask(b"GET"), (2, vec![], vec![]));
         }
         for _ in 0..300 {
             assert_eq!(ask(b"FAULT"), (0, vec![1, 2], vec![]));
         }
+        assert_eq!(ask(b"GET"), (2, vec![], vec![]));
         assert!((0..300).all(|_| s.dropped.fault(0) || s.dropped.0[0].load(Ordering::Relaxed) < FAULTS));
         assert!(s.dropped.is(0), "it does not come round to 0");
-        // and it is one hit of the rule on what was not said, while it is this request's fault
+        // and it is one hit of the rule on what was not said, each time
         let last = r#"{"id": 614, "phase": "unanswered", "mode": "block"}"#;
         let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}, {last}]}}"#, rule(1)).as_bytes());
         let tags = |method| -> Vec<String> {
             let a = s.ask(&Asked { method, uri: Some(b"/"), ..Asked::default() });
             a.hits.into_iter().map(|h| h.tag).collect()
         };
-        for _ in 0..FAULTS {
+        for _ in 0..FAULTS + 2 {
             assert_eq!(tags(b"FAULT"), ["FAULT"]);
         }
-        assert!(tags(b"FAULT").is_empty() && tags(b"GET").is_empty());
+        assert!(tags(b"GET").is_empty());
     }
 }

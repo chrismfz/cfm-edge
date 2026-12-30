@@ -1,6 +1,6 @@
-//! `cfm_waf_judge_v1`: what is done with the hits of a request (cfm_waf's judge.rs,
-//! NATIVE-WAF-DECIDE.md). By CFM's `WAF_JUDGE`: its Lua decides by its own `check()`, asks this one next to
-//! it, and compares; or `cfm_waf_decide_v1` (below) decides.
+//! What is done with the hits of a request (cfm_waf's judge.rs, NATIVE-WAF-DECIDE.md): CFM's Lua asks
+//! `cfm_waf_decide_v1` (below) and does what it says. `cfm_waf_judge_v1` is for the CFM before
+//! that, whose Lua decided by itself and compared.
 //!
 //! ```c
 //! typedef struct {
@@ -65,7 +65,9 @@
 //!                               challenge; turned: it was a challenge */
 //!     uint32_t uncounted;    /* 1, 2, 4 as in `over` above: this login could not be counted */
 //!     uint32_t failed;       /* 1: the judge panicked, and this is the strongest action of the hits, as one of
-//!                               rule 614's (`WAF_UNREAD:JUDGE`), whatever that rule's own mode is */
+//!                               rule 614's (`WAF_UNREAD:JUDGE`), whatever that rule's own mode is; or the rules
+//!                               could not even be asked, and this is rule 614's own hit (`WAF_UNREAD:ENGINE`,
+//!                               engine 22) */
 //!     const cfm_waf_ruling_t *hit;
 //!     const cfm_waf_note_t *note;
 //!     const uint32_t *silent; /* the rules that could not say, for a reason that is not the request's */
@@ -74,12 +76,24 @@
 //!                       cfm_waf_decision_t *out);
 //! ```
 //!
-//! What it returns is as above, but for -3, which it never says; -4: nothing could be said at all.
+//! What it returns is as above, but for -3 and, since engine 22, -4, which it never says.
+//!
+//! What a node sets for itself (engine 22), a worker is told before its first request; it stays until the
+//! worker ends:
+//!
+//! ```c
+//! int cfm_waf_node_v1(const unsigned char *name, size_t name_len,
+//!                     const unsigned char *value, size_t value_len);
+//! ```
+//!
+//! `name`: a rule's number, whose `value` is its mode, or a setting by CFM's name for it (cfm_waf's
+//! `Node::set`). 1: taken; 0: none that this engine knows, or no value for it.
 
 use core::ffi::{c_int, c_void};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use cfm_waf::judge::{After, Case, Cleared, Host, Line, Mode, Names, Node, Verdict};
@@ -168,6 +182,27 @@ impl Held {
 
 thread_local! {
     static HELD: RefCell<Held> = RefCell::default();
+    static NODE: RefCell<Rc<Node>> = RefCell::default();
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// Each pointer has as many bytes behind it as its length says. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_node_v1(name: *const u8, name_len: usize, value: *const u8, value_len: usize) -> c_int {
+    if name.is_null() || (value.is_null() && value_len > 0) {
+        return 0;
+    }
+    // SAFETY: as above
+    let of = |p: *const u8, n: usize| match n {
+        0 => Ok(""),
+        n => std::str::from_utf8(unsafe { core::slice::from_raw_parts(p, n) }),
+    };
+    let (Ok(name), Ok(value)) = (of(name, name_len), of(value, value_len)) else {
+        return 0;
+    };
+    NODE.with_borrow_mut(|n| Rc::make_mut(n).set(name, value)).into()
 }
 
 fn listed(skip: *const u32, n: usize) -> bool {
@@ -255,6 +290,7 @@ pub unsafe extern "C" fn cfm_waf_judge_v1(r: *mut c_void, input: *const In, how:
             Some(Some(l)) => l,
             Some(None) => return NO_LINE,
         };
+        let node = NODE.with_borrow(Rc::clone);
         let said = catch_unwind(AssertUnwindSafe(|| {
             with_answers(r, how.flags & ASKED_TWICE != 0, |hits, unread, wider| {
                 asked(r, input, |q| {
@@ -268,7 +304,7 @@ pub unsafe extern "C" fn cfm_waf_judge_v1(r: *mut c_void, input: *const In, how:
                         body_nr: &line.nr,
                         skip: &skip,
                         critical_only: how.flags & CRITICAL_ONLY != 0,
-                        node: &Node::default(),
+                        node: &node,
                     };
                     (set.judge.judge(&case, &mut caller), caller.asked)
                 })
@@ -414,11 +450,11 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
             Some(Some(l)) => l,
             Some(None) => return NO_LINE,
         };
+        let node = NODE.with_borrow(Rc::clone);
         let said = catch_unwind(AssertUnwindSafe(|| {
             asked(r, input, |q| {
                 let a = set.ask(q);
                 faults(r, &a);
-                let node = Node::default();
                 let case = Case {
                     asked: q,
                     names: Names { panel: how.flags & PANEL != 0, webdisk: how.flags & WEB_DISK != 0 },
@@ -468,9 +504,13 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
                 Said { verdict, cleared, silent, uncounted: host.uncounted, failed }
             })
         }));
-        let Ok(said) = said else {
-            return panicked(r, "the request's verdict");
-        };
+        let said = said.unwrap_or_else(|_| {
+            if FELL.fetch_add(1, Ordering::Relaxed) < FELL_SAID {
+                panicked(r, "the request's verdict");
+            }
+            let (verdict, cleared) = set.judge.nothing_said(&node, &ids(how.skip, how.skips), After { challenge, high_risk });
+            Said { verdict, cleared, silent: Vec::new(), uncounted: 0, failed: true }
+        });
         HELD.with_borrow_mut(|h| {
             h.hold(said.verdict);
             h.silent = said.silent;

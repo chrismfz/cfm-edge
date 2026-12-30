@@ -1,6 +1,6 @@
 //! What is done with a request's hits (NATIVE-WAF-DECIDE.md): which count here, what each
-//! asks for, which is the headline. The twin of CFM's `check()` (configs/lua/cfm_waf.lua), which
-//! decides unless CFM's `WAF_JUDGE = native`; tests/judge.rs compares the two.
+//! asks for, which is the headline. It took the place of the `check()` of CFM's Lua (its
+//! edge-native/0021-waf-verdict), which tests/judge.rs still holds it to.
 //!
 //! The rules are gone through by their place (`cfm.pos` of the rules file). A block ends
 //! it, but for what stands at the end; a block whose ban is held waits until the rules
@@ -135,6 +135,48 @@ impl Node {
             502 => Some(self.heads),
             512 => Some(self.xmlrpc),
             _ => None,
+        }
+    }
+
+    /// One setting of a node's own, by the name that CFM has for it, or the number of a rule, whose mode it
+    /// is. `false`: none that this engine knows, or no value for it, and nothing is changed.
+    pub fn set(&mut self, name: &str, value: &str) -> bool {
+        fn put<T>(to: &mut T, value: Option<T>) -> bool {
+            value.map(|v| *to = v).is_some()
+        }
+        let number = || value.parse::<u32>().ok();
+        // a window's time in milliseconds is 32 bits too
+        let window = || number().filter(|n| (1..=86_400).contains(n));
+        if let Ok(id) = name.parse::<u32>() {
+            return Mode::of(value).map(|m| self.modes.insert(id, m)).is_some();
+        }
+        match name {
+            "block_ttl_sec" => put(&mut self.block_ttl, number()),
+            "default_ttl_sec" => put(&mut self.default_ttl, number()),
+            "auth_ttl_sec" => put(&mut self.login_ttl, number()),
+            "auth_wp_login_head_ttl_sec" => put(&mut self.head_ttl, number()),
+            "auth_wp_login_noua_ttl_sec" => put(&mut self.no_ua_ttl, number()),
+            "auth_xmlrpc_multicall_ttl_sec" => put(&mut self.multicall_ttl, number()),
+            "auth_xmlrpc_pingback_ttl_sec" => put(&mut self.pingback_ttl, number()),
+            "xmlrpc_post_ttl_sec" => put(&mut self.xmlrpc_ttl, number()),
+            "bad_ua_min_score" => put(&mut self.bad_ua_min_score, number()),
+            "auth_burst_direct_mode" => put(&mut self.login_direct, Mode::of(value)),
+            "php_file_body_multipart_mode" => put(&mut self.php_multipart, Mode::of(value)),
+            "auth_window_sec" => put(&mut self.logins.0, window()),
+            "auth_burst_threshold" => put(&mut self.logins.1, number()),
+            "auth_wp_login_head_window_sec" => put(&mut self.heads.0, window()),
+            "auth_wp_login_head_threshold" => put(&mut self.heads.1, number()),
+            "xmlrpc_post_window_sec" => put(&mut self.xmlrpc.0, window()),
+            "xmlrpc_post_threshold" => put(&mut self.xmlrpc.1, number()),
+            // "a.b.c.d/n", with a comma between two; empty: nobody is Jetpack
+            "xmlrpc_jetpack_nets" => {
+                let net = |s: &str| {
+                    let (ip, bits) = s.trim().split_once('/')?;
+                    Some((ip.parse().ok()?, bits.parse().ok().filter(|n| *n <= 32)?))
+                };
+                put(&mut self.jetpack, value.split(',').filter(|s| !s.trim().is_empty()).map(net).collect())
+            }
+            _ => false,
         }
     }
 }
@@ -284,7 +326,7 @@ const LOW_RISK: [&[u8]; 4] = [
     b"WAF_WEBSHELL:TOOL:ws.php",
 ];
 /// What stays on where a site's owner switched the WAF off.
-const KEPT_FAMILIES: [&str; 3] = ["WAF_CVE", "WAF_WEBSHELL", "WAF_UNREAD"];
+pub const KEPT_FAMILIES: [&str; 3] = ["WAF_CVE", "WAF_WEBSHELL", "WAF_UNREAD"];
 
 fn family_of(reason: &[u8]) -> &[u8] {
     reason.split(|c| *c == b':').next().unwrap_or_default()
@@ -595,6 +637,20 @@ impl Judge {
         let ttl = if most == Mode::Block { case.node.block_ttl } else { case.node.default_ttl };
         let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec() };
         let cleared = Cleared { head: 0, action: most_cleared, converted: most.challenges() };
+        (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
+    }
+
+    /// Where even the rules could not be asked, for something in the request made the engine fall over:
+    /// rule 614's hit, by its own mode, unless the vhost excludes it, and logged only for a client who
+    /// has solved a challenge, as each of that rule's.
+    pub fn nothing_said(&self, node: &Node, skip: &HashSet<u32>, after: After) -> (Verdict, Option<Cleared>) {
+        let mode = node.modes.get(&UNANSWERED).copied().or(self.rule(UNANSWERED).map(|r| r.mode)).unwrap_or(Mode::ChallengeV2);
+        if mode == Mode::Disabled || skip.contains(&UNANSWERED) {
+            return Default::default();
+        }
+        let ttl = if mode == Mode::Block { node.block_ttl } else { node.default_ttl };
+        let hit = Recorded { id: UNANSWERED, action: mode, ttl, reason: b"WAF_UNREAD:ENGINE".to_vec() };
+        let cleared = Cleared { head: 0, action: if mode.challenges() { after.challenge } else { mode }, converted: mode.challenges() };
         (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
     }
 

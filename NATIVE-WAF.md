@@ -1773,8 +1773,15 @@ No `edge-native/` record and no `NATIVE:` note: no Lua moves.
 ### Engine 21
 
 **`cfm_waf_decide_v1`** is the WAF of a request in one call: the rules on it, the count of its login, the second look at a longer body, and the
-verdict of engine 20's judge, with what that is for a client who has solved a challenge. CFM asks it instead of its own `check()` where
-`[webdetector] WAF_JUDGE = native` says so. No rule needs this engine.
+verdict of engine 20's judge, with what that is for a client who has solved a challenge. CFM asked it instead of its own `check()` where
+`[webdetector] WAF_JUDGE = native` said so, and has asked nothing else since 2026-12-30. No rule needs this engine.
+
+### Engine 22
+
+**CFM's Lua has no verdict of its own any more** (`NATIVE-WAF-DECIDE.md`, step 5). `cfm_waf_node_v1` tells the engine what a node sets for itself: a rule's mode by its
+number, times, limits, Jetpack's networks (`Node::set` in `src/judge.rs` has the names). `cfm_waf_decide_v1` answers with rule 614's hit
+(`WAF_UNREAD:ENGINE`) where it said -4. And a panic in what the rules on a request share costs that request, never the next: after three the worker
+ran no such rule any more, which was tolerable while the Lua stood behind them. A rule that panics by itself is still given up after three. No rule needs this engine.
 
 ## What other WAFs have, and what we take (2026-12-21)
 

@@ -123,8 +123,8 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **A rule that panics on a request** (a bug: none is known) costs its own answer
   for that request, not the worker: `[crit] ... rule N panicked`, and after three in
   a worker that rule is not run there again. A panic in what they share, before
-  the first of them, leaves that request's rules all unreported, and counts the
-  same way. For this the module is built to
+  the first of them, leaves that request's rules all unreported (rule 614 speaks for it); the next request is asked about all the same (since engine 22: it
+  counted like a rule's before, and three such requests left the worker without a rule). For this the module is built to
   unwind. But for `cfm_waf_body_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`, `cfm_waf_judge_v1` and `cfm_waf_decide_v1` (next), everywhere else a panic ends the worker: every function nginx
   calls is `extern "C"`, which lets none through.
 - **A body the Lua holds.** `int cfm_waf_body_v1(void *r, const unsigned char *body, size_t
@@ -148,7 +148,11 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
 - **All of it at once.** `int cfm_waf_decide_v1(void *r, const cfm_waf_request_t *in, const cfm_waf_decide_t *how,
   cfm_waf_decision_t *out)` (since engine 21; the same two files) asks the rules, counts the login, looks at more of the body where
   the verdict needs it, and decides, for a client with and without a solved challenge. A judge that panics costs its verdict: the
-  strongest action of the hits stands in for it.
+  strongest action of the hits stands in for it, or, where even the rules could not be asked, rule 614's hit. It is the one that CFM asks
+  (since 2026-12-30); the calls above for a request, its hits and their files are the CFM's before it.
+- **What a node sets for itself.** `int cfm_waf_node_v1(const unsigned char *name, size_t name_len, const unsigned char *value, size_t value_len)`
+  (since engine 22; `src/waf_judge.rs`, `Node::set` in `cfm_waf/src/judge.rs`): a rule's mode by its number, or a setting by CFM's name for it, for this worker until
+  it ends. 1: taken; 0: none that this engine knows, which CFM says in the log.
 - **Off costs nothing.** Without the directive nothing of it runs; each
   process says which at info (`cfm_waf_rules not set: no WAF engine`, `…: N
   rules loaded, set=…`).

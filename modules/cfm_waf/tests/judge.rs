@@ -1,7 +1,9 @@
-//! The judge (`src/judge.rs`) against CFM's own `check()` (`make test-rust`): the same hits,
-//! page, modes and excludes to both, and every hit that is recorded has to be the same, in
-//! the same order, with its action, time and reason; so do the headline, what is logged,
-//! and which logins were counted on the way.
+//! The judge (`src/judge.rs`) against the `check()` that CFM's Lua had, which stands in CFM's
+//! `edge-native/0021-waf-verdict` (`make test-rust`): the same hits, page, modes and excludes to
+//! both, and every hit that is recorded has to be the same, in the same order, with its action,
+//! time and reason; so do the headline, what is logged, and which logins were counted on the way.
+//! A rule that came after that Lua has nothing to be compared with, nor has one that is judged
+//! otherwise on purpose since (`OTHERWISE`): a test of its own says what it does.
 //!
 //! A dense random case ends at its first block and shows little: the cases go rule by rule
 //! and by pairs, then by threes of those that look at each other, then at random. A last
@@ -467,9 +469,27 @@ fn ask(cfm: &str, node: &str, pages: &[Page], cases: &[Asks]) -> Vec<String> {
     all
 }
 
+/// The rules that are judged otherwise since CFM's Lua went, each with a test of its own.
+const OTHERWISE: &[u32] = &[];
+
+/// Does the Lua know every rule of this case?
+fn comparable(cfm: &str) -> impl Fn(&Asks) -> bool + use<> {
+    let record = format!("{cfm}/edge-native/0021-waf-verdict/original/cfm_waf.lua");
+    let lua = std::fs::read_to_string(record).or_else(|_| std::fs::read_to_string(format!("{cfm}/configs/lua/cfm_waf.lua")));
+    let lua = lua.expect("CFM's check(), in its record or where it ran");
+    // `  rule_<name> = <id>,`
+    let ids = lua.lines().filter_map(|l| l.trim_start().strip_prefix("rule_")?.split_once('=')?.1.trim().split(',').next()?.parse().ok());
+    let known: HashSet<u32> = ids.filter(|id| !OTHERWISE.contains(id)).collect();
+    assert!(known.len() > 130, "RULE_IDS of CFM's cfm_waf.lua: {}", known.len());
+    move |c| {
+        let hits = c.hits.iter().chain(&c.wide).map(|h| h.id);
+        hits.chain(c.nr.iter().chain(&c.body_nr).copied()).all(|id| known.contains(&id))
+    }
+}
+
 /// The cases the two differ on, in batches: a million lines are not kept at once.
 fn differ(cfm: &str, node: &(&str, Node), judges: &[Judge], pages: &[Page], cases: impl Iterator<Item = Asks>) -> (usize, Vec<Vec<String>>) {
-    let mut cases = cases.peekable();
+    let mut cases = cases.filter(comparable(cfm)).peekable();
     let (mut n, mut all) = (0, vec![Vec::new(); judges.len()]);
     while cases.peek().is_some() {
         let batch: Vec<Asks> = cases.by_ref().take(200_000).collect();
@@ -518,6 +538,34 @@ fn other() -> (&'static str, Node) {
         ..Node::default()
     };
     ("other", node)
+}
+
+/// As CFM names what a node sets for itself (its cfm_waf.lua hands each over by itself).
+#[test]
+fn a_nodes_settings_by_name() {
+    let mut node = Node::default();
+    let all = "default_ttl_sec=71 block_ttl_sec=72 auth_ttl_sec=73 auth_wp_login_head_ttl_sec=74 auth_wp_login_noua_ttl_sec=75 \
+        auth_xmlrpc_multicall_ttl_sec=76 auth_xmlrpc_pingback_ttl_sec=77 xmlrpc_post_ttl_sec=78 bad_ua_min_score=5 \
+        auth_burst_direct_mode=logonly php_file_body_multipart_mode=challenge xmlrpc_jetpack_nets=203.0.113.0/24,10.0.0.0/8";
+    for (name, value) in all.split_whitespace().map(|s| s.split_once('=').unwrap()) {
+        assert!(node.set(name, value), "{name}");
+    }
+    assert_eq!(format!("{node:?}"), format!("{:?}", other().1));
+    for (name, value) in [("301", "disabled"), ("301", "logonly"), ("auth_window_sec", "1"), ("auth_burst_threshold", "2"),
+        ("auth_wp_login_head_window_sec", "86400"), ("auth_wp_login_head_threshold", "4"), ("xmlrpc_post_window_sec", "5"),
+        ("xmlrpc_post_threshold", "6"), ("xmlrpc_jetpack_nets", "")] {
+        assert!(node.set(name, value), "{name}");
+    }
+    assert_eq!([501, 502, 512].map(|id| node.limit(id)), [Some((1, 2)), Some((86400, 4)), Some((5, 6))]);
+    assert_eq!((node.modes[&301], node.jetpack.len()), (Mode::Logonly, 0));
+    let before = format!("{node:?}");
+    for (name, value) in [("301", "true"), ("301", ""), ("rule_sqli", "block"), ("", "1"), ("-1", "block"), ("auth_window_sec", "0"),
+        ("auth_window_sec", "86401"), ("auth_window_sec", "2.5"), ("block_ttl_sec", "-1"), ("block_ttl_sec", "4294967296"),
+        ("auth_burst_direct_mode", "off"), ("xmlrpc_jetpack_nets", "10.0.0.0/8,x"), ("xmlrpc_jetpack_nets", "10.0.0.0/33"),
+        ("xmlrpc_jetpack_nets", "10.0.0.0"), ("body_scan_wide", "1")] {
+        assert!(!node.set(name, value), "{name}={value}");
+    }
+    assert_eq!(format!("{node:?}"), before);
 }
 
 fn same_for(node: &(&str, Node), what: &str, least: usize, pages: &[Page], cases: impl Iterator<Item = Asks>) {
@@ -1016,6 +1064,16 @@ fn a_ban_is_never_behind_a_held_block() {
     assert!(behind.is_empty(), "{behind:?}");
 }
 
+/// The families that a site's owner cannot switch off are CFM's daemon's too: it refuses to exclude them.
+#[test]
+fn the_kept_families_are_the_daemons() {
+    let Some(cfm) = cfm() else { return };
+    let go = std::fs::read_to_string(format!("{cfm}/internal/webdetector/waf_exclude_tenant.go")).expect("CFM's list");
+    let list = go.split_once("var wafTenantKeptFamilies = map[string]struct{}{").expect("the list").1.split_once("\n}").unwrap().0;
+    let theirs: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
+    assert_eq!(theirs, cfm_waf::judge::KEPT_FAMILIES.into_iter().collect());
+}
+
 /// The tags of a rule's legs.
 fn tags(v: &Value, to: &mut Vec<String>) {
     match v {
@@ -1092,6 +1150,20 @@ fn when_it_falls_over() {
     assert_eq!(most(&[scored(5, "UA_EMPTY+URI_ENV")], &[], &[], false, &node), block);
     assert_eq!(most(&[scored(5, "UA_EMPTY")], &[], &[], false, &node), soft);
     assert_eq!(most(&[hit(607, "X")], &[], &[], false, &node), block);
+
+    // the rules could not even be asked: 614's own, as the node and the vhost have it
+    let nothing = |judge: &Judge, node: &Node, skip: &[u32]| {
+        let (v, cleared) = judge.nothing_said(node, &skip.iter().copied().collect(), After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        v.headline().zip(cleared).map(|(h, c)| (h.id, String::from_utf8_lossy(&h.reason).into_owned(), h.action.name(), h.ttl, c.action.name(), c.converted))
+    };
+    let said = |action, ttl, cleared, turned| Some((614, "WAF_UNREAD:ENGINE".to_string(), action, ttl, cleared, turned));
+    assert_eq!(nothing(&judge, &node, &[]), said("challenge_v2", 600, "logonly", true));
+    assert_eq!(nothing(&judge, &node, &[614]), None);
+    let of = |m| Node { modes: [(614, m)].into(), ..Node::default() };
+    assert_eq!(nothing(&judge, &of(Mode::Disabled), &[]), None);
+    assert_eq!(nothing(&judge, &of(Mode::Block), &[]), said("block", 10, "block", false));
+    let none = Judge::read(&json::parse(b"[]", json::Limits::default()).unwrap());
+    assert_eq!(nothing(&none, &node, &[]), said("challenge_v2", 600, "logonly", true));
 
     assert_eq!(judge.silent(&[302, 104, 999], None), [104, 302]);
     assert_eq!(judge.silent(&[302, 104], Some((b"302.7", 2))), [104]);
