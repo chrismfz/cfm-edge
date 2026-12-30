@@ -52,6 +52,9 @@
 //! `cfm_log <socket>;` (http block) sends CFM's daemon a line of every request (`log.rs`, NATIVE-LOG.md); without it
 //! nothing is installed.
 //!
+//! `cfm_flow static @writes;` (in a location; `flow.rs`, NATIVE-FLOW.md) does what CFM's Lua did for a static file: the edge
+//! ban, what is not a read, the Site Cache. Without it no handler is installed.
+//!
 //! `cfm_clear_guard on;` (`guard.rs`, NATIVE-CLEARANCE.md) takes the challenge's cookies out
 //! of a site's own `Set-Cookie` lines. Off, and without a filter, by default.
 //!
@@ -66,6 +69,7 @@ use core::ffi::{c_char, c_void};
 
 mod certs;
 mod clear;
+mod flow;
 mod fp;
 mod geo;
 mod guard;
@@ -92,7 +96,7 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE2, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
@@ -131,6 +135,8 @@ pub struct LocConf {
     max_uploads: ngx_int_t,
     /// `cfm_clear_guard on|off`, default off (guard.rs).
     guard: guard::Conf,
+    /// `cfm_flow`, of this very location: never inherited (flow.rs)
+    flow: flow::Conf,
 }
 
 impl Default for LocConf {
@@ -139,6 +145,7 @@ impl Default for LocConf {
             body: UNSET,
             max_uploads: UNSET as ngx_int_t,
             guard: guard::Conf::default(),
+            flow: flow::Conf::default(),
         }
     }
 }
@@ -227,6 +234,7 @@ impl HttpModule for Module {
         INSTALLED.store(false, Ordering::Relaxed);
         waf::ANY.store(false, Ordering::Relaxed);
         guard::ANY.store(false, Ordering::Relaxed);
+        flow::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(
             *mut ngx_http_request_t,
             *mut ngx_http_variable_value_t,
@@ -289,6 +297,10 @@ impl HttpModule for Module {
         if !unsafe { Module::main_conf(&*cf).is_none_or(|m| log::install(cf, &m.log)) } {
             return Status::NGX_ERROR.into();
         }
+        // SAFETY: as above
+        if flow::ANY.load(Ordering::Relaxed) && !unsafe { flow::install(cf) } {
+            return Status::NGX_ERROR.into();
+        }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
@@ -340,7 +352,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 16] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 17] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -462,6 +474,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 16] = [
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
             as ngx_uint_t,
         set: Some(guard::directive),
+        conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_flow"),
+        type_: (NGX_HTTP_LOC_CONF | NGX_CONF_TAKE2) as ngx_uint_t,
+        set: Some(flow::directive),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -655,6 +675,9 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     // SAFETY: init_process: the zone of this worker's own cycle
     unsafe { waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.throttle), &waf_rate::THROTTLE) };
     cache::start(mcf.is_some_and(|m| m.cache_keep == 1), mcf.is_some_and(|m| m.cache_hide == 1));
+    let zone = mcf.map_or(ptr::null_mut(), |m| m.flow);
+    // SAFETY: init_process, before any request: this process' own cycle and its zone
+    unsafe { flow::init_worker(cycle, zone, !zone.is_null()) };
     if let Some(m) = mcf.filter(|_| worker) {
         // SAFETY: a worker with its live cycle
         unsafe { log::init_worker(cycle, &m.log) };

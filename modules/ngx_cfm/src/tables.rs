@@ -145,7 +145,7 @@ fn code(a: Answer) -> c_int {
 /// The lists. Each entry has its own end; a deny or a policy also counts only while the daemon
 /// confirms it (the crate's `BELIEVED`), so a daemon that stopped leaves the bans and takes no
 /// arm further than ten minutes.
-fn tables() -> Option<&'static Tables> {
+pub fn tables() -> Option<&'static Tables> {
     worker()?.held()
 }
 

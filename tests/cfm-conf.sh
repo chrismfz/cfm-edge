@@ -287,7 +287,7 @@ EOF
     # What is excluded from the WAF (NATIVE-WAF-EXCLUDES.md); a CFM from before it has no such line.
     WX=""
     if grep -qE "^[[:space:]]*cfm_waf_excludes[[:space:]]+$R/lib/waf-excludes\.policy[[:space:]]+spare=$R/spare/waf-excludes\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
-        wx_about="1 $(date +%s)"; wx_rows="$(printf 'e path rules 0 1 1 0 0 /excluded/\nr 402\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\nend 3')"
+        wx_about="1 $(date +%s)"; wx_rows="$(printf 'e path rules 0 1 1 0 0 /excluded/\nr 402\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\ne path all 0 0 0 1 0 /greeks/\nc GR\nend 4')"
         printf 'CFMEXCL1 %s %s\n%s\n' "$wx_about" "$(printf '%s\n%s\n' "$wx_about" "$wx_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$wx_rows" >"$R/lib/waf-excludes.policy"
         chmod 0644 "$R/lib/waf-excludes.policy"
         WX=1
@@ -568,16 +568,19 @@ http {
     access_log off;
     server {
         listen unix:$wx_sock;
-        location = /nginx/waf/excludes { return 200 '{"entries":[{"type":"path","value":"/excluded/","rule_ids":[402],"scope_hosts":["example.com"]},{"type":"path","value":"/off/"}],"seq":1}'; }
+        location = /nginx/waf/excludes { return 200 '{"entries":[{"type":"path","value":"/excluded/","rule_ids":[402],"scope_hosts":["example.com"]},{"type":"path","value":"/off/"},{"type":"path","value":"/greeks/","country_in":["GR"]}],"seq":1}'; }
         location / { return 503; }
     }
 }
 EOF
         "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf"
         sleep 11   # the Lua asks every 10 seconds
-        curl "${wx_as[@]}" http://example.com:9080/first http://example.com:9080/excluded/x http://example.com:9080/off/x "http://example.com:9080/other?n=[1-70]" || true
+        curl "${wx_as[@]}" http://example.com:9080/first http://example.com:9080/excluded/x http://example.com:9080/off/x http://example.com:9080/greeks/x "http://example.com:9080/other?n=[1-70]" || true
+        # one for Greece alone: from there, by cfm-edge's table (and nobody is from there without it)
+        curl "${wx_as[@]/203.0.113.23/94.64.9.9}" http://example.com:9080/greeks/x || true
+        wx_all=1; [ -z "${GEO:-}" ] || wx_all=2
         check "WAF excludes: CFM's Lua and cfm-edge say the same (all $(wx_n all), rules $(wx_n rules), neither $(wx_n neither), differ $(wx_n differ), none $(wx_n none), failed $(wx_n failed))" \
-            test "$(wx_n all) $(wx_n rules) $(wx_n neither) $(wx_n differ) $(wx_n none) $(wx_n failed)" = "1 1 64 0 0 0"
+            test "$(wx_n all) $(wx_n rules) $(wx_n neither) $(wx_n differ) $(wx_n none) $(wx_n failed)" = "$wx_all 1 64 0 0 0"
         curl "${wx_as[@]}" http://example.com:9080/only-here/x || true
         check "WAF excludes: a difference is counted ($(wx_n differ)) and logged" \
             bash -c "[ '$(wx_n differ)' = 1 ] && grep -q 'kind=waf_excludes_differ lua=neither native=all host=example.com uri=/only-here/x ' '$R'/logs/error.log"
@@ -759,6 +762,18 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
+    # A static file (cfm_flow, NATIVE-FLOW.md; an older CFM asks its Lua there): the same bans, by cfm-edge itself; and what is no
+    # read goes through cfm.lua, which says so in a header.
+    if grep -qE '^[[:space:]]*cfm_flow[[:space:]]+static[[:space:]]+@cfm_static_write;' "$R/conf/nginx.conf"; then
+        fl_get() { curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $1" -H 'Host: example.com' "${@:3}" "$2/a/style.css" | tr -d '\r' | grep -icE '^(HTTP/[0-9.]+ 403|cache-control: private, no-store$|x-cfm-edge-ban: 1$|x-cfm-action:)' || true; }
+        fl_got=""
+        for u in http://127.0.0.1:9080 https://127.0.0.1:9043; do
+            fl_got="$fl_got $(fl_get 203.0.113.10 "$u") $(fl_get 2001:db8::77 "$u") $(fl_get 203.0.113.11 "$u") $(fl_get 203.0.113.11 "$u" -d a=1)"
+        done
+        check "static files: a banned client gets cfm-edge's refusal, another the file, a POST goes through cfm.lua ($fl_got)" test "$fl_got" = " 4 4 0 1 4 4 0 1"
+        fl_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' | grep -oE '"[a-z_]+":(true|false|[0-9]+)' | sort | tr -d '"\n' || true)"
+        check "static files: counted ($fl_st)" test "$fl_st" = failed:0refused:4static:truewould_refuse:0writes:2
+    fi
     # the addresses, which cfm-edge alone answers for (in a CFM from before that, cfm_selfip.lua does); and a rule
     # that throttles is counted by cfm-edge
     if grep -qE '^[[:space:]]*cfm_throttle[[:space:]]+on;' "$R/conf/nginx.conf"; then

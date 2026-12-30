@@ -173,6 +173,8 @@ pub struct MainConf {
     pub throttle_set: bool,
     /// `cfm_uploads` (uploads.rs); empty when absent
     pub uploads: ngx_str_t,
+    /// `cfm_flow`'s counts (flow.rs); null without it
+    pub flow: *mut ngx_shm_zone_t,
     /// `cfm_log` (log.rs)
     pub log: crate::log::Conf,
     /// `cfm_geo_table` (geo.rs owns it)
@@ -211,6 +213,7 @@ impl Default for MainConf {
             waf: ptr::null_mut(),
             waf_rates: ptr::null_mut(),
             throttle: ptr::null_mut(),
+            flow: ptr::null_mut(),
             throttle_set: false,
             uploads: crate::uploads::unset(),
             log: Default::default(),

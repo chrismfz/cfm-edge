@@ -296,6 +296,12 @@ pub unsafe extern "C" fn cfm_cache_asset_v1(r: *mut c_void, out: *mut Out) -> c_
     }
 }
 
+/// The version of a site's static files (`path`: `$uri`), where they may come from the cache.
+pub fn asset_version(host: &[u8], path: &[u8]) -> Option<u64> {
+    let p = worker()?.held()?.of(host)?;
+    cfm_cache::asset(p, host).then(|| p.version_of(path))
+}
+
 /// The request's place in nginx's cache, if its answer is being fetched for it.
 ///
 /// # Safety

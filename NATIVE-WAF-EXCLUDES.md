@@ -102,7 +102,7 @@ entries is normal (another scope, other rules), and so is a number that no rule 
 - Plain values: a host takes itself and what is under it, a path itself and what is under it.
 
 **Limits** (X0): 2,000 entries on a server and 1 MB for the file, of which site owners may fill 1,500 and three quarters, so that the operator always has room; 1,000
-hosts and 1,024 bytes in one entry. An add over one is refused. The daemon leaves out of a host entry's scope the hosts that its value cannot match (a site
+hosts and 1,024 bytes in one entry, and 128 KB of the file for one account. An add over one is refused. The daemon leaves out of a host entry's scope the hosts that its value cannot match (a site
 owner's entry names all of the account's), which changes nothing it takes. What is stored already and does not fit, or is no entry by today's reading, is left out of the file, the
 operator's before the site owners' first in, and counted in `edge_health`.
 
@@ -174,3 +174,8 @@ was looked at again and left: an older cfm-edge refuses that whole file for a li
 A second one, of the code of X0 and X1, asked 900,000 questions of its own and found no difference between the two matchers. What it changed: the comparison kept differences by request and lost
 them on a busy site, so it goes by the list's number now; a change that could not be saved was undone by a config reload, so it is kept and saved again; a few accounts could take all the
 room; the checks said "the same" where nothing had been compared or the file was refused; and entries on one path for many sites were gone through one by one.
+
+A third one, again of the code (10.8 million questions, no difference), changed: a save no longer holds the list's lock, for the Lua decides by a list it asks for under it; a list of which
+entries were left out has no number; one account has a share of the room; and the Lua's own copy of the list cannot carry another's number. Two things it measured are left for X2: a file at its
+limit of 1 MB takes a worker 60 ms to read, once a minute (today's take none), and an operator's pattern of a thousand letters against a path of 32 KB takes 63 ms (a site owner cannot write one).
+The two sides lower-case 55 letters of recent alphabets otherwise, as their Unicode tables are of other years; none is Greek, Latin or Cyrillic in use.
