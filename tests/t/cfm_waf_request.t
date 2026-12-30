@@ -862,7 +862,7 @@ GET /t
  "0 head=0 asked=0\n",
  "0 head=0 asked=0\n", "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
  "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n", "0 head=0 asked=0\n", "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n",
- "0 head=1 asked=4 512/3/600/WAF_AUTH_BURST:T512\n", "0 head=0 asked=4\n",
+ "0 head=1 asked=4 512/3/1800/WAF_AUTH_BURST:T512\n", "0 head=0 asked=4\n",
  "0 head=1 asked=2 502/3/600/WAF_AUTH_BURST:AUTH_WP_LOGIN_HEAD\n", "0 head=0 asked=2\n"]
 --- no_error_log
 [error]
