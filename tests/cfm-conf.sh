@@ -287,7 +287,7 @@ EOF
     # What is excluded from the WAF (NATIVE-WAF-EXCLUDES.md); a CFM from before it has no such line.
     WX=""
     if grep -qE "^[[:space:]]*cfm_waf_excludes[[:space:]]+$R/lib/waf-excludes\.policy[[:space:]]+spare=$R/spare/waf-excludes\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
-        wx_about="1 $(date +%s)"; wx_rows="$(printf 'e path rules 0 1 1 0 0 /excluded/\nr 402\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\ne path all 0 0 0 1 0 /greeks/\nc GR\nend 4')"
+        wx_about="1 $(date +%s)"; wx_rows="$(printf 'e path rules 0 1 1 0 0 /excluded/\nr 402\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\ne path rules 0 1 0 1 0 /greeks/\nr 402\nc GR\nend 4')"
         printf 'CFMEXCL1 %s %s\n%s\n' "$wx_about" "$(printf '%s\n%s\n' "$wx_about" "$wx_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$wx_rows" >"$R/lib/waf-excludes.policy"
         chmod 0644 "$R/lib/waf-excludes.policy"
         WX=1
@@ -568,7 +568,7 @@ http {
     access_log off;
     server {
         listen unix:$wx_sock;
-        location = /nginx/waf/excludes { return 200 '{"entries":[{"type":"path","value":"/excluded/","rule_ids":[402],"scope_hosts":["example.com"]},{"type":"path","value":"/off/"},{"type":"path","value":"/greeks/","country_in":["GR"]}],"seq":1}'; }
+        location = /nginx/waf/excludes { return 200 '{"entries":[{"type":"path","value":"/excluded/","rule_ids":[402],"scope_hosts":["example.com"]},{"type":"path","value":"/off/"},{"type":"path","value":"/greeks/","rule_ids":[402],"country_in":["GR"]}],"seq":1}'; }
         location / { return 503; }
     }
 }
@@ -578,9 +578,9 @@ EOF
         curl "${wx_as[@]}" http://example.com:9080/first http://example.com:9080/excluded/x http://example.com:9080/off/x http://example.com:9080/greeks/x "http://example.com:9080/other?n=[1-70]" || true
         # one for Greece alone: from there, by cfm-edge's table (and nobody is from there without it)
         curl "${wx_as[@]/203.0.113.23/94.64.9.9}" http://example.com:9080/greeks/x || true
-        wx_all=1; [ -z "${GEO:-}" ] || wx_all=2
+        wx_rules=1; [ -z "${GEO:-}" ] || wx_rules=2
         check "WAF excludes: CFM's Lua and cfm-edge say the same (all $(wx_n all), rules $(wx_n rules), neither $(wx_n neither), differ $(wx_n differ), none $(wx_n none), failed $(wx_n failed))" \
-            test "$(wx_n all) $(wx_n rules) $(wx_n neither) $(wx_n differ) $(wx_n none) $(wx_n failed)" = "$wx_all 1 64 0 0 0"
+            test "$(wx_n all) $(wx_n rules) $(wx_n neither) $(wx_n differ) $(wx_n none) $(wx_n failed)" = "1 $wx_rules 64 0 0 0"
         curl "${wx_as[@]}" http://example.com:9080/only-here/x || true
         check "WAF excludes: a difference is counted ($(wx_n differ)) and logged" \
             bash -c "[ '$(wx_n differ)' = 1 ] && grep -q 'kind=waf_excludes_differ lua=neither native=all host=example.com uri=/only-here/x ' '$R'/logs/error.log"
