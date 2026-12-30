@@ -75,7 +75,7 @@ Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
-# cfm_certs, cfm_clear, cfm_fp, cfm_geo, cfm_waf).
+# cfm_certs, cfm_clear, cfm_fp, cfm_geo, cfm_log, cfm_tables, cfm_waf).
 Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
 Source31:       ngx_cfm-vendor.tar.gz
 Source32:       cfm-edge-modules.tar.gz
@@ -372,6 +372,7 @@ nm -D --defined-only "$bin" | grep -qw cfm_waf_rate_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_body_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_upload_v1
+nm -D --defined-only "$bin" | grep -qw cfm_log_compare_v1
 if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -static-libgcc?)" >&2; exit 1; fi
 %if %{with asan}
 # ASan in, statically (no libasan to install), and nginx without its pool

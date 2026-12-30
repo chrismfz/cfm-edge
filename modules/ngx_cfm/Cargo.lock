@@ -97,6 +97,14 @@ name = "cfm-geo"
 version = "0.1.0"
 
 [[package]]
+name = "cfm-log"
+version = "0.1.0"
+dependencies = [
+ "cfm-waf",
+ "memchr",
+]
+
+[[package]]
 name = "cfm-tables"
 version = "0.1.0"
 
@@ -242,6 +250,7 @@ dependencies = [
  "cfm-clear",
  "cfm-fp",
  "cfm-geo",
+ "cfm-log",
  "cfm-tables",
  "cfm-waf",
  "ngx",

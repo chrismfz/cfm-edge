@@ -356,6 +356,11 @@ CFM's rules that let only so many requests a window through. `cfm_throttle_v1` c
 `who` for `what` and says 0, it may pass, or the seconds until its window is over; less than 0, not counted.
 A reload keeps the counts. The native status has `"throttle":{"lost":N}`, `null` without the directive.
 
+## The line of a request (`cfm_log_compare_v1`)
+
+`src/log.rs` makes the line that CFM's daemon gets of each request (`modules/cfm_log`), and says in which columns the one of
+CFM's Lua, which is sent, is another: `NATIVE-LOG.md`. It has no directive. Tests: `tests/t/cfm_log.t`, `make fuzz-log`.
+
 ## The uploads (`cfm_uploads`)
 
 `cfm_upload_v1` (`src/uploads.rs`) hands a multipart POST or PUT with a file in it to the cfm daemon, for its ClamAV
