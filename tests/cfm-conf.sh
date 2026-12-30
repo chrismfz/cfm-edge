@@ -623,7 +623,7 @@ if [ -n "${TAB:-}" ]; then
     tab_get() { curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $2" -H 'Host: example.com' "$1://127.0.0.1:$3/" || true; }
     tab_banned() { echo "$(tab_get http 203.0.113.10 9080)$(tab_get https 203.0.113.10 9043)$(tab_get https 2001:db8::77 9043)"; }
     tab_http="$(tab_get http 203.0.113.11 9080)"; tab_https="$(tab_get https 203.0.113.11 9043)"
-    tab_ban="$(tab_banned)"
+    tab_ban="$(tab_banned)"; tab_want=110
     # (a worker keeps the token before this one for up to 10 s)
     for _ in $(seq 30); do
         tab_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
@@ -636,13 +636,17 @@ if [ -n "${TAB:-}" ]; then
     check "edge tables: a client the file bans is refused, on both listeners, by its address and by its /64" test "$tab_ban" = 403403403
     check "edge tables: and nobody else ($tab_http $tab_https)" \
         bash -c '[ "$1" = "$2" ] && [ "$2" != 403 ] && [ "$2" != 000 ]' _ "$tab_http" "$tab_https"
-    # the addresses: cfm-edge's answers next to the Lua's, in the same requests (a CFM from before them has no
-    # `addr_seen`); and a rule that throttles is counted by cfm-edge
+    # the addresses, which cfm-edge alone answers for (in a CFM from before that, cfm_selfip.lua does); and a rule
+    # that throttles is counted by cfm-edge
     if grep -qE '^[[:space:]]*cfm_throttle[[:space:]]+on;' "$R/conf/nginx.conf"; then
         check "edge tables: the clients left alone and the trusted proxies are in it" \
             bash -c 'grep -q "\"alone\":10[,}]" <<<"$1" && grep -q "\"proxies\":2[,}]" <<<"$1" && grep -q "\"throttle\":{\"lost\":0}" <<<"$1"' _ "$tab_st"
-        check "edge tables: the Lua asks cfm-edge about addresses too ($(grep -o '"addr_seen":{[^}]*}' <<<"$tab_st"))" \
-            bash -c 'grep -q "\"addr\":true" <<<"$1" && grep -o "\"addr_seen\":{[^}]*}" <<<"$1" | grep -q "\"differ\":0[,}]"' _ "$tab_st"
+        check "edge tables: the Lua knows that cfm-edge answers for addresses" grep -q '"addr":true' <<<"$tab_st"
+        if [ ! -e "$R/lib/lua/cfm_selfip.lua" ]; then
+            tab_alone() { curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 -H "CF-Connecting-IP: $1" -H 'Host: example.com' https://127.0.0.1:9043/ | tr -d '\r' | grep -ic '^x-cfm-bypass: self_ip$' || true; }
+            tab_left="$(tab_alone 10.9.9.9)$(tab_alone 2001:db8:1:ffff::1)$(tab_alone 203.0.113.11)"
+            check "edge tables: the main flow leaves IGNORE_NETS' clients alone, and no other ($tab_left)" test "$tab_left" = "$tab_want"
+        fi
     fi
     check "edge tables: counted" bash -c 'grep -o "\"ban\":{[^}]*}" <<<"$1" | grep -q "\"yes\":3[,}]"' _ "$tab_st"
     rm -f "$R/lib/edge-tables.bin"; tab_at "$(date +%s)" "$R/spare/edge-tables.bin"

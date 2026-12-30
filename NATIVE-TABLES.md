@@ -182,11 +182,11 @@ module can refuse by itself then, without a request reaching Lua.
 
 # The addresses left alone, and a client's key 
 
-**Status, 2026-12-29: A1 built, not deployed.** cfm-edge answers; CFM's Lua decides and compares. Next is A2: cfm-edge
-decides and the Lua goes. The next piece of the road to an edge without Lua: CFM's
-`cfm_selfip.lua` (359 lines) and `cfm_ipkey.lua` (117). They answer four questions about an address:
+**Status, 2026-12-30: A2 built, not deployed.** cfm-edge decides: the next CFM has neither `cfm_selfip.lua` (359 lines) nor
+`cfm_ipkey.lua` (117) (its `edge-native/0019-addresses-uploads`). A1 ran on all 8 nodes from 2026-12-30 03:43 (Athens): 13.3 million answers
+compared in nine hours, none differed. They answered four questions about an address:
 
-| Question | Asked by | Where the answer is today |
+| Question | Asked by | Where the answer was |
 |---|---|---|
 | Does CFM leave this client alone? The node's own addresses, loopback, `IGNORE_IPS`, `IGNORE_NETS` | the main flow, the panel ports, the Site Cache's stamp | two Lua files the daemon writes, read again every 30 s by each worker |
 | Under which key is it counted? An IPv6 client by its /64, unless that /64 holds an address left alone | the WAF's counters, the traffic rules' throttle, the main flow | the same two files, and code |
@@ -234,15 +234,15 @@ speed**, but that nearly every piece still to move asks one of these.
 | Phase | What | The Lua |
 |---|---|---|
 | A1 | the lists in the file, cfm-edge answers, `cfm edge tables` and `edge_health` show them | decides, and compares every answer |
-| A2 | cfm-edge decides | goes, with its record in CFM's `edge-native/` |
+| A2 | cfm-edge decides; without the daemon's file only loopback is left alone, and `edge_health` is critical | gone, with its record in CFM's `edge-native/` |
 
 **A1, tested 2026-12-29:** 3.6 million made-up addresses, IPv4 and IPv6, against 12 made-up sets of lists written
 by the daemon's own code, through the Lua and through the built edge: whether they are left alone, whether they are a
 proxy's, the counter's key and the ban's key. None differed.
 
-On the nodes every difference is counted, and the edge's error log has an address of it. The Lua reads its files every 30
-seconds (the proxies' every 60), cfm-edge every second, and the daemon the proxies every 2 minutes, so the ones in the first 3 minutes of a kind are counted
-apart: CFM's `edge_health`, `native-tables`.
+In A1 every difference on a node was counted, and the edge's error log had an address of it. The Lua read its files every 30
+seconds (the proxies' every 60), cfm-edge every second, and the daemon the proxies every 2 minutes, so the ones in the first 3 minutes of a kind were counted
+apart.
 
 | One question, in the built edge on a test machine (best of five) | Lua | cfm-edge |
 |---|---|---|

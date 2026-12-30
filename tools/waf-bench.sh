@@ -90,8 +90,7 @@ http {
     local ts = ffi.new("struct bench_ts")
     -- CLOCK_THREAD_CPUTIME_ID, in microseconds: the worker's own time, not the clock's.
     function cpu() ffi.C.clock_gettime(3, ts); return tonumber(ts.s) * 1e6 + tonumber(ts.n) / 1e3 end
-    local sip = require "cfm_selfip"
-    sip.is_trusted_proxy = function(ip) return ov.proxy == ip:lower() end
+    require("cfm_tables").addr = function(ip) return false, ov.proxy == ip:lower() end
     if "$modes" == "logonly" then
       for k, v in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "logonly") end end
     end
