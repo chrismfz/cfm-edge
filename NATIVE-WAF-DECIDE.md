@@ -1,0 +1,90 @@
+# The WAF's decision, natively
+
+The engine says what a request hits (`NATIVE-WAF.md`, `NATIVE-WAF-REQUEST.md`). What is done with that is still CFM's Lua: `check()` in
+`configs/lua/cfm_waf.lua`. This plan moves it into the engine.
+
+**Status (2026-12-30): approved by the operator, reviewed twice before a line was written (the reviews changed it: last section). Steps 1 and 2
+are built: `modules/cfm_waf/src/judge.rs`, `tests/judge.rs`. Nothing here decides anything yet.**
+
+## What there is
+
+`check_impl` is 1,160 lines, about 120 blocks of one shape: did the rule hit, what is its mode, record it, stop if that blocks. Around it stand
+the modes (144 lines, generated from `cfm-waf.rules`), the excludes (212) and the calls to the engine (438).
+
+- About half of the 142 rules are the same but for their place and the words of their reason.
+- The others differ in one or more ways, and no two groups of them in the same way.
+- Where a rule stands matters. A block ends the check, and the first of the strongest hits is the headline, which decides who is banned.
+- A block whose ban is held waits until the rules that ban have spoken.
+
+It depends on the hits, the modes, the vhost's excludes and facts of the request; and on four questions asked on the way: is a login over its
+limit (that counts it), what is in more of the body, what is the file's name, is it WordPress's own media upload.
+
+## What it is for
+
+- A new rule is an entry in `cfm-waf.rules` and its tests.
+- One place that says which hit counts.
+- The largest piece of the edge's Lua goes: about 2,000 of the 9,200 lines.
+
+**Not speed**: the decision is a small part of the check. It must not get slower: no class of request in `make bench-waf` beyond noise.
+
+## How
+
+**In the file, two things and no more**, in the object `cfm`, which every engine since 16 accepts and leaves alone (so an older one still loads
+the file):
+
+- `pos`: the rule's place, a number. Not its place in the file: the engine asks the rules in the file's order, and when a request costs too much
+  the last ones go unasked.
+- `say`: its reason, where that is not its family and the hit's tag.
+
+**In Rust, every rule that is not like the others**, by its id, each with its own test. No language of conditions in the file: the first draft of
+this plan had eight fields for it, and three of them said something else than the code does. A field comes when three rules mean exactly the same
+by it. The page of an installer, where the rules on an upload's PHP stand down, is the one there is.
+
+`cfm_waf/src/judge.rs`: hits, facts, modes and excludes in; every hit in its order, the headline, and what is to be logged out. The four
+questions are asked through its caller, so that a test can answer them and nothing is counted twice.
+
+## Steps
+
+1. **The order and the words** of each rule go into the file. Whether they are the Lua's is step 2's to show; on a node nobody reads them yet.
+2. **The judge**, and the test that carries the plan: CFM's own `check()` and the judge on the same input, compared in every hit (id, action,
+   ttl, reason, order), the headline and what is logged.
+   - Every rule with every tag alone: each mode, excluded or not, the site owner's switch, each kind of page.
+   - Every pair of them, then at random among those that depend on each other, 2 to 14 in one request.
+   - A node with every setting of its own, pages made of random pieces, and who 614 speaks for.
+   - Mistakes planted in the rules file, on every run: the comparison has to find each. Those planted in the judge's own code are tried by hand
+     when it changes (76 on 2026-12-30). A random test alone missed two of seven.
+3. **On the nodes, compared**, in one release with step 4's switch (`lua`, `compare`, `native`). The Lua decides and counts; the judge is given
+   the Lua's count. A difference is logged with the judge's input (ids, tags, modes, facts), nothing the client sent.
+   Before a node, the real requests of `make waf-corpus` and `tests/cfm-conf.sh`, for what a made-up input cannot show.
+   **What ends it is what was seen, not a day**: a list of the rules and actions that occurred, in front and behind, and no difference that is
+   not explained. What never occurs in some days is written down as tested here only.
+4. **The engine decides.** What a cleared client gets is decided there too (today `cfm.lua` picks once more, by the same lists).
+   - A judge that fails is never switched off by that, or a sender could do it. The request then gets the strongest action of its hits, without
+     a ban.
+   - The way back is the switch, for one release.
+5. **The Lua goes**, with its record in CFM's `edge-native/`, once the workers of all 8 nodes answer with this engine: the package is not
+   enough, an edge that did not restart runs the old one. An engine that is missing is then an alarm, not a warning.
+
+**Not here: the excludes and a node's own modes.** They have a matcher, a scope, an expiry and a writer of their own; the judge gets their result
+from the Lua. Their plan comes after step 4. For it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
+file with a known list of keys.
+
+## What can go wrong
+
+- **A ban that is not given, or given to a visitor.** Hence every hit is compared, not only the action.
+- **Counted twice**: the limits on logins would be reached at half. Only one side counts, always.
+- **A POST put back after a challenge**: its hits are in another place than the request's own. The judge is given them.
+- **The panel ports** ask without a body and without excludes, and they refuse. They are compared on their own.
+- **Only a node's own settings that the Lua has and no node uses** may differ: `true` as a mode, a whole program as the settings' file. They go with
+  the Lua. Networks for Jetpack and the times by rule are in the judge (`Node`).
+- **A rule that this engine cannot judge costs itself**, or its place, and is named (`Judge::problems`). A rule for a newer engine is none of its business,
+  as for the engine.
+
+**No behaviour changes on the way.** What looks odd is written down and changed afterwards, on its own.
+
+## What the two reviews changed (2026-12-30)
+
+The first draft put each rule's behaviour into the file and gave the comparison one day. One reviewer ran the Lua against the draft's
+inventory: four rules (414, 418, 607, 613) would have answered otherwise, how held blocks wait was described wrongly, and two sides that both count
+would have refused visitors. The other took the design apart: the fields are a second language, the file's order already has a meaning, and a day
+is no measure. Both kept the direction, the comparison hit by hit, and that nothing changes on the way.

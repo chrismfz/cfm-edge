@@ -102,7 +102,9 @@ a canary**.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
   set and decides nothing: CFM's Lua trusts a hit only for a rule
   `cfm_waf_loaded_v1` confirms. No rule has a Lua behind it (since 2026-12-29): what the
-  engine does not say, nobody does. Nothing in
+  engine does not say, nobody does. What is done with a hit is still CFM's `check()`; `modules/cfm_waf/src/judge.rs` is its twin
+  (`NATIVE-WAF-DECIDE.md`), decides nothing yet, and `make test-rust` compares the two against CFM's main: a change to one is a change
+  to both, CFM's first. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
