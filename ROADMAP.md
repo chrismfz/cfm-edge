@@ -41,7 +41,11 @@ and starts an edge.
     of 2026-11-21.
   - `TimeoutStopSec=90` already bounds a stop.
   - Revisit only if old workers pile up across reloads (none were draining
-    when measured).
+    when measured). **To measure again:** since 2026-12-30 CFM's config lets
+    WebSockets through on 80 / 443, and one that stays open holds its worker
+    after a reload, and the old master after a hot upgrade (the next upgrade
+    then restarts out of the path). Count the workers "shutting down" on a
+    few nodes some days after that CFM is out.
 - [x] **`LimitNOFILE=262144`** in the unit, to match `openresty.service`
   (smoke test pins it).
   - CFM's config sets `worker_rlimit_nofile 65535`. The workers apply it

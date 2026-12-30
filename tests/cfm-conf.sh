@@ -652,6 +652,18 @@ http {
         location /told { return 200 "\$request_id [\$http_cookie]\n"; }
         location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
+        # answers a WebSocket handshake it can read, then says one thing through the tunnel
+        location /ws { content_by_lua_block {
+            if ngx.var.http_upgrade ~= "websocket" or ngx.var.http_connection ~= "upgrade" then
+                return ngx.say("no handshake: ", ngx.var.http_upgrade or "-", "/", ngx.var.http_connection or "-")
+            end
+            ngx.status = 101
+            ngx.header["Upgrade"] = "websocket"
+            ngx.header["Connection"] = "Upgrade"
+            ngx.send_headers(); ngx.flush(true)
+            local s = ngx.req.socket(true)
+            s:send("through the tunnel\n")
+        } }
     }
 }
 EOF
@@ -676,6 +688,14 @@ EOF
         sc_in="$(sc_two /page -H 'Cookie: wordpress_logged_in_x=1')"; sc_auth="$(sc_two /page -H 'Authorization: x')"
         # (a static file is stored at its second request)
         sc_get /a.css >/dev/null; sc_css="$(sc_two /a.css)"
+        # A WebSocket handshake (status, the answer's Upgrade, what came after it), on a site with the page cache on;
+        # and an `Upgrade: h2c`, which must not reach the origin: past it the edge would see nothing. That one as a visitor
+        # who is logged in: the page cache's location never has an Upgrade, and it is `location /` that must not pass it on.
+        ws_ask() { local u; u="$([ "$1" = 9043 ] && echo https || echo http)"
+            curl -sk -i -N --http1.1 --max-time 4 --interface 127.0.0.77 --resolve "example.com:$1:127.0.0.1" -H 'CF-Connecting-IP: 203.0.113.90' -H 'Accept-Encoding: gzip' \
+                -H 'Connection: Upgrade' -H "Upgrade: $2" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "${@:3}" "$u://example.com:$1/ws" \
+                | tr -d '\r' | grep -iE '^HTTP/|^upgrade:|^through|^no hand' | tr '\n' '|' || true; }
+        ws_got="$(ws_ask 9080 websocket) $(ws_ask 9043 websocket)"; ws_in=(-H 'Cookie: wordpress_logged_in_x=1'); ws_h2c="$(ws_ask 9080 h2c "${ws_in[@]}") $(ws_ask 9043 h2c "${ws_in[@]}")"
         sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
         # a lifetime of 7 s, which no location of the configuration has; /shop/ purged alone; and a page
         # that begins to set a cookie: its old copy goes
@@ -726,7 +746,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; ws_got=""; ws_h2c=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -747,6 +767,14 @@ EOF
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
+    if grep -q 'cfm_ws_upgrade' "$R/conf/nginx.conf"; then
+        ws_one='HTTP/1.1 101 Switching Protocols|Upgrade: websocket|through the tunnel|'
+        check "a WebSocket goes through, on 80 and 443 (${ws_got})" test "$ws_got" = "$ws_one $ws_one"
+        ws_no='HTTP/1.1 200 OK|no handshake: -/-|'
+        check "an Upgrade: h2c does not reach the origin (${ws_h2c})" test "$ws_h2c" = "$ws_no $ws_no"
+    else
+        echo "  note: CFM's config passes no WebSocket on (an older CFM): not tried"
+    fi
     check "site cache: a purge is there within a second and a half" bash -c '[ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]' _ "$sc_b" "$sc_c"
     check "site cache: a purge of /shop/* takes that and nothing else ($sc_one)" test "$sc_one" = gone/kept
     check "site cache: a page is good for its site's 7 s ($sc_life)" test "$sc_life" = kept/gone
