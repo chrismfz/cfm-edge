@@ -1770,6 +1770,12 @@ No `edge-native/` record and no `NATIVE:` note: no Lua moves.
 2. The canary's CPU limit: 2 %.
 3. Which node is the canary.
 
+### Engine 21
+
+**`cfm_waf_decide_v1`** is the WAF of a request in one call: the rules on it, the count of its login, the second look at a longer body, and the
+verdict of engine 20's judge, with what that is for a client who has solved a challenge. CFM asks it instead of its own `check()` where
+`[webdetector] WAF_JUDGE = native` says so. No rule needs this engine.
+
 ## What other WAFs have, and what we take (2026-12-21)
 
 The comparison covers ModSecurity v3, Coraza and OWASP CRS v4

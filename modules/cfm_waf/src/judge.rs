@@ -1,6 +1,6 @@
 //! What is done with a request's hits (NATIVE-WAF-DECIDE.md): which count here, what each
-//! asks for, which is the headline. CFM's `check()` (configs/lua/cfm_waf.lua) decides;
-//! this is its twin, and tests/judge.rs compares the two.
+//! asks for, which is the headline. The twin of CFM's `check()` (configs/lua/cfm_waf.lua), which
+//! decides unless CFM's `WAF_JUDGE = native`; tests/judge.rs compares the two.
 //!
 //! The rules are gone through by their place (`cfm.pos` of the rules file). A block ends
 //! it, but for what stands at the end; a block whose ban is held waits until the rules
@@ -15,6 +15,7 @@ use crate::Hit;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
@@ -120,6 +121,22 @@ pub struct Node {
     pub php_multipart: Mode,
     /// where Jetpack calls from: a network and its bits
     pub jetpack: Vec<(Ipv4Addr, u32)>,
+    /// of a rule that counts: in how many seconds, and from which request on
+    pub logins: (u32, u32),
+    pub heads: (u32, u32),
+    pub xmlrpc: (u32, u32),
+}
+
+impl Node {
+    /// `None`: it is no rule that counts.
+    pub fn limit(&self, id: u32) -> Option<(u32, u32)> {
+        match id {
+            501 => Some(self.logins),
+            502 => Some(self.heads),
+            512 => Some(self.xmlrpc),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Node {
@@ -138,6 +155,9 @@ impl Default for Node {
             login_direct: Mode::ChallengeV2,
             php_multipart: Mode::Block,
             jetpack: JETPACK.iter().map(|(n, bits)| (Ipv4Addr::from(*n), *bits)).collect(),
+            logins: (20, 8),
+            heads: (20, 3),
+            xmlrpc: (60, 6),
         }
     }
 }
@@ -203,6 +223,32 @@ impl Verdict {
     pub fn headline(&self) -> Option<&Recorded> {
         self.head.map(|i| &self.hits[i])
     }
+}
+
+/// What CFM does with a challenge of a client who has solved one: `block` or `logonly`, of any and of a
+/// family of high risk (`waf_after_clearance_challenge`, `waf_after_clearance_high_risk`).
+#[derive(Clone, Copy, Debug)]
+pub struct After {
+    pub challenge: Mode,
+    pub high_risk: Mode,
+}
+
+impl After {
+    /// Another challenge would only loop.
+    fn safe(self) -> After {
+        let or = |m: Mode, or: Mode| if m.challenges() { or } else { m };
+        After { challenge: or(self.challenge, Mode::Logonly), high_risk: or(self.high_risk, Mode::Block) }
+    }
+}
+
+/// The verdict on a client who has solved a challenge: another would only loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cleared {
+    /// which of the hits heads it
+    pub head: usize,
+    pub action: Mode,
+    /// it was a challenge
+    pub converted: bool,
 }
 
 /// As a line of evidence is logged.
@@ -284,6 +330,8 @@ const HIDES: [u32; 6] = [431, 434, 436, 437, 438, 439];
 /// The rules on a body that an installer's page does not switch off.
 const ON_INSTALLER: [u32; 5] = [405, 412, 416, 437, 438];
 const UNANSWERED: u32 = 614;
+/// The rules that also go by what was found past the part that the others read.
+const READ_FURTHER: [u32; 6] = [426, 427, 428, 441, 442, 443];
 
 /// What waits, in the order it is recorded.
 #[derive(Default)]
@@ -449,7 +497,13 @@ impl Judge {
     }
 
     pub fn judge(&self, case: &Case, host: &mut dyn Host) -> Verdict {
-        let mut run = Run {
+        let mut run = self.run(case, host);
+        run.all();
+        run.out
+    }
+
+    fn run<'r, 'a>(&'r self, case: &'r Case<'a>, host: &'r mut dyn Host) -> Run<'r, 'a> {
+        Run {
             judge: self,
             case,
             host,
@@ -461,10 +515,131 @@ impl Judge {
             xor: None,
             token: None,
             real_pingback: false,
-        };
-        run.all();
-        run.out
+        }
     }
+}
+
+impl Judge {
+    /// The same verdict on a client who has solved a challenge. `None`: there is no hit.
+    pub fn cleared(&self, v: &Verdict, after: After) -> Option<Cleared> {
+        let after = after.safe();
+        let head = v.head?;
+        let hit = &v.hits[head];
+        let held = |id: u32| self.rule(id).is_some_and(|r| r.hold);
+        if hit.action == Mode::Block {
+            // a block without a ban: a challenge behind it that is a block now, and bans, is what
+            // the ban is for
+            let quiet = self.rule(hit.id).is_some() && (held(hit.id) || hit.id == 201);
+            let louder = |h: &Recorded| h.action.challenges() && !held(h.id) && high_risk(&h.reason);
+            let other = v.hits.iter().position(louder).filter(|_| quiet && after.high_risk != Mode::Logonly);
+            return Some(Cleared { head: other.unwrap_or(head), action: Mode::Block, converted: false });
+        }
+        if !hit.action.challenges() {
+            return Some(Cleared { head, action: hit.action, converted: false });
+        }
+        let action = if high_risk(&hit.reason) { after.high_risk } else { after.challenge };
+        Some(Cleared { head, action, converted: true })
+    }
+
+    /// For a request that the judge fell over: the most that one of its hits does, by the modes, here and
+    /// for a client who has solved a challenge. Never less than the judge would have said (`tests/judge.rs`,
+    /// `never_less_when_it_falls_over`), but for a login over its limit, whose hit is every login's: a sender must
+    /// not get through by it. It is 614's hit, a rule that bans nobody by itself, and none of the rules that hit
+    /// is named: which of them it was is what could not be said.
+    pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
+        const COUNTS: [u32; 3] = [501, 502, 512];
+        let after = after.safe();
+        let mut nobody = Nobody;
+        let mut run = self.run(case, &mut nobody);
+        let (mut most, mut most_cleared) = (Mode::Disabled, Mode::Disabled);
+        let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
+        for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
+            let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.skip.contains(&h.id)) else {
+                continue;
+            };
+            let mode = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
+            if mode == Mode::Disabled || (case.critical_only && !KEPT_FAMILIES.contains(&&rule.family[..])) {
+                continue;
+            }
+            // as the judge reads it; where that is what fell over, by its bare tag
+            let said = catch_unwind(AssertUnwindSafe(|| {
+                let word = match of_body {
+                    false => run.word(h)?.into_owned(),
+                    true if h.past => format!("{}_PAST", h.tag).into_bytes(),
+                    true if h.id == 416 => format!("{}_{}", h.tag, run.body_class()).into_bytes(),
+                    true => run.body_word(h.id, &h.tag, h.offset),
+                };
+                let reason = run.reason(h.id, &word);
+                Some((word, reason))
+            }));
+            let (word, reason) = match said {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(_) => (h.tag.as_bytes().to_vec(), [rule.family.as_bytes(), b":", h.tag.as_bytes()].concat()),
+            };
+            let does = match Run::tag_mode(rule, &word, mode) {
+                // these two block whatever their mode, but where it only logs
+                m if m > Mode::Logonly && (h.id == 607 || (h.id == 201 && (score(&word).is_some_and(|n| n >= 99) || has(&word, "URI_")))) => Mode::Block,
+                m => m,
+            };
+            most = most.max(does);
+            most_cleared = most_cleared.max(match does {
+                m if !m.challenges() => m,
+                _ if high_risk(&reason) => after.high_risk,
+                _ => after.challenge,
+            });
+        }
+        if most == Mode::Disabled {
+            return Default::default();
+        }
+        let ttl = if most == Mode::Block { case.node.block_ttl } else { case.node.default_ttl };
+        let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec() };
+        let cleared = Cleared { head: 0, action: most_cleared, converted: most.challenges() };
+        (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
+    }
+
+    /// The rules that could not say for a reason of ours, for the log: of `nr`, those that no hit of
+    /// 614 (its list of rules, how many they were) says of the request.
+    pub fn silent(&self, nr: &[u32], named: Option<(&[u8], usize)>) -> Vec<u32> {
+        let ids: Vec<u32> = named.map_or(Vec::new(), |(l, _)| numbers(l));
+        if named.is_some_and(|(_, n)| n > ids.len()) {
+            return Vec::new();
+        }
+        let mut left: Vec<u32> = nr.iter().copied().filter(|id| !ids.contains(id) && self.rule(*id).is_some()).collect();
+        left.sort_unstable();
+        left
+    }
+}
+
+/// Answers nothing: what stands in for a verdict asks nobody.
+struct Nobody;
+
+impl Host for Nobody {
+    fn over(&mut self, _: u32, _: &str) -> bool {
+        false
+    }
+
+    fn wider(&mut self) -> Vec<Hit> {
+        Vec::new()
+    }
+
+    fn file_name(&mut self, _: u32, _: usize) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn wordpress_media(&mut self) -> bool {
+        false
+    }
+}
+
+/// Of 201's word.
+fn score(word: &[u8]) -> Option<u32> {
+    word.rsplit(|c| *c == b'=').next().and_then(|n| std::str::from_utf8(n).ok()?.parse().ok())
+}
+
+fn numbers(l: &[u8]) -> Vec<u32> {
+    let digits = l.split(|c| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    digits.filter_map(|s| std::str::from_utf8(s).ok()?.parse().ok()).collect()
 }
 
 /// `None`: it cannot be judged at all.
@@ -1132,8 +1307,7 @@ impl Run<'_, '_> {
     }
 
     fn bad_ua(&mut self, mode: Mode, word: &[u8]) -> bool {
-        let score = word.rsplit(|c| *c == b'=').next().and_then(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok());
-        let sure = score.is_some_and(|n| n >= 99);
+        let sure = score(word).is_some_and(|n| n >= 99);
         let tag = &word[..word.iter().rposition(|c| *c == b':').unwrap_or(word.len())];
         let secret = has(tag, "URI_") && !self.case.asked.body_unread && Self::panel_session(self.uri()).is_none() && !self.panel_backup();
         if (sure || secret) && mode != Mode::Logonly || mode == Mode::Block {
@@ -1331,8 +1505,7 @@ impl Run<'_, '_> {
 
     /// The rules that could not say, if one of them counts here.
     fn unread(&self, ids: &[u8], n: usize, nr: &[u32], of_body: bool) -> Option<String> {
-        let digits = ids.split(|c| !c.is_ascii_digit()).filter(|s| !s.is_empty());
-        let mut ids: Vec<u32> = digits.filter_map(|s| std::str::from_utf8(s).ok()?.parse().ok()).collect();
+        let mut ids = numbers(ids);
         if ids.len() < n {
             ids = nr.to_vec();
             ids.sort_unstable();

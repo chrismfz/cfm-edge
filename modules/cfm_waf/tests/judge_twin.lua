@@ -105,6 +105,16 @@ local function run(c)
   for _, h in ipairs(hits or {}) do
     t[#t + 1] = ("%d %s %d %s"):format(h.waf_rule_id, h.action, h.ttl, h.reason)
   end
+  -- as cfm.lua goes on with a client who has solved a challenge, by what a node may set for that
+  for _, set in ipairs({ { "logonly", "block" }, { "logonly", "logonly" }, { "block", "block" }, { "challenge", "challenge_v2" } }) do
+    local a, why, whose, turned = action, reason, id, false
+    if reason then
+      local h = action == "block" and waf.cleared_headline(hits, id, set[2])
+      if h then why, whose = h.reason, h.waf_rule_id end
+      a, turned = waf.post_clearance_action(action, why, set[1], set[2])
+    end
+    t[#t + 1] = reason and ("cleared %d %s %s %s"):format(whose, a, tostring(turned), why) or "cleared -"
+  end
   t[#t + 1] = "evidence " .. table.concat(evidence, "\1")
   t[#t + 1] = "asked " .. table.concat(asked, " ")
   return (table.concat(t, "\2"):gsub("[^\1\2 -\126]", function(b) return ("\\x%02x"):format(b:byte()) end))
@@ -113,7 +123,10 @@ _G.Q = function(q)
   q.headers = q.headers or {}
   pages[#pages + 1] = q
   local webdisk = det.is_webdav_target("", q.host)
-  return ("panel=%s webdisk=%s"):format(tostring(hosts.is_proxy_panel_host(q.host)), tostring(webdisk))
+  local cfg = waf.get_config()
+  return ("panel=%s webdisk=%s limits=%d/%d,%d/%d,%d/%d"):format(tostring(hosts.is_proxy_panel_host(q.host)), tostring(webdisk),
+    cfg.auth_window_sec, cfg.auth_burst_threshold, cfg.auth_wp_login_head_window_sec, cfg.auth_wp_login_head_threshold,
+    cfg.xmlrpc_post_window_sec, cfg.xmlrpc_post_threshold)
 end
 _G.C = run
 for l in io.lines() do

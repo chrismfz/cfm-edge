@@ -96,7 +96,7 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 
-use cfm_waf::{Asked, Hit, fields, files};
+use cfm_waf::{Answer, Asked, Hit, fields, files};
 use ngx::ffi::{NGX_LOG_CRIT, ngx_http_request_t};
 use ngx::ngx_log_error;
 
@@ -302,22 +302,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             return BAD_CALL;
         }
         let a = asked(r, input, |q| set.ask(q));
-        // at most cfm_waf's FAULTS lines a rule and worker, and as many for what
-        // they share
-        for (id, last) in &a.faults {
-            let level = NGX_LOG_CRIT;
-            let what = match *id {
-                cfm_waf::SHARED => "what every request rule needs".to_string(),
-                id => format!("rule {id}"),
-            };
-            ngx_log_error!(
-                level,
-                (*(*r).connection).log,
-                "ngx_cfm: cfm_waf: {} panicked: not reported for this request{}",
-                what,
-                if *last { ", nor for any other in this worker" } else { "" }
-            );
-        }
+        faults(r, &a);
         HELD.with_borrow_mut(|h| {
             h.before = (h.of, std::mem::replace(&mut h.hits, a.hits), std::mem::replace(&mut h.unread, a.unread));
             h.of = r as usize;
@@ -339,6 +324,30 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
             (*out).unread_id = h.unread.as_ptr();
             (h.out.len() + h.unread.len()) as c_int
         })
+    }
+}
+
+/// A line for each rule that panicked on this request: at most cfm_waf's FAULTS a rule and worker, and
+/// as many for what they share.
+///
+/// # Safety
+/// `r` is a live request.
+pub(crate) unsafe fn faults(r: *mut ngx_http_request_t, a: &Answer) {
+    for (id, last) in &a.faults {
+        let level = NGX_LOG_CRIT;
+        let what = match *id {
+            cfm_waf::SHARED => "what every request rule needs".to_string(),
+            id => format!("rule {id}"),
+        };
+        // SAFETY: as above
+        let log = unsafe { (*(*r).connection).log };
+        ngx_log_error!(
+            level,
+            log,
+            "ngx_cfm: cfm_waf: {} panicked: not reported for this request{}",
+            what,
+            if *last { ", nor for any other in this worker" } else { "" }
+        );
     }
 }
 

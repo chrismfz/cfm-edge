@@ -459,6 +459,38 @@ if [ -n "${WAF_RULES:-}" ]; then
         check "native WAF: the engine's judge makes of the hits what CFM's Lua does" \
             bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && grep -q "\"failed\":0[,}]" <<<"$1"' _ "$jd_st"
         grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
+        # And with the engine deciding alone (WAF_JUDGE = native, a CFM that has it): the same answers to the same
+        # requests, of the path, the body and an upload, and none that the Lua had to give.
+        if grep -q '"native"' "$CFM/configs/lua/cfm_waf_judge.lua"; then
+            jd_ask() {
+                local each=() u
+                for u in "${jd_hits[@]}"; do each+=(-o /dev/null "$u"); done
+                curl -g "${jd_as[@]}" -w '%{http_code} ' "${each[@]}" || true
+                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
+                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
+                curl "${jd_as[@]}" -o /dev/null -w '%{http_code}\n' -d 'a=b' "$jd_u/index.php" || true
+            }
+            jd_lua="$(jd_ask)"
+            printf 'return { waf_judge = "native" }\n' >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"
+            for _ in $(seq 60); do
+                jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
+                grep -q '"by":"native"' <<<"$jd_st" && break
+                sleep 0.5
+            done
+            sleep 11 # every worker reads the file anew within 10 s
+            jd_native="$(jd_ask)"
+            # one connection is one worker, which counts by 256
+            for _ in 1 2 3 4; do curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true; done
+            curl "${jd_as[@]}" "$jd_u/a?n=[1-300]" >/dev/null || true # (no -g: curl makes 300 of it)
+            sleep 0.5
+            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
+            echo "  the Lua    $jd_lua"; echo "  the engine $jd_native"; echo "  $jd_st"
+            check "native WAF: the engine alone answers as CFM's Lua does" test -n "$jd_lua" -a "$jd_lua" = "$jd_native"
+            check "native WAF: and it decided, each time" \
+                bash -c 'grep -q "\"by\":\"native\"" <<<"$1" && grep -q "\"decided\":[1-9]" <<<"$1" && grep -q "\"undecided\":0[,}]" <<<"$1"' _ "$jd_st"
+            grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
+            rm -f "$R/lib/lua/cfm_bridge_config.lua"
+        fi
         rm -f "$R/lib/lua/cfm_bridge_token.lua"
     else
         echo "  note: this CFM does not ask the engine's judge about a hit (no cfm_waf_judge.lua)"
