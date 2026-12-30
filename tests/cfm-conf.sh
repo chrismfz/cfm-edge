@@ -946,31 +946,86 @@ if [ "$NGX_CFM" = 1 ] && [ "$CERTS_SHIPPED" = 1 ]; then
         bash -c "! grep -aqE 'cfm_certs_callback: (OFF|a worker died|OpenSSL refuses|a pair does not|own=on: the store cannot)' '$R'/logs/error.log"
 fi
 
-# The line of each request (cfm_log, NATIVE-LOG.md): CFM's Lua compares its own with cfm-edge's, and every request so
-# far, of whatever kind, was one. Here some of the kinds that have the later columns, and enough on one connection
-# for the count (by 256 per worker). A CFM without the comparison is older than this edge: skipped, and said.
-if [ "$NGX_CFM" = 1 ] && grep -q cfm_log_compare_v1 "$R/lib/lua/log-cfm.lua"; then
+# The line of each request (cfm_log, NATIVE-LOG.md), through CFM's real configuration, to a listener that stands in for the daemon: a second
+# edge whose Lua writes down what comes. It is not there at first: until then every line of this run found no daemon.
+# A CFM from before the directive still sends its lines from Lua: skipped, and said.
+if [ "$NGX_CFM" = 1 ] && grep -qE "^[[:space:]]*cfm_log[[:space:]]+$R/spare/ingest\.sock;" "$R/conf/nginx.conf"; then
     log_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$log_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    mkdir -p "$R/spare" "$R/daemon/logs"; chmod 0777 "$R/spare" "$R/daemon"
+    cat >"$R/daemon/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+worker_processes 1;
+pid $R/daemon/nginx.pid;
+error_log $R/daemon/logs/error.log;
+events {}
+http {
+    access_log off;
+    init_worker_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef[[ int socket(int, int, int); int bind(int, const void *, unsigned); int listen(int, int); int unlink(const char *);
+                   int accept4(int, void *, void *, int); long read(int, void *, size_t); ]]
+        local path, C = "$R/spare/ingest.sock", ffi.C
+        C.unlink(path)
+        local fd = C.socket(1, 2049, 0)
+        assert(C.bind(fd, ffi.new("struct { unsigned short f; char p[108]; }", 1, path), 2 + #path + 1) == 0)
+        assert(C.listen(fd, 100) == 0)
+        local buf, conns, out = ffi.new("char[65536]"), {}, assert(io.open("$R/daemon/lines", "a"))
+        ngx.timer.every(0.02, function()
+            local c = C.accept4(fd, nil, nil, 2048)
+            while c >= 0 do conns[#conns + 1] = { c, "" } c = C.accept4(fd, nil, nil, 2048) end
+            for _, c in ipairs(conns) do
+                local n = tonumber(C.read(c[1], buf, 65536))
+                while n > 0 do
+                    c[2] = c[2] .. ffi.string(buf, n)
+                    n = tonumber(C.read(c[1], buf, 65536))
+                end
+                local whole = c[2]:match("^.*\n")
+                if whole then out:write(whole) out:flush() c[2] = c[2]:sub(#whole + 1) end
+            end
+        end)
+    }
+}
+EOF
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     log_of() { curl -sk -o /dev/null --max-time 20 --resolve example.com:9043:127.0.0.1 -H 'Accept-Language: el-GR' -H 'Cookie: a=1; b=2' "$@" || true; }
+    log_n() { grep -aEc "$1" "$R/daemon/lines" || true; }
+    log_ask() { curl -s -m 5 -H "X-CFM-Token: $log_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"log":{[^{}]*\({[^{}]*}[^{}]*\)*}' || true; }
+    # (the reloads before this ended workers whose lines nobody had taken: they count as lost)
+    log_lost() { grep -oE '"(dropped|failed)":[0-9]+' <<<"$1" | sort | tr '\n' ' '; }
+    log_was="$(log_ask)"
+    log_before="$(log_of --http1.1 'https://example.com:9043/?waits=[1-50]'; sleep 0.3; test -e "$R/daemon/lines" && echo there || echo none)"
+    "$BIN" -p "$R/daemon" -c "$R/daemon/nginx.conf"
     for v in --http1.1 --http2; do
         log_of "$v" 'https://example.com:9043/?log=[1-600]'
         log_of "$v" -d 'log=me&pwd=it' https://example.com:9043/wp-login.php
         log_of "$v" -d 'email=a&action=wpforms_submit' 'https://example.com:9043/wp-admin/admin-ajax.php?x=1'
         log_of "$v" -F your-email=a -F your-message=b https://example.com:9043/contact/
         log_of "$v" -H 'Content-Type: application/json' -d '{"email":"a"}' https://example.com:9043/my-account/
-        log_of "$v" -d "email=$(head -c 100000 /dev/zero | tr '\0' x)" https://example.com:9043/register
-        log_of "$v" -H 'X-Forwarded-For: 203.0.113.9' -H 'CF-Connecting-IP: 203.0.113.9' -H 'CF-Visitor: {"scheme":"https"}' https://example.com:9043/
         log_of "$v" -A $'a\tb' -e $'c\td' 'https://example.com:9043/%CE%B5?a=%zz'
+        curl -sk -o /dev/null --max-time 5 "$v" https://127.0.0.1:12083/panel || true
     done
-    log_st="$(curl -s -m 5 -H "X-CFM-Token: $log_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"log_seen":{[^}]*}' || true)"
-    check "the log line: cfm-edge's is the Lua's (${log_st:-no log_seen})" \
-        bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && ! grep -q "\"failed\":[1-9]" <<<"$1"' _ "$log_st"
-    check "the log line: no difference in the whole run" bash -c "! grep -aE \"cfm-edge's line differs|not compared with cfm-edge\" '$R'/logs/error.log | head -5 | grep ."
+    printf 'GET /refused HTTP/1.1\r\nHost: example.com\r\nHost: example.com\r\n\r\n' | timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9080; cat >&3; cat <&3' >/dev/null || true
+    for _ in $(seq 1 50); do [ "$(log_n $'\t/refused\t')" = 1 ] && [ "$(log_n $'\t/panel\t')" = 2 ] && break; sleep 0.1; done
+    sleep 0.3
+    log_st="$(log_ask)"
+    echo "  log   ${log_st:-no status}"
+    check "the log line: those that waited for the daemon came ($log_before, $(log_n $'\t/\\?waits='))" test "$log_before $(log_n $'\t/\\?waits=')" = "none 50"
+    check "the log line: one of every request ($(log_n $'\t/\\?log='))" test "$(log_n $'\t/\\?log=')" = 1200
+    check "the log line: none twice" test "$(grep -aoE $'\t/\\?(log|waits)=[0-9]+\tHTTP/[0-9.]+' "$R/daemon/lines" | sort | uniq -d | wc -l)" = 0
+    check "the log line: a login's" test "$(log_n $'\t/wp-login\\.php\t.*\tWP_LOGIN;li=0;')" = 2
+    check "the log line: a form's, by its fields" test "$(log_n $'\tb=1;ac=0;aj=0;j=0;f=your-email,your-message\t') $(log_n $'HTTP/1.1\t.*;aa=wpforms_submit;f=email\t')" = "2 1"
+    check "the log line: the readings are JSON of their own shape" \
+        test "$(grep -aE $'\t/\\?log=' "$R/daemon/lines" | grep -avcE $'\t-\t-\t\{"[a-z0-9":{},_./-]+\}$' || true)" = 0
+    check "the log line: the panel ports' and a refused request's" test "$(log_n $'\t/panel\t') $(log_n $'\t/refused\tHTTP/1.1\t400\t')" = "2 1"
+    check "the log line: all sent, none lost ($(log_lost "$log_st"))" \
+        test "$(grep -c '"state":"on"' <<<"$log_st") $(log_lost "$log_st")" = "1 $(log_lost "$log_was")"
+    check "the log line: no warning for a variable that a request does not have" bash -c "! grep -aE 'uninitialized \"cfm_(micro_why|upstream)\"' '$R'/logs/error.log | grep -v ' while sending ' | head -3 | grep ."
+    "$BIN" -p "$R/daemon" -c "$R/daemon/nginx.conf" -s stop || true
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 elif [ "$NGX_CFM" = 1 ]; then
-    echo "  skip  the log line (this CFM does not compare it)"
+    grep -q 'log-cfm' "$R/conf/nginx.conf" || bad "CFM's config sends the daemon no line of a request, neither by cfm_log nor by its Lua"
+    echo "  skip  the log line (this CFM's Lua sends it)"
 fi
 
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
@@ -997,7 +1052,7 @@ http {
         location = /req {
             default_type text/plain;
             content_by_lua_block {
-                -- Entry SCRIPTS (cfm.lua, log-cfm.lua, ...) run request logic at
+                -- Entry SCRIPTS (cfm.lua, cfm_panel.lua, ...) run request logic at
                 -- load; for them only "it compiled and its requires resolved"
                 -- matters, so a runtime error after loadfile is reported apart.
                 local out = {}

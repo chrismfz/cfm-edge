@@ -65,7 +65,7 @@ use cfm_cache::{Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Requ
 use ngx::ffi::{
     NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_HIT, NGX_HTTP_CACHE_MISS, NGX_HTTP_CACHE_REVALIDATED, NGX_HTTP_CACHE_STALE,
     NGX_HTTP_CACHE_UPDATING, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
-    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
+    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_cleanup_t, ngx_str_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
 };
 use ngx::core::Status;
 
@@ -185,6 +185,10 @@ impl Out {
             *to = from;
         }
         o
+    }
+
+    fn why(&self) -> &[u8] {
+        &self.why[..self.why_len as usize]
     }
 }
 
@@ -466,9 +470,14 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
     strip: c_int,
     out: *mut Out,
 ) -> c_int {
-    let Some(w) = worker().filter(|_| !r.is_null() && !out.is_null()) else { return NOT_REPORTED };
-    let Some(now) = w.held() else { return NOT_REPORTED };
+    if r.is_null() || out.is_null() {
+        return NOT_REPORTED;
+    }
     let r = r as *mut ngx_http_request_t;
+    // SAFETY: the live request: until something is said of its answer, nothing is
+    unsafe { remember(r, Some(b"not-reported")) };
+    let Some(w) = worker() else { return NOT_REPORTED };
+    let Some(now) = w.held() else { return NOT_REPORTED };
     // SAFETY: the request's own strings and headers, and the caller's, used only in this call; a `hash`
     // of 0 is how nginx itself takes a header out
     unsafe {
@@ -545,6 +554,73 @@ pub unsafe extern "C" fn cfm_cache_answer_v1(
             session: ["cart-token", "woocommerce-session"].iter().any(|n| !text(n).is_empty()),
             cookie: cookie.as_ref(),
         };
-        say(out, p, version, (tracking, site), cfm_cache::store(&a))
+        let code = say(out, p, version, (tracking, site), cfm_cache::store(&a));
+        remember(r, if code == YES { None } else { Some((*out).why()) });
+        code
+    }
+}
+
+/// What was said of the answer of a request, for its log line; in its pool, found by the cleanup's handler. It
+/// outlives an internal redirect, which empties the request's own contexts.
+unsafe extern "C" fn remembered(_: *mut c_void) {}
+
+/// # Safety
+/// `r` is live. A subrequest's answer is not the visitor's.
+unsafe fn remember(r: *mut ngx_http_request_t, why: Option<&[u8]>) {
+    // SAFETY: as above; the bytes are copied into the request's pool
+    unsafe {
+        if (*r).main != r {
+            return;
+        }
+        let mut cln = note_of(r);
+        if cln.is_null() {
+            if why.is_none() {
+                return;
+            }
+            cln = ngx_pool_cleanup_add((*r).pool, size_of::<ngx_str_t>());
+            if cln.is_null() {
+                return;
+            }
+            (*cln).handler = Some(remembered);
+        }
+        let to = (*cln).data as *mut ngx_str_t;
+        *to = ngx_str_t { len: 0, data: ptr::null_mut() };
+        if let Some(why) = why {
+            let data = ngx_pnalloc((*r).pool, why.len().max(1)) as *mut u8;
+            if !data.is_null() {
+                ptr::copy_nonoverlapping(why.as_ptr(), data, why.len());
+                *to = ngx_str_t { len: why.len(), data };
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `r` is live.
+unsafe fn note_of(r: *mut ngx_http_request_t) -> *mut ngx_pool_cleanup_t {
+    // SAFETY: its own pool's list
+    unsafe {
+        let mut cln = (*(*r).pool).cleanup;
+        while !cln.is_null() {
+            let ours: unsafe extern "C" fn(*mut c_void) = remembered;
+            if (*cln).handler.is_some_and(|h| ptr::fn_addr_eq(h, ours)) {
+                break;
+            }
+            cln = (*cln).next;
+        }
+        cln
+    }
+}
+
+/// Why the answer of this request could not be stored; None: it could, or nobody asked.
+///
+/// # Safety
+/// `r` is live, and the bytes are its pool's.
+pub unsafe fn unstorable<'a>(r: *mut ngx_http_request_t) -> Option<&'a [u8]> {
+    // SAFETY: as above
+    unsafe {
+        let cln = note_of(r);
+        let why = (!cln.is_null()).then(|| *((*cln).data as *const ngx_str_t))?;
+        (!why.data.is_null()).then(|| core::slice::from_raw_parts(why.data, why.len))
     }
 }
