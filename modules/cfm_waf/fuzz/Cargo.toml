@@ -73,3 +73,10 @@ path = "fuzz_targets/judge.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "excludes"
+path = "fuzz_targets/excludes.rs"
+test = false
+doc = false
+bench = false

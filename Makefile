@@ -330,6 +330,8 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	  cd modules/cfm_waf && CFM_WAF_LUA="$$cfm" CFM_BODY_PHP=1 CFM_BODY_PHP_N=3000 cargo test --locked --release
 	cd modules/cfm_certs && cargo test --locked --release
 	cd modules/cfm_geo && cargo test --locked --release
+	for f in waf_excludes.policy waf_excludes.asks waf_exclude_value.txt waf_exclude_scope.txt waf_exclude_client.txt; do \
+	  cmp "modules/cfm_waf/tests/excludes/$$f" "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/$$f" || exit 1; done
 	cmp modules/cfm_clear/tests/tokens.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_tokens.txt"
 	cmp modules/cfm_clear/tests/setcookies.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_setcookies.txt"
 	cd modules/cfm_clear && cargo test --locked --release
@@ -374,7 +376,7 @@ fuzz-syn: sources ## The SYN parser of patches/nginx/0004 on made SYNs, under AS
 	tools/fuzz-syn.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields judge}" tools/fuzz-body.sh
+	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields judge excludes}" tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist

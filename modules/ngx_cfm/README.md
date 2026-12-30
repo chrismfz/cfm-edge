@@ -338,6 +338,17 @@ does not leave it empty: the next one tries the same file again, three times in
 all (`died in it, and nothing is loaded: tried again`). A store that holds
 something keeps it and waits for new content.
 
+## The WAF's excludes (`cfm_waf_excludes`)
+
+`cfm_waf_excludes <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block
+(the parameters are `cfm_tables`' below): what CFM excludes from its WAF, in the text file the daemon writes
+(`/var/lib/cfm/waf-excludes.policy`; the lines and how a value is read: `modules/cfm_waf/src/excludes.rs`,
+`NATIVE-WAF-EXCLUDES.md`). Off by default: every answer is then "not reported".
+
+For LuaJIT's FFI, `cfm_waf_excluded_v1` in `src/waf_excludes.rs`: is the whole WAF off for this host and path, or some
+rules, or all but the kept families? The answer is written into the caller's memory. **CFM's Lua decides still and compares**
+(X1). The native status has the list's number and counts, why a file was refused, and panics (`waf_excludes`).
+
 ## The Site Cache's rules (`cfm_cache_policy`)
 
 `cfm_cache_policy <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block

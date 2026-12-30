@@ -1,0 +1,35 @@
+#![no_main]
+// The file of excludes: any rows under a right checksum are read or refused without a panic, an entry
+// that is there is one of its lines', and a question about anything is answered. What precedes the
+// first 0 byte is asked about (a host, a path), the rest is the rows.
+use cfm_waf::excludes::{Client, Excludes, Said};
+use cfm_waf::sha256;
+use libfuzzer_sys::fuzz_target;
+
+struct Who;
+impl Client for Who {
+    fn country(&mut self) -> Option<[u8; 2]> {
+        Some(*b"GR")
+    }
+    fn network(&mut self) -> Option<u32> {
+        Some(6799)
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let _ = Excludes::open(data);
+    let at = data.iter().position(|b| *b == 0).unwrap_or(0);
+    let (asked, rows) = (&data[..at], data.get(at + 1..).unwrap_or_default());
+    let sum = sha256::hex(&sha256::digest(&[b"3 5\n", rows].concat()));
+    let Ok(x) = Excludes::open(&[format!("CFMEXCL1 3 5 {sum}\n").as_bytes(), rows].concat()) else { return };
+    let begun = rows.split(|b| *b == b'\n').filter(|l| l.starts_with(b"e ")).count();
+    assert_eq!(x.counts().iter().sum::<usize>(), begun);
+    let cut = asked.iter().position(|b| *b == b'/').unwrap_or(asked.len());
+    let (host, path) = asked.split_at(cut);
+    if let Said::Runs { rules, .. } = x.ask(host, path, 1_800_000_000, &mut Who) {
+        assert!(rules.windows(2).all(|w| w[0] < w[1]));
+    }
+    // a path below what an entry takes is taken too, and one of another folder is not asked about it
+    let said = x.ask(host, b"/", 1_800_000_000, &mut Who);
+    assert_eq!(said, x.ask(&host.to_ascii_uppercase(), b"/", 1_800_000_000, &mut Who));
+});

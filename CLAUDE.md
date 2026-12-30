@@ -108,7 +108,7 @@ a canary**.
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
-  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1` and `cfm_waf_decide_v1`) that
+  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1` and `cfm_waf_decide_v1`, the excludes of `cfm_waf_excluded_v1`) that
   panics costs its own answer, not the worker.
   So does one in the line of a request (`cfm_log`): that request has none.
   Everywhere else a panic still ends the worker, so nothing else may count on
@@ -119,7 +119,7 @@ a canary**.
   failsafe, which acts on `cfm_certs_own_v1`; so that answer never says "cannot
   serve" for one name. The switches of the phases before it (`serve=`, `parse=`,
   `callback=`, `alone=`) stay accepted and ignored: a node's old drop-in must
-  not fail `-t`. No exported name hands out a certificate or a key. `cfm_tables` (CFM's bans, denies, lockdowns, NATIVE-TABLES.md) is off unless set and decides nothing; a list the file does not have is "not reported", never "not listed". `cfm_cache_policy` (the Site Cache's rules, NATIVE-CACHE.md) is off unless set and stores nothing itself; in doubt its answer is "do not store", for one visitor's page shown to another cannot be taken back. `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
+  not fail `-t`. No exported name hands out a certificate or a key. `cfm_tables` (CFM's bans, denies, lockdowns, NATIVE-TABLES.md) is off unless set and decides nothing; a list the file does not have is "not reported", never "not listed". `cfm_waf_excludes` (what CFM excludes from its WAF, NATIVE-WAF-EXCLUDES.md) is off unless set and decides nothing yet; in doubt an entry is left out and the rule runs, and how a value is read is CFM's `waf_exclude_match.go` too: change both, with their shared cases. `cfm_cache_policy` (the Site Cache's rules, NATIVE-CACHE.md) is off unless set and stores nothing itself; in doubt its answer is "do not store", for one visitor's page shown to another cannot be taken back. `cfm_geo_table` (the country and ASN table, NATIVE-GEO.md) is off
   unless set and decides nothing; "no record" and "not reported" stay two
   answers. Link `-static-libgcc` (the binary itself
   needs no `libgcc_s`). Anything placed in nginx's pool is at most

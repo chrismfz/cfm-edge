@@ -375,6 +375,7 @@ nm -D --defined-only "$bin" | grep -qw cfm_waf_fields_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_judge_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_decide_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_node_v1
+nm -D --defined-only "$bin" | grep -qw cfm_waf_excluded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_upload_v1
 grep -qaF "a line of each request to" "$bin"

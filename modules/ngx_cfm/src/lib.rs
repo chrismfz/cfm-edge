@@ -78,6 +78,7 @@ mod tables;
 mod watch;
 mod waf;
 mod waf_body;
+mod waf_excludes;
 mod waf_judge;
 mod waf_rate;
 mod waf_request;
@@ -393,6 +394,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 15] = [
         post: ptr::null_mut(),
     },
     ngx_command_t {
+        name: ngx_string!("cfm_waf_excludes"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(waf_excludes::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
         name: ngx_string!("cfm_cache_policy"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(cache::directive),
@@ -632,6 +641,12 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         _ => {
             ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_cache_policy not started: nothing is said of the Site Cache");
         }
+    }
+    if let Some(m) = mcf.filter(|m| m.waf_excludes.configured() && worker) {
+        // SAFETY: a worker with its live cycle
+        unsafe { waf_excludes::init_worker(cycle, &m.waf_excludes) };
+    } else {
+        ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_waf_excludes not started: nothing is said of what CFM excludes from its WAF");
     }
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection

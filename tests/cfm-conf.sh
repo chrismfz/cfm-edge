@@ -283,6 +283,17 @@ EOF
     else
         bad "ngx_cfm: CFM's config does not have cfm_cache_policy with its spare (NATIVE-CACHE.md)"
     fi
+    # What is excluded from the WAF (NATIVE-WAF-EXCLUDES.md); a CFM from before it has no such line.
+    WX=""
+    if grep -qE "^[[:space:]]*cfm_waf_excludes[[:space:]]+$R/lib/waf-excludes\.policy[[:space:]]+spare=$R/spare/waf-excludes\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
+        wx_about="1 $(date +%s)"; wx_rows="$(printf 'e path rules 0 1 1 0 0 /excluded/\nr 402\ns example.com\ne path all 0 0 0 0 0 /off/\nend 2')"
+        printf 'CFMEXCL1 %s %s\n%s\n' "$wx_about" "$(printf '%s\n%s\n' "$wx_about" "$wx_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$wx_rows" >"$R/lib/waf-excludes.policy"
+        chmod 0644 "$R/lib/waf-excludes.policy"
+        WX=1
+        ok "ngx_cfm: the WAF's excludes are in place"
+    elif grep -qE '^[[:space:]]*cfm_waf_excludes[[:space:]]' "$R/conf/nginx.conf"; then
+        bad "ngx_cfm: CFM's config has a cfm_waf_excludes line this test does not know: it would not be checked"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -525,6 +536,28 @@ if [ -n "${WAF_RULES:-}" ]; then
         fi
         check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
     fi
+fi
+
+if [ -n "${WX:-}" ]; then
+    # CFM's Lua decides, by a list it asks the daemon for (there is none here: nothing is excluded), and asks cfm-edge
+    # next to it, which has two entries. So the requests about those differ, once each, and no other does.
+    wx_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    printf 'return "%s"\n' "$wx_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    wx_as=(-g -s --max-time 20 -o /dev/null --resolve example.com:9080:127.0.0.1)
+    wx_st=""
+    for _ in $(seq 60); do
+        wx_st="$(curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
+        grep -q '"waf_excludes"' <<<"$wx_st" && break
+        sleep 0.5
+    done
+    check "WAF excludes: loaded, each entry read" bash -c 'grep -o "\"waf_excludes\":{.*" <<<"$1" | grep -q "\"seq\":1\b" && grep -q "\"left_out\":0" <<<"$1" && grep -q "\"panics\":0" <<<"$1"' _ "$wx_st"
+    wx_n() { curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"excludes_seen":{[^}]*}' | grep -oE "\"$1\":[0-9]+" | cut -d: -f2 || true; }
+    wx_before="$(wx_n once)"
+    curl "${wx_as[@]}" http://example.com:9080/excluded/x http://example.com:9080/off/x http://example.com:9080/other http://example.com:9080/a?n=1 || true
+    sleep 0.5
+    check "WAF excludes: CFM's Lua compares ($(wx_n once) after ${wx_before:-none}, $(wx_n differ) that stand, $(wx_n none) without an answer)" \
+        test "$(wx_n once)" = "$((${wx_before:-0} + 2))" -a "$(wx_n differ)" = 0 -a "$(wx_n none)" = 0
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
 if [ -n "${GEO:-}" ]; then
