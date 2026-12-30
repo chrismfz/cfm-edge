@@ -1,6 +1,7 @@
 # The WAF's excludes, answered by cfm-edge
 
-**Status, 2026-12-30: a plan. Nothing is built.** It follows `NATIVE-WAF-DECIDE.md`, which left the excludes out.
+**Status, 2026-12-30: the plan, reviewed (what that changed is at the end). X0 and X1 are being built.** It follows `NATIVE-WAF-DECIDE.md`, which left
+the excludes out.
 
 **In one line:** CFM's daemon writes its excludes into a small file, as it does the bans and the site cache's policies, and cfm-edge says
 from it what is excluded for a request, instead of a Lua module that asks the daemon for the list, keeps it and matches it.
@@ -16,7 +17,7 @@ cfm-admin), and a site's owner may write some for their own sites.
 | `path` and a path | that path and what is under it; or a pattern |
 | `scope_hosts` | only on these hosts (and their `www.`); none: on every host |
 | `rule_ids` | only these rules; none: the whole WAF |
-| `keep_critical` | the whole WAF, but for named CVEs and webshells: what a site's owner switches off |
+| `keep_critical` | the whole WAF, but for named CVEs, webshells and what the engine could not read (614): what a site's owner switches off |
 | `country_in`, `asn_in` | only for these clients; always with rules, the operator's only |
 | `expires_unix` | until then |
 
@@ -26,7 +27,7 @@ cfm-admin), and a site's owner may write some for their own sites.
 | Handing it to the edge | the bridge's `/nginx/waf/excludes`, asked every 10 s | goes |
 | Fetching and keeping it | `cfm.lua`, four keys of a shared dict | ~60, goes |
 | Matching it | `cfm_waf_excl.lua` | 432, goes |
-| Matching it, for the log and the pages | Go, `MatchWAFClient` | stays: the twin |
+| Matching it once more, before a hit is recorded | Go, `MatchWAFClient` | stays: the twin |
 
 The panel ports (2083, 2087, 2096) read no excludes. That stays.
 
@@ -39,12 +40,14 @@ The panel ports (2083, 2087, 2096) read no excludes. That stays.
 **What the matching costs in Lua:** 4.5 µs a request with 9 entries of which none matches (LuaJIT on the build machine). The whole check of a
 GET is 17 µs there since the Lua's verdict went, and this comes on top. Gone, it is worth about a fifth of that on the node with the most.
 
-**Two things the Lua does otherwise than the daemon says.** Found by running both; with the entries of today neither lets anything through:
+**What the present code does wrong.** Found by running the Lua and the daemon's matcher side by side; no entry of today is touched by 2 or 3:
 
-1. **When the daemon is silent for longer than about 15 seconds, every exclude is gone** until it answers again: the list's copy ends by itself. The WAF
-   then refuses what somebody was promised it would not. A restart takes under a second; a daemon that does not come up does not.
-2. **A path with Greek capitals, and `?` for a letter that is not plain ASCII, never match**: the daemon stores the path in lower case, and the Lua
-   lowers ASCII only. `[ ]` in a path is a set of characters to the daemon and plain text to the Lua. No entry of today has any of these.
+1. **When the daemon is silent for 15 to 20 seconds, every exclude is gone** until it answers again: the list's copy ends by itself. The WAF then refuses
+   what somebody was promised it would not. The same happens for a moment on a quiet node after 15 seconds without a request.
+2. **The two sides read a value differently** where it has a letter that is not plain ASCII, a `[`, a `]` or a `\`: each takes requests that the other does not.
+3. **An entry whose rule numbers are all unknown is read as one for the whole WAF**, and a list that cannot be read as an empty one. Neither can be
+   written through the API.
+4. **There is no limit** on how many entries a node has or how many hosts one names. The Lua goes through all of them on each request: 79 µs with 200.
 
 ## Why do it
 
@@ -64,7 +67,7 @@ parts of any number; and what is wrong with one file must not cost the other.
 
 ```text
 CFMEXCL1 <content number> <written, Unix seconds> <SHA-256>
-e <host|path> <all|critical|rules> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value, %XX for a byte that is not plain>
+e <host|path> <all|critical|rules> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value>
 r <a rule's number, for the entry above>
 s <a host it is for, or a pattern>
 c <a country it is for>
@@ -72,68 +75,96 @@ n <a network (ASN) it is for>
 end <how many entries>
 ```
 
+A value and a host are written with `%XX` for every byte but `A-Z a-z 0-9 . _ ~ / - * ?`, so neither can end its line. The same value on several
+entries is normal (another scope, other rules), and so is a number that no rule has (`4xx` is a hundred).
+
 **What must hold:**
 
-- **In doubt the rule runs.** An entry with a line of a letter that this cfm-edge does not know, a value it cannot read, `rules` without an `r`, or a
-  scope of which no host can be read, is left out whole, and counted. Such a line may be a limit: without it the entry would switch off more than
-  somebody asked for.
-- **An entry with a scope is never one for every host**, whatever becomes of its `s` lines. The Lua had that bug once. So the
-  entry's own line says how many of each follow, and another number of them leaves the entry out.
-- **No file is not an empty list.** It is "not reported": every rule runs, and `edge_health` says so.
-- **The expiry is the edge's own to check.** An entry never outlives it, daemon or not.
-- **A list never gets too old to believe**, unlike a deny. Nobody can write an exclude while the daemon is away, and nobody can take one back;
-  dropping them is what refuses visitors. Each has its expiry if it was given one. *(A change: today they end after 15 seconds.)*
-- **The host is `$host`, the path `$uri`**, as today: decoded, without the query. Never what the request line said.
-- **Client:** the country and the network from cfm-edge's own table (`cfm_geo_table`), asked only if an entry that matched by host and path has them.
-  Not known: the entry does not take the client.
+- **In doubt the rule runs.** An entry is left out whole, and counted, if it has a line of a letter that this cfm-edge does not know, a value it cannot read, `rules`
+  without one, another number of lines than its first one says, or a country or a network without `rules`. Such a line may be a limit. A single host of a scope that
+  cannot be read is left out by itself; an entry left with none is for no host.
+- **An entry with a scope is never one for every host.** The Lua had that bug once.
+- **No file is not an empty list.** It is "not reported": every rule runs. Once cfm-edge decides, that is critical in `edge_health`.
+- **The daemon never writes a list that it could not read itself.** Then the edge keeps what it has, the API refuses new entries, and `edge_health` says so.
+- **The expiry is the edge's own to check.** An entry ends at that second, daemon or not.
+- **A list does not get too old to believe while the daemon is away**: nobody can write or take back an exclude then. **While it is there, a change must arrive.** The
+  daemon writes the file anew every minute, as it does the tables; `edge_health` compares its number with the edge's, and is critical when the edge refuses the
+  file or is behind for more than 10 seconds, for then an exclude that was taken back goes on. *(A change: today they end after 15 seconds.)*
+- **The host is `$host`, the path `$uri`**, as today, and given by the caller: decoded, without the query, `_` without a Host header.
+- **Client:** the country and the network as `cfm_native.lua` has them: only where cfm-edge's table decides (`cfm edge geo native`), and only of the client
+  itself. Both lists on one entry: both must take it. Not known: the entry does not take the client.
+
+**One reading of a value**, for the daemon and cfm-edge both. The WAF's matcher in Go is brought to it first (X0):
+
+- Lower case letter by letter; bytes that are no letter of UTF-8 are compared as they are. The request is never trimmed.
+- `*` is any run without a `/`, `?` one character that is none. **`[`, `]` and `\` are plain text**: no entry uses them as a set of characters, and `/img[1].jpg` is a real path.
+- A pattern and a path are compared folder by folder, so they have the same number of `/`. No regular expression; the time is bounded by the two lengths.
+- Plain values: a host takes itself and what is under it, a path itself and what is under it.
+
+**Limits** (X0): 2,000 entries on a node, 256 hosts and 1,024 bytes in one, 1 MB for the file. A new entry over one is refused. The daemon leaves out of a host
+entry's scope the hosts that its value cannot match (a site owner's entry names all of the account's), which changes nothing it takes. What is stored already and does
+not fit is left out of the file, the newest of the site owners' first, never the operator's, and named.
 
 **The question.** One function for CFM's Lua, until the main flow is native too:
 
 ```c
+typedef struct { uint32_t size, flags; cfm_waf_str_t host, uri, client; } cfm_waf_excluded_in_t; /* flags 1: country and network count */
+typedef struct { uint32_t size, critical, n, ids[2048]; } cfm_waf_excluded_t;                      /* the caller's memory */
 /* 1: the whole WAF is off; 0: it runs, without `ids`, and only the kept families where `critical`; -1: not reported */
 int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
 ```
 
-It is asked **before** the body is read, as today, and not inside `cfm_waf_decide_v1`: where the whole WAF is off, an upload is not held back to be
-read, and that must stay so. Its answer goes into the verdict's question as now (`skip`, `critical_only`), so the judge does not change.
+It is asked **before** the body is read, as today, and not inside `cfm_waf_decide_v1`: where the whole WAF is off, an upload to a `.php` is not held back to be
+read, there is no limit on header lines and no ClamAV scan, and that must stay so. Reading a body lets other requests of the worker in between, so nothing
+of the answer may be the engine's memory: the Lua copies it at once. A panic in it is caught and is -1. Its answer goes into the verdict's question as now (`skip`, `critical_only`), so the judge does not change.
 
 **Where the code goes:** the reader and the matcher in the `cfm_waf` crate (`src/excludes.rs`), without nginx; the directive `cfm_waf_excludes` and the
 function in `ngx_cfm`. In CFM, `internal/webdetector/edge_excludes.go` writes the file when the list changes, at once for a removal as for an addition.
 
-**The matcher has no regular expressions.** A pattern is `*` (any run without `/`), `?` (one character, not `/`) and `[ ]`; matched in time that is
-bounded by the lengths of the two, for a site's owner may write a value. The daemon's reading counts where the Lua differs, with point 2 above
-brought into line: lower case as the daemon makes it, one character and not one byte.
+Entries are found by the host's name and its parents, and by the path's first folder, not one after the other: a node with 2,000 of them must cost a
+request no more than one with 9. The daemon's writer for the site cache's file (number, spare, one put back from a backup) becomes a shared piece.
 
 ## How it is proven
 
-1. **One set of cases for three.** CFM's fixtures (`waf_exclude_scope.txt`, `waf_exclude_client.txt`, and a new one for values) are run by Go, by the Lua as long
-   as it is there, and by Rust.
+1. **One set of cases for three.** CFM's fixtures (`waf_exclude_scope.txt`, `waf_exclude_client.txt`, and `waf_exclude_value.txt`, new) are run by Go and by Rust, and by the Lua as
+   long as it is there, but for the rows it is known to read otherwise.
 2. **The same questions to all three**, by the hundred thousand, made from entries and requests that nearly match: each says all, critical, or which rules.
-   Only the differences of point 2 may appear, and each is named.
+   The Lua may differ only on the letters of point 2.
 3. **A file from the daemon** is a fixture in both repositories, as `tables.bin` is.
 4. **The fuzzer** on the reader, and on the matcher with a hostile pattern (`make fuzz-waf`, a new target).
 5. **Through nginx:** an entry added, removed, expired; the daemon gone; a damaged file; a reload; a kept connection; an upload on a site whose WAF is off is
    still not held back.
-6. **On the nodes:** the Lua answers, asks cfm-edge too, and counts whether the two are the same (`edge_health`, `native-waf-excludes`).
+6. **On the nodes:** the Lua answers, asks cfm-edge too, and counts whether the two are the same (`edge_health`, `native-waf-excludes`), by kind: nothing excluded, all,
+   critical, rules. The Lua is up to 10 seconds behind and empty now and then, so a difference counts only if it still stands 25 seconds later. That proves that the list
+   arrives, not what it means: no live entry has a country, an expiry or `critical`. Those get a test entry each, on a test domain.
 
 ## Steps
 
 | Step | What | Acts on a node? |
 |---|---|---|
-| X1 | The daemon writes the file. cfm-edge reads it and answers. The Lua still decides, compares, counts | No |
-| X2 | cfm-edge decides. `cfm_waf_excl.lua`, its part of `cfm.lua` and the bridge's question go, into `edge-native/` | Yes |
-| X3 | Apart, and only if wanted: a node's own WAF settings (`/etc/cfm/cfm_waf_config.lua`, a Lua program that no node has) become a section of `detectors.conf`, and lines of this file | No |
+| X0 | CFM alone: the daemon's reading of a value, the limits, a list that cannot be read or saved, the shared cases | Only on entries that no node has |
+| X1 | The daemon writes the file, CFM's config has the directive, cfm-edge reads it and answers. The Lua still decides, compares, counts | No |
+| X2 | cfm-edge decides. `cfm_waf_excl.lua` and its part of `cfm.lua` go, into `edge-native/`. **The bridge's question stays for one release**: an edge whose reload failed still runs the Lua that asks it | Yes |
+| after | The bridge's question goes | No |
 
-**From X1 to X2** once each of the fleet's entries has been met by a real request, or by a test one where its site is quiet, and the two agreed on every
-request in between: a matter of what was seen, not of days. With 21 entries, a day or two.
+**From X1 to X2** once every node reports the file loaded, each of the fleet's entries has been met by a real request, or by a test one where its site is quiet, and
+the two agreed: a matter of what was seen, not of days. The deploy of X2 waits for the file before it reloads the edge.
 
 **The way back** from X2 is the previous CFM package. The list itself does not change, so nothing is lost in either direction.
 
-**No behaviour changes on the way** but the three named here: excludes stay while the daemon is away, they act sooner, and the two readings of point 2
-are the daemon's.
+**No behaviour changes on the way** but these: excludes stay while the daemon is away, they act sooner, and a value is read in one way.
 
 ## Not here
 
+- **A node's own WAF settings** (`/etc/cfm/cfm_waf_config.lua`, a Lua program that no node has) as a plain file: apart, and only if wanted.
 - **Challenge excludes** and the ClamAV override. The daemon decides the first; cfm-edge has the second already.
 - **What an exclude may be**: who may write which, for how long. That is the daemon's API and stays there.
 - **`cfm.lua` itself.** When the main flow is native, it asks the same matcher from inside, and `cfm_waf_excluded_v1` goes.
+
+## What the review changed (2026-12-30)
+
+An independent reviewer ran 89 values through the Lua and the daemon's matcher. The draft said "the daemon's reading counts"; that would have refused visitors whom
+the edge lets through today (a pattern with a Greek letter), so there is one reading now, and the daemon is brought to it. "A list never gets too old" was
+wrong while the daemon is there. New with the review: the limits, a list that cannot be read or saved, the order of the packages and the bridge's question for one more
+release, the answer in the caller's memory, the country and the network under today's condition, and the comparison after 25 seconds. A list inside `edge-tables.bin`
+was looked at again and left: an older cfm-edge refuses that whole file for a list it does not know, and the bans with it.
