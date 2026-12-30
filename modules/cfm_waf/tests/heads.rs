@@ -773,7 +773,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 116, "{}", s.summary());
+    assert_eq!(s.request.len(), 117, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -833,7 +833,7 @@ const WHOLE: [&str; 55] = [
 /// (32 KB), whatever it is made of, and with a fifth of the budget left.
 #[test]
 fn the_budget() {
-    const WORDS: [&str; 118] = [
+    const WORDS: [&str; 121] = [
         "a", "/", ".", "%", "%2", "%25", "%252", "(", "()", "() ", "() \t", "%28%29", "%28%29 ", "{", "charset", "charset=", "charset = \"",
         "boundary", "boundary=", ";boundary=", ";boundary=php2shel", ";boundary=nphp61", ";boundary=---", "poc boundary = ", "msie ",
         "msie 9", "trident/", "/.git", "/.env/passwd/old/backup.zip", "/config.ph", "/api", "data:", "data:a/", "data:a/b", ";base64", ",",
@@ -844,10 +844,10 @@ fn the_budget() {
         "/**/", "/*", "/*!50000a*/", "'a'='a' or ", " and 123=12", "union select null ", "union/**/select ", "order by 1 ", "chr(1)||", "sleep ( 5 ",
         "://2130706433/", "://0x7f000001", "://0177.0.0.", "${jndi:", "${${env:a:-", "${lower:j}", "%24%7b", "touch ", ";tee a.php ", "wget a>",
         "=PHNjcmlwdD5h&", "=%50%48", "<!entity ", "<!doctype a system ", "get / http/1.", "\r\nset-cookie", "{\"a\":\"\\u003c", "\\u0024", "&_get[", "\u{3c0}", "ngrok.io/",
-        "{{a.__class__", "{%__class_", "{|map('exec", "<%=exec", "${'.exec", "\n嘊location",
+        "/wp-content/uploads/", "/.php", "/wp-content/cache/autoptimize/autoptimize_", "{{a.__class__", "{%__class_", "{|map('exec", "<%=exec", "${'.exec", "\n嘊location",
     ];
     let of = |id: &str| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let six = ["104", "336", "410", "413", "602", "612"].map(of);
+    let six = ["104", "336", "410", "413", "447", "602", "612"].map(of);
     // as CFM's file has them, and the other way round
     let query = ["101", "302", "306", "310", "312", "313", "314", "315", "316", "317", "320", "332", "335", "339", "801"].map(of);
     let (body, all) = (BODY.map(of), WHOLE.map(of));
@@ -860,7 +860,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 116, "{}", s.summary());
+                assert_eq!(s.request.len(), 117, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })
