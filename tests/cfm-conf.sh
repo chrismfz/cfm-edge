@@ -50,7 +50,7 @@ R="$(mktemp -d /tmp/cfm-edge-cfmconf.XXXXXX)"
 stop_all() {   # and wait for both masters to go: their workers' ASan reports are written by then
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s stop >/dev/null 2>&1 || true
     "$BIN" -p "$R/req" -c "$R/req/nginx.conf" -s stop >/dev/null 2>&1 || true
-    if [ -s "$R/daemon/nginx.pid" ]; then "$BIN" -p "$R/daemon/" -c "$R/daemon/nginx.conf" -s stop >/dev/null 2>&1 || true; fi
+    if [ -s "$R/wxd/nginx.pid" ]; then "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf" -s stop >/dev/null 2>&1 || true; fi
     for _ in $(seq 1 50); do [ -s "$R/logs/nginx.pid" ] || [ -s "$R/req/logs/nginx.pid" ] || break; sleep 0.1; done
 }
 # ASan reports live in $R: printed before it goes, on every exit (asan.sh).
@@ -557,10 +557,11 @@ if [ -n "${WX:-}" ]; then
     wx_n() { curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"excludes_seen":{[^}]*}' | grep -oE "\"$1\":[0-9]+" | cut -d: -f2 || true; }
     wx_sock=/var/run/cfm/cfm_nginx.sock
     if [ -e "$wx_sock" ]; then bad "WAF excludes: $wx_sock is there: a live node?"; else
-        mkdir -p "$R/daemon/logs" "$(dirname "$wx_sock")"
-        cat >"$R/daemon/nginx.conf" <<EOF
-pid $R/daemon/nginx.pid;
-error_log $R/daemon/logs/error.log;
+        mkdir -p "$R/wxd/logs" "$(dirname "$wx_sock")"
+        cat >"$R/wxd/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/wxd/nginx.pid;
+error_log $R/wxd/logs/error.log;
 events {}
 http {
     access_log off;
@@ -571,7 +572,7 @@ http {
     }
 }
 EOF
-        "$BIN" -p "$R/daemon/" -c "$R/daemon/nginx.conf"
+        "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf"
         sleep 11   # the Lua asks every 10 seconds
         curl "${wx_as[@]}" http://example.com:9080/first http://example.com:9080/excluded/x http://example.com:9080/off/x "http://example.com:9080/other?n=[1-70]" || true
         check "WAF excludes: CFM's Lua and cfm-edge say the same (all $(wx_n all), rules $(wx_n rules), neither $(wx_n neither), differ $(wx_n differ), none $(wx_n none), failed $(wx_n failed))" \
@@ -579,7 +580,7 @@ EOF
         curl "${wx_as[@]}" http://example.com:9080/only-here/x || true
         check "WAF excludes: a difference is counted ($(wx_n differ)) and logged" \
             bash -c "[ '$(wx_n differ)' = 1 ] && grep -q 'kind=waf_excludes_differ lua=neither native=all host=example.com uri=/only-here/x ' '$R'/logs/error.log"
-        "$BIN" -p "$R/daemon/" -c "$R/daemon/nginx.conf" -s stop 2>/dev/null || true
+        "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf" -s stop 2>/dev/null || true
         rm -f "$wx_sock"
     fi
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
