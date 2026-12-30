@@ -4,7 +4,8 @@ The engine says what a request hits (`NATIVE-WAF.md`, `NATIVE-WAF-REQUEST.md`). 
 `configs/lua/cfm_waf.lua`. This plan moves it into the engine.
 
 **Status (2026-12-30): approved by the operator, reviewed twice before a line was written (the reviews changed it: last section). Steps 1 and 2
-are built: `modules/cfm_waf/src/judge.rs`, `tests/judge.rs`. Nothing here decides anything yet.**
+are built: `modules/cfm_waf/src/judge.rs`, `tests/judge.rs`. Step 3 is built: `cfm_waf_judge_v1`, which CFM's Lua asks after each request with
+a hit and compares. Nothing here decides anything yet.**
 
 ## What there is
 
@@ -53,9 +54,12 @@ questions are asked through its caller, so that a test can answer them and nothi
    - A node with every setting of its own, pages made of random pieces, and who 614 speaks for.
    - Mistakes planted in the rules file, on every run: the comparison has to find each. Those planted in the judge's own code are tried by hand
      when it changes (76 on 2026-12-30). A random test alone missed two of seven.
-3. **On the nodes, compared**, in one release with step 4's switch (`lua`, `compare`, `native`). The Lua decides and counts; the judge is given
-   the Lua's count. A difference is logged with the judge's input (ids, tags, modes, facts), nothing the client sent.
-   Before a node, the real requests of `make waf-corpus` and `tests/cfm-conf.sh`, for what a made-up input cannot show.
+3. **On the nodes, compared** (`[webdetector] WAF_JUDGE = compare`, CFM's default; `lua`: not). The Lua decides and counts; the judge is given
+   the Lua's count, and the hits that the engine has said already: no rule runs twice. Only a request with a hit is judged. A
+   difference is logged with the judge's input (ids, tags, excludes), nothing the client sent; `edge_health` `native-waf-judge` has the counts.
+   A node with settings of its own compares nothing: the judge has those that ship.
+   Before a node, real requests, for what a made-up input cannot show: `make waf-corpus`, `waf-verdict` (`make bench-waf`) and `tests/cfm-conf.sh`
+   fail on one difference.
    **What ends it is what was seen, not a day**: a list of the rules and actions that occurred, in front and behind, and no difference that is
    not explained. What never occurs in some days is written down as tested here only.
 4. **The engine decides.** What a cleared client gets is decided there too (today `cfm.lua` picks once more, by the same lists).

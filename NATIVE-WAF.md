@@ -1565,6 +1565,12 @@ nothing else**. No rule, no mode, no header, no push to the daemon. CFM's
 below) and the reading at the week's end both came out under the bar. The
 plan stays as the record; CFM's `docs/ROADMAP.md` §1 says what would reopen it.
 
+### Engine 20
+
+**`cfm_waf_judge_v1`** says what is done with the hits of the last `cfm_waf_request_v1` (`NATIVE-WAF-DECIDE.md`): every hit that counts, with its action,
+its time and its reason, which one heads them, and what is to be logged. It is given the body's line, the vhost's excludes and what the caller's
+counts said. It counts nothing, and no rule runs again. CFM's Lua decides by its own `check()` and compares the two. No rule needs this engine.
+
 ### Is there still a gap?
 
 The case rested on 261 attack hits that reached the origin in 2.5 days

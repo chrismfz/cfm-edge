@@ -15,7 +15,8 @@ Fixed / Hardened / Security / Removed**.
 - **Rule 418 also names PHP that `cfm_body` found in any uploaded file** (`EARLY_…_FILE`, which CFM only logs): a second reading next to
   402's and 415's. It costs nothing, for `cfm_body` has read the file already.
 - **A twin in Rust of CFM's decision on the WAF's hits** (`modules/cfm_waf/src/judge.rs`, NATIVE-WAF-DECIDE.md): which rule counts, what it does, and
-  which one heads it. Only its tests use it: CFM's Lua decides as before.
+  which one heads it. `cfm_waf_judge_v1` (engine 20) answers with it, and the next CFM compares it with its own verdict on each request with a hit: CFM's
+  Lua decides as before.
 - **cfm-edge makes the line that CFM's daemon gets of each request** (`cfm_log_compare_v1`; NATIVE-LOG.md): CFM's Lua still sends its own, and
   compares the two. Nothing else changes.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body

@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=19 sha256="));
+    assert!(set.summary().starts_with("engine=20 sha256="));
 }
 
 /// `mode` and `hold` are CFM's; a rule at `disabled` is read like any other, and not run.

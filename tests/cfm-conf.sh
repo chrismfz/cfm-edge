@@ -434,6 +434,35 @@ if [ -n "${WAF_RULES:-}" ]; then
     fi
     check "native WAF: no question without an answer (no kind=waf_no_answer, no waf_request_error)" \
         bash -c "! grep -hE 'kind=waf_(no_answer|request_error|parity) ' '$R'/logs/*.log"
+    if [ -f "$CFM/configs/lua/cfm_waf_judge.lua" ]; then
+        # What the Lua makes of a hit, next to the engine's own judge (cfm_waf_judge_v1), through CFM's
+        # whole request path. One connection is one worker, which counts what agrees by 32.
+        jd_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        printf 'return "%s"\n' "$jd_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+        jd_u=http://example.com:9080
+        jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
+        jd_hits=("$jd_u/.env" "$jd_u/a?q=1%20union%20select%201,2" "$jd_u/a?q=<script>alert(1)</script>" "$jd_u/a?f=../../../../etc/passwd"
+            "$jd_u/c99.php" "$jd_u/shell.php?cmd=id" "$jd_u/adminer.php" "$jd_u/a?f=php://filter/resource=a" "$jd_u/a?debug=true"
+            "$jd_u/a?u=gopher://127.0.0.1/" "$jd_u/wp-content/uploads/a.php" "$jd_u/a?x=%0d%0aSet-Cookie:a=b" "$jd_u/a?x=O:8:%22stdClass%22:0:{}")
+        curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true
+        for _ in 1 2 3; do
+            curl "${jd_as[@]}" -o /dev/null -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
+            curl "${jd_as[@]}" -o /dev/null -d 'a=1 union select 1,2 from users&b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
+        done
+        jd_st=""
+        for _ in $(seq 30); do
+            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
+            [ -n "$jd_st" ] && break
+            sleep 0.5
+        done
+        echo "  $jd_st"
+        check "native WAF: the engine's judge makes of the hits what CFM's Lua does" \
+            bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && grep -q "\"failed\":0[,}]" <<<"$1"' _ "$jd_st"
+        grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
+        rm -f "$R/lib/lua/cfm_bridge_token.lua"
+    else
+        echo "  note: this CFM does not ask the engine's judge about a hit (no cfm_waf_judge.lua)"
+    fi
 fi
 
 if [ -n "${GEO:-}" ]; then

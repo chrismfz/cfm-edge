@@ -136,6 +136,7 @@ use crate::form;
 use crate::gate::{self, Gates, Need, Src};
 use crate::heads::List;
 use crate::json::{self, Value};
+use crate::judge::Judge;
 use crate::present::{self, Strings};
 use crate::req::Req;
 use crate::request::{Asked, Dropped};
@@ -148,7 +149,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 19;
+pub const ENGINE: i64 = 20;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -808,6 +809,8 @@ pub struct RuleSet {
     pub(crate) dropped: Dropped,
     /// how many places [`Run::made`] has
     made: usize,
+    /// What is done with the hits; empty where the file loaded no rule.
+    pub judge: Judge,
     /// What the rules on a request cannot match without ([`crate::gate`]).
     pub(crate) gates: Gates,
     /// How many headers the rules on a request name.
@@ -1866,6 +1869,7 @@ impl RuleSet {
             request: Vec::new(),
             disabled: Vec::new(),
             unanswered: None,
+            judge: Judge::default(),
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -1940,6 +1944,7 @@ impl RuleSet {
             request: Vec::new(),
             disabled: Vec::new(),
             unanswered: None,
+            judge: get(&top, "rules").map(Judge::read).unwrap_or_default(),
             dropped: Dropped::default(),
             made: 0,
             names: 0,
@@ -2278,6 +2283,11 @@ impl RuleSet {
         if let Some(e) = &self.error {
             s.push_str(" error=");
             s.push_str(&escape(e.as_bytes()));
+        }
+        // the first few: one mistake can be in every rule
+        for (i, p) in self.judge.problems().iter().take(4).enumerate() {
+            s.push_str(if i == 0 { " judge=" } else { "," });
+            s.push_str(&escape(p.as_bytes()));
         }
         if !self.not_loaded.is_empty() {
             s.push_str(" not_loaded=");

@@ -108,6 +108,11 @@ http {
       for id in pairs(require("cfm_waf_modes")) do all = all + 1; n = n + ffi.C.cfm_waf_loaded_v1(nil, 0, id) end
       ngx.say(n, " ", all, " ", replays)
     } }
+    location = /__judge { content_by_lua_block {
+      local ok, m = pcall(require, "cfm_waf_judge")
+      local st = ok and m.native_stats()
+      ngx.say(st and st.agree .. " " .. st.differ .. " " .. st.failed .. " " .. tostring(st.what) or ok and "none" or "no")
+    } }
     location / { content_by_lua_block {
       -- A labelled request comes from an address of its own, and its body is read as cfm.lua
       -- reads one in its \`location /\` (waf_should_read_body, without its list of paths).
@@ -171,6 +176,25 @@ else
     edge base-log 9604 "$BASE_BIN" "$BASE" logonly
     python3 "$HERE/waf-verdict.py" "$HERE/../modules/cfm_waf/tests/fixtures" 9601 9602 9603 9604 || rc=1
 fi
+
+# Each verdict on a hit was compared with that of the engine's own judge (CFM's cfm_waf_judge.lua; a CFM from
+# before it has none): real requests, through nginx, where the judge's own tests make theirs up. (Not in now-log: a
+# rule of another mode than shipped is not compared.)
+for p in "now 9601" ${BASE:+"base 9602"}; do
+    read -r agree differ failed what < <(exec 3<>"/dev/tcp/127.0.0.1/${p#* }"; printf 'GET /__judge HTTP/1.0\r\n\r\n' >&3; tr -d '\r' <&3 | tail -1) || true
+    case "$agree" in
+        no) echo "the engine's judge, ${p% *}: this CFM does not ask it" ;;
+        none) [ "$WHAT" = speed ] || { echo "waf-bench: ${p% *}: the engine's judge was asked about no hit" >&2; rc=1; } ;;
+        *[!0-9]*|'') echo "waf-bench: ${p% *}: no answer about the engine's judge" >&2; rc=1 ;;
+        *)
+            echo "the engine's judge, ${p% *}: $agree verdicts the same, $differ not, $failed not compared"
+            if [ "$differ$failed" != 00 ]; then
+                echo "waf-bench: ${p% *}: the engine's judge says something else (the last in $what):" >&2
+                grep -ah 'kind=waf_judge_' "$T/${p% *}/logs/e.log" | sed 's/.*kind=/kind=/' | cut -c1-400 | sort | uniq -c | sort -rn | head -20 >&2
+                rc=1
+            fi ;;
+    esac
+done
 
 # An engine that could not answer, or could not count, makes the numbers another thing's.
 # (what=body is no fault here: some recorded bodies are told as unread, so no engine reads them.)
