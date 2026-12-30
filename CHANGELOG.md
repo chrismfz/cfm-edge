@@ -9,6 +9,8 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **cfm-edge makes the line that CFM's daemon gets of each request** (`cfm_log_compare_v1`; NATIVE-LOG.md): CFM's Lua still sends its own, and
+  compares the two. Nothing else changes.
 - **cfm-edge hands uploads to CFM's daemon for their ClamAV scan** (`cfm_upload_v1`; `modules/ngx_cfm/README.md`, "The uploads"): a body
   that nginx wrote to a file gets a second name, no copy, and the visitor waits for nothing. Off until a CFM that
   knows it writes its policy file. About 1,000 bodies and 2 GB may wait for the daemon, no more.

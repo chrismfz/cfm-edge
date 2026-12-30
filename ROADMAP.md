@@ -310,6 +310,9 @@ Lua modules with a copy each): done, on all 8 nodes since 2026-12-29, `NATIVE-TA
 **Native Site Cache** (what may be stored, for how long, and when a copy goes; nginx keeps storing
 it): measured and planned 2026-12-29, `NATIVE-CACHE.md`. Not built.
 
+**Native log line** (the line of each request that CFM's daemon lives on, `log-cfm.lua`): built and compared with the Lua's,
+which is still sent, 2026-12-30, `NATIVE-LOG.md`.
+
 **One status for the native module** (geo, certificates, WAF, body facts: what
 is loaded, memory, errors, fallbacks; an admin-only endpoint, later a card in
 cfm-admin): asked for by the operator 2026-12-24, design in `NATIVE-GEO.md`
