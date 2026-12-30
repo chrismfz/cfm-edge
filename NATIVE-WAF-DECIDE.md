@@ -85,7 +85,7 @@ questions are asked through its caller, so that a test can answer them and nothi
      it, which is the way back, and go after that.
 
 **Not here: the excludes.** They have a matcher, a scope, an expiry and a writer of their own; the judge gets their result
-from the Lua. Their plan comes next. With it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
+from the Lua. Their plan is `NATIVE-WAF-EXCLUDES.md`. With it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
 file; the known list of its keys is `Node::set`.
 
 ## What can go wrong

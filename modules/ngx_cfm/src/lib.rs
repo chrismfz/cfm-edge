@@ -82,6 +82,7 @@ mod tables;
 mod watch;
 mod waf;
 mod waf_body;
+mod waf_excludes;
 mod waf_judge;
 mod waf_rate;
 mod waf_request;
@@ -351,7 +352,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 16] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 17] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -400,6 +401,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 16] = [
         name: ngx_string!("cfm_tables"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(tables::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_waf_excludes"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(waf_excludes::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -652,6 +661,12 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         _ => {
             ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_cache_policy not started: nothing is said of the Site Cache");
         }
+    }
+    if let Some(m) = mcf.filter(|m| m.waf_excludes.configured() && worker) {
+        // SAFETY: a worker with its live cycle
+        unsafe { waf_excludes::init_worker(cycle, &m.waf_excludes) };
+    } else {
+        ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_waf_excludes not started: nothing is said of what CFM excludes from its WAF");
     }
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection

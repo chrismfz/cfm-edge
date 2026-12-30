@@ -181,6 +181,7 @@ pub struct MainConf {
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
     pub cache: crate::watch::Conf,
+    pub waf_excludes: crate::watch::Conf,
     /// `cfm_cache_keep on|off`, unset (off) when absent
     pub cache_keep: ngx::ffi::ngx_flag_t,
     /// `cfm_cache_hide_consent on|off`, unset (off) when absent
@@ -219,6 +220,7 @@ impl Default for MainConf {
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),
+            waf_excludes: Default::default(),
             cache_keep: crate::UNSET,
             cache_hide: crate::UNSET,
             fp: -1,

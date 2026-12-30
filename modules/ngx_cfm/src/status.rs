@@ -3,7 +3,7 @@
 //! address of its admin, and CFM looks for the name in the binary to know
 //! that `cfm_geo_table` and its status are there.
 //!
-//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"clear":{"guard":true},"tables":{...},"cache":{...},"waf":{"rate_lost":0},"throttle":{...},"log":{...},"uploads":{...},"flow":{...}}`. A part that has no status
+//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"clear":{"guard":true},"tables":{...},"cache":{...},"waf_excludes":{...},"waf":{"rate_lost":0},"throttle":{...},"log":{...},"uploads":{...},"flow":{...}}`. A part that has no status
 //! (`certs`, `body`; `waf` without `cfm_waf_rules`) is not in it: absent is "not reported", never "off". It holds
 //! counts, times, sizes, a path and reasons, nothing of any visitor. It reads
 //! the shared memory without a lock and walks over no table.
@@ -59,6 +59,8 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     if o.pop() == Some('}') {
         let _ = write!(o, r#","keep":{},"hide_consent":{}}}"#, crate::cache::keeps(), crate::cache::hides());
     }
+    o.push_str(r#","waf_excludes":"#);
+    crate::waf_excludes::status(&mut o);
     if let Some(n) = crate::waf_rate::WAF.lost() {
         let _ = write!(o, r#","waf":{{"rate_lost":{n}}}"#);
     }

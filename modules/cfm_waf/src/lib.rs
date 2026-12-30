@@ -21,6 +21,7 @@ pub mod checks;
 pub mod client;
 mod customizer;
 pub mod entities;
+pub mod excludes;
 mod facts;
 pub mod fields;
 pub mod files;

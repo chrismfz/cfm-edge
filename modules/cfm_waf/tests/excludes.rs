@@ -1,0 +1,264 @@
+//! The excludes against the daemon's own answers. `tests/excludes/` is CFM's `scripts/tests/fixtures/waf_exclude*`
+//! (`make test-rust` compares them); `CFM_EXCLUDES=<dir>` has more of the same kind, from CFM's
+//! `CFM_EXCLUDES_OUT=<dir> go test ./internal/webdetector -run TestEdgeExcludesFixture`.
+
+use cfm_waf::excludes::{Client, Excludes, Said, lower};
+use cfm_waf::sha256;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/excludes/");
+
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(name).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+struct Who(Option<[u8; 2]>, Option<u32>, usize);
+
+impl Client for Who {
+    fn country(&mut self) -> Option<[u8; 2]> {
+        self.2 += 1;
+        self.0
+    }
+    fn network(&mut self) -> Option<u32> {
+        self.2 += 1;
+        self.1
+    }
+}
+
+fn nobody() -> Who {
+    Who(None, None, 0)
+}
+
+fn unescape(s: &[u8]) -> Vec<u8> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < s.len() {
+        if s[i] == b'%' {
+            out.push(u8::from_str_radix(core::str::from_utf8(&s[i + 1..i + 3]).unwrap(), 16).unwrap());
+            i += 3;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn file(rows: &str) -> Vec<u8> {
+    let sum = sha256::hex(&sha256::digest(format!("3 5\n{rows}").as_bytes()));
+    format!("CFMEXCL1 3 5 {sum}\n{rows}").into_bytes()
+}
+
+fn of(rows: &str) -> Excludes {
+    Excludes::open(&file(rows)).unwrap()
+}
+
+fn escape(s: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._~/-*?".contains(&b);
+    s.bytes().map(|b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn runs(rules: &[u32]) -> Said {
+    Said::Runs { critical: false, rules: rules.to_vec() }
+}
+
+/// The daemon's file and its answers. Returns how many.
+fn as_the_daemon(policy: &str, asks: &str) -> usize {
+    let x = Excludes::open(&read(policy)).unwrap_or_else(|e| panic!("{policy}: {e}"));
+    assert_eq!(x.counts()[3], 0, "{policy}: entries left out");
+    let asks = read(asks);
+    let mut n = 0;
+    for line in asks.split(|c| *c == b'\n').filter(|l| !l.is_empty()) {
+        let f: Vec<&[u8]> = line.split(|c| *c == b'\t').collect();
+        let cc = <[u8; 2]>::try_from(f[2]).ok();
+        let asn = core::str::from_utf8(f[3]).unwrap().parse().ok();
+        let said = match x.ask(&unescape(f[0]), &unescape(f[1]), 1_798_000_000, &mut Who(cc, asn, 0)) {
+            Said::All => "all".to_string(),
+            Said::Runs { critical, rules } => {
+                let l: Vec<String> = rules.iter().map(u32::to_string).collect();
+                l.join(",") + if critical { "+critical" } else { "" }
+            }
+        };
+        assert_eq!(said.as_bytes(), f[4], "{policy}: {}", String::from_utf8_lossy(line));
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn what_the_daemon_says() {
+    assert!(as_the_daemon(&format!("{DIR}waf_excludes.policy"), &format!("{DIR}waf_excludes.asks")) >= 700);
+    if let Ok(dir) = std::env::var("CFM_EXCLUDES") {
+        let (mut files, mut n) = (0, 0);
+        for i in 0.. {
+            let p = format!("{dir}/{i}.policy");
+            if !std::path::Path::new(&p).exists() {
+                break;
+            }
+            n += as_the_daemon(&p, &format!("{dir}/{i}.asks"));
+            files += 1;
+        }
+        println!("{files} lists, {n} questions");
+        assert!(files > 0);
+    }
+}
+
+#[test]
+fn values() {
+    let mut n = 0;
+    for line in String::from_utf8(read(&format!("{DIR}waf_exclude_value.txt"))).unwrap().lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        let x = of(&format!("e {} all 0 0 0 0 0 {}\nend 1\n", f[0], escape(f[1])));
+        let asked = unescape(f[2].as_bytes());
+        let said = if f[0] == "host" { x.ask(&asked, b"/", 0, &mut nobody()) } else { x.ask(b"h.example", &asked, 0, &mut nobody()) };
+        assert_eq!(said == Said::All, f[3] == "1", "{line}");
+        n += 1;
+    }
+    assert!(n >= 70);
+}
+
+#[test]
+fn scopes_and_clients() {
+    let mut n = 0;
+    for line in String::from_utf8(read(&format!("{DIR}waf_exclude_scope.txt"))).unwrap().lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let scope: Vec<&str> = if f[0] == "-" { vec![] } else { f[0].split(',').collect() };
+        let lines: String = scope.iter().map(|h| format!("s {}\n", escape(h))).collect();
+        let x = of(&format!("e path all 0 0 {} 0 0 /import/\n{lines}end 1\n", scope.len()));
+        assert_eq!(x.ask(f[1].as_bytes(), b"/import/x", 0, &mut nobody()) == Said::All, f[2] == "1", "{line}");
+        n += 1;
+    }
+    assert!(n >= 40);
+    n = 0;
+    for line in String::from_utf8(read(&format!("{DIR}waf_exclude_client.txt"))).unwrap().lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let list = |s: &str| -> Vec<String> { if s == "-" { vec![] } else { s.split(',').map(String::from).collect() } };
+        let (cc, asn) = (list(f[0]), list(f[1]));
+        let lines: String = cc.iter().map(|c| format!("c {c}\n")).chain(asn.iter().map(|a| format!("n {a}\n"))).collect();
+        let x = of(&format!("e path rules 0 1 0 {} {} /\nr 402\n{lines}end 1\n", cc.len(), asn.len()));
+        // (an ASN of 0 is no record: not known)
+        let mut who = Who(f[2].as_bytes().try_into().ok(), f[3].parse().ok(), 0);
+        assert_eq!(x.ask(b"a.gr", b"/x", 0, &mut who) == runs(&[402]), f[4] == "1", "{line}");
+        n += 1;
+    }
+    assert!(n >= 18);
+}
+
+/// An entry this build cannot read whole is left out, and the others stay.
+#[test]
+fn in_doubt_the_rule_runs() {
+    let good = "e path rules 0 1 0 0 0 /good\nr 404\n";
+    for bad in [
+        "e path rules 0 1 0 0 0 /x\nr 402\nz 1\n",        // a letter of a newer daemon
+        "e path rules 0 0 0 0 0 /x\n",                    // rules, and none named
+        "e path rules 0 2 0 0 0 /x\nr 402\n",             // one line lost
+        "e path all 0 0 1 0 0 /x\n",                      // its scope lost: not one for every host
+        "e path all 0 0 0 0 0 /x\ns a.gr\n",              // or not announced
+        "e path all 0 0 0 1 0 /x\nc GR\n",                // the whole WAF for some clients
+        "e path critical 0 0 0 0 1 /x\nn 6799\n",
+        "e path rules 0 1 0 1 0 /x\nr 402\nc gr\n",
+        "e path rules 0 1 0 0 1 /x\nr 402\nn 0\n",
+        "e path rules 0 1 0 0 0 /x\nr x\n",
+        "e path all 0 1 0 0 0 /x\nr 402\n",
+        "e path most 0 0 0 0 0 /x\n",
+        "e port all 0 0 0 0 0 443\n",
+        "e path all 0 0 0 0 0 x\n",
+        "e path all 0 0 0 0 0 /x%2\n",
+        "e path all 0 0 0 0 0 /x[1]\n",
+        "e path all -1 0 0 0 0 /x\n",
+        "e path all 0 0 0 0 0 0 /x\n",
+        "e path all 0 0 0 0 0 \n",
+    ] {
+        for rows in [format!("{bad}{good}end 2\n"), format!("{good}{bad}end 2\n")] {
+            let x = of(&rows);
+            assert_eq!(x.counts(), [0, 0, 1, 1], "{rows}");
+            assert_eq!(x.ask(b"a.gr", b"/x", 0, &mut Who(Some(*b"GR"), Some(6799), 0)), runs(&[]), "{rows}");
+            assert_eq!(x.ask(b"a.gr", b"/good", 0, &mut nobody()), runs(&[404]), "{rows}");
+        }
+    }
+    // one host of a scope that cannot be read: the others stay; none left: no host
+    let x = of("e path all 0 0 2 0 0 /x\ns %zz\ns a.gr\ne path all 0 0 1 0 0 /y\ns %zz\nend 2\n");
+    assert_eq!((x.ask(b"a.gr", b"/x", 0, &mut nobody()), x.ask(b"b.gr", b"/x", 0, &mut nobody())), (Said::All, runs(&[])));
+    assert_eq!(x.ask(b"a.gr", b"/y", 0, &mut nobody()), runs(&[]));
+}
+
+#[test]
+fn a_file_that_is_not_whole() {
+    let rows = "e path all 0 0 0 0 0 /x\nend 1\n";
+    let whole = file(rows);
+    assert!(Excludes::open(&whole).is_ok());
+    for i in 0..whole.len() {
+        assert!(Excludes::open(&whole[..i]).is_err(), "cut at {i}");
+        let mut b = whole.clone();
+        b[i] ^= 1;
+        assert!(Excludes::open(&b).is_err(), "changed at {i}");
+    }
+    for bad in ["", "end 1\n", "e path all 0 0 0 0 0 /x\n", "end 0\nend 0\n", "r 402\nend 0\n", "e path all 0 0 0 0 0 /x\nhello\nend 1\n", "end 0"] {
+        assert!(Excludes::open(&file(bad)).is_err(), "{bad:?}");
+    }
+    let none = of("end 0\n");
+    assert_eq!((none.seq(), none.written(), none.counts()), (3, 5, [0; 4]));
+    assert_eq!(none.ask(b"a.gr", b"/", 0, &mut nobody()), runs(&[]));
+}
+
+#[test]
+fn until_and_who() {
+    let x = of("e host rules 100 1 0 0 0 a.gr\nr 402\ne path rules 0 1 0 1 1 /api/\nr 201\nc GR\nn 6799\nend 2\n");
+    assert_eq!(x.ask(b"a.gr", b"/", 99, &mut nobody()), runs(&[402]));
+    assert_eq!(x.ask(b"a.gr", b"/", 100, &mut nobody()), runs(&[]));
+    // nobody is looked up for a request that no such entry is about
+    let mut who = Who(Some(*b"GR"), Some(6799), 0);
+    assert_eq!((x.ask(b"b.gr", b"/x", 0, &mut who), who.2), (runs(&[]), 0));
+    assert_eq!((x.ask(b"b.gr", b"/api/x", 0, &mut who), who.2), (runs(&[201]), 2));
+    // the whole WAF before the rest, and critical next to rules
+    let x = of("e host rules 0 2 0 0 0 a.gr\nr 402\nr 201\ne host critical 0 0 0 0 0 a.gr\ne path all 0 0 0 0 0 /off\ne path rules 0 1 0 0 0 /\nr 402\nend 4\n");
+    assert_eq!(x.ask(b"www.a.gr", b"/", 0, &mut nobody()), Said::Runs { critical: true, rules: vec![201, 402] });
+    assert_eq!(x.ask(b"a.gr", b"/off", 0, &mut nobody()), Said::All);
+    assert_eq!((x.ask(b"", b"/off", 0, &mut nobody()), x.ask(b"a.gr", b"", 0, &mut nobody())), (runs(&[]), runs(&[])));
+}
+
+#[test]
+fn letters() {
+    for (a, b) in [("ΚΑΤΑΛΟΓΟΣ", "καταλογοσ"), ("İx", "ix"), ("É\u{212a}", "ék"), ("ẞ", "ß"), ("abC", "abc")] {
+        assert_eq!(lower(a.as_bytes()), b.as_bytes(), "{a}");
+    }
+    assert_eq!(lower(b"\xe9A\xce\xc3\x89"), b"\xe9a\xce\xc3\xa9");
+}
+
+/// A list as long as the daemon writes one costs a request about what a short one does, and a hostile
+/// pattern no more than the product of the two lengths.
+#[test]
+fn many_and_long() {
+    let rows: String = (0..2000).map(|i| match i % 3 {
+        0 => format!("e host critical 0 0 1 0 0 s{i}.gr\ns s{i}.gr\n"),
+        _ => format!("e path rules 0 1 1 0 0 /folder{i}/x\nr 402\ns s{i}.gr\n"),
+    }).collect();
+    let x = of(&format!("{rows}end 2000\n"));
+    // and as the owners of the sites write them, all on the same path
+    let same: String = (0..2000).map(|i| format!("e path rules 0 1 2 0 0 /wp-admin/admin-ajax.php\nr 402\ns s{i}.gr\ns www.s{i}.gr\n")).collect();
+    let y = of(&format!("{same}end 2000\n"));
+    for (what, x, path) in [("each its own folder", &x, &b"/product/some-thing/x"[..]), ("the same path", &y, b"/wp-admin/admin-ajax.php")] {
+        let t = std::time::Instant::now();
+        for _ in 0..20_000 {
+            assert_eq!(x.ask(b"www.some-shop.gr", path, 0, &mut nobody()), runs(&[]));
+        }
+        let each = t.elapsed().as_nanos() / 20_000;
+        println!("2,000 entries, {what}, none matches: {each} ns a request");
+        assert!(each < 20_000, "{each} ns");
+    }
+    assert_eq!(y.ask(b"WWW.s7.gr", b"/wp-admin/admin-ajax.php", 0, &mut nobody()), runs(&[402]));
+    assert_eq!(y.ask(b"x.s7.gr", b"/wp-admin/admin-ajax.php", 0, &mut nobody()), runs(&[]));
+    let x = of(&format!("e path all 0 0 0 0 0 /{}b\nend 1\n", "a*".repeat(500)));
+    let t = std::time::Instant::now();
+    let long = [b"/".to_vec(), b"a".repeat(8000)].concat();
+    assert_eq!(x.ask(b"a.gr", &long, 0, &mut nobody()), runs(&[]));
+    println!("a hostile pattern: {:?}", t.elapsed());
+    assert!(t.elapsed().as_secs() < 2);
+}

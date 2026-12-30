@@ -1140,6 +1140,21 @@ unsafe fn told<'a>(w: &Worker, r: *mut ngx_http_request_t) -> Option<&'a Told> {
     }
 }
 
+/// The country and the network of the request's own client; None where they are not reported or there is no record.
+///
+/// # Safety
+/// A live request.
+pub unsafe fn of_client(r: *mut ngx_http_request_t) -> (Option<[u8; 2]>, Option<u32>) {
+    // SAFETY: as in `variable`
+    unsafe {
+        let w = ptr::addr_of!(WORKER).read();
+        let Some(t) = (if w.is_null() { None } else { told(&*w, r) }) else { return (None, None) };
+        let text = |i: usize| &t.text[i][..t.len[i].into()];
+        let country = text(0).try_into().ok().filter(|c| c != b"--");
+        (country, core::str::from_utf8(text(1)).ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0))
+    }
+}
+
 impl Told {
     fn new(who: Address, a: Answer) -> Told {
         let mut t = Told { mark: 0, who, len: [0; 2], text: [[0; 10]; 2] };
