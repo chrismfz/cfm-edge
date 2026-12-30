@@ -1,0 +1,1445 @@
+//! What is done with a request's hits (NATIVE-WAF-DECIDE.md): which count here, what each
+//! asks for, which is the headline. CFM's `check()` (configs/lua/cfm_waf.lua) decides;
+//! this is its twin, and tests/judge.rs compares the two.
+//!
+//! The rules are gone through by their place (`cfm.pos` of the rules file). A block ends
+//! it, but for what stands at the end; a block whose ban is held waits until the rules
+//! that ban have spoken, or it would be the headline in front of them and nobody would be
+//! banned. A rule that is like the others has its reason in the file (`cfm.say`); one that
+//! is not has a function here.
+use crate::json::Value;
+use crate::request::Asked;
+use crate::rules::{escape, first_header, ENGINE};
+use crate::tf::lua_space;
+use crate::Hit;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::net::Ipv4Addr;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    #[default]
+    Disabled,
+    Logonly,
+    Challenge,
+    ChallengeV2,
+    ChallengeClick,
+    Block,
+}
+
+impl Mode {
+    const ALL: [(&'static str, Mode); 6] = [
+        ("disabled", Mode::Disabled),
+        ("logonly", Mode::Logonly),
+        ("challenge", Mode::Challenge),
+        ("challenge_v2", Mode::ChallengeV2),
+        ("challenge_click", Mode::ChallengeClick),
+        ("block", Mode::Block),
+    ];
+
+    pub fn of(s: &str) -> Option<Mode> {
+        Mode::ALL.iter().find(|(n, _)| *n == s).map(|(_, m)| *m)
+    }
+
+    pub fn name(self) -> &'static str {
+        Mode::ALL[self as usize].0
+    }
+
+    fn challenges(self) -> bool {
+        self > Mode::Logonly && self < Mode::Block
+    }
+}
+
+/// Where the late rules begin: those whose block does not ban, but for a few that never
+/// meet one. A rule that bans belongs in front.
+pub const LATE: u32 = 5000;
+/// Where a held block that waited is recorded.
+const WAITED: u32 = 6000;
+/// From here on a rule is asked behind a block too.
+pub const LAST: u32 = 9000;
+/// The hits that were kept for the end, in this order, behind 334 to 336.
+const KEPT: u32 = 9500;
+/// The last of a block that waits.
+const WAITED_LAST: u32 = 9700;
+/// The second look at a longer body.
+const WIDER: u32 = 9750;
+/// 605 in the path.
+const CRLF_PATH: u32 = 9850;
+/// Of a rule without a place: the last of those that ban, or of all that may block.
+const NO_PLACE: u32 = LATE - 1;
+const NO_PLACE_HELD: u32 = LAST - 1;
+
+/// How a rule is judged, from the rules file.
+#[derive(Clone, Debug)]
+struct Judged {
+    id: u32,
+    pos: u32,
+    /// the file says where
+    placed: bool,
+    family: String,
+    mode: Mode,
+    modes: Vec<(String, Mode)>,
+    hold: bool,
+    /// by tag (`*`: of any other); without one, family and tag
+    say: Vec<(String, String)>,
+    /// it stands down where an installer uploads its archive
+    not_on_installer: bool,
+    on_body: bool,
+}
+
+const JETPACK: [([u8; 4], u32); 8] = [
+    ([122, 248, 245, 244], 32),
+    ([54, 217, 201, 243], 32),
+    ([54, 232, 116, 4], 32),
+    ([192, 0, 80, 0], 20),
+    ([192, 0, 96, 0], 20),
+    ([192, 0, 112, 0], 20),
+    ([195, 234, 108, 0], 22),
+    ([192, 0, 64, 0], 18),
+];
+
+/// What a node sets for itself.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub modes: HashMap<u32, Mode>,
+    pub block_ttl: u32,
+    pub default_ttl: u32,
+    /// `auth_ttl_sec`: 501
+    pub login_ttl: u32,
+    /// `auth_wp_login_head_ttl_sec`, `auth_wp_login_noua_ttl_sec`: 502
+    pub head_ttl: u32,
+    pub no_ua_ttl: u32,
+    /// `auth_xmlrpc_multicall_ttl_sec`, `auth_xmlrpc_pingback_ttl_sec`, `xmlrpc_post_ttl_sec`
+    pub multicall_ttl: u32,
+    pub pingback_ttl: u32,
+    pub xmlrpc_ttl: u32,
+    pub bad_ua_min_score: u32,
+    /// the most that rule 501 does to a client without a proxy in front
+    pub login_direct: Mode,
+    /// the most that rule 416 does in a multipart body
+    pub php_multipart: Mode,
+    /// where Jetpack calls from: a network and its bits
+    pub jetpack: Vec<(Ipv4Addr, u32)>,
+}
+
+impl Default for Node {
+    fn default() -> Node {
+        Node {
+            modes: HashMap::new(),
+            block_ttl: 10,
+            default_ttl: 600,
+            login_ttl: 600,
+            head_ttl: 600,
+            no_ua_ttl: 600,
+            multicall_ttl: 1800,
+            pingback_ttl: 1800,
+            xmlrpc_ttl: 1800,
+            bad_ua_min_score: 4,
+            login_direct: Mode::ChallengeV2,
+            php_multipart: Mode::Block,
+            jetpack: JETPACK.iter().map(|(n, bits)| (Ipv4Addr::from(*n), *bits)).collect(),
+        }
+    }
+}
+
+/// What the judge asks its caller for on the way. Asking may count, so each question is
+/// asked where CFM's Lua asks it, and at most once.
+pub trait Host {
+    /// Counts this request for a rule that counts (501, 502, 512); is the client over?
+    fn over(&mut self, id: u32, kind: &str) -> bool;
+    /// The hits in more of the body than the rules read, if there is more.
+    fn wider(&mut self) -> Vec<Hit>;
+    /// The name of the file that a rule's hit is in, at this byte of the body.
+    fn file_name(&mut self, id: u32, at: usize) -> Option<Vec<u8>>;
+    /// The upload is WordPress's own media library's.
+    fn wordpress_media(&mut self) -> bool;
+}
+
+/// The names of the request's host that only the node can tell.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Names {
+    /// one of a panel's proxy subdomains
+    pub panel: bool,
+    /// a panel's web disk, on a node where these names reach the panel
+    pub webdisk: bool,
+}
+
+pub struct Case<'a> {
+    pub asked: &'a Asked<'a>,
+    pub names: Names,
+    /// the hits of the rules on a request, and which could not say
+    pub request: &'a [Hit],
+    pub request_nr: &'a [u32],
+    /// of those on a body, near and past; empty without a body
+    pub body: &'a [Hit],
+    pub body_nr: &'a [u32],
+    /// the rules that the vhost excludes
+    pub skip: &'a HashSet<u32>,
+    /// the site's owner switched the WAF off: named vulnerabilities and webshells only
+    pub critical_only: bool,
+    pub node: &'a Node,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub id: u32,
+    pub action: Mode,
+    pub ttl: u32,
+    pub reason: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verdict {
+    /// in the order they were found
+    pub hits: Vec<Recorded>,
+    /// which of them heads it
+    pub head: Option<usize>,
+    /// What is to be logged of a rule, every time: that a rule logs a client once a minute
+    /// is the caller's.
+    pub evidence: Vec<(u32, Vec<u8>)>,
+}
+
+impl Verdict {
+    pub fn headline(&self) -> Option<&Recorded> {
+        self.head.map(|i| &self.hits[i])
+    }
+}
+
+/// As a line of evidence is logged.
+pub fn evidence_text(v: &[u8]) -> String {
+    let plain = |c: &u8| match c {
+        b'"' | b'\\' => '?',
+        b' '..=b'~' => char::from(*c),
+        _ => '?',
+    };
+    v.iter().take(200).map(plain).collect()
+}
+
+const HIGH_RISK: [&str; 13] = [
+    "WAF_RCE",
+    "WAF_UPLOAD_CONTENT",
+    "WAF_UPLOAD_FNAME",
+    "WAF_UPLOAD_OBFUSCATION",
+    "WAF_CMD_PAYLOAD",
+    "WAF_B64_INJECT",
+    "WAF_SHELLSHOCK",
+    "WAF_PHP_WEBSHELL_BODY",
+    "WAF_WEBSHELL",
+    "WAF_TRAVERSAL",
+    "WAF_XXE",
+    "WAF_CVE",
+    "WAF_BACKDOOR",
+];
+/// Of those families, what says little of a client who solved a challenge.
+const LOW_RISK: [&[u8]; 4] = [
+    b"WAF_CVE:CVE_2026_154967:YOOTHEME:TOKEN",
+    b"WAF_BACKDOOR:NUMERIC_XOR_OBFUSCATION",
+    b"WAF_WEBSHELL:TOOL:adminer.php",
+    b"WAF_WEBSHELL:TOOL:ws.php",
+];
+/// What stays on where a site's owner switched the WAF off.
+const KEPT_FAMILIES: [&str; 3] = ["WAF_CVE", "WAF_WEBSHELL", "WAF_UNREAD"];
+
+fn family_of(reason: &[u8]) -> &[u8] {
+    reason.split(|c| *c == b':').next().unwrap_or_default()
+}
+
+fn among(families: &[&str], reason: &[u8]) -> bool {
+    families.iter().any(|f| f.as_bytes() == family_of(reason))
+}
+
+pub fn high_risk(reason: &[u8]) -> bool {
+    !LOW_RISK.contains(&reason) && among(&HIGH_RISK, reason)
+}
+
+/// Rules of a request that speak of its body: nothing without one.
+const OF_A_BODY: [u32; 3] = [418, 419, 420];
+/// Their time does not follow their mode.
+const DEFAULT_TTL: [u32; 3] = [306, 337, 801];
+/// The first of them that hits is the only one.
+const COMMAND: std::ops::RangeInclusive<u32> = 312..=317;
+/// The rules of 427 and 428's kinds: they say nothing where one of these has.
+const OWNERS: [(&str, &[u32]); 7] = [
+    ("SQL", &[301, 309, 319]),
+    ("LOOKUP", &[328]),
+    ("READ", &[305, 307, 701]),
+    ("SHELL", &[322, 323, 324, 325, 327]),
+    ("PERSIST", &[322, 323, 324, 325, 327]),
+    ("FETCH", &[322, 323, 324, 325, 327]),
+    ("MINER", &[322, 323, 324, 325, 327]),
+];
+const IN_BASE64: [u32; 2] = [304, 338];
+/// Whose code rule 444 found further on, by its tag; 434 of any other.
+const HIDDEN: [(&str, u32); 8] = [
+    ("B64_PHP_OPENER", 438),
+    ("JS_HEX_OPENER", 437),
+    ("CHAR_POOL_BUILDER", 431),
+    ("DECODE_CHAIN", 436),
+    ("NUMERIC_XOR_OBFUSCATION", 439),
+    ("FORM_CHAR_POOL", 431),
+    ("FORM_DECODE_CHAIN", 436),
+    ("FORM_JS_HEX_OPENER", 437),
+];
+const HIDES: [u32; 6] = [431, 434, 436, 437, 438, 439];
+/// The rules on a body that an installer's page does not switch off.
+const ON_INSTALLER: [u32; 5] = [405, 412, 416, 437, 438];
+const UNANSWERED: u32 = 614;
+
+/// What waits, in the order it is recorded.
+#[derive(Default)]
+struct Waiting {
+    oversize: Option<Held>,
+    session: Option<Held>,
+    cookie: Option<Held>,
+    held: Vec<Held>,
+    pingback: Option<Held>,
+    bad_ua: Option<Held>,
+    /// 201's is behind every other block
+    bad_ua_last: bool,
+}
+
+struct Held {
+    id: u32,
+    mode: Mode,
+    ttl: u32,
+    word: Vec<u8>,
+    reason: Vec<u8>,
+}
+
+/// The rules, by their place.
+#[derive(Clone, Debug, Default)]
+pub struct Judge {
+    rules: Vec<Judged>,
+    at: HashMap<u32, usize>,
+    problems: Vec<String>,
+}
+
+fn get<'v>(m: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
+    m.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+impl Judge {
+    /// From the rules of a file whose shape was read already. What this engine does not
+    /// know of a rule costs that rule: without a mode it is none, without a place that it
+    /// understands it stands where a rule without one does. Both are in `problems`, but for
+    /// a rule that says it is for a newer engine: this one asks no such rule.
+    pub fn read(rules: &Value) -> Judge {
+        let mut j = Judge::default();
+        let mut taken = HashMap::new();
+        let list = if let Value::Arr(l) = rules { &l[..] } else { &[] };
+        for r in list {
+            let Value::Obj(r) = r else {
+                j.problems.push("a rule: expected an object".into());
+                continue;
+            };
+            let newer = matches!(get(r, "engine_min"), Some(Value::Int(n)) if *n > i64::from(ENGINE));
+            let mut problems = Vec::new();
+            if let Some(rule) = judged(r, &mut problems) {
+                if rule.placed {
+                    if let Some(other) = taken.insert(rule.pos, rule.id) {
+                        problems.push(format!("cfm.pos: {} is rule {other}'s", rule.pos));
+                    }
+                }
+                if j.at.insert(rule.id, 0).is_none() {
+                    j.rules.push(rule);
+                } else {
+                    problems.push("twice".into());
+                }
+            }
+            if !newer {
+                let id = if let Some(Value::Int(id)) = get(r, "id") { *id } else { 0 };
+                j.problems.extend(problems.into_iter().map(|p| format!("rule {id}: {p}")));
+            }
+        }
+        j.rules.sort_by_key(|r| (r.pos, r.id));
+        j.at = j.rules.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        j
+    }
+
+    /// What of the file this judge could not take as it stands.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    /// The rules as they are asked, for a list that shows a move in a diff.
+    pub fn order(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.rules.iter().map(|r| (r.pos, r.id))
+    }
+
+    fn rule(&self, id: u32) -> Option<&Judged> {
+        self.at.get(&id).map(|i| &self.rules[*i])
+    }
+
+    pub fn judge(&self, case: &Case, host: &mut dyn Host) -> Verdict {
+        let mut run = Run {
+            judge: self,
+            case,
+            host,
+            out: Verdict::default(),
+            top: Mode::Disabled,
+            late: false,
+            waiting: Waiting::default(),
+            tool: None,
+            xor: None,
+            token: None,
+            real_pingback: false,
+        };
+        run.all();
+        run.out
+    }
+}
+
+/// `None`: it cannot be judged at all.
+fn judged(r: &[(String, Value)], problems: &mut Vec<String>) -> Option<Judged> {
+    let text = |v: &Value| if let Value::Str(s) = v { Some(s.to_string()) } else { None };
+    let id = match get(r, "id") {
+        Some(Value::Int(n)) => u32::try_from(*n).ok(),
+        _ => None,
+    };
+    let mode = get(r, "mode").and_then(text).and_then(|m| Mode::of(&m));
+    let family = match get(r, "tags") {
+        Some(Value::Arr(l)) => l.first().and_then(text),
+        _ => None,
+    };
+    let (Some(id), Some(mode), Some(family)) = (id, mode, family) else {
+        problems.push("no id, no mode this engine knows, or no family".into());
+        return None;
+    };
+    let mut modes = Vec::new();
+    if let Some(Value::Obj(by)) = get(r, "modes") {
+        for (tag, m) in by {
+            match text(m).and_then(|m| Mode::of(&m)) {
+                Some(m) => modes.push((tag.to_string(), m)),
+                None => problems.push(format!("modes.{tag}")),
+            }
+        }
+    }
+    let hold = matches!(get(r, "hold"), Some(Value::Bool(true)));
+    let mut j = Judged {
+        id,
+        pos: if hold { NO_PLACE_HELD } else { NO_PLACE },
+        placed: false,
+        family,
+        mode,
+        modes,
+        hold,
+        say: Vec::new(),
+        not_on_installer: false,
+        on_body: get(r, "phase").and_then(text).is_none_or(|p| p == "body") || OF_A_BODY.contains(&id),
+    };
+    let none = Vec::new();
+    let cfm = match get(r, "cfm") {
+        Some(Value::Obj(c)) => c,
+        None => &none,
+        Some(_) => {
+            problems.push("cfm: expected an object".into());
+            &none
+        }
+    };
+    for (key, v) in cfm {
+        match (&key[..], v) {
+            ("pos", Value::Int(n)) if (1..10_000).contains(n) => (j.pos, j.placed) = (*n as u32, true),
+            ("say", Value::Str(s)) => j.say.push(("*".into(), s.to_string())),
+            ("say", Value::Obj(by)) if by.iter().all(|(_, s)| matches!(s, Value::Str(_))) => {
+                j.say.extend(by.iter().filter_map(|(tag, s)| Some((tag.to_string(), text(s)?))));
+            }
+            ("not_on", Value::Str(s)) if &s[..] == "installer" => j.not_on_installer = true,
+            _ => problems.push(format!("cfm.{key}: not in this engine")),
+        }
+    }
+    // its family is who may be banned for it, and what a site's owner cannot switch off
+    let known = j.say.len();
+    j.say.retain(|(_, s)| family_of(s.as_bytes()) == j.family.as_bytes());
+    if j.say.len() < known {
+        problems.push(format!("cfm.say: not of its family {}", j.family));
+    }
+    Some(j)
+}
+
+struct Run<'r, 'a> {
+    judge: &'r Judge,
+    case: &'r Case<'a>,
+    host: &'r mut dyn Host,
+    out: Verdict,
+    top: Mode,
+    late: bool,
+    waiting: Waiting,
+    /// kept for the end: an owner's own tool, mathematics that look like code, a token
+    tool: Option<Held>,
+    xor: Option<Held>,
+    token: Option<Held>,
+    real_pingback: bool,
+}
+
+/// One stop on the way.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stop {
+    Rule(u32),
+    Waited,
+    Kept,
+    WaitedLast,
+    Wider,
+    CrlfPath,
+}
+
+fn lower(b: &[u8]) -> Vec<u8> {
+    b.to_ascii_lowercase()
+}
+
+fn has(b: &[u8], s: &str) -> bool {
+    memchr::memmem::find(b, s.as_bytes()).is_some()
+}
+
+fn join(ids: &[u32]) -> String {
+    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+impl Run<'_, '_> {
+    fn all(&mut self) {
+        let case = self.case;
+        let mut stops = vec![
+            (WAITED, Stop::Waited),
+            (KEPT, Stop::Kept),
+            (WAITED_LAST, Stop::WaitedLast),
+            (WIDER, Stop::Wider),
+        ];
+        let mut seen: Vec<u32> = case.request.iter().chain(case.body).map(|h| h.id).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        for id in seen {
+            if let Some(r) = self.judge.rule(id) {
+                stops.push((r.pos, Stop::Rule(id)));
+            }
+            if id == 605 {
+                stops.push((CRLF_PATH, Stop::CrlfPath));
+            }
+        }
+        stops.sort_unstable();
+        let mut ended = false;
+        for (pos, stop) in stops {
+            if pos < LAST && ended {
+                continue;
+            }
+            self.late |= pos >= LATE && !ended;
+            let blocks = match stop {
+                Stop::Rule(id) => self.rule(id),
+                Stop::Waited => self.waited(),
+                Stop::Kept => self.kept(),
+                Stop::WaitedLast => self.waited_last(),
+                Stop::Wider => self.wider(),
+                Stop::CrlfPath => self.crlf_path(),
+            };
+            ended |= blocks;
+        }
+    }
+
+    // ── What the rules ask of the hits ─────────────────────────────────────
+
+    fn mode(&self, id: u32) -> Mode {
+        let own = self.case.node.modes.get(&id).copied();
+        own.or(self.judge.rule(id).map(|r| r.mode)).unwrap_or_default()
+    }
+
+    fn off(&self, id: u32) -> bool {
+        self.mode(id) == Mode::Disabled
+    }
+
+    fn skipped(&self, id: u32) -> bool {
+        self.case.skip.contains(&id)
+    }
+
+    fn request(&self, id: u32) -> Option<&Hit> {
+        self.case.request.iter().find(|h| h.id == id)
+    }
+
+    fn near(&self, id: u32) -> Option<&Hit> {
+        self.case.body.iter().find(|h| h.id == id && !h.past)
+    }
+
+    fn past(&self, id: u32) -> Option<&Hit> {
+        self.case.body.iter().find(|h| h.id == id && h.past)
+    }
+
+    /// The rule hit, and is not switched off here; an exclude changes nothing.
+    fn spoke(&self, id: u32) -> bool {
+        !self.off(id) && self.request(id).is_some_and(|h| self.word(h).is_some())
+    }
+
+    /// Counts; nobody to count, nobody over.
+    fn over(&mut self, id: u32, kind: &str) -> bool {
+        self.case.asked.client.is_some_and(|c| !c.is_empty()) && self.host.over(id, kind)
+    }
+
+    fn ttl(&self, mode: Mode) -> u32 {
+        if mode == Mode::Block {
+            self.case.node.block_ttl
+        } else {
+            self.case.node.default_ttl
+        }
+    }
+
+    // ── And of the request ─────────────────────────────────────────────────
+
+    fn uri(&self) -> &[u8] {
+        self.case.asked.uri.unwrap_or_default()
+    }
+
+    fn header(&self, name: &str) -> &[u8] {
+        first_header(self.case.asked.headers, name.as_bytes())
+    }
+
+    /// A POST with a body.
+    fn posted(&self) -> bool {
+        self.case.asked.method.eq_ignore_ascii_case(b"post") && self.has_body()
+    }
+
+    fn has_body(&self) -> bool {
+        self.case.asked.body.is_some_and(|b| !b.is_empty())
+    }
+
+    fn body_len(&self) -> usize {
+        self.case.asked.body.map_or(0, <[u8]>::len)
+    }
+
+    /// Where an installer uploads an archive of PHP: its page, or an editor of code.
+    fn installer(&self) -> bool {
+        let uri = lower(self.uri());
+        if uri.starts_with(b"/wp-json/code-snippets/") || uri.starts_with(b"/wp-json/string-locator/") {
+            return true;
+        }
+        if uri != b"/wp-admin/update.php" {
+            return false;
+        }
+        let query = lower(self.case.asked.query.unwrap_or_default());
+        query.split(|c| *c == b'&').any(|p| {
+            [&b"action=upload-plugin"[..], b"action=upload-theme"].iter().any(|a| {
+                p.strip_prefix(*a).is_some_and(|rest| !rest.first().is_some_and(u8::is_ascii_alphanumeric))
+            })
+        })
+    }
+
+    /// A Joomla component's upload of assets, where no PHP belongs.
+    fn asset_upload(&self) -> bool {
+        let mut hay = b"&".to_vec();
+        hay.extend(lower(self.case.asked.query.unwrap_or_default()));
+        hay.push(b'&');
+        hay.extend(lower(self.uri()));
+        let after = |what: &str| {
+            memchr::memmem::find_iter(&hay, what.as_bytes())
+                .filter(|i| *i > 0 && matches!(hay[*i - 1], b'?' | b'&'))
+                .map(|i| hay.get(i + what.len()).copied())
+                .collect::<Vec<_>>()
+        };
+        let named = |c: &Option<u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_');
+        after("option=com_").iter().any(named) && !after("task=asset.upload").is_empty()
+    }
+
+    /// In `/wp-admin/`, and there in one of its two scripts for the public.
+    fn wp_admin(&self) -> (bool, bool) {
+        let admin = self.uri().starts_with(b"/wp-admin/");
+        (admin, admin && (has(self.uri(), "admin-ajax.php") || has(self.uri(), "admin-post.php")))
+    }
+
+    fn logged_in(&self) -> bool {
+        has(&lower(self.case.asked.cookie.unwrap_or_default()), "wordpress_logged_in_")
+    }
+
+    fn webdav(&self) -> bool {
+        has(&lower(self.uri()), "/remote.php/") || self.case.names.webdisk
+    }
+
+    /// `/cpsess<digits>/`
+    fn panel_session(path: &[u8]) -> Option<&[u8]> {
+        let rest = path.strip_prefix(b"/cpsess")?;
+        let n = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        rest.get(n..)?.strip_prefix(b"/").filter(|_| n > 0)
+    }
+
+    /// A panel's own page for a backup: its path names one.
+    fn panel_backup(&self) -> bool {
+        self.uri().strip_prefix(b"/get").is_some_and(|rest| {
+            let name = &rest[..rest.iter().take_while(|c| c.is_ascii_lowercase()).count()];
+            name.ends_with(b"backup") && rest.get(name.len()) == Some(&b'/')
+        })
+    }
+
+    /// Someone in an administrator's page, or with a login: their HTML is their own.
+    fn xss_admin(&self) -> bool {
+        let uri = lower(self.uri());
+        let sent = self.case.asked.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(b"authorization"));
+        self.logged_in()
+            || sent
+            || (has(&uri, "/wp-admin/") && !has(&uri, "/wp-admin/admin-ajax.php") && !has(&uri, "/wp-admin/admin-post.php"))
+            || has(&uri, "/administrator/")
+            || has(&uri, "/site_admin/")
+            || (Self::panel_session(&uri).is_some() && self.case.names.panel)
+    }
+
+    /// The site's own page or program sent it.
+    fn xss_own_client(&self) -> bool {
+        if lower(self.uri()).ends_with(b"/xmlrpc.php") {
+            return true;
+        }
+        let from = |name: &str| url_host(self.header(name));
+        let (referer, origin) = (from("referer"), from("origin"));
+        let mut host = host_of(self.header("host"));
+        if self.header("host").is_empty() {
+            host = host_of(self.case.asked.host.unwrap_or_default());
+        }
+        let same = |of: &Option<Vec<u8>>| of.as_ref().is_some_and(|h| same_site(h, &host));
+        if !host.is_empty() && (same(&referer) || same(&origin)) {
+            return true;
+        }
+        if referer.is_none() && origin.is_none() {
+            let site = lower(self.header("sec-fetch-site"));
+            if site == b"same-origin" || site == b"same-site" {
+                return true;
+            }
+        }
+        self.case.asked.headers.iter().any(|(n, v)| {
+            let n = lower(n);
+            let key = n.ends_with(b"apikey") || n.ends_with(b"api-key");
+            let token = n.starts_with(b"x-") && n.ends_with(b"token") && !has(&n, "csrf") && !has(&n, "xsrf");
+            (has(&n, "signature") || key || token) && v.iter().any(|c| !matches!(c, b' ' | b'\t'))
+        })
+    }
+
+    /// The word for the type of a body that is a PHP file.
+    fn body_class(&self) -> &'static str {
+        let ct = lower(self.header("content-type"));
+        let media = trim(&ct);
+        if ct.is_empty() {
+            "NONE"
+        } else if media.starts_with(b"multipart/") {
+            "MULTIPART"
+        } else {
+            let of = [
+                ("application/octet-stream", "OCTET"),
+                ("x-www-form-urlencoded", "FORM"),
+                ("json", "JSON"),
+                ("xml", "XML"),
+                ("text/", "TEXT"),
+            ];
+            of.iter().find(|(s, _)| has(&ct, s)).map_or("OTHER", |(_, c)| c)
+        }
+    }
+
+    /// Webmail's upload of an attachment, in a panel.
+    fn roundcube_upload(&self) -> bool {
+        let Some(raw) = self.case.asked.raw_uri else {
+            return false;
+        };
+        let path = raw.split(|c| *c == b'?').next().unwrap_or_default();
+        let plain = !path.contains(&b'%')
+            && !has(path, "//")
+            && !path.split(|c| *c == b'/').skip(1).any(|s| s == b"." || s == b"..");
+        Self::panel_session(path).is_some_and(|p| p.starts_with(b"3rdparty/roundcube/"))
+            && plain
+            && self.case.names.panel
+            && self.case.asked.query.unwrap_or_default().split(|c| *c == b'&').any(|p| {
+                p.strip_prefix(b"_action=upload").is_some_and(|rest| rest.first().is_none_or(|c| *c == 0))
+            })
+    }
+
+    // ── A hit's word: its tag as the reason has it ─────────────────────────
+
+    /// `None`: not a hit here.
+    fn word<'h>(&self, h: &'h Hit) -> Option<Cow<'h, [u8]>> {
+        let n = h.number;
+        let with = |sep: &str, more: &[u8]| Some([h.tag.as_bytes(), sep.as_bytes(), more].concat().into());
+        let counted = |sep: &str| with(sep, n.to_string().as_bytes());
+        let tag = Some(Cow::from(h.tag.as_bytes()));
+        let jetpack = || n >= 2 && self.case.asked.client.is_some_and(|c| within(c, &self.case.node.jetpack));
+        match h.id {
+            102 if n > 0 => counted("_"),
+            104 if self.webdav() => None,
+            201 => {
+                let n = if n == 0 { 99 } else { n };
+                (n >= self.case.node.bad_ua_min_score).then(|| [h.tag.as_bytes(), format!(":score={n}").as_bytes()].concat().into())
+            }
+            307 if n == 1 => with("+EXTERNAL", b""),
+            308 => with(":", &h.value[..h.value.len().min(32)]),
+            321 => match h.tag.strip_prefix("PROXY_HDR_SQLI_") {
+                Some(name) if !name.is_empty() => Some(format!("PROXY_HDR_SQLI:{}", name.to_lowercase().replace('_', "-")).into_bytes().into()),
+                _ => tag,
+            },
+            330 if self.xss_admin() || self.xss_own_client() => None,
+            337 if n == 1 => with(":CFW", b""),
+            410 | 413 => with(":", &h.value),
+            447 if self.case.names.webdisk => None,
+            502 if n == 0 => with(":COUNTS", b""),
+            510..=512 if jetpack() => None,
+            511 if n % 2 == 1 => with(":REAL", b""),
+            530 | 531 if n == 1 => with("+IN_APP", b""),
+            604 if h.tag == "CT_CHARSET_BYPASS" => with(":", &h.value[..h.value.len().min(32)]),
+            609 if n > 0 => counted(":"),
+            701 if h.tag == "SSRF_FTP" && self.uri().starts_with(b"/wp-admin/") => None,
+            10011 if n == 1 && !self.off(10042) => None,
+            10032 if n > 0 => counted(":len="),
+            10033 if h.tag == "GARBLED_STOP_TRUNC" => Some(b"GARBLED_STOP:rest=trunc"[..].into()),
+            10033 if n > 0 => counted(":rest="),
+            10042 if h.tag == "OVERSIZE_WP_LOGGED_IN" => Some(b"OVERSIZE:WP_LOGGED_IN"[..].into()),
+            _ => tag,
+        }
+    }
+
+    /// The word of a rule on a body.
+    fn body_word(&mut self, id: u32, tag: &str, at: usize) -> Vec<u8> {
+        match id {
+            403 | 405 => obfuscated(tag).into_bytes(),
+            401 | 414 => {
+                let name = self.host.file_name(id, 0).map_or(Vec::new(), |n| {
+                    let shown = n.iter().map(|c| if c.is_ascii_control() { b'.' } else { *c });
+                    std::iter::once(b':').chain(shown.take(64)).collect()
+                });
+                let kind = tag.strip_prefix("UPLOAD_FNAME_");
+                match kind.filter(|k| !k.is_empty() && k.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')) {
+                    Some(kind) => {
+                        let dot = if ["HTACCESS", "HTPASSWD", "ENV"].contains(&kind) { "." } else { "" };
+                        let kind = kind.to_lowercase().replace('_', ".");
+                        [format!("UPLOAD_FNAME:{dot}{kind}").as_bytes(), &name].concat()
+                    }
+                    None => [tag.as_bytes(), &lower(&name)].concat(),
+                }
+            }
+            415 => {
+                let tag = tag.strip_suffix("_CHANCE").map_or(tag.into(), |t| format!("{t}_DEEP"));
+                let ext = self.extension(id, at);
+                format!("{tag}:{ext}").into_bytes()
+            }
+            _ => tag.into(),
+        }
+    }
+
+    fn extension(&mut self, id: u32, at: usize) -> String {
+        let Some(name) = self.host.file_name(id, at) else {
+            return "-".into();
+        };
+        let name = lower(&name);
+        let n = name.iter().rev().take_while(|c| c.is_ascii_alphanumeric()).count();
+        let dotted = n > 0 && name.len() > n && name[name.len() - n - 1] == b'.';
+        let ext = if dotted { &name[name.len() - n..] } else { b"none" };
+        ext.iter().take(8).map(|c| char::from(*c)).collect()
+    }
+
+    // ── Recording ──────────────────────────────────────────────────────────
+
+    /// The mode of a tag, where the rule has one for it. On a node that set another mode
+    /// for the rule it only softens, and only where it softens the shipped one.
+    fn tag_mode(rule: &Judged, word: &[u8], mode: Mode) -> Mode {
+        let until = |end: &[u8]| &word[..word.iter().position(|c| end.contains(c)).unwrap_or(word.len())];
+        let own = [word, until(b":"), until(b":+")]
+            .iter()
+            .find_map(|w| rule.modes.iter().find(|(t, _)| t.as_bytes() == *w).map(|(_, m)| *m));
+        match own {
+            None => mode,
+            Some(own) if mode == rule.mode || (own <= rule.mode && own < mode) => own,
+            Some(_) => mode,
+        }
+    }
+
+    /// Does it end the check?
+    fn record(&mut self, id: u32, mode: Mode, ttl: u32, word: &[u8], reason: Vec<u8>) -> bool {
+        let (mut mode, mut ttl) = (mode, ttl);
+        if let Some(rule) = self.judge.rule(id) {
+            let own = Self::tag_mode(rule, word, mode);
+            if own != mode {
+                if own == Mode::Block || mode == Mode::Block {
+                    ttl = self.ttl(own);
+                }
+                mode = own;
+            }
+            if mode == Mode::Block && rule.hold && !self.late {
+                self.waiting.held.push(Held { id, mode, ttl, word: word.into(), reason });
+                return false;
+            }
+        }
+        if mode == Mode::Disabled || self.skipped(id) || (self.case.critical_only && !among(&KEPT_FAMILIES, &reason)) {
+            return false;
+        }
+        let before = self.out.headline();
+        // it stands for a rule that could not say; where a client who solved a challenge is
+        // still refused, that is what it is told
+        let stays = id == UNANSWERED && mode < Mode::Block && before.is_some_and(|b| b.action.challenges() && high_risk(&b.reason));
+        self.out.hits.push(Recorded { id, action: mode, ttl, reason });
+        if mode > self.top && !stays {
+            self.top = mode;
+            self.out.head = Some(self.out.hits.len() - 1);
+        }
+        mode == Mode::Block
+    }
+
+    fn record_held(&mut self, h: Held) -> bool {
+        self.record(h.id, h.mode, h.ttl, &h.word, h.reason)
+    }
+
+    /// Its reason, as the file says it.
+    fn reason(&self, id: u32, word: &[u8]) -> Vec<u8> {
+        let Some(rule) = self.judge.rule(id) else {
+            return word.into();
+        };
+        // what is behind a + is for the mode
+        let shown = match id {
+            307 | 530 | 531 => word.split(|c| *c == b'+').next().unwrap_or_default(),
+            _ => word,
+        };
+        let said = rule.say.iter().find(|(t, _)| t.as_bytes() == shown).or_else(|| rule.say.iter().find(|(t, _)| t == "*"));
+        match said {
+            None => [rule.family.as_bytes(), b":", shown].concat(),
+            Some((_, s)) => match s.split_once("{tag}") {
+                None => s.as_bytes().into(),
+                Some((a, b)) => [a.as_bytes(), shown, b.as_bytes()].concat(),
+            },
+        }
+    }
+
+    /// As nearly every rule is recorded.
+    fn plain(&mut self, id: u32, mode: Mode, word: &[u8]) -> bool {
+        if mode == Mode::Disabled {
+            return false;
+        }
+        let ttl = if DEFAULT_TTL.contains(&id) { self.case.node.default_ttl } else { self.ttl(mode) };
+        let reason = self.reason(id, word);
+        self.record(id, mode, ttl, word, reason)
+    }
+
+    fn wait(&self, id: u32, mode: Mode, word: &[u8]) -> Option<Held> {
+        Some(Held { id, mode, ttl: self.ttl(mode), word: word.into(), reason: self.reason(id, word) })
+    }
+
+    fn log(&mut self, id: u32, value: impl Into<Vec<u8>>) {
+        self.out.evidence.push((id, value.into()));
+    }
+
+    // ── The rules ──────────────────────────────────────────────────────────
+
+    fn rule(&mut self, id: u32) -> bool {
+        match id {
+            416 => return self.php_body(),
+            426 => return self.whole_file(),
+            427 | 428 | 441..=443 => return self.whole_body(id),
+            444 => return self.hidden(),
+            614 => return self.unanswered(),
+            _ => {}
+        }
+        let mode = self.mode(id);
+        if mode == Mode::Disabled {
+            return false;
+        }
+        let Some(rule) = self.judge.rule(id) else {
+            return false;
+        };
+        if rule.on_body && (!self.posted() || (rule.not_on_installer && self.installer())) {
+            return false;
+        }
+        if let Some((tag, at)) = self.near(id).map(|h| (h.tag.clone(), h.offset)) {
+            return self.body_rule(id, mode, &tag, at);
+        }
+        let Some(h) = self.request(id) else {
+            return false;
+        };
+        let (tag, value) = (h.tag.clone(), h.value.clone());
+        let Some(word) = self.word(h).map(Cow::into_owned) else {
+            return false;
+        };
+        self.request_rule(id, mode, &tag, &value, &word)
+    }
+
+    fn request_rule(&mut self, id: u32, mode: Mode, tag: &str, value: &[u8], word: &[u8]) -> bool {
+        let case = self.case;
+        match id {
+            // PATH_CONFUSION and NESTED: what a client may do by mistake
+            10011 if tag == "PATH_CONFUSION" || tag == "NESTED" => self.plain(id, Mode::Logonly, word),
+            // the body behind what 10011 reads: nothing where 10011 blocks by itself
+            10042 => {
+                if self.request(10011).is_some_and(|h| self.word(h).is_some()) && self.mode(10011) == Mode::Block {
+                    return false;
+                }
+                let mode = if word == b"OVERSIZE" { mode } else { Mode::Logonly };
+                if mode == Mode::Block {
+                    self.waiting.oversize = self.wait(id, mode, word);
+                    return false;
+                }
+                self.plain(id, mode, word)
+            }
+            10041 if self.request(10039).is_some() => false,
+            10041 if mode == Mode::Block => {
+                self.waiting.session = self.wait(id, mode, word);
+                false
+            }
+            // the token alone runs nothing: kept for the end, or it hides what does
+            10045 if tag == "TOKEN" => {
+                let mode = if mode == Mode::Block { Mode::ChallengeV2 } else { mode };
+                self.token = self.wait(id, mode, word);
+                false
+            }
+            201 => self.bad_ua(mode, word),
+            502 => self.login_checks(mode, tag, word),
+            510 => match tag {
+                "AUTH_WP_XMLRPC_MULTICALL" => {
+                    let reason = self.reason(id, word);
+                    self.record(id, mode, case.node.multicall_ttl, word, reason)
+                }
+                _ => {
+                    self.plain(id, Mode::Logonly, word);
+                    false
+                }
+            },
+            511 if self.request(510).is_some_and(|h| self.word(h).is_some()) => false,
+            511 => self.pingback(mode, word),
+            512 => {
+                if self.real_pingback || case.critical_only || !self.over(id, tag) {
+                    return false;
+                }
+                let reason = self.reason(id, word);
+                self.record(id, mode, case.node.xmlrpc_ttl, word, reason)
+            }
+            501 => self.logins(mode, tag, word),
+            _ if COMMAND.contains(&id) && COMMAND.take_while(|n| *n < id).any(|n| self.request(n).is_some()) => false,
+            333 | 329 => self.php_object(id, mode, word),
+            // every mode that refuses is a block: no browser sends these
+            607 if mode > Mode::Logonly => self.plain(id, Mode::Block, word),
+            410 if self.request(413).is_some() => false,
+            // an owner's own tool: kept for the end, or it hides what is none
+            410 if tag == "TOOL" => {
+                self.tool = self.wait(id, mode, word);
+                false
+            }
+            10018 if self.request(10020).is_some() => false,
+            10028 if tag == "FILE_INFO_ELSEWHERE" => self.plain(id, Mode::Logonly, word),
+            10034 | 10036 => {
+                if !self.skipped(id) && tag != "OVERSIZE" {
+                    let label: &[u8] = if id == 10036 { b"callback=" } else { b"" };
+                    self.log(id, [label, value].concat());
+                }
+                let mode = if id == 10036 && tag.ends_with("_HOOK") { Mode::Logonly } else { mode };
+                self.plain(id, mode, word)
+            }
+            // read further than the rules on a body: only what was read whole refuses
+            418 => {
+                let sure = tag.starts_with("PAST_") && tag.ends_with("_FILE") && !tag.contains("_SG_");
+                self.plain(id, if sure { mode } else { Mode::Logonly }, word)
+            }
+            531 if self.spoke(530) && !self.skipped(530) => false,
+            605 if tag == "CRLF_PATH" => false,
+            613 if self.off(604) || self.skipped(604) => false,
+            _ => self.plain(id, mode, word),
+        }
+    }
+
+    fn body_rule(&mut self, id: u32, mode: Mode, tag: &str, at: usize) -> bool {
+        let mode = match id {
+            // an administrator's own editor: theirs once they solved a challenge
+            404 if mode == Mode::Block && has(self.uri(), "/wp-admin/") && self.logged_in() => Mode::ChallengeV2,
+            414 if !self.asset_upload() => return false,
+            415 if tag == "UPLOAD_PHP_TAG_CHANCE" && (self.roundcube_upload() || self.host.wordpress_media()) => return false,
+            // 404 further on, by the same count
+            417 if self.near(404).is_some() && !self.off(404) => return false,
+            437 if self.near(438).is_some() => return false,
+            437 | 438 => match self.wp_admin() {
+                (true, false) => return false,
+                (true, true) if id == 437 => return false,
+                (true, true) => Mode::Logonly,
+                _ => mode,
+            },
+            _ => mode,
+        };
+        if id == 439 {
+            // a member's mathematics can look like it: kept for the end
+            self.xor = self.wait(id, mode, tag.as_bytes());
+            return false;
+        }
+        let word = self.body_word(id, tag, at);
+        self.plain(id, mode, &word)
+    }
+
+    fn bad_ua(&mut self, mode: Mode, word: &[u8]) -> bool {
+        let score = word.rsplit(|c| *c == b'=').next().and_then(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok());
+        let sure = score.is_some_and(|n| n >= 99);
+        let tag = &word[..word.iter().rposition(|c| *c == b':').unwrap_or(word.len())];
+        let secret = has(tag, "URI_") && !self.case.asked.body_unread && Self::panel_session(self.uri()).is_none() && !self.panel_backup();
+        if (sure || secret) && mode != Mode::Logonly || mode == Mode::Block {
+            self.waiting.bad_ua = self.wait(201, Mode::Block, word);
+            self.waiting.bad_ua_last = !sure && mode != Mode::Block;
+            return false;
+        }
+        self.plain(201, mode, word)
+    }
+
+    fn login_checks(&mut self, mode: Mode, tag: &str, word: &[u8]) -> bool {
+        let mut ttl = self.case.node.no_ua_ttl;
+        if tag == "AUTH_WP_LOGIN_HEAD" {
+            ttl = self.case.node.head_ttl;
+            let over = !self.case.critical_only && self.over(502, tag);
+            if !over && word.ends_with(b":COUNTS") {
+                return false;
+            }
+        }
+        let reason = self.reason(502, tag.as_bytes());
+        self.record(502, mode, ttl, tag.as_bytes(), reason)
+    }
+
+    fn logins(&mut self, mode: Mode, tag: &str, word: &[u8]) -> bool {
+        let q = self.case.asked;
+        if q.body_unread {
+            return false;
+        }
+        let peer = q.peer.unwrap_or_default();
+        let direct = peer.is_empty() || q.client.unwrap_or_default() == peer;
+        let mode = if direct { mode.min(self.case.node.login_direct) } else { mode };
+        if mode == Mode::Disabled || self.case.critical_only || !self.over(501, tag) {
+            return false;
+        }
+        let reason = self.reason(501, word);
+        self.record(501, mode, self.case.node.login_ttl, word, reason)
+    }
+
+    fn pingback(&mut self, mode: Mode, word: &[u8]) -> bool {
+        let tag = word.strip_suffix(b":REAL").unwrap_or(word);
+        let excluded = self.case.critical_only || self.skipped(511);
+        let mut ttl = self.case.node.pingback_ttl;
+        // the call WordPress makes: a short ban, and 512 does not count it
+        if tag != word && !excluded && mode > Mode::Logonly {
+            ttl = self.case.node.block_ttl;
+            self.real_pingback = true;
+        }
+        let reason = self.reason(511, tag);
+        if mode == Mode::Block {
+            self.waiting.pingback = Some(Held { id: 511, mode, ttl, word: tag.into(), reason });
+        } else {
+            self.record(511, mode, ttl, tag, reason);
+        }
+        false
+    }
+
+    /// 333 is 329 with a login's cookie: never stronger than it, and off with it.
+    fn php_object(&mut self, id: u32, mode: Mode, word: &[u8]) -> bool {
+        if id == 329 {
+            return self.request(333).is_none() && self.plain(id, mode, word);
+        }
+        let mode = if self.skipped(329) { Mode::Disabled } else { mode.min(self.mode(329)) };
+        if mode != Mode::Disabled {
+            self.waiting.cookie = self.wait(id, mode, word);
+        }
+        false
+    }
+
+    fn php_body(&mut self) -> bool {
+        let method = lower(self.case.asked.method);
+        let put = (method == b"put" || method == b"patch") && !self.webdav();
+        let Some(h) = self.near(416).filter(|_| self.has_body() && (method == b"post" || put)) else {
+            return false;
+        };
+        let class = self.body_class();
+        let word = format!("{}_{class}", h.tag);
+        let mut mode = self.mode(416);
+        if class == "MULTIPART" {
+            mode = mode.min(self.case.node.php_multipart);
+        }
+        self.plain(416, mode, word.as_bytes())
+    }
+
+    fn whole_file(&mut self) -> bool {
+        const ID: u32 = 426;
+        let mode = self.mode(ID);
+        let near = self.near(ID).is_some();
+        let Some(h) = self.near(ID).or(self.past(ID)) else {
+            return false;
+        };
+        let (tag, at, key) = (h.tag.clone(), h.offset, part(h));
+        if mode == Mode::Disabled || !self.posted() || self.installer() {
+            return false;
+        }
+        if !self.case.critical_only && !self.skipped(ID) {
+            let value = if near { format!("ext={}", self.extension(ID, at)) } else { format!("o={at} part={key}") };
+            self.log(ID, value);
+        }
+        self.plain(ID, mode, format!("{tag}{}", if near { "" } else { "_PAST" }).as_bytes())
+    }
+
+    /// The whole of a body, searched for what other rules look for in its start: nothing
+    /// where one of them has spoken.
+    fn whole_body(&mut self, id: u32) -> bool {
+        let mode = self.mode(id);
+        if mode == Mode::Disabled || !self.posted() || self.installer() || self.case.critical_only || self.skipped(id) {
+            return false;
+        }
+        let padded = id < 441;
+        let owned = |tag: &str| {
+            let owners = if padded { OWNERS.iter().find(|(k, _)| *k == tag).map_or(&[][..], |(_, o)| o) } else { &IN_BASE64 };
+            owners.iter().any(|o| self.spoke(*o))
+        };
+        let near = self.near(id).filter(|h| h.tag != "SQLI" && h.tag != "XSS" && !owned(&h.tag));
+        let past = self.past(id).filter(|h| h.tag != "XSS" || !(self.xss_admin() || self.xss_own_client()));
+        let Some(h) = near.or(past) else {
+            return false;
+        };
+        let word = format!("{}{}", h.tag, if near.is_some() { "" } else { "_PAST" });
+        let value = format!("tag={} o={} part={}", h.tag, h.offset, part(h));
+        self.log(id, value);
+        self.plain(id, mode, word.as_bytes())
+    }
+
+    // ── What stands behind a block too ─────────────────────────────────────
+
+    /// The blocks that waited, one by one; the held ones all together.
+    fn waited(&mut self) -> bool {
+        self.late = true;
+        // the first that blocks ends it; those behind it wait on, for the end
+        let h = self.waiting.oversize.take();
+        if self.record_waiting(h) {
+            return true;
+        }
+        let h = self.waiting.session.take();
+        if self.record_waiting(h) {
+            return true;
+        }
+        let h = self.waiting.cookie.take_if(|h| h.mode == Mode::Block);
+        if self.record_waiting(h) || self.held() {
+            return true;
+        }
+        let h = self.waiting.pingback.take();
+        if self.record_waiting(h) {
+            return true;
+        }
+        let last = self.waiting.bad_ua_last;
+        let h = self.waiting.bad_ua.take_if(|_| !last);
+        self.record_waiting(h)
+    }
+
+    fn record_waiting(&mut self, h: Option<Held>) -> bool {
+        h.is_some_and(|h| self.record_held(h))
+    }
+
+    fn held(&mut self) -> bool {
+        let list = std::mem::take(&mut self.waiting.held);
+        self.late = true;
+        list.into_iter().fold(false, |blocks, h| self.record_held(h) | blocks)
+    }
+
+    fn waited_last(&mut self) -> bool {
+        for h in [self.waiting.oversize.take(), self.waiting.session.take()].into_iter().flatten() {
+            self.record_held(h);
+        }
+        self.held();
+        for h in [self.waiting.pingback.take(), self.waiting.bad_ua.take(), self.waiting.cookie.take()].into_iter().flatten() {
+            self.record_held(h);
+        }
+        false
+    }
+
+    fn kept(&mut self) -> bool {
+        for h in [self.tool.take(), self.xor.take(), self.token.take()].into_iter().flatten() {
+            self.record_held(h);
+        }
+        false
+    }
+
+    fn crlf_path(&mut self) -> bool {
+        if self.request(605).is_some_and(|h| h.tag == "CRLF_PATH") && !self.off(605) {
+            self.plain(605, Mode::Logonly, b"CRLF_PATH");
+        }
+        false
+    }
+
+    /// Would this rule do more than log here?
+    fn acts(&self, id: u32) -> bool {
+        let Some(rule) = self.judge.rule(id) else {
+            return false;
+        };
+        let mode = self.mode(id);
+        mode > Mode::Logonly || (mode == rule.mode && mode != Mode::Disabled && rule.modes.iter().any(|(_, m)| *m != Mode::Logonly))
+    }
+
+    /// The rules that could not say, if one of them counts here.
+    fn unread(&self, ids: &[u8], n: usize, nr: &[u32], of_body: bool) -> Option<String> {
+        let digits = ids.split(|c| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+        let mut ids: Vec<u32> = digits.filter_map(|s| std::str::from_utf8(s).ok()?.parse().ok()).collect();
+        if ids.len() < n {
+            ids = nr.to_vec();
+            ids.sort_unstable();
+        }
+        let installer = of_body && self.installer();
+        let counts = |id: &u32| {
+            self.acts(*id)
+                && !self.skipped(*id)
+                && (!self.case.critical_only || self.judge.rule(*id).is_some_and(|r| KEPT_FAMILIES.contains(&&r.family[..])))
+                && (!installer || ON_INSTALLER.contains(id))
+                && (*id != 414 || self.asset_upload())
+        };
+        ids.iter().any(counts).then(|| join(&ids[..ids.len().min(16)]))
+    }
+
+    fn unanswered(&mut self) -> bool {
+        const ID: u32 = UNANSWERED;
+        let mode = self.mode(ID);
+        if mode == Mode::Disabled || self.skipped(ID) {
+            return false;
+        }
+        let request = self.request(ID).map(|h| (h.tag.clone(), self.unread(&h.value, h.number as usize, self.case.request_nr, false)));
+        let mut body = None;
+        if let Some(h) = self.near(ID).filter(|_| self.has_body()) {
+            let key = h.key.clone().unwrap_or_default();
+            if h.tag == "BODY" && (self.skipped(420) || self.off(420)) {
+                // a body in pieces that contradict each other is what 420 refuses, and its
+                // site let that go
+                let rules: Vec<u8> = part(h).bytes().map(|c| if c == b'.' { b',' } else { c }).collect();
+                self.log(ID, [&b"tag=BODY rules="[..], &rules, b" let_go=420"].concat());
+            } else {
+                body = Some((h.tag.clone(), self.unread(&key, h.offset, self.case.body_nr, true)));
+            }
+        }
+        for (tag, rules) in [request, body].into_iter().flatten() {
+            if let Some(rules) = rules {
+                self.log(ID, format!("tag={tag} rules={rules}"));
+                self.plain(ID, mode, tag.as_bytes());
+            }
+        }
+        false
+    }
+
+    /// The rules on a request, asked once more with more of its body. For the log.
+    fn wider(&mut self) -> bool {
+        if self.top == Mode::Block || self.case.critical_only {
+            return false;
+        }
+        let ct = lower(self.header("content-type"));
+        let id = if has(&ct, "urlencoded") || has(&ct, "multipart") { 427 } else { 428 };
+        if self.off(id) || self.skipped(id) {
+            return false;
+        }
+        let mut found = self.host.wider();
+        found.sort_by_key(|h| h.id);
+        found.retain(|h| {
+            let known = self.request(h.id).is_some_and(|b| b.tag == h.tag);
+            // what this look could not say is no find
+            h.id != UNANSWERED && !known && self.word(h).is_some() && !self.off(h.id) && !self.skipped(h.id)
+        });
+        if !found.is_empty() {
+            let tags: Vec<String> = found.iter().map(|h| format!("{}:{}", h.id, h.tag)).collect();
+            self.log(id, format!("wide={} len={}", tags.join(","), self.body_len()));
+            let ids: Vec<u32> = found.iter().take(8).map(|h| h.id).collect();
+            let word = format!("WIDE:{}", join(&ids));
+            let reason = [&b"WAF_PADDED:"[..], word.as_bytes()].concat();
+            self.record(id, Mode::Logonly, self.case.node.default_ttl, word.as_bytes(), reason);
+        }
+        false
+    }
+
+    /// Hidden PHP further on than its six rules read.
+    fn hidden(&mut self) -> bool {
+        const ID: u32 = 444;
+        if !self.posted() || self.top == Mode::Block || self.case.critical_only {
+            return false;
+        }
+        let Some(tag) = self.near(ID).map(|h| h.tag.clone()) else {
+            return false;
+        };
+        let of = HIDDEN.iter().find(|(t, _)| *t == tag).map_or(434, |(_, id)| *id);
+        let (admin, public) = self.wp_admin();
+        let looks = match of {
+            437 => !admin,
+            438 => !admin || public,
+            _ => !self.installer(),
+        };
+        if !looks || self.out.hits.iter().any(|h| HIDES.contains(&h.id)) || self.off(ID) || self.off(of) || self.skipped(ID) || self.skipped(of) {
+            return false;
+        }
+        self.log(ID, format!("for={of} tag={tag} len={}", self.body_len()));
+        self.plain(ID, self.mode(ID), tag.as_bytes());
+        false
+    }
+}
+
+/// The name of a hit's part, as `$cfm_waf_hits` has it.
+fn part(h: &Hit) -> String {
+    h.key.as_ref().map_or("-".into(), |k| escape(k))
+}
+
+/// `OBFUSCATED_<bits>`: which signs, and what they add up to.
+fn obfuscated(tag: &str) -> String {
+    const SIGNS: [(&str, u32); 16] = [
+        ("LONG_B64", 2),
+        ("B64_600", 1),
+        ("BASE64_DECODE", 2),
+        ("GZ", 2),
+        ("ROT13", 1),
+        ("HEX2BIN", 2),
+        ("PREG_EVAL", 3),
+        ("CHR_STORM", 2),
+        ("ATOB", 2),
+        ("NEW_FUNCTION", 3),
+        ("FROMCHARCODE", 2),
+        ("TEXTDECODER", 1),
+        ("UINT8ARRAY", 1),
+        ("XOR_LOOP", 3),
+        ("EVAL", 3),
+        ("HEX_STORM", 2),
+    ];
+    let bits = tag.strip_prefix("OBFUSCATED_").filter(|b| b.len() == 4).and_then(|b| u32::from_str_radix(b, 16).ok());
+    let Some(bits) = bits else {
+        return tag.into();
+    };
+    let on: Vec<_> = SIGNS.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1).map(|(_, s)| s).collect();
+    let names: Vec<&str> = on.iter().map(|s| s.0).collect();
+    format!("OBFUSCATED:{}:score={}", names.join("+"), on.iter().map(|s| s.1).sum::<u32>())
+}
+
+/// Without the blanks around it, as Lua's `%s` has them.
+fn trim(b: &[u8]) -> &[u8] {
+    let from = b.iter().position(|c| !lua_space(*c)).unwrap_or(b.len());
+    let to = b.iter().rposition(|c| !lua_space(*c)).map_or(from, |i| i + 1);
+    &b[from..to]
+}
+
+/// A host's name without its port and the dot at its end, in small letters.
+fn host_of(host: &[u8]) -> Vec<u8> {
+    let host = trim(host);
+    let colons = host.iter().filter(|c| **c == b':').count();
+    let digits = |p: &[u8]| !p.is_empty() && p.iter().all(u8::is_ascii_digit);
+    let bare = match host.strip_prefix(b"[").and_then(|h| h.iter().position(|c| *c == b']').map(|i| h.split_at(i))) {
+        Some((name, rest)) if !name.is_empty() && (rest == b"]" || rest.strip_prefix(b"]:").is_some_and(digits)) => name,
+        _ => match host.iter().position(|c| *c == b':') {
+            Some(i) if colons == 1 && i > 0 && digits(&host[i + 1..]) => &host[..i],
+            _ => host,
+        },
+    };
+    let bare = lower(bare);
+    bare.strip_suffix(b".").map_or(bare.clone(), <[u8]>::to_vec)
+}
+
+/// An address of one of these networks.
+fn within(client: &[u8], nets: &[(Ipv4Addr, u32)]) -> bool {
+    let client = client.strip_prefix(b"::ffff:").unwrap_or(client);
+    let ip = std::str::from_utf8(client).ok().and_then(|s| s.parse::<Ipv4Addr>().ok());
+    let apart = |ip: Ipv4Addr, net: Ipv4Addr, bits: u32| (u32::from(ip) ^ u32::from(net)).checked_shr(32 - bits.min(32)).unwrap_or(0);
+    ip.is_some_and(|ip| nets.iter().any(|(net, bits)| apart(ip, *net, *bits) == 0))
+}
+
+/// The host of an address with a scheme.
+fn url_host(url: &[u8]) -> Option<Vec<u8>> {
+    let i = memchr::memmem::find(url, b"://")?;
+    let scheme = &url[..i];
+    let ok = scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'));
+    let rest = &url[i + 3..];
+    let authority = &rest[..rest.iter().position(|c| matches!(c, b'/' | b'?' | b'#')).unwrap_or(rest.len())];
+    if !ok || authority.is_empty() {
+        return None;
+    }
+    Some(host_of(&authority[authority.iter().rposition(|c| *c == b'@').map_or(0, |i| i + 1)..]))
+}
+
+/// Without its first name, if two are left.
+fn parent(host: &[u8]) -> Option<&[u8]> {
+    let i = host.iter().position(|c| *c == b'.').filter(|i| *i > 0)?;
+    let rest = &host[i + 1..];
+    let inner = rest.get(1..rest.len().checked_sub(1)?)?;
+    inner.contains(&b'.').then_some(rest)
+}
+
+/// The same host, one under the other, or two under one parent.
+fn same_site(a: &[u8], b: &[u8]) -> bool {
+    let under = |a: &[u8], b: &[u8]| a.strip_suffix(b).is_some_and(|r| r.ends_with(b"."));
+    a == b || under(a, b) || under(b, a) || parent(a).is_some_and(|p| parent(b) == Some(p))
+}

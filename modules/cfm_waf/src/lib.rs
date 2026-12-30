@@ -29,6 +29,7 @@ mod gate;
 mod heads;
 pub mod hidden;
 pub mod json;
+pub mod judge;
 mod login;
 mod magento;
 pub mod names;

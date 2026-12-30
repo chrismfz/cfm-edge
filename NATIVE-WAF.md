@@ -1452,7 +1452,7 @@ Lua no longer reads the same bytes. What is found past the old limit starts at l
 | `mode` | `disabled`, `logonly`, `challenge_v2` or `block`. A `disabled` rule is read and checked like any other, counted in `loaded=`, listed in `disabled=`, and never run: it costs a request nothing. `cfm_waf_loaded_v1` says 2 of it, not 1, so its Lua twin is asked, which is how a node switches such a rule on for itself. Without the twins (step 4) a node cannot |
 | `modes` | the mode of a hit by its tag, where it is not the rule's: `{"SEF": "logonly"}`, with what CFM's Lua adds to it behind a `+` or a `:` (`NO_REFERER+IN_APP`). Up to 64, next to a `mode`; none is `disabled`, for the leg that finds the tag would still end the rule in front of the others. Whether a tag is one the rule has is CFM's CI to check |
 | `hold` | `true`: a block does not ban |
-| `cfm` | an object with what else CFM needs to keep there. Its content means nothing to the engine, so a new key needs no new one; but it is read with the file, whose limits hold in it: whole numbers only, 16 levels deep at most, or no rule of the file loads |
+| `cfm` | an object with what else CFM needs to keep there. Its content means nothing to the engine, so a new key needs no new one; but it is read with the file, whose limits hold in it: whole numbers only, 16 levels deep at most, or no rule of the file loads. CFM keeps there where the rule stands and how its reason reads, for the judge (`NATIVE-WAF-DECIDE.md`), which refuses a key that it does not know |
 
 An older engine leaves out a rule with a field that it does not know. So a rule with one of
 these says `engine_min` 16, and cfm-edge is upgraded in front of CFM. Going back to a

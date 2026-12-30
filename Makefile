@@ -339,7 +339,7 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cmp modules/cfm_tables/tests/tls_id.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/tls_id.txt"
 	cmp modules/cfm_tables/tests/ua_norm.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/ua_norm.txt"
 	cd modules/cfm_tables && cargo test --locked --release
-	cd modules/cfm_log && CFM_WAF_LUA="$$(realpath "$(or $(CFM_DIR),../cfm)")" cargo test --locked --release
+	cfm="$$(realpath "$(or $(CFM_DIR),../cfm)")"; cd modules/cfm_log && CFM_WAF_LUA="$$cfm" cargo test --locked --release
 	cmp modules/cfm_cache/tests/cases.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache_cases.txt"
 	cmp modules/cfm_cache/tests/site_cache.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.policy"
 	cmp modules/cfm_cache/tests/site_cache.hosts "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.hosts"
@@ -374,7 +374,7 @@ fuzz-syn: sources ## The SYN parser of patches/nginx/0004 on made SYNs, under AS
 	tools/fuzz-syn.sh
 
 fuzz-waf: sources ## libFuzzer + ASan on cfm_waf (the native WAF's rules file reader and matcher; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields}" tools/fuzz-body.sh
+	FUZZ_DIR=$(CURDIR)/modules/cfm_waf/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-load eval parts ops ask fields judge}" tools/fuzz-body.sh
 
 clean: ## Remove build/ and dist/
 	rm -rf build dist
