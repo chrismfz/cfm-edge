@@ -815,17 +815,17 @@ fn many_headers() {
             critical_only: false,
             node: &node,
         };
-        // the least of some: a busy machine takes the time of one away, not of all
-        let once = |_| {
-            let started = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
             assert_eq!(judge.judge(&case, &mut Answers { of: &of, longer: false, asked: Vec::new() }).hits.len(), 1);
-            started.elapsed()
-        };
-        (0..40).map(once).min().unwrap()
+        }
+        started.elapsed()
     };
-    let (few, many) = (time(200), time(1600));
+    // (the least of some: the other tests run meanwhile, and one that waited for its turn says nothing)
+    let least = |n| (0..20).map(|_| time(n)).min().unwrap();
+    let (few, many) = (least(200), least(1600));
     // eight times as many: 64 times as long, if each looked through all
-    assert!(many < few * 30 + std::time::Duration::from_millis(1), "{few:?} {many:?}");
+    assert!(many < few * 30, "{few:?} {many:?}");
 }
 
 /// What a page is made of, for the rules that look at it.

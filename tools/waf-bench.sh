@@ -92,6 +92,8 @@ http {
       cfg.get = function(...) local c = get(...); c.waf_judge = "$judge"; return c end
     end
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
+    -- as on a cPanel node, whose Apache hands every such name to the panel
+    require("cfm_panel_hosts").proxy_hosts_reach_panel = function() return true end
     ov = {}   -- what the driver says of the next request's client and body
     replays = 0  -- bodies the engine was handed, and read
     ffi.cdef[[struct bench_ts { long s; long n; }; int clock_gettime(int, struct bench_ts *);
@@ -99,10 +101,7 @@ http {
     local ts = ffi.new("struct bench_ts")
     -- CLOCK_THREAD_CPUTIME_ID, in microseconds: the worker's own time, not the clock's.
     function cpu() ffi.C.clock_gettime(3, ts); return tonumber(ts.s) * 1e6 + tonumber(ts.n) / 1e3 end
-    local sip = require "cfm_selfip"
-    -- as on a cPanel node, whose Apache hands every such name to the panel
-    require("cfm_panel_hosts").proxy_hosts_reach_panel = function() return true end
-    sip.is_trusted_proxy = function(ip) return ov.proxy == ip:lower() end
+    require("cfm_tables").addr = function(ip) return false, ov.proxy == ip:lower() end
     if "$modes" == "logonly" then
       for k, v in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "logonly") end end
     end
