@@ -580,3 +580,32 @@ A body's time is its rules', which were native already.
 
 **Whether they agree:** 36,040 requests, no difference: every hit, the headline, and what a client gets who has solved a challenge. Each request
 that hit was asked again with that rule excluded, with the WAF switched off by the site's owner, and on a panel's host. The engine had a verdict on each.
+
+## 2026-12-30, night: without the Lua behind it
+
+**What:** the whole check of a CFM whose Lua has no verdict of its own (`NATIVE-WAF-DECIDE.md`, step 5: `cfm_waf.lua` of about 530 lines), against the CFM
+before it, where the engine decided too but the Lua was still there (`WAF_JUDGE = native`).
+
+**Where:** `BASE_JUDGE=native make bench-waf`, a Debian 13 container on a build machine with 4 cores (Xeon at 2.6 GHz), the same cfm-edge (engine 22) on
+both sides.
+
+| Request | Without the Lua | With it | | Hit by |
+|---|---:|---:|---:|---|
+| GET | 17 µs | 21 µs | −22 % | - |
+| GET, 190-byte query | 21 µs | 26 µs | −18 % | - |
+| GET, 8 KB query | 433 µs | 441 µs | −2 % | - |
+| GET, a file of secrets | 21 µs | 26 µs | −22 % | 104 |
+| login, 100 bytes | 55 µs | 56 µs | −3 % | 501 |
+| XML-RPC call, small | 55 µs | 56 µs | −3 % | 512 |
+| form, 2 KB | 118 µs | 120 µs | −2 % | - |
+| form, 1000 fields | 462 µs | 440 µs | +5 % | - |
+| form, 36 KB | 1.60 ms | 1.66 ms | −4 % | - |
+| photo, 200 KB | 1.30 ms | 1.29 ms | +1 % | - |
+| a PHP file uploaded | 71 µs | 73 µs | −3 % | 402 |
+| PHP in a form | 59 µs | 60 µs | −2 % | 404 |
+
+About 4 µs a request go, which is much for a page view and nothing for a body. The other 17 requests lie between −22 % and +1 %; the form of 1,000 fields
+runs the same rules on both sides, so its +5 % is taken for the measurement's own spread, and was not looked into further.
+
+**Whether they agree:** 31,799 requests against the Lua's own verdict (`BASE_JUDGE=lua`), 134 of the 142 rules hit: no difference. BlazeHTTP's and
+GoTestWAF's labelled requests (34,697): no answer changed.

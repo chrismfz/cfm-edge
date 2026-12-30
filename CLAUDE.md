@@ -100,11 +100,11 @@ a canary**.
   so `tests/t/cfm_tls_tuple.t` and `modules/cfm_fp/tests/tls.rs` compare it with a
   frozen copy of the Lua. "Not computed" stays "not found", never an empty value.
   `cfm_waf_rules` (the native WAF engine, `NATIVE-WAF.md`) is off unless
-  set and decides nothing: CFM's Lua trusts a hit only for a rule
-  `cfm_waf_loaded_v1` confirms. No rule has a Lua behind it (since 2026-12-29): what the
-  engine does not say, nobody does. What is done with a hit is still CFM's `check()`; `modules/cfm_waf/src/judge.rs` is its twin
-  (`NATIVE-WAF-DECIDE.md`) and decides where CFM's `WAF_JUDGE = native` asks it to (`cfm_waf_decide_v1`). `make test-rust` compares the two against CFM's main, and CFM's Lua on every node
-  (`cfm_waf_judge_v1`): a change to one is a change to both, CFM's first. Nothing in
+  set, and is the whole WAF where it is: no rule has a Lua behind it (since 2026-12-29), and neither has the verdict on what they hit
+  (since 2026-12-30: `modules/cfm_waf/src/judge.rs`, `NATIVE-WAF-DECIDE.md`, `cfm_waf_decide_v1`). What the
+  engine does not say, nobody does, so nothing a request brings about may leave it without an answer, nor the next request: that is rule 614's hit. (One rule that panics three times is given up in that worker, alone.) `make test-rust` holds the judge to the Lua
+  that it replaced (CFM's `edge-native/0021-waf-verdict`): a rule that is to be judged otherwise from now on goes into `OTHERWISE` of `tests/judge.rs` with a test of its
+  own, in the same change as `judge.rs`; its place, mode and reason are data, in CFM's `cfm-waf.rules`. Nothing in
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
@@ -149,7 +149,7 @@ a canary**.
 - **A change to the WAF's speed is measured, and written down.** `make bench-waf` (after
   `make package deb`; CFM's checkout, and `BASE_DIR=` another one, as it was before the change)
   compares the two: the verdicts, then the CPU of the whole check. Run it when rules, the
-  engine (`BASE_BIN=` the binary before) or CFM's `check()` change. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
+  engine or its judge (`BASE_BIN=` the binary before) change. A result worth keeping is a new dated section in `BENCHMARKS.md`, never an edit of an
   old one. No CI job runs it: a shared runner's times say nothing.
 - **A rule change has its numbers before the merge.** `make waf-corpus` (after `make package deb`) sends
   BlazeHTTP's and GoTestWAF's labelled requests to a running edge with CFM's WAF: what is caught, and what is

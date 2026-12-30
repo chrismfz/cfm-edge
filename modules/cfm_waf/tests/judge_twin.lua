@@ -1,4 +1,5 @@
--- The other side of tests/judge.rs: CFM's own check(), told what the engine found.
+-- The other side of tests/judge.rs: the check() that CFM's Lua had, told what the engine found. Since the engine
+-- decides, it stands in CFM's record (edge-native/0021-waf-verdict), with the rules' modes as they are now.
 --   luajit judge_twin.lua <a checkout of chrismfz/cfm> [other]
 -- `other`: a node with every setting of its own that the judge has too.
 -- In: `Q{…}`, a page of requests (they are numbered as they come), or `C{…}`, a case; a Lua
@@ -21,7 +22,7 @@ _G.ngx = {
     end
   end,
 }
-package.path = arg[1] .. "/configs/lua/?.lua"
+package.path = arg[1] .. "/edge-native/0021-waf-verdict/original/?.lua;" .. arg[1] .. "/configs/lua/?.lua"
 local hosts = require("cfm_panel_hosts")
 hosts.proxy_hosts_reach_panel = function() return true end
 if arg[2] == "other" then

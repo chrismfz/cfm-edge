@@ -328,7 +328,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
 }
 
 /// A line for each rule that panicked on this request: at most cfm_waf's FAULTS a rule and worker, and
-/// as many for what they share.
+/// as many for what they share, which is asked again all the same.
 ///
 /// # Safety
 /// `r` is a live request.

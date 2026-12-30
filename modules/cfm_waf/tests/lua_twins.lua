@@ -38,7 +38,8 @@ _G.ngx = {
   decode_base64 = function(s) return decode_base64(s) end,
   ERR = 0, WARN = 1, INFO = 2,
 }
-package.path = arg[1] .. "/configs/lua/?.lua"
+-- what CFM's WAF was in Lua is in its record since the engine decides; before that, where it ran
+package.path = arg[1] .. "/edge-native/0021-waf-verdict/original/?.lua;" .. arg[1] .. "/configs/lua/?.lua"
 require("cfm_waf") -- gives the detectors their config
 local det = require("cfm_waf_detectors")
 local here = arg[0]:match("^(.*/)")

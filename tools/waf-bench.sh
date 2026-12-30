@@ -91,6 +91,13 @@ http {
       local get = cfg.get
       cfg.get = function(...) local c = get(...); c.waf_judge = "$judge"; return c end
     end
+    if "$modes" == "logonly" then
+      package.preload.cfm_waf_config = function()
+        local own = {}
+        for _, r in pairs(require "cfm_waf_modes") do own[r.name] = "logonly" end
+        return own
+      end
+    end
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
     -- as on a cPanel node, whose Apache hands every such name to the panel
     require("cfm_panel_hosts").proxy_hosts_reach_panel = function() return true end
@@ -102,9 +109,6 @@ http {
     -- CLOCK_THREAD_CPUTIME_ID, in microseconds: the worker's own time, not the clock's.
     function cpu() ffi.C.clock_gettime(3, ts); return tonumber(ts.s) * 1e6 + tonumber(ts.n) / 1e3 end
     require("cfm_tables").addr = function(ip) return false, ov.proxy == ip:lower() end
-    if "$modes" == "logonly" then
-      for k, v in pairs(waf.get_config()) do if k:find("^rule_") then waf.set_rule(k, "logonly") end end
-    end
   }
   server {
     listen 127.0.0.1:$port;
@@ -157,13 +161,15 @@ http {
         for _, id in ipairs(ov.skip) do c.skip_rule_ids[id] = true end
       end
       c.body_facts_line = ov.line or facts or not ov.body and ngx.var.cfm_body_facts or nil
-      local t = cpu(); local hit, reason, ttl, action, hits, id = waf.check(c); t = cpu() - t
+      local t = cpu(); local hit, reason, ttl, action, hits, id, cleared = waf.check(c); t = cpu() - t
       local o = { tostring(hit), tostring(reason), tostring(ttl), tostring(action), tostring(id) }
       for _, h in ipairs(hits or {}) do o[#o + 1] = h.waf_rule_id .. "=" .. h.reason .. "=" .. h.ttl .. "=" .. h.action end
       if hit then
         -- as cfm.lua goes on with a client who has solved a challenge
         local to, turned
-        if waf.after_clearance then
+        if cleared then
+          to, reason, ttl, id, turned = cleared[2], cleared[1].reason, cleared[1].ttl, cleared[1].waf_rule_id, cleared[3]
+        elseif waf.after_clearance then -- a CFM whose Lua decided (until 2026-12-30)
           to, reason, ttl, id, turned = waf.after_clearance(hits, action, reason, ttl, id, "logonly", "block")
         else
           local h = action == "block" and waf.cleared_headline(hits, id, "block")
@@ -238,7 +244,7 @@ done
 
 # An engine that could not answer, or could not count, makes the numbers another thing's.
 # (what=body is no fault here: some recorded bodies are told as unread, so no engine reads them.)
-grep -ahE '\[(error|crit|alert|emerg)\]|kind=waf_(parity |request_error |no_answer what=(rules|request|gave_up) )' "$T"/*/logs/e.log >"$T/bad" || [ $? = 1 ]
+grep -ahE '\[(error|crit|alert|emerg)\]|kind=waf_(parity |request_error |no_answer what=(verdict|judge|rules|request|gave_up) )' "$T"/*/logs/e.log >"$T/bad" || [ $? = 1 ]
 if [ -s "$T/bad" ]; then
     echo "waf-bench: $(wc -l <"$T/bad") lines in the edges' logs that should not be there, the first:" >&2
     head -8 "$T/bad" | cut -c1-300 >&2
