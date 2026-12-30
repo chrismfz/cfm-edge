@@ -105,7 +105,7 @@ use crate::waf::{WORKER_SET, headers};
 
 pub(crate) const NO_RULES: c_int = -1;
 pub(crate) const BAD_CALL: c_int = -2;
-pub(crate) const PANICKED: c_int = -4;
+const PANICKED: c_int = -4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

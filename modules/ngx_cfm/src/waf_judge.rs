@@ -37,7 +37,8 @@
 //! To be called after `cfm_waf_request_v1` for the same request, with nothing asked in between: it
 //! judges the hits of that answer. 0: `out` is written, its memory this worker's and good until the
 //! next call. Less: there is no verdict: -1 no rules, -2 not a call this engine knows, -3 the last
-//! question was about another request, -4 it panicked (a line at crit says so).
+//! question was about another request, -4 it panicked (a line at crit says so), -5 `line` is none that
+//! this engine writes for these rules: never taken for a body without a hit.
 
 use core::ffi::{c_int, c_void};
 use std::cell::RefCell;
@@ -50,9 +51,10 @@ use cfm_waf::{Asked, Hit, files};
 use ngx::ffi::ngx_http_request_t;
 
 use crate::waf::WORKER_SET;
-use crate::waf_request::{BAD_CALL, In, NO_RULES, PANICKED, Str, asked, file_name, panicked, with_answers};
+use crate::waf_request::{BAD_CALL, In, NO_RULES, Str, asked, file_name, panicked, with_answers};
 
 const NOT_ASKED: c_int = -3;
+const NO_LINE: c_int = -5;
 
 #[repr(C)]
 pub struct How {
@@ -179,9 +181,13 @@ pub unsafe extern "C" fn cfm_waf_judge_v1(r: *mut c_void, input: *const In, how:
             0 => HashSet::new(),
             n => core::slice::from_raw_parts(how.skip, n).iter().copied().collect(),
         };
+        let line = match how.line.get().map(|l| Line::read(l, &set.set_id())) {
+            None => Line::default(),
+            Some(Some(l)) => l,
+            Some(None) => return NO_LINE,
+        };
         let said = catch_unwind(AssertUnwindSafe(|| {
             with_answers(r, how.flags & ASKED_TWICE != 0, |hits, unread, wider| {
-                let line = how.line.get().and_then(|l| Line::read(l, &set.set_id())).unwrap_or_default();
                 asked(r, input, |q| {
                     let mut caller = Caller { q, over: how.over, asked: 0, wider };
                     let case = Case {
@@ -204,7 +210,6 @@ pub unsafe extern "C" fn cfm_waf_judge_v1(r: *mut c_void, input: *const In, how:
             Ok(None) => return NOT_ASKED,
             Err(_) => return panicked(r, "the verdict"),
         };
-        debug_assert_eq!(PANICKED, -4);
         HELD.with_borrow_mut(|h| {
             h.verdict = verdict;
             h.hits.clear();

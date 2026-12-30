@@ -551,5 +551,5 @@ with the Lua's own decision.
 timing itself, 608 on BlazeHTTP's and GoTestWAF's labelled requests (`make waf-corpus`, 34,697 of them): no difference. The counts are of
 whole batches of 32.
 
-**What it does not show:** what of CFM's settings the nodes use, for each edge here has those that ship and no excludes. That is
+**What it does not show:** what of CFM's settings the nodes use, for each edge here has those that ship, no excludes and no panel's host. That is
 what the comparison on the nodes is for.

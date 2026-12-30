@@ -34,7 +34,7 @@
 #   23-24 cfm_waf_upload_v1;
 #   25-26 cfm_waf_fields_v1, and both on a kept connection;
 #   27    cfm_waf_judge_v1: the verdict on the hits of the last question, a body's line with them, an
-#         exclude, the site owner's switch, a count that the caller made;
+#         exclude, the site owner's switch, a panel's host and its web disk, each count that the caller made;
 #   28    the second question with more of the body;
 #   29    calls it does not know, and a question about another request;
 #   30    on a kept connection: each request's own headers.
@@ -70,6 +70,8 @@ sub on_line { my $s = shift; qq("phase": "request", "where": [{"t": "query"}], "
 our @JUDGED = (judged(104, '"hold": true, ' . on_line("env"), "block", "WAF_SECRET_FILE", '{"pos": 10}'),
     judged(301, on_line("union"), "block", "WAF_SQLI", '{"pos": 20, "say": "WAF_SQLI"}'),
     judged(302, on_line("script"), "challenge_v2", "WAF_XSS", '{"pos": 30}'), judged(501, on_line("login"), "challenge_v2", "WAF_AUTH_BURST", '{"pos": 40}'),
+    judged(512, on_line("rpc"), "challenge_v2", "WAF_AUTH_BURST", '{"pos": 45}'), judged(330, on_line("svg"), "challenge_v2", "WAF_XSS_BODY", '{"pos": 35}'),
+    judged(502, on_line("hd"), "challenge_v2", "WAF_AUTH_BURST", '{"pos": 46}') =~ s/T502/AUTH_WP_LOGIN_HEAD/r,
     judged(404, '"phase": "body", "when": {"method": ["POST"]}, "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["<?php"]}]', "block", "WAF_PHP_WEBSHELL_BODY",
         '{"pos": 50, "not_on": "installer"}'));
 our $FAULT = '{"op": "check", "v": "test_fault"}';
@@ -847,7 +849,9 @@ GET /t
     }
 --- raw_requests eval
 [::get("/?a=env+union+script"), ::get("/?a=env"), ::get("/?a=script&skip=302"), ::get("/?a=union&flags=1"), ::get("/?login"), ::get("/?login&over=1"),
- ::get("/?login&over=6"), ::post("/?a=script", "x=<?php"), ::post("/wp-admin/update.php?action=upload-plugin&a=env", "x=<?php"), ::get("/?a=1")]
+ ::get("/?login&over=6"), ::post("/?a=script", "x=<?php"), ::post("/wp-admin/update.php?action=upload-plugin&a=env", "x=<?php"), ::get("/?a=1"),
+ ::get("/?a=env&flags=4"), ::get("/?a=env&flags=2"), ::get("/cpsess1/?a=svg"), ::get("/cpsess1/?a=svg&flags=2"), ::get("/cpsess1/?a=svg&flags=4"),
+ ::get("/?rpc&over=4"), ::get("/?rpc&over=3"), ::get("/?hd&over=2"), ::get("/?hd&over=5")]
 --- response_body eval
 ["0 head=1 asked=0 301/5/10/WAF_SQLI 104/5/10/WAF_SECRET_FILE:T104\n",
  "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
@@ -855,7 +859,11 @@ GET /t
  "0 head=0 asked=1\n", "0 head=1 asked=1 501/3/600/WAF_AUTH_BURST:T501\n", "0 head=0 asked=1\n",
  "0 head=2 asked=0 302/3/600/WAF_XSS:T302 404/5/10/WAF_PHP_WEBSHELL_BODY:T404\n",
  "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
- "0 head=0 asked=0\n"]
+ "0 head=0 asked=0\n",
+ "0 head=0 asked=0\n", "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
+ "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n", "0 head=0 asked=0\n", "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n",
+ "0 head=1 asked=4 512/3/600/WAF_AUTH_BURST:T512\n", "0 head=0 asked=4\n",
+ "0 head=1 asked=2 502/3/600/WAF_AUTH_BURST:AUTH_WP_LOGIN_HEAD\n", "0 head=0 asked=2\n"]
 --- no_error_log
 [error]
 
@@ -899,7 +907,8 @@ GET /t
             ask(q)
             ngx.say(judge(q, { size = 8 }), " ", judge(q, { out = 8 }), " ", judge({ uri = "/", size = 100 }, {}), " ", judge(q, { skips = 5000 }), " ",
                 C.cfm_waf_judge_v1(nil, nil, nil, nil))
-            ngx.say(judge(q, { line = "v=1 set=000000000000 done=1 404:X;t=raw;o=0;past=0" }))
+            ngx.say(judge(q, { line = "v=1 set=000000000000 done=1 404:X;t=raw;o=0;past=0" }), " ", judge(q, { line = "" }))
+            ngx.say(judge(q, {}))
             ngx.say(judge(q, { flags = 8 }))
         }
     }
@@ -908,6 +917,7 @@ GET /t
 --- response_body
 -3
 -2 -2 -2 -2 -2
+-5 -5
 0 head=1 asked=0 301/5/10/WAF_SQLI
 -3
 --- no_error_log
