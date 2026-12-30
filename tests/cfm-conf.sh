@@ -546,7 +546,8 @@ if [ -n "${WX:-}" ]; then
     # number as in cfm-edge's file, less one entry, so that one difference is there to find.
     wx_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$wx_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    wx_as=(-g -s --max-time 20 -o /dev/null --resolve example.com:9080:127.0.0.1)
+    # (the WAF does not run for 127.0.0.1)
+    wx_as=(-s --max-time 20 -o /dev/null --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.23' --resolve example.com:9080:127.0.0.1)
     wx_st=""
     for _ in $(seq 60); do
         wx_st="$(curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
@@ -580,6 +581,7 @@ EOF
         curl "${wx_as[@]}" http://example.com:9080/only-here/x || true
         check "WAF excludes: a difference is counted ($(wx_n differ)) and logged" \
             bash -c "[ '$(wx_n differ)' = 1 ] && grep -q 'kind=waf_excludes_differ lua=neither native=all host=example.com uri=/only-here/x ' '$R'/logs/error.log"
+        [ "$(wx_n differ)" = 1 ] || curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"excludes_seen":{[^}]*}' | sed 's/^/        /' || true
         "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf" -s stop 2>/dev/null || true
         rm -f "$wx_sock"
     fi
