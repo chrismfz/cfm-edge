@@ -380,7 +380,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=19 416=1 402=0 other=0 short=0
+v1=20 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 

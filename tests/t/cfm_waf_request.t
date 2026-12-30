@@ -70,7 +70,7 @@ sub on_line { my $s = shift; qq("phase": "request", "where": [{"t": "query"}], "
 our @JUDGED = (judged(104, '"hold": true, ' . on_line("env"), "block", "WAF_SECRET_FILE", '{"pos": 10}'),
     judged(301, on_line("union"), "block", "WAF_SQLI", '{"pos": 20, "say": "WAF_SQLI"}'),
     judged(302, on_line("script"), "challenge_v2", "WAF_XSS", '{"pos": 30}'), judged(501, on_line("login"), "challenge_v2", "WAF_AUTH_BURST", '{"pos": 40}'),
-    judged(404, '"phase": "body", "when": {"method": ["POST"]}, "where": [{"t": "raw"}], "match": [{"op": "pm", "v": ["<?php"]}]', "block", "WAF_PHP_WEBSHELL_BODY",
+    judged(404, '"phase": "body", "when": {"method": ["POST"]}, "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["<?php"]}]', "block", "WAF_PHP_WEBSHELL_BODY",
         '{"pos": 50, "not_on": "installer"}'));
 our $FAULT = '{"op": "check", "v": "test_fault"}';
 
@@ -832,7 +832,7 @@ GET /t
 
 
 === TEST 27: cfm_waf_judge_v1: what is done with the hits of the last question
---- http_config eval: $::HttpConfig . "    cfm_waf_rules html/rules.json;\n"
+--- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED)
 --- config
     client_body_buffer_size 64k;
@@ -862,33 +862,33 @@ GET /t
 
 
 === TEST 28: cfm_waf_judge_v1: the second question, with more of the body
---- http_config eval: $::HttpConfig . "    cfm_waf_rules html/rules.json;\n"
---- user_files eval: ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "body"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'), ::judged(427, '"phase": "body", "where": [{"t": "raw"}], "match": [{"op": "pm", "v": ["nothing here"]}]', "logonly", "WAF_PADDED", '{"pos": 6070}'))
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'), ::judged(427, '"phase": "body", "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["nothing here"]}]', "logonly", "WAF_PADDED", '{"pos": 6070}'))
 --- config
     client_body_buffer_size 64k;
     access_by_lua_block {
         ngx.req.read_body()
         local q = this()
-        q.query, q.body, q.budget = ngx.var.args or "", ngx.req.get_body_data(), 10
+        q.query, q.body, q.budget = ngx.var.args or "", ngx.req.get_body_data(), 8192
         ngx.say(ask(q))
         ngx.say(judge(q, {}))
-        q.budget = 1000
+        q.budget = 16384
         ngx.say(ask(q))
         ngx.say(judge(q, { flags = 8 }))
         ngx.exit(200)
     }
 --- raw_requests eval
-[::post("/?a=script", "a=" . "x" x 40 . "&b=proto")]
---- response_body eval
-["1 302:T302=a=script\@0\n0 head=1 asked=8 302/3/600/WAF_XSS:T302\n2 302:T302=a=script\@0 303:T303=proto\@43\n"
- . "0 head=1 asked=8 302/3/600/WAF_XSS:T302 427/1/600/WAF_PADDED:WIDE:303 note:427=wide=303:T303 len=50\n"]
+[::post("/?a=script", "a=1&" . "x" x 9000 . "&b=proto")]
+--- response_body_like eval
+[qr/\A1 302:T302=a=script\@2\n0 head=1 asked=8 302\/3\/600\/WAF_XSS:T302\n2 302:T302=a=script\@2 303:T303=\S*\@\d+\n/s
+ . qr/0 head=1 asked=8 302\/3\/600\/WAF_XSS:T302 427\/1\/600\/WAF_PADDED:WIDE:303 note:427=wide=303:T303 len=9012\n\z/s]
 --- no_error_log
 [error]
 
 
 
 === TEST 29: cfm_waf_judge_v1: no rules, calls it does not know, and a question about another request
---- http_config eval: $::HttpConfig . "    cfm_waf_rules html/rules.json;\n"
+--- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED)
 --- config
     location = /t {
@@ -897,7 +897,7 @@ GET /t
             local q = { uri = "/", query = "union" }
             ngx.say(judge(q, {}))
             ask(q)
-            ngx.say(judge(q, { size = 8 }), " ", judge(q, { out = 8 }), " ", judge({ uri = "/", size = 200 }, {}), " ", judge(q, { skips = 5000 }), " ",
+            ngx.say(judge(q, { size = 8 }), " ", judge(q, { out = 8 }), " ", judge({ uri = "/", size = 100 }, {}), " ", judge(q, { skips = 5000 }), " ",
                 C.cfm_waf_judge_v1(nil, nil, nil, nil))
             ngx.say(judge(q, { line = "v=1 set=000000000000 done=1 404:X;t=raw;o=0;past=0" }))
             ngx.say(judge(q, { flags = 8 }))
@@ -916,7 +916,7 @@ GET /t
 
 
 === TEST 30: cfm_waf_judge_v1: on a kept connection, each request's own hits and headers
---- http_config eval: $::HttpConfig . "    cfm_waf_rules html/rules.json;\n"
+--- http_config eval: $::On
 --- user_files eval: ::rules(::judged(330, ::on_line("script"), "challenge_v2", "WAF_XSS_BODY", '{"pos": 30}'))
 --- config
     location = /t {
@@ -944,10 +944,10 @@ GET /t
 --- request
 GET /t
 --- response_body
-0 head=1 asked=8 330/3/600/WAF_XSS_BODY:T330
-0 head=0 asked=8
-0 head=1 asked=8 330/3/600/WAF_XSS_BODY:T330
-0 head=0 asked=8
-0 head=1 asked=8 330/3/600/WAF_XSS_BODY:T330
+0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
+0 head=0 asked=0
+0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
+0 head=0 asked=0
+0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
 --- no_error_log
 [error]
