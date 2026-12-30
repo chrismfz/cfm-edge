@@ -1,0 +1,947 @@
+//! The judge (`src/judge.rs`) against CFM's own `check()` (`make test-rust`): the same hits,
+//! page, modes and excludes to both, and every hit that is recorded has to be the same, in
+//! the same order, with its action, time and reason; so do the headline, what is logged,
+//! and which logins were counted on the way.
+//!
+//! A dense random case ends at its first block and shows little: the cases go rule by rule
+//! and by pairs, then by threes of those that look at each other, then at random. A last
+//! test plants mistakes in the rules file and wants each of them found.
+use cfm_waf::json::{self, Value};
+use cfm_waf::judge::{evidence_text, Case, Host, Judge, Mode, Names, Node};
+use cfm_waf::{escape, Asked, Hit};
+use lua::Gen;
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+#[allow(dead_code)]
+mod lua;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Page {
+    method: &'static str,
+    /// as sent
+    raw: &'static str,
+    host: &'static str,
+    cookie: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    body: usize,
+    unread: bool,
+    client: &'static str,
+    peer: &'static str,
+}
+
+const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+const PARTS: (&str, &str) = ("content-type", "multipart/form-data; boundary=b");
+const LOGIN: &str = "a=b; Wordpress_Logged_In_0a=admin";
+const PLAIN: Page = Page {
+    method: "POST",
+    raw: "/x?a=1",
+    host: "shop.example",
+    cookie: "",
+    headers: &[PARTS],
+    body: 3,
+    unread: false,
+    client: "203.0.113.5",
+    peer: "198.51.100.7",
+};
+
+/// The first few are those that pairs of rules are tried on.
+const PAGES: &[Page] = &[
+    PLAIN,
+    Page { raw: "/wp-admin/update.php?action=upload-plugin", ..PLAIN },
+    Page { raw: "/wp-admin/admin-ajax.php", cookie: LOGIN, body: 40_000, headers: &[FORM], ..PLAIN },
+    Page { method: "GET", headers: &[], body: 0, client: "192.0.80.9", peer: "", ..PLAIN },
+    // no more pairs from here on
+    Page { method: "GET", body: 0, unread: true, headers: &[], ..PLAIN },
+    Page { method: "post", client: "::ffff:192.0.65.1", ..PLAIN },
+    Page { method: "PUT", headers: &[("content-type", "text/plain")], ..PLAIN },
+    Page { method: "PATCH", raw: "/Remote.php/dav", headers: &[], ..PLAIN },
+    Page { method: "PUT", host: "webdisk.example.com", headers: &[("content-type", "image/png")], ..PLAIN },
+    Page { host: "webdisk.example.com", ..PLAIN },
+    Page { raw: "/remote.php/a", ..PLAIN },
+    Page { raw: "/wp-admin/update.php?x=1&Action=upload-theme&b", ..PLAIN },
+    Page { raw: "/wp-admin/update.php?action=upload-plugins", ..PLAIN },
+    Page { raw: "/wp-json/code-snippets/v1", ..PLAIN },
+    Page { raw: "/wp-json/string-locator/v1", ..PLAIN },
+    Page { raw: "/index.php?option=com_sppagebuilder&task=asset.uploadCustomIcon", ..PLAIN },
+    Page { raw: "/index.php?option=com_&task=asset.upload", ..PLAIN },
+    Page { raw: "/option=com_x?task=asset.upload", ..PLAIN },
+    Page { raw: "/wp-admin/theme-editor.php", cookie: LOGIN, ..PLAIN },
+    Page { raw: "/blog/wp-admin/post.php", cookie: LOGIN, headers: &[FORM], body: 40_000, ..PLAIN },
+    Page { raw: "/blog/wp-admin/post.php", headers: &[("content-type", "application/json")], ..PLAIN },
+    Page { raw: "/wp-admin/admin-post.php", ..PLAIN },
+    Page { raw: "/administrator/index.php", headers: &[("Content-Type", "text/XML")], ..PLAIN },
+    Page { raw: "/cpsess12/3rdparty/roundcube/?_task=mail&_action=upload", host: "webmail.example.com", ..PLAIN },
+    Page { raw: "/cpsess12/3rdparty/roundcube/?_action=upload-x", host: "webmail.example.com", ..PLAIN },
+    Page { raw: "/cpsess12/3rdparty/roundcube/../?_action=upload", host: "webmail.example.com", ..PLAIN },
+    Page { raw: "/cpsess12/3rdparty/roundcube/?_action=upload", ..PLAIN },
+    Page { raw: "/cpsess/x", host: "cpanel.example.com", ..PLAIN },
+    Page { raw: "/getbackup/x", ..PLAIN },
+    Page { raw: "/get9backup/x", ..PLAIN },
+    Page { raw: "/xmlrpc.php", headers: &[("content-type", "text/xml")], body: 5000, ..PLAIN },
+    Page { headers: &[PARTS, ("referer", "https://u@Shop.example:443/a")], ..PLAIN },
+    Page { headers: &[PARTS, ("Origin", "https://a.shop.example.")], ..PLAIN },
+    Page { host: "a.shop.example:80", headers: &[PARTS, ("origin", "https://b.shop.example")], ..PLAIN },
+    Page { headers: &[PARTS, ("referer", "https://other.test/")], ..PLAIN },
+    Page { host: "a.b", headers: &[PARTS, ("host", "[2001:db8::1]:8080"), ("referer", "http://[2001:db8::1]/")], ..PLAIN },
+    Page { headers: &[PARTS, ("sec-fetch-site", "Same-Origin")], ..PLAIN },
+    Page { headers: &[PARTS, ("sec-fetch-site", "same-origin"), ("referer", "https://other.test/")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-hub-signature-256", "a")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-api-key", "a")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-csrf-token", "a")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-auth-token", "")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-auth-token", "b")], ..PLAIN },
+    Page { headers: &[PARTS, ("authorization", "")], ..PLAIN },
+    Page { headers: &[("content-type", "application/octet-stream")], peer: "203.0.113.5", ..PLAIN },
+    Page { headers: &[("content-type", " multipart/mixed")], body: 9000, ..PLAIN },
+    Page { headers: &[("content-type", ""), ("Content-Type", "multipart/form-data"), ("content-type", "text/plain")], ..PLAIN },
+    Page { headers: &[PARTS, ("referer", " "), ("Referer", "https://shop.example/")], ..PLAIN },
+    Page { headers: &[PARTS, ("x-auth-token", ""), ("X-Auth-Token", "b")], ..PLAIN },
+    Page { headers: &[("content-type", "\x0bmultipart/form-data")], ..PLAIN },
+    Page { headers: &[PARTS, ("referer", "https://\x0bshop.example\x0c/")], ..PLAIN },
+    Page { client: "54.217.201.243", ..PLAIN },
+    Page { client: "54.232.116.4", ..PLAIN },
+    Page { client: "122.248.245.244", ..PLAIN },
+    Page { client: "195.234.108.1", ..PLAIN },
+    Page { client: "10.1.2.3", ..PLAIN },
+];
+const PAIRED: usize = 4;
+
+impl Page {
+    fn uri(&self) -> &'static str {
+        self.raw.split('?').next().unwrap()
+    }
+
+    fn query(&self) -> &'static str {
+        self.raw.split_once('?').map_or("", |(_, q)| q)
+    }
+
+    /// What CFM gives the engine to read of a body of this type.
+    fn budget(&self) -> usize {
+        let lines = self.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+        let ct = lines.map(|(_, v)| v.trim_matches([' ', '\t'])).find(|v| !v.is_empty()).unwrap_or_default();
+        let ct = ct.to_lowercase();
+        let of = [
+            ("multipart/form-data", 16384),
+            ("application/x-www-form-urlencoded", 8192),
+            ("/json", 32768),
+            ("+json", 32768),
+            ("/xml", 16384),
+            ("+xml", 16384),
+        ];
+        of.iter().filter(|(t, _)| ct.contains(t)).map(|(_, n)| *n).max().unwrap_or(2048)
+    }
+
+    /// Is there more of the body than the rules read?
+    fn longer(&self) -> bool {
+        self.budget() < self.body.min(32768)
+    }
+
+    fn lua(&self) -> String {
+        let mut s = format!(
+            "Q{{method={},uri={},raw_uri={},args={},host={},cookie={},ip={},peer={},body=({}):rep({}),body_unread={},headers={{",
+            quote(self.method.as_bytes()),
+            quote(self.uri().as_bytes()),
+            quote(self.raw.as_bytes()),
+            quote(self.query().as_bytes()),
+            quote(self.host.as_bytes()),
+            quote(self.cookie.as_bytes()),
+            quote(self.client.as_bytes()),
+            quote(self.peer.as_bytes()),
+            "'x'",
+            self.body,
+            self.unread,
+        );
+        // as nginx's Lua gives them: any case finds them, trimmed, and lines of one name together
+        let mut done = HashSet::new();
+        for (n, _) in self.headers.iter().filter(|(n, _)| done.insert(n.to_lowercase())) {
+            let lines = self.headers.iter().filter(|(m, _)| m.eq_ignore_ascii_case(n));
+            let lines: Vec<String> = lines.map(|(_, v)| quote(v.trim_matches([' ', '\t']).as_bytes())).collect();
+            let all = if lines.len() > 1 { format!("{{{}}}", lines.join(",")) } else { lines[0].clone() };
+            let _ = write!(s, "[{}]={all},", quote(n.to_lowercase().as_bytes()));
+        }
+        s + "}}"
+    }
+}
+
+fn quote(b: &[u8]) -> String {
+    let mut s = String::from("\"");
+    for c in b {
+        match c {
+            b' ' | b'!' | b'#'..=b'[' | b']'..=b'~' => s.push(char::from(*c)),
+            _ => {
+                let _ = write!(s, "\\{c:03}");
+            }
+        }
+    }
+    s + "\""
+}
+
+/// One hit that the engine can say: of a rule on a request, or on a body (`body`).
+#[derive(Clone, Debug)]
+struct One {
+    id: u32,
+    tag: &'static str,
+    value: &'static [u8],
+    number: u32,
+    body: bool,
+    key: Option<&'static str>,
+    past: bool,
+}
+
+/// `fixtures/judge.tsv`: the tags that the rules say, with what stands beside them. Then what
+/// CFM's file names and that does not: a rule that came since.
+fn every() -> Vec<One> {
+    let mut all = Vec::new();
+    for l in include_str!("fixtures/judge.tsv").lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let f: Vec<&'static str> = l.split('\t').collect();
+        let [id, side, tags, value, number] = f[..] else {
+            panic!("judge.tsv: {l}");
+        };
+        for tag in tags.split(' ') {
+            for past in side.chars() {
+                all.push(One {
+                    id: id.parse().unwrap(),
+                    tag,
+                    value: value.as_bytes(),
+                    number: number.parse().unwrap(),
+                    body: past != 'r',
+                    key: (past != 'r' && !value.is_empty()).then_some(value),
+                    past: past == 'p',
+                });
+            }
+        }
+    }
+    let Some(cfm) = cfm() else { return all };
+    let Value::Arr(rules) = rules(&cfm) else { panic!("the rules") };
+    for r in &rules {
+        let Value::Obj(m) = r else { panic!("a rule") };
+        let get = |key: &str| m.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let Some(Value::Int(id)) = get("id") else { panic!("a rule's id") };
+        let id = u32::try_from(*id).unwrap();
+        let mut named = Vec::new();
+        tags(r, &mut named);
+        let known: HashSet<&str> = all.iter().filter(|h| h.id == id).map(|h| h.tag).collect();
+        // the one tag of a rule with a check is its name: the check says others
+        let many = named.len() > 1;
+        named.retain(|t| !known.contains(&t[..]) && (many || known.is_empty()));
+        let body = get("phase") == Some(&Value::Str("body".into()));
+        all.extend(named.into_iter().map(|t| One { id, tag: t.leak(), value: b"", number: 0, body, key: None, past: false }));
+    }
+    all
+}
+
+#[derive(Clone, Debug, Default)]
+struct Asks {
+    page: usize,
+    hits: Vec<One>,
+    nr: Vec<u32>,
+    body_nr: Vec<u32>,
+    wide: Vec<One>,
+    skip: Vec<u32>,
+    critical: bool,
+    modes: Vec<(u32, &'static str)>,
+    over: bool,
+    media: bool,
+    name: Option<&'static str>,
+}
+
+const OFFSET: usize = 77;
+
+impl Asks {
+    fn lua(&self) -> String {
+        let mut s = format!("C{{q={}", self.page + 1);
+        let on_request = |l: &[One]| -> String {
+            let of = l.iter().filter(|h| !h.body);
+            of.map(|h| format!("{{{},{},{},{}}},", h.id, quote(h.tag.as_bytes()), quote(h.value), h.number)).collect()
+        };
+        let _ = write!(s, ",r={{{}}},wide={{{}}},b={{", on_request(&self.hits), on_request(&self.wide));
+        for h in self.hits.iter().filter(|h| h.body) {
+            let key = h.key.map_or("false".into(), |k| quote(escape(k.as_bytes()).as_bytes()));
+            let at = if h.id == 614 { h.number as usize } else { OFFSET };
+            let _ = write!(s, "{{{},{},{key},{at},{}}},", h.id, quote(h.tag.as_bytes()), h.past);
+        }
+        let ids = |l: &[u32]| l.iter().map(|i| format!("{i},")).collect::<String>();
+        let _ = write!(s, "}},nr={{{}}},skip={{{}}}", ids(&self.nr), ids(&self.skip));
+        if !self.body_nr.is_empty() {
+            let _ = write!(s, ",bnr={{{}}}", ids(&self.body_nr));
+        }
+        let modes: String = self.modes.iter().map(|(id, m)| format!("[{id}]=\"{m}\",")).collect();
+        let _ = write!(s, ",modes={{{modes}}},critical={},over={},media={}", self.critical, self.over, self.media);
+        if let Some(n) = self.name {
+            let _ = write!(s, ",name={}", quote(n.as_bytes()));
+        }
+        s + "}"
+    }
+
+    fn found(h: &One) -> Hit {
+        Hit {
+            id: h.id,
+            tag: h.tag.into(),
+            target: "raw",
+            key: h.key.map(|k| k.as_bytes().to_vec()),
+            offset: if h.id == 614 { h.number as usize } else { OFFSET },
+            past: h.past,
+            value: if h.body { Vec::new() } else { h.value.to_vec() },
+            number: h.number,
+        }
+    }
+
+    /// The judge's answer, written as judge_twin.lua writes the Lua's.
+    fn judged(&self, judge: &Judge, node: &Node, page: &Page) -> String {
+        let body = vec![b'x'; page.body];
+        let headers: Vec<(&[u8], &[u8])> = page.headers.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())).collect();
+        let asked = Asked {
+            method: page.method.as_bytes(),
+            uri: Some(page.uri().as_bytes()),
+            raw_uri: Some(page.raw.as_bytes()),
+            query: Some(page.query().as_bytes()),
+            host: Some(page.host.as_bytes()),
+            cookie: Some(page.cookie.as_bytes()),
+            body: Some(&body),
+            body_unread: page.unread,
+            client: Some(page.client.as_bytes()),
+            peer: Some(page.peer.as_bytes()),
+            headers: &headers,
+            ..Asked::default()
+        };
+        let of = |body: bool| -> Vec<Hit> { self.hits.iter().filter(|h| h.body == body).map(Self::found).collect() };
+        let node = Node { modes: self.modes.iter().map(|(id, m)| (*id, Mode::of(m).unwrap())).collect(), ..node.clone() };
+        let mut host = Answers { of: self, longer: page.longer(), asked: Vec::new() };
+        // the Lua reads the line of a body's hits only with a body
+        let (body_hits, body_nr) = if page.body > 0 { (of(true), &self.body_nr[..]) } else { (Vec::new(), &[][..]) };
+        let case = Case {
+            asked: &asked,
+            names: names(page),
+            request: &of(false),
+            request_nr: &self.nr,
+            body: &body_hits,
+            body_nr,
+            skip: &self.skip.iter().copied().collect(),
+            critical_only: self.critical,
+            node: &node,
+        };
+        let v = judge.judge(&case, &mut host);
+        let one = |r: &cfm_waf::judge::Recorded| {
+            let mut s = format!("{} {} {} ", r.id, r.action.name(), r.ttl);
+            for c in &r.reason {
+                match c {
+                    b' '..=b'~' => s.push(char::from(*c)),
+                    _ => {
+                        let _ = write!(s, "\\x{c:02x}");
+                    }
+                }
+            }
+            s
+        };
+        let mut out = vec![v.headline().map_or("-".into(), one)];
+        out.extend(v.hits.iter().map(one));
+        let evidence: Vec<String> = v.evidence.iter().map(|(id, e)| format!("{id}={}", evidence_text(e))).collect();
+        out.push(format!("evidence {}", evidence.join("\u{1}")));
+        out.push(format!("asked {}", host.asked.join(" ")));
+        out.join("\u{2}")
+    }
+}
+
+fn names(page: &Page) -> Names {
+    let first = page.host.split('.').next().unwrap();
+    Names {
+        panel: ["cpanel", "webmail"].contains(&first),
+        webdisk: first == "webdisk",
+    }
+}
+
+struct Answers<'a> {
+    of: &'a Asks,
+    longer: bool,
+    asked: Vec<String>,
+}
+
+impl Host for Answers<'_> {
+    fn over(&mut self, id: u32, kind: &str) -> bool {
+        self.asked.push(format!("over:{id}:{kind}"));
+        self.of.over
+    }
+
+    fn wider(&mut self) -> Vec<Hit> {
+        if !self.longer {
+            return Vec::new();
+        }
+        self.of.wide.iter().map(Asks::found).collect()
+    }
+
+    // the name tells where it was asked for
+    fn file_name(&mut self, _: u32, at: usize) -> Option<Vec<u8>> {
+        let at = if at > 0 { at.to_string() } else { String::new() };
+        self.of.name.map(|n| [n.as_bytes(), at.as_bytes()].concat())
+    }
+
+    fn wordpress_media(&mut self) -> bool {
+        self.of.media
+    }
+}
+
+fn cfm() -> Option<String> {
+    std::env::var("CFM_WAF_LUA").ok()
+}
+
+fn rules(cfm: &str) -> Value {
+    let file = std::fs::read(format!("{cfm}/configs/cfm-waf.rules")).expect("CFM's rules file");
+    let Value::Obj(top) = json::parse(&file, json::Limits::default()).unwrap() else {
+        panic!("the rules file")
+    };
+    top.into_iter().find(|(k, _)| k == "rules").unwrap().1
+}
+
+/// The Lua's answers to a page or case a line.
+fn ask(cfm: &str, node: &str, pages: &[Page], cases: &[Asks]) -> Vec<String> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let run = |i: usize| -> Vec<String> {
+        let mut child = Command::new("luajit")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/judge_twin.lua"))
+            .args([cfm, node])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("CFM_WAF_LUA is set but `luajit` does not run");
+        let mut to = std::io::BufWriter::new(child.stdin.take().unwrap());
+        let out = std::thread::scope(|s| {
+            s.spawn(move || {
+                for l in pages.iter().map(Page::lua).chain(cases.iter().skip(i).step_by(n).map(Asks::lua)) {
+                    // it stops at an error, and says so on its own
+                    if writeln!(to, "{l}").is_err() {
+                        return;
+                    }
+                }
+            });
+            child.wait_with_output().unwrap()
+        });
+        assert!(out.status.success(), "judge_twin.lua failed on {cfm}");
+        let mut lines: Vec<String> = String::from_utf8(out.stdout).unwrap().split('\n').map(str::to_string).collect();
+        assert_eq!(lines.pop().as_deref(), Some(""));
+        let of_cases = lines.split_off(pages.len());
+        for (page, said) in pages.iter().zip(lines) {
+            let names = names(page);
+            assert_eq!(said, format!("panel={} webdisk={}", names.panel, names.webdisk), "{page:?}");
+        }
+        of_cases
+    };
+    let mut parts: Vec<_> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..n).map(|i| s.spawn(move || run(i))).collect();
+        all.into_iter().map(|t| t.join().unwrap().into_iter()).collect()
+    });
+    let all: Vec<String> = (0..cases.len()).map(|i| parts[i % n].next().expect("an answer each")).collect();
+    all
+}
+
+/// The cases the two differ on, in batches: a million lines are not kept at once.
+fn differ(cfm: &str, node: &(&str, Node), judges: &[Judge], pages: &[Page], cases: impl Iterator<Item = Asks>) -> (usize, Vec<Vec<String>>) {
+    let mut cases = cases.peekable();
+    let (mut n, mut all) = (0, vec![Vec::new(); judges.len()]);
+    while cases.peek().is_some() {
+        let batch: Vec<Asks> = cases.by_ref().take(200_000).collect();
+        n += batch.len();
+        let lua = ask(cfm, node.0, pages, &batch);
+        for (judge, bad) in judges.iter().zip(&mut all) {
+            for (c, want) in batch.iter().zip(&lua) {
+                let got = c.judged(judge, &node.1, &pages[c.page]);
+                if got != *want {
+                    bad.push(format!("{:?}\n{}\n   lua   {}\n   judge {}", pages[c.page], c.lua(), show(want), show(&got)));
+                }
+            }
+        }
+    }
+    (n, all)
+}
+
+fn show(s: &str) -> String {
+    s.replace('\u{1}', " & ").replace('\u{2}', " | ")
+}
+
+fn same(what: &str, least: usize, cases: impl Iterator<Item = Asks>) {
+    same_on(what, least, PAGES, cases);
+}
+
+fn same_on(what: &str, least: usize, pages: &[Page], cases: impl Iterator<Item = Asks>) {
+    same_for(&("", Node::default()), what, least, pages, cases);
+}
+
+/// A node with every setting of its own, as judge_twin.lua has it.
+fn other() -> (&'static str, Node) {
+    let node = Node {
+        default_ttl: 71,
+        block_ttl: 72,
+        login_ttl: 73,
+        head_ttl: 74,
+        no_ua_ttl: 75,
+        multicall_ttl: 76,
+        pingback_ttl: 77,
+        xmlrpc_ttl: 78,
+        bad_ua_min_score: 5,
+        login_direct: Mode::Logonly,
+        php_multipart: Mode::Challenge,
+        jetpack: vec![([203, 0, 113, 0].into(), 24), ([10, 0, 0, 0].into(), 8)],
+        modes: Default::default(),
+    };
+    ("other", node)
+}
+
+fn same_for(node: &(&str, Node), what: &str, least: usize, pages: &[Page], cases: impl Iterator<Item = Asks>) {
+    let Some(cfm) = cfm() else { return };
+    let judge = Judge::read(&rules(&cfm));
+    assert_eq!(judge.problems(), &[] as &[String]);
+    let (n, bad) = differ(&cfm, node, &[judge], pages, cases);
+    println!("{what}: {n} cases, {} differ", bad[0].len());
+    assert!(n >= least, "{what}: only {n} cases");
+    assert!(bad[0].is_empty(), "{what}: {} of {n} differ:\n{}", bad[0].len(), bad[0].iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Its near hit and `nr=` cannot both be in a body's line.
+fn possible(c: &Asks) -> bool {
+    !c.hits.iter().any(|h| h.body && !h.past && c.body_nr.contains(&h.id))
+}
+
+const MODES: [&str; 6] = ["disabled", "logonly", "challenge", "challenge_v2", "challenge_click", "block"];
+
+/// What a hit is tried with alone.
+fn alone(h: &One) -> Vec<Asks> {
+    let base = Asks { hits: vec![h.clone()], over: true, name: Some("A b.PhP5"), ..Asks::default() };
+    let mut with = vec![
+        base.clone(),
+        Asks { over: false, name: None, ..base.clone() },
+        Asks { media: true, name: Some("\u{1}x."), ..base.clone() },
+        Asks { skip: vec![h.id], ..base.clone() },
+        Asks { critical: true, ..base.clone() },
+        Asks { critical: true, skip: vec![h.id], ..base.clone() },
+    ];
+    for m in MODES {
+        with.push(Asks { modes: vec![(h.id, m)], ..base.clone() });
+        with.push(Asks { modes: vec![(h.id, m)], skip: vec![h.id], ..base.clone() });
+        with.push(Asks { modes: vec![(h.id, m)], critical: true, over: false, ..base.clone() });
+    }
+    with
+}
+
+#[test]
+fn each_alone_on_every_page() {
+    let all = every();
+    let pages = 0..PAGES.len();
+    let cases = pages.flat_map(|page| all.iter().flat_map(alone).map(move |c| Asks { page, ..c }));
+    same("alone", 200_000, cases);
+}
+
+#[test]
+fn every_pair() {
+    let all = every();
+    let pair = |page: usize, a: &One, b: &One| -> Vec<Asks> {
+        let base = Asks { page, hits: vec![a.clone(), b.clone()], over: true, name: Some("a.php"), ..Asks::default() };
+        let mut with = vec![base.clone()];
+        if page == 0 {
+            with.extend([
+                Asks { skip: vec![a.id], ..base.clone() },
+                Asks { skip: vec![b.id], ..base.clone() },
+                Asks { modes: vec![(a.id, "disabled")], ..base.clone() },
+                Asks { modes: vec![(b.id, "disabled")], ..base.clone() },
+                Asks { critical: true, ..base.clone() },
+            ]);
+        }
+        with
+    };
+    let cases = (0..PAIRED).flat_map(|page| {
+        let all = &all;
+        (0..all.len()).flat_map(move |i| {
+            let others = all[i + 1..].iter().filter(move |b| (b.id, b.past) != (all[i].id, all[i].past));
+            others.flat_map(move |b| pair(page, &all[i], b))
+        })
+    });
+    same("pairs", 400_000, cases);
+}
+
+/// The rules that look at each other, or wait.
+const NEAR: [u32; 41] = [
+    201, 301, 304, 322, 328, 329, 333, 404, 410, 413, 415, 417, 418, 420, 426, 427, 428, 431, 437, 438, 439, 441, 444, 501, 502, 510,
+    511, 512, 530, 531, 604, 605, 607, 613, 614, 10001, 10011, 10039, 10041, 10042, 10045,
+];
+
+fn any(g: &mut Gen, all: &[One], among: &[&One], most: usize) -> Asks {
+    let mut c = Asks { page: g.next(PAGES.len()), over: g.next(2) == 0, media: g.next(4) == 0, ..Asks::default() };
+    let mut have = BTreeSet::new();
+    for _ in 0..1 + g.next(most) {
+        let h = if g.next(8) == 0 { &all[g.next(all.len())] } else { among[g.next(among.len())] };
+        if have.insert((h.id, h.past)) {
+            c.hits.push(h.clone());
+        }
+    }
+    let ids: Vec<u32> = c.hits.iter().map(|h| h.id).collect();
+    // an exclude or a mode of one that hit, or of one that looks at it
+    let some = |g: &mut Gen| if g.next(3) == 0 { NEAR[g.next(NEAR.len())] } else { ids[g.next(ids.len())] };
+    for _ in 0..g.next(3) {
+        c.skip.push(some(g));
+    }
+    for _ in 0..g.next(3) {
+        let id = some(g);
+        c.modes.retain(|(other, _)| *other != id);
+        c.modes.push((id, MODES[g.next(6)]));
+    }
+    c.critical = g.next(10) == 0;
+    c.name = [None, Some("a.php"), Some("x.tar.gz"), Some("none")][g.next(4)];
+    let unread = |g: &mut Gen| -> Vec<u32> {
+        let ids: BTreeSet<u32> = (0..g.next(4)).map(|_| all[g.next(all.len())].id).collect();
+        ids.into_iter().collect()
+    };
+    c.nr = unread(g);
+    c.body_nr = unread(g);
+    if g.next(2) == 0 {
+        let mut had = HashSet::new();
+        c.wide = (0..g.next(12)).map(|_| all[g.next(all.len())].clone()).filter(|h| !h.body && had.insert(h.id)).collect();
+    }
+    if !possible(&c) {
+        c.body_nr.clear();
+    }
+    c
+}
+
+fn number(name: &str, of: usize) -> usize {
+    std::env::var(name).ok().map_or(of, |n| n.parse().unwrap())
+}
+
+fn at_random(seed: u64, n: usize, most: usize) -> impl Iterator<Item = Asks> {
+    let all: &'static [One] = every().leak();
+    let near: &'static [&One] = all.iter().filter(|h| NEAR.contains(&h.id)).collect::<Vec<_>>().leak();
+    let mut g = Gen(seed);
+    (0..n).map(move |_| any(&mut g, all, near, most))
+}
+
+/// `CFM_JUDGE_N` asks for more, `CFM_JUDGE_ROUND` for others.
+#[test]
+fn a_few_at_random() {
+    let n = number("CFM_JUDGE_N", 300_000);
+    let round = number("CFM_JUDGE_ROUND", 0) as u64;
+    same("at random, a few", n, at_random(0x9e37_79b9 + round, n, 4));
+    same("at random, many", n / 3, at_random(0x1234_5678 + round, n / 3, 14));
+}
+
+/// Another node: every setting its own.
+#[test]
+fn a_node_of_its_own() {
+    let all = every();
+    let cases = (0..PAGES.len()).flat_map(|page| {
+        all.iter().flat_map(move |h| {
+            let base = Asks { page, hits: vec![h.clone()], over: true, name: Some("a.php"), ..Asks::default() };
+            let click = Asks { modes: vec![(h.id, "challenge_click")], ..base.clone() };
+            [base.clone(), Asks { modes: vec![(h.id, "block")], ..base }, click]
+        })
+    });
+    same_for(&other(), "another node", 50_000, PAGES, cases);
+    let n = number("CFM_JUDGE_N", 300_000) / 3;
+    same_for(&other(), "another node, at random", n, PAGES, at_random(0x7777_1111 + number("CFM_JUDGE_ROUND", 0) as u64, n, 5));
+}
+
+/// Who 614 speaks for: every rule, on a request and on a body, here and there; and what it
+/// says next to a hit of each that a client who solved a challenge is refused for.
+#[test]
+fn what_could_not_be_said() {
+    let all = every();
+    let ids: BTreeSet<u32> = all.iter().map(|h| h.id).collect();
+    let mut cases = Vec::new();
+    for id in ids {
+        let named: &'static str = id.to_string().leak();
+        for body in [false, true] {
+            let h = One { id: 614, tag: "BUDGET", value: named.as_bytes(), number: 1, body, key: body.then_some(named), past: false };
+            for page in [0, 1, 15] {
+                let base = Asks { page, hits: vec![h.clone()], ..Asks::default() };
+                cases.extend([
+                    base.clone(),
+                    Asks { skip: vec![id], ..base.clone() },
+                    Asks { critical: true, ..base.clone() },
+                    Asks { modes: vec![(id, "disabled")], ..base.clone() },
+                    Asks { modes: vec![(id, "logonly")], ..base },
+                ]);
+            }
+        }
+    }
+    let speaks = One { id: 614, tag: "BUDGET", value: b"301", number: 1, body: false, key: None, past: false };
+    for h in all.iter().filter(|h| h.id != 614) {
+        for modes in [vec![(h.id, "challenge")], vec![(614, "challenge_click")], vec![(614, "block")]] {
+            cases.push(Asks { hits: vec![h.clone(), speaks.clone()], over: true, modes, ..Asks::default() });
+        }
+    }
+    same("614", 5_000, cases.into_iter());
+}
+
+/// What this engine does not know of a rule costs that rule, or its place, and is said.
+#[test]
+fn a_rule_that_is_not_understood() {
+    let file = |more: &str| {
+        let all = format!(
+            r#"[{{"id": 301, "mode": "block", "tags": ["WAF_SQLI"], "cfm": {{"pos": 5, "say": "WAF_SQLI"}}}},
+                {{"id": 302, "mode": "block", "hold": true, "tags": ["WAF_XSS"]}}{more}]"#
+        );
+        Judge::read(&json::parse(all.as_bytes(), json::Limits::default()).unwrap())
+    };
+    let order = |j: &Judge| j.order().collect::<Vec<_>>();
+    // without a place: the last of those that ban, or of all that may block
+    let plain = [(5, 301), (8999, 302)];
+    assert_eq!((order(&file("")), file("").problems().len()), (plain.to_vec(), 0));
+    for (rule, place, problem) in [
+        (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"]}"#, None, "rule 9: no id, no mode this engine knows, or no family"),
+        (r#"{"id": 9, "mode": "tarpit", "tags": ["WAF_X"], "engine_min": 9999}"#, None, ""),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 7, "not_for": 1}, "engine_min": 9999}"#, Some(7), ""),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 7, "not_for": 1}}"#, Some(7), "rule 9: cfm.not_for: not in this engine"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 5}}"#, Some(5), "rule 9: cfm.pos: 5 is rule 301's"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"pos": 0}}"#, Some(4999), "rule 9: cfm.pos: not in this engine"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": 1}"#, Some(4999), "rule 9: cfm: expected an object"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "cfm": {"say": "WAF_CVE:X"}}"#, Some(4999), "rule 9: cfm.say: not of its family WAF_X"),
+        (r#"{"id": 9, "mode": "block", "tags": ["WAF_X"], "modes": {"A": 1}}"#, Some(4999), "rule 9: modes.A"),
+        (r#"{"id": 302, "mode": "block", "tags": ["WAF_X"]}"#, None, "rule 302: twice"),
+        ("7", None, "a rule: expected an object"),
+    ] {
+        let j = file(&format!(", {rule}"));
+        let mut want = plain.to_vec();
+        want.extend(place.map(|p| (p, 9)));
+        want.sort_unstable();
+        assert_eq!(order(&j), want, "{rule}");
+        assert_eq!(j.problems().join("; "), problem, "{rule}");
+    }
+    assert!(Judge::read(&Value::Null).order().next().is_none());
+}
+
+/// Hostile headers: its time grows with them, not with their square.
+#[test]
+fn many_headers() {
+    let time = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("{}{i}-signature", "x".repeat(500))).collect();
+        let headers: Vec<(&[u8], &[u8])> = names.iter().map(|n| (n.as_bytes(), &b""[..])).collect();
+        let asked = Asked { method: b"POST", uri: Some(b"/x"), body: Some(b"x"), headers: &headers, ..Asked::default() };
+        let rules = r#"[{"id": 330, "mode": "block", "tags": ["WAF_XSS_BODY"], "phase": "request"}]"#;
+        let judge = Judge::read(&json::parse(rules.as_bytes(), json::Limits::default()).unwrap());
+        let hit = Asks::found(&One { id: 330, tag: "X", value: b"", number: 0, body: false, key: None, past: false });
+        let (skip, node) = (HashSet::new(), Node::default());
+        let of = Asks::default();
+        let case = Case {
+            asked: &asked,
+            names: Names::default(),
+            request: &[hit],
+            request_nr: &[],
+            body: &[],
+            body_nr: &[],
+            skip: &skip,
+            critical_only: false,
+            node: &node,
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            assert_eq!(judge.judge(&case, &mut Answers { of: &of, longer: false, asked: Vec::new() }).hits.len(), 1);
+        }
+        started.elapsed()
+    };
+    let (few, many) = (time(200), time(1600));
+    // eight times as many: 64 times as long, if each looked through all
+    assert!(many < few * 30 + std::time::Duration::from_millis(5), "{few:?} {many:?}");
+}
+
+/// What a page is made of, for the rules that look at it.
+#[test]
+fn pages_made_of_pieces() {
+    const PATH: &[&str] = &[
+        "/", "//", "/.", "/..", "/x", "/wp-admin/", "/WP-Admin/", "admin-ajax.php", "admin-post.php", "update.php", "/wp-json/code-snippets/",
+        "/wp-json/string-locator/", "/remote.php", "/administrator/", "/site_admin/", "/cpsess", "12", "/3rdparty/roundcube/", "/get", "backup", "/xmlrpc.php",
+        "option=com_a", "%2e",
+    ];
+    const QUERY: &[&str] = &[
+        "&", "action=upload-plugin", "ACTION=upload-theme", "-", "a", "_action=upload", "option=com_", "content", "_", "task=asset.upload", "?", "x=1", "\0",
+    ];
+    const HOST: &[&str] = &["shop.example", "a.shop.example", "a.b.co.test", "b.co.test", "co.test", "x", "[::1]", "SHOP.example.", "cpanel.example.com", "webdisk.example.com", "."];
+    const URL: &[&str] = &["https://", "ht+tp://", "://", "1http://", "u@", "u@v@", ":443", ":", "/", "?", "#", " ", "]", "\x0b"];
+    const COOKIE: &[&str] = &["", "a=b", "wordpress_logged_in_1=a", "WORDPRESS_LOGGED_IN_=", "wordpress_logged_in"];
+    const TYPE: &[&str] = &["multipart/form-data", "multipart/", "application/x-www-form-urlencoded", "json", "/json", "xml", "+xml", "text/", ";", ",", " ", "\x0b", "Application/Octet-Stream", "image/png"];
+    const NAME: &[&str] = &["x-", "token", "csrf", "xsrf", "-", "api", "key", "signature", "auth", "Token", "authorization"];
+    const CLIENT: &[&str] = &["192.0.64.0", "192.0.127.255", "192.0.128.0", "195.234.111.9", "::ffff:122.248.245.244", "122.248.245.245", "2001:db8::1", ""];
+    fn some(g: &mut Gen, of: &[&str], most: usize) -> String {
+        (0..g.next(most + 1)).map(|_| of[g.next(of.len())]).collect()
+    }
+    fn keep(s: String) -> &'static str {
+        s.leak()
+    }
+    let pages = number("CFM_JUDGE_PAGES", 6_000);
+    let mut g = Gen(0x5151_2323 + number("CFM_JUDGE_ROUND", 0) as u64);
+    let pages: Vec<Page> = (0..pages)
+        .map(|_| {
+            let host = HOST[g.next(HOST.len())];
+            let mut headers: Vec<(&str, &str)> = Vec::new();
+            if g.next(5) > 0 {
+                headers.push(("content-type", keep(some(&mut g, TYPE, 3))));
+            }
+            for name in ["referer", "origin"] {
+                if g.next(3) == 0 {
+                    let url = some(&mut g, URL, 2) + HOST[g.next(HOST.len())] + &some(&mut g, URL, 2);
+                    headers.push((name, keep(url)));
+                }
+            }
+            if g.next(4) == 0 {
+                headers.push(("host", keep(HOST[g.next(HOST.len())].to_string() + &some(&mut g, URL, 1))));
+            }
+            // a second line of a name, and an empty first one
+            if g.next(6) == 0 && !headers.is_empty() {
+                let (n, v) = headers[g.next(headers.len())];
+                headers.insert(0, (n, ["", " ", v][g.next(3)]));
+            }
+            if g.next(4) == 0 {
+                headers.push(("sec-fetch-site", ["same-origin", "same-site", "cross-site"][g.next(3)]));
+            }
+            if g.next(3) == 0 {
+                headers.push((keep(format!("x{}", some(&mut g, NAME, 4))), ["", "v", " "][g.next(3)]));
+            }
+            Page {
+                method: ["POST", "PUT", "PATCH", "GET", "post"][g.next(5)],
+                raw: keep(format!("/{}?{}", some(&mut g, PATH, 4).trim_start_matches('/'), some(&mut g, QUERY, 5))),
+                host,
+                cookie: COOKIE[g.next(COOKIE.len())],
+                headers: headers.leak(),
+                body: [0, 3, 3, 3, 9000][g.next(5)],
+                unread: g.next(9) == 0,
+                client: CLIENT[g.next(CLIENT.len())],
+                peer: ["", "192.0.64.0", "198.51.100.7"][g.next(3)],
+            }
+        })
+        .collect();
+    let all = every();
+    // one hit of each rule that looks at the page, a case each: a block would hide the next
+    let looks = [104, 201, 330, 402, 404, 414, 415, 416, 427, 428, 437, 438, 444, 447, 501, 511, 701];
+    let cases = (0..pages.len()).flat_map(|page| {
+        all.iter().filter(|h| looks.contains(&h.id)).map(move |h| Asks {
+            page,
+            hits: vec![h.clone()],
+            wide: vec![One { id: 301, tag: "SQLI", value: b"", number: 0, body: false, key: None, past: false }],
+            over: true,
+            ..Asks::default()
+        })
+    });
+    same_on("made pages", 100_000, &pages, cases);
+}
+
+fn field<'v>(rule: &'v mut Value, key: &str) -> &'v mut Value {
+    let Value::Obj(m) = rule else { panic!("a rule") };
+    let i = m.iter().position(|(k, _)| k == key).unwrap_or_else(|| {
+        m.push((key.to_string(), Value::Null));
+        m.len() - 1
+    });
+    &mut m[i].1
+}
+
+fn rule(rules: &mut Value, id: i64) -> &mut Value {
+    let Value::Arr(l) = rules else { panic!("the rules") };
+    l.iter_mut().find(|r| matches!(r, Value::Obj(m) if m.contains(&("id".to_string(), Value::Int(id))))).expect("the rule")
+}
+
+/// Would the comparison see a mistake? Each of these is a slip in the rules file that would
+/// ban a visitor, let an attacker go without a ban, or say something else in the log.
+#[test]
+fn a_planted_mistake_is_found() {
+    let Some(cfm) = cfm() else { return };
+    let good = rules(&cfm);
+    let mut planted: Vec<(String, Judge)> = Vec::new();
+    let mut plant = |what: &str, change: &dyn Fn(&mut Value)| {
+        let mut bad = good.clone();
+        change(&mut bad);
+        let judge = Judge::read(&bad);
+        assert_eq!(judge.problems(), &[] as &[String], "{what}");
+        planted.push((what.to_string(), judge));
+    };
+    // not one of the late rules: a block of theirs stands behind the bans as it is
+    for id in [202, 310, 321, 404, 10038] {
+        plant(&format!("{id} not held"), &|r| *field(rule(r, id), "hold") = Value::Bool(false));
+    }
+    plant("301 held", &|r| *field(rule(r, 301), "hold") = Value::Bool(true));
+    for (a, b) in [(301, 302), (440, 319), (10021, 10024), (612, 613), (445, 447), (334, 335)] {
+        plant(&format!("{a} and {b} in each other's place"), &|r| {
+            let of = field(field(rule(r, a), "cfm"), "pos").clone();
+            let other = std::mem::replace(field(field(rule(r, b), "cfm"), "pos"), of);
+            *field(field(rule(r, a), "cfm"), "pos") = other;
+        });
+    }
+    for id in [402, 417, 446] {
+        plant(&format!("{id} on an installer's page"), &|r| {
+            let Value::Obj(c) = field(rule(r, id), "cfm") else { panic!() };
+            c.retain(|(k, _)| k != "not_on");
+        });
+    }
+    plant("405 not on an installer's page", &|r| *field(field(rule(r, 405), "cfm"), "not_on") = Value::Str("installer".into()));
+    plant("328's words", &|r| *field(field(rule(r, 328), "cfm"), "say") = Value::Str("WAF_CVE:{tag}".into()));
+    plant("one tag's mode", &|r| *field(rule(r, 702), "modes") = Value::Null);
+    let all = every();
+    let pages = [0, 1, 18];
+    let single = pages.iter().flat_map(|page| all.iter().map(move |h| Asks { page: *page, hits: vec![h.clone()], ..Asks::default() }));
+    let firsts: Vec<&One> = {
+        let mut had = HashSet::new();
+        all.iter().filter(|h| had.insert((h.id, h.past))).collect()
+    };
+    let pairs = (0..firsts.len()).flat_map(|i| {
+        let firsts = &firsts;
+        firsts[i + 1..].iter().filter(move |b| b.id != firsts[i].id).map(move |b| Asks { hits: vec![firsts[i].clone(), (*b).clone()], ..Asks::default() })
+    });
+    let (names, judges): (Vec<String>, Vec<Judge>) = planted.into_iter().unzip();
+    let (_, bad) = differ(&cfm, &("", Node::default()), &judges, PAGES, single.chain(pairs));
+    let missed: Vec<&String> = names.iter().zip(&bad).filter(|(_, b)| b.is_empty()).map(|(n, _)| n).collect();
+    assert!(missed.is_empty(), "nothing shows these: {missed:?}");
+}
+
+/// Who is banned is the headline's: a rule whose block bans never stands behind one whose
+/// block does not.
+#[test]
+fn a_ban_is_never_behind_a_held_block() {
+    let Some(cfm) = cfm() else { return };
+    let rules = rules(&cfm);
+    let judge = Judge::read(&rules);
+    let Value::Arr(list) = &rules else { panic!() };
+    let get = |r: &Value, key: &str| {
+        let Value::Obj(m) = r else { panic!() };
+        m.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
+    // CFM bans for neither of these: WAF_TRAVERSAL is held as a family, and 201's has no rule
+    // that blocks as it ships
+    let held: HashSet<i64> = list
+        .iter()
+        .filter(|r| get(r, "hold") == Some(Value::Bool(true)) || matches!(get(r, "tags"), Some(Value::Arr(l)) if l.contains(&Value::Str("WAF_TRAVERSAL".into()))))
+        .filter_map(|r| if let Some(Value::Int(id)) = get(r, "id") { Some(id) } else { None })
+        .chain([201])
+        .collect();
+    // one request has not both: each looks for a login's cookie, one that it is there. And
+    // the call that WordPress makes itself is 511's, not one of the many that 512 counts.
+    let apart = [(10018, 10020), (10019, 10020), (329, 333), (512, 511)];
+    let heads = |c: &Asks| -> Vec<String> { c.judged(&judge, &Node::default(), &PAGES[0]).split('\u{2}').map(str::to_string).collect() };
+    let blocks: Vec<One> = every()
+        .into_iter()
+        .filter(|h| heads(&Asks { hits: vec![h.clone()], over: true, ..Asks::default() })[0].split(' ').nth(1) == Some("block"))
+        .collect();
+    let (held, bans): (Vec<&One>, Vec<&One>) = blocks.iter().partition(|h| held.contains(&i64::from(h.id)));
+    assert!(held.len() > 40 && bans.len() > 60, "{} {}", held.len(), bans.len());
+    let mut behind = BTreeSet::new();
+    for b in &bans {
+        for h in &held {
+            let said = heads(&Asks { hits: vec![(*b).clone(), (*h).clone()], over: true, ..Asks::default() });
+            if !said[0].starts_with(&format!("{} ", b.id)) && !apart.contains(&(b.id, h.id)) {
+                behind.insert((b.id, h.id, said[0].clone()));
+            }
+        }
+    }
+    assert!(behind.is_empty(), "{behind:?}");
+}
+
+/// The tags of a rule's legs.
+fn tags(v: &Value, to: &mut Vec<String>) {
+    match v {
+        Value::Obj(m) => {
+            for (k, v) in m {
+                match v {
+                    Value::Str(s) if k == "tag" => to.push(s.clone()),
+                    _ => tags(v, to),
+                }
+            }
+        }
+        Value::Arr(l) => l.iter().for_each(|v| tags(v, to)),
+        _ => {}
+    }
+}

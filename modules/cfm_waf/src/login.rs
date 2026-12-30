@@ -19,7 +19,7 @@ fn said(tag: &'static str, number: u32) -> Option<Said> {
 }
 
 /// Which login a POST is to, and whether nothing else is done there. CFM's access log has the same
-/// list (`auth_endpoint_tag`, `cfm_waf_detectors.lua`): change the two together.
+/// list (`modules/cfm_log/src/auth.rs`): change the two together.
 pub fn endpoint(path: &[u8]) -> Option<(&'static str, bool)> {
     let is = |s| has(path, s);
     Some(match () {
