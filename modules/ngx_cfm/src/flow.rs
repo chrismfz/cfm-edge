@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5738; // "CFMFLOW8"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5739; // "CFMFLOW9"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -144,7 +144,11 @@ struct Counts {
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
     get: [AtomicU64; GET.len()],
+    get_failed_at: AtomicU64,
     left_for: [AtomicU64; LEFT.len()],
+    /// of these, how many because something was not there, and when last
+    lacked: AtomicU64,
+    lacked_at: AtomicU64,
     seen_at: AtomicU64,
     /// all hosts together, of two hours; then each
     seen_all: [Place; 2],
@@ -185,6 +189,16 @@ pub const GET_FAILED: usize = 3;
 pub fn get(what: usize) {
     if let Some(n) = counts() {
         n.get[what].fetch_add(1, Relaxed);
+        if what == GET_FAILED {
+            n.get_failed_at.store(now() as u64, Relaxed);
+        }
+    }
+}
+
+/// A panic before anything was decided: `cfm.lua` has the request.
+pub fn front_failed() {
+    if let Some(n) = counts() {
+        n.front_failed.fetch_add(1, Relaxed);
     }
 }
 
@@ -261,6 +275,11 @@ const LEFT: [&str; 18] =
 pub fn left(why: Left) {
     if let Some(n) = counts() {
         n.left_for[why as usize].fetch_add(1, Relaxed);
+        use Left::*;
+        if matches!(why, Switches | Lists | Token | WafSettings | Excludes | Verdict | NoMemory | Busy) {
+            n.lacked.fetch_add(1, Relaxed);
+            n.lacked_at.store(now() as u64, Relaxed);
+        }
     }
 }
 
@@ -429,6 +448,7 @@ pub fn status(o: &mut String) {
                 for (name, a) in LEFT.iter().zip(&c.left_for) {
                     let _ = write!(o, r#","left_{name}":{}"#, n(a));
                 }
+                let _ = write!(o, r#","get_failed_at":{},"lacked":{},"lacked_at":{}"#, n(&c.get_failed_at), n(&c.lacked), n(&c.lacked_at));
                 let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));
                 for (name, a) in MIDDLE.iter().zip(&c.middle) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));

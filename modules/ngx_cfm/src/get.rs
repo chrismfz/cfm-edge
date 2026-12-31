@@ -104,8 +104,10 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool) 
                 flow::left(why);
                 return None;
             }
+            // (nothing was decided: `cfm.lua` has it, as where the front fails)
             Err(_) => {
-                flow::get(flow::GET_FAILED);
+                flow::front_failed();
+                ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "ngx_cfm: cfm_flow failed on a request, which goes to cfm.lua");
                 return None;
             }
         };

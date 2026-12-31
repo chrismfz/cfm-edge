@@ -17,7 +17,7 @@ measurements it rests on.**
 | The flow: `cfm.lua`, `cfm_decision`, `cfm_cfg`, `cfm_bridge_cfg`, `cfm_filecache` | 3,417 | this plan |
 | What asks cfm-edge for it: `cfm_tables`, `cfm_clearance`, `cfm_cache`, `cfm_tlsfp`, `cfm_native`, `cfm_edgeban`, `cfm_fppolicy`, `cfm_rules`, `cfm_pcw`, `cfm_clamav`, `cfm_hostmatch`, `cfm_shdict` | 2,038 | goes with it: a native flow calls the Rust itself |
 | The panel ports: `cfm_panel`, `cfm_panel_tunnel`, `cfm_panel_hosts` | 2,109 | this plan, last |
-| Around them: `cfm_origin_ka`, `cfm_h3_config`, `cfm_stats`, `cfm_purge`, `cfm_certs` | 1,108 | this plan, one at a time |
+| Around them: `cfm_origin_ka` (gone since), `cfm_h3_config`, `cfm_stats`, `cfm_purge`, `cfm_certs` | 1,108 | this plan, one at a time |
 
 ## What was measured (2026-12-30, evening, all 8 nodes)
 
@@ -45,7 +45,7 @@ daemon's handler has under 1 ms at its 99th percentile. The rest of the wait was
 - Lines logged at `info`: the edge logs from `warn` on. A blocked request's line is the one that is written: 39,000 and 60,000 on two nodes that day.
 - On the same two nodes: no error in the flow, none in the WAF's check, no request whose body could not be read. The daemon was counted as away 5 times, at its restarts.
 
-`ORIGIN_KEEPALIVE` is on on 7 of 8 nodes, and all three switches of the panel ports are at `enforce` on all 8: both have to move whole.
+`ORIGIN_KEEPALIVE` was on on 7 of 8 nodes (it is gone since 2026-12-31), and all three switches of the panel ports are at `enforce` on all 8: both have to move whole.
 
 ## What it is for
 

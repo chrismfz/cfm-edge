@@ -92,7 +92,7 @@ edge() {
     about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$r/lib/edge-node.policy"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
-    echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
+    echo 'return { clearance_refresh = true, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
     python3 -I "$HERE/flow-speed.py" files "$cfm/scripts/tests/fixtures/edge_tables.bin" "$r/lib"
     cp "$T/waf-excludes.policy" "$r/lib/"
