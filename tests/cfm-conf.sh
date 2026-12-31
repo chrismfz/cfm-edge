@@ -933,7 +933,7 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
     if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then
         ak_whole=1
         echo "all.example.com on;" >"$R/conf/cfm-middle.conf"
-        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'origin_keepalive 1' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 7')"
+        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
         ak_about="1 $(date +%s)"
         printf 'CFMNODE1 %s %s\n%s\n' "$ak_about" "$(printf '%s\n%s\n' "$ak_about" "$ak_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ak_rows" >"$R/lib/edge-node.policy"
         chmod 0644 "$R/lib/edge-node.policy"
@@ -1072,6 +1072,11 @@ EOF
         ak_q all >"$R/ak.all"
         check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"
         [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.all")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.all" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
+        # a GET with a body that names no length, which only HTTP/2 can send: it is not one without a body
+        ak_body() { ak_n "$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)" left_body; }
+        ak_b0="$(ak_body)"
+        ak_b="$(printf 'x=1' | curl -sk -o /dev/null -w '%{http_version}' --http2 -X GET -T - --max-time 5 --interface 127.0.0.77 --resolve all.example.com:9043:127.0.0.1 -H 'CF-Connecting-IP: 203.0.113.37' https://all.example.com:9043/p || true)"
+        check "a GET by cfm-edge from the first step to the last: one with a body of HTTP/2 is not (over $ak_b)" test "$ak_b" = 2 -a "$(ak_body)" = "$((ak_b0 + 1))"
         ak_f="$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
         check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' <<<"$ak_f" | tr -d '"' | paste -sd' '))" \
             test "$(ak_n "$ak_f" get_site)" -ge 27 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
@@ -1244,6 +1249,7 @@ http {
         location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /late { if (-f $R/origin2/late) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /told { return 200 "\$request_id [\$http_cookie]\n"; }
+        location /who { return 200 "\$server_port:\$connection:\$connection_requests \$host\n"; }
         location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
         # answers a WebSocket handshake it can read, then says one thing through the tunnel
@@ -1290,6 +1296,10 @@ EOF
                 -H 'Connection: Upgrade' -H "Upgrade: $2" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "${@:3}" "$u://example.com:$1/ws" \
                 | tr -d '\r' | grep -iE '^HTTP/|^upgrade:|^through|^no hand' | tr '\n' '|' || true; }
         ws_got="$(ws_ask 9080 websocket) $(ws_ask 9043 websocket)"; ws_in=(-H 'Cookie: wordpress_logged_in_x=1'); ws_h2c="$(ws_ask 9080 h2c "${ws_in[@]}") $(ws_ask 9043 h2c "${ws_in[@]}")"
+        # two sites, each asked twice, on both ports: the site's connection and its how-manieth request
+        or_ask() { local u h; u="$([ "$1" = 9043 ] && echo https || echo http)"; for h in example.com other.example example.com other.example; do
+            curl -sk --max-time 8 --interface 127.0.0.77 --resolve "$h:$1:127.0.0.1" -H 'CF-Connecting-IP: 203.0.113.90' -H 'Accept-Encoding: gzip' "${ws_in[@]}" "$u://$h:$1/who" || true; done; }
+        or_80="$(or_ask 9080)"; or_443="$(or_ask 9043)"
         sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
         # a lifetime of 7 s, which no location of the configuration has; /shop/ purged alone; and a page
         # that begins to set a cookie: its old copy goes
@@ -1340,7 +1350,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; ws_got=""; ws_h2c=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; ws_got=""; ws_h2c=""; or_80=""; or_443=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -1361,6 +1371,12 @@ EOF
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
+    # (the sites of an address belong to different people: no connection serves two requests)
+    for p in 80 443; do
+        [ "$p" = 80 ] && said="$or_80" || said="$or_443"
+        check "each request to a site has a connection of its own, on port $p ($(tr '\n' ' ' <<<"$said"))" \
+            bash -c '[ "$(grep -cE "^$2:[0-9]+:1 (example.com|other.example)$" <<<"$1")" = 4 ] && [ "$(cut -d: -f2 <<<"$1" | sort -u | wc -l)" = 4 ]' _ "$said" "$p"
+    done
     if grep -q 'cfm_ws_upgrade' "$R/conf/nginx.conf"; then
         ws_one='HTTP/1.1 101 Switching Protocols|Upgrade: websocket|through the tunnel|'
         check "a WebSocket goes through, on 80 and 443 (${ws_got})" test "$ws_got" = "$ws_one $ws_one"

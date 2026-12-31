@@ -158,7 +158,8 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> 
         let method = str_of(&(*r).method_name);
         let length = var(r, "http_content_length");
         // (one that names a body's type has the engine read more of the query)
-        let body = !matches!(length, b"" | b"0") || !var(r, "http_transfer_encoding").is_empty() || !var(r, "http_content_type").is_empty();
+        // (HTTP/2 and 3 need name no length: nginx says `chunked` of a body that is still to come)
+        let body = (*r).headers_in.chunked() != 0 || !matches!(length, b"" | b"0") || !var(r, "http_transfer_encoding").is_empty() || !var(r, "http_content_type").is_empty();
         if body || !matches!(method, b"GET" | b"HEAD") {
             return Err(Left::Body);
         }

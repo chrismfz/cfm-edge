@@ -32,7 +32,7 @@ our $TABLES = do { local (@ARGV, $/) = ("$FindBin::Bin/../front.bin"); my $b = <
     substr($b, 105, 1) = "\x02"; substr($b, 72 + 32 + 24, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("VVCx3", 0xCB007142, 0, 32);
     substr($b, 16, 8) = pack("Q<", length $b); substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b };
 our $LOGGED = do { my $b = $TABLES; substr($b, 105, 1) = "\x01"; substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b };
-sub node { my ($more) = @_; my @l = ("s cookie_refresh 1", "s cookie_life 3600", "s origin_keepalive 1", "s cadence 0", "s policies 1", "s site_cache 1", "s micro_cache 1", "t 203.0.113.77", @{$more // []});
+sub node { my ($more) = @_; my @l = ("s cookie_refresh 1", "s cookie_life 3600", "s cadence 0", "s policies 1", "s site_cache 1", "s micro_cache 1", "t 203.0.113.77", @{$more // []});
     file("CFMNODE1", join("", map { "$_\n" } @l) . "end " . @l . "\n") }
 sub rule { my ($id, $word, $mode, $family, $pos) = @_; qq({"id": $id, "tag": "T$id", "mode": "$mode", "tags": ["$family"], "cfm": {"pos": $pos}, "phase": "request", )
     . qq("where": [{"t": "query"}], "match": [{"op": "pm", "v": ["$word"]}]}) }
@@ -73,7 +73,7 @@ our $HTTP = q{
     } } }
 };
 our $SERVER = q{
-    set $cfm_upstream "cfm_apache"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why ""; set $cfm_flow ""; set $cfm_origin_ka_conf "1"; set $cfm_middle "";
+    set $cfm_upstream "cfm_apache"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why ""; set $cfm_flow ""; set $cfm_origin_conf "1"; set $cfm_middle "";
     set $cfm_cache_skip "1"; set $cfm_cache_gen "0"; set $cfm_force_challenge ""; set $cfm_body_buffered "1";
     cfm_flow front $front;
     add_header X-Vars "[$cfm_upstream] $cfm_pass." always;

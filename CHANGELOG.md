@@ -22,6 +22,8 @@ Fixed / Hardened / Security / Removed**.
   `cfm.lua`'s is counted by its reason. `cfm_node <file>;` reads the node's switches. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **`cfm_middle $mode;`: at the end of a request, where cfm-edge would have sent it next to where CFM's `cfm.lua` did** (NATIVE-FLOW.md, step 5.3). It changes nothing. **The next CFM's
   config has it and needs this cfm-edge**: upgrade it first.
+- **`cfm_origin <port>;` in an upstream: the site's own web server at the address the visitor came to** (NATIVE-FLOW.md, step 6). CFM's Lua did it for each request. Off without the
+  directive. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **What CFM's daemon is only told, nobody waits for** (`cfm_ask_tell_v1`; NATIVE-FLOW.md, step 5.2): CFM's Lua hands it over where `cfm_ask` is on. An older CFM does not use it.
 - **Native WAF engine 24: a rule can do another thing on one site** (NATIVE-WAF-EXCLUDES.md, "Another mode"): only log, challenge or refuse, for a host or a path, where before it could
   only be switched off; and all rules of a site can only log. The hit says what it would have done without that. **The next CFM needs this cfm-edge**: upgrade it first.

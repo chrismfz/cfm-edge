@@ -79,6 +79,7 @@ mod http3;
 mod log;
 mod middle;
 mod node;
+mod origin;
 mod shared;
 mod status;
 mod uploads;
@@ -104,7 +105,7 @@ use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE12, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
-    NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
+    NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_UPS_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
     ngx_http_core_main_conf_t, ngx_http_handler_pt, ngx_http_module_t,
@@ -292,6 +293,9 @@ impl HttpModule for Module {
         // SAFETY: the configuration of the http block being finished: every
         // server's is merged, so its SSL_CTX is made
         unsafe {
+            if Module::main_conf(&*cf).is_some_and(|m| !origin::check(cf, &m.origins)) {
+                return Status::NGX_ERROR.into();
+            }
             if Module::main_conf(&*cf).is_some_and(|m| m.own) {
                 certs::callback::take_over(cf);
             }
@@ -378,7 +382,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 23] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 24] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -557,6 +561,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 23] = [
         type_: (NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE12) as ngx_uint_t,
         set: Some(flow::directive),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_origin"),
+        type_: (NGX_HTTP_UPS_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(origin::directive),
+        conf: 0,
         offset: 0,
         post: ptr::null_mut(),
     },

@@ -61,7 +61,10 @@ pub fn count(all: &[Place], host: &[u8], hour: u64) -> bool {
     false
 }
 
-/// What the daemon is told of this hour and the one before, in bodies of `most` bytes at the most.
+/// Rows that the daemon is told at once: as many as CFM's Lua told it. It writes each to its database.
+pub const ROWS: usize = 2000;
+
+/// What the daemon is told of this hour and the one before, the hosts with the most requests first, in bodies of `most` bytes at the most.
 pub fn bodies(all: &[Place], hour: u64, most: usize) -> Vec<String> {
     const HEAD: &str = "{\"rows\":[";
     // (two workers may each have begun a place for the same one: the daemon keeps the last row it hears, so it hears one)
@@ -81,7 +84,9 @@ pub fn bodies(all: &[Place], hour: u64, most: usize) -> Vec<String> {
         *rows.entry((h, host[..len].to_vec())).or_default() += n;
     }
     let mut o: Vec<String> = Vec::new();
-    for ((h, host), n) in rows {
+    let mut rows: Vec<_> = rows.into_iter().collect();
+    rows.sort_by_key(|(_, n)| core::cmp::Reverse(*n));
+    for ((h, host), n) in rows.into_iter().take(ROWS) {
         let mut row = format!("{{\"hour_unix\":{},\"host\":", h * 3600);
         json(&mut row, &host);
         let _ = write!(row, ",\"count\":{n}}}");
@@ -165,6 +170,16 @@ mod tests {
         let b = bodies(&all, 9, 4096);
         assert!(b.len() > 5 && b.iter().all(|b| b.len() <= 4096));
         assert_eq!(b.concat().matches("\"count\":1}").count(), 1000);
+    }
+
+    #[test]
+    fn the_busiest_first() {
+        let all = places(8192);
+        (0..3000).for_each(|i| assert!(count(&all, format!("{i}.example").as_bytes(), 9)));
+        (0..5).for_each(|_| assert!(count(&all, b"busy.example", 9)));
+        let b = bodies(&all, 9, 16_000);
+        assert!(b[0].starts_with("{\"rows\":[{\"hour_unix\":32400,\"host\":\"busy.example\",\"count\":5}"), "{}", b[0]);
+        assert_eq!(b.concat().matches("\"host\":").count(), ROWS);
     }
 
     #[test]

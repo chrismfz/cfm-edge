@@ -85,7 +85,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice. *Built, compared by default: "Step 3" below* | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back. *Built, compared by default: "Step 4" below* | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
-| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header: *built, "Step 6" below*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
+| 6 | **Around it**: the origin's connections (*built, "Step 6" below*), the header filter (HTTP/3's header: *built, there too*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
 | 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
 | 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
 
@@ -135,7 +135,7 @@ fingerprint's policy.
   has that), and a request on which the native side panicked (`front_failed`).
 - **Private networks are no exemption any more** (decided 2026-12-31; none had come in 8 days on 8 nodes). One that has to pass goes into `IGNORE_NETS`.
 - **A location where `cfm.lua` does not run needs `cfm_flow off;`**: the module cannot see that. CFM's `cfm_flow_front_test.lua` holds its configuration to it.
-- **A request that passes goes to the configuration's upstreams** where it has them. `ORIGIN_KEEPALIVE = 0` is theirs to follow (CFM's `cfm_origin_ka.lua`).
+- **A request that passes goes to the configuration's upstreams** where it has them (step 6).
 - **What it was asked and could not say** (no list from the daemon, no counter for a rule that throttles) lets the request go on, and is counted (`none`).
 - `tests/cfm-conf.sh` ("first steps") asks CFM's real configuration the same 25 questions on both listeners by the three modes, and wants one answer.
 
@@ -241,9 +241,9 @@ before that is clean on all nodes.
 
 | | What |
 |---|---|
-| a | **The node's switches**: `cfm_node <file>;` (`node.rs`, `cfm_cache`'s `node.rs`), written by the daemon as the lists are (CFM's `edge_node.go`): is the clearance made anew and how long is it good, the origin's kept connections, the cache and its pages, the pace of cleared clients, the WAF's test addresses. A file with a line that this build does not know, or without one that it needs, is not used: requests are `cfm.lua`'s. The Lua's environment variables (`cfm_cfg.lua`) are constants here: nginx hands three of them to its workers, and none concerns a GET but the daemon's timeout, which `cfm_ask` has |
+| a | **The node's switches**: `cfm_node <file>;` (`node.rs`, `cfm_cache`'s `node.rs`), written by the daemon as the lists are (CFM's `edge_node.go`): is the clearance made anew and how long is it good, the cache and its pages, the pace of cleared clients, the WAF's test addresses. A file with a line that this build does not know, or without one that it needs, is not used: requests are `cfm.lua`'s. The Lua's environment variables (`cfm_cfg.lua`) are constants here: nginx hands three of them to its workers, and none concerns a GET but the daemon's timeout, which `cfm_ask` has |
 | b | **The verdict** (`verdict.rs`): cfm-edge gives `cfm_waf_decide_v1` what `cfm_waf_native_request.lua` gives it for the same request. A hit hands the request to `cfm.lua`, and `cfm.lua`'s own question for that request is given the same verdict, so nothing counts twice (logins, `xmlrpc.php`). Until a worker's Lua has said what the node sets for its WAF (`cfm_waf_told_v1`, at its first request) the worker's requests are `cfm.lua`'s |
-| c | **The wait** (`ask.rs`): the handler returns `NGX_AGAIN`, and the answer runs the request's phases on, in the same round of nginx's loop. A client that goes away is noticed, and its question is let go of |
+| c | **The wait** (`ask.rs`): the handler returns `NGX_AGAIN`, and the answer runs the request's phases on, in the same round of nginx's loop. A client that goes away is noticed, and its question is let go of. One that closes only its own half of the connection meanwhile has gone away too (499), as it has for nginx while a site answers |
 | d | **The ends**: to the site, the challenge's page, 403, 429 with `Retry-After`, with `cfm.lua`'s headers, `$cfm_upstream` and lines in the log |
 | e | **What goes with it**: the cookie made anew, the client's sign of life every 120 s, `cfm_pcw` (kept as evidence: CFM's `docs/challenge.md`), and the WAF's count of requests by host, which is one count now, for `cfm.lua` too (`cfm_waf_seen_v1`) |
 | f | **The proof**: `tests/cfm-conf.sh` asks everything of "the daemon asked" of a fourth host that has it on, and its answers, its questions and a cleared client's cookie are those of `cfm.lua` alone; `MIDDLE=on make bench-flow` |
@@ -260,6 +260,10 @@ would take all sites of a node down.
 
 **HTTP/3's header** (`modules/ngx_cfm/src/http3.rs`): `cfm_http3` has the daemon's list of the sites that offer it, `cfm_alt_svc on;` in the HTTPS server adds the header for them. It decides
 at once: one question with a yes or no, asked of both sides in the same words (`edge_http3.asks`), and in doubt the visitor is on HTTP/2. It touches nothing of the steps before.
+
+**The connections to the site's own web server** (`modules/ngx_cfm/src/origin.rs`): `cfm_origin <port>;` in an upstream makes the address that the visitor came to its one peer, a copy of the connection's own.
+All else is nginx's. CFM's configuration keeps no connection for the next request (`keepalive 0`): nginx compares addresses, and the sites of an address belong to different people. CFM's Lua
+(`cfm_origin_ka`) and its three settings are gone (`edge-native/0025-origin-connections` there). It decided at once: there is nothing to choose. An older CFM, whose configuration still has the Lua's upstreams, runs on it; what cfm-edge lets pass itself goes to the address directly then.
 
 Still Lua, for every answer: whether a page that is fetched may be stored and which cookies go from it, and the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that
 may not. The mark is read at step 5's place, so the three move together.

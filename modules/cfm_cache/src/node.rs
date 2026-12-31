@@ -25,8 +25,6 @@ pub struct Node {
     refresh: Option<bool>,
     /// seconds that a clearance is good
     life: Option<u32>,
-    /// the origin's kept connections (`ORIGIN_KEEPALIVE`)
-    keepalive: Option<bool>,
     /// the pages of a cleared client are counted (`POST_CLEARANCE_CADENCE`)
     cadence: Option<bool>,
     /// client policies (`FP_POLICY`)
@@ -43,7 +41,6 @@ pub struct Node {
 pub struct Switches {
     pub refresh: bool,
     pub life: u32,
-    pub keepalive: bool,
     pub cadence: bool,
     pub policies: bool,
     pub cache: bool,
@@ -83,7 +80,6 @@ impl Node {
             (Some("s"), Some(name), Some(n @ ("0" | "1")), None) => {
                 let to = match name {
                     "cookie_refresh" => &mut self.refresh,
-                    "origin_keepalive" => &mut self.keepalive,
                     "cadence" => &mut self.cadence,
                     "policies" => &mut self.policies,
                     "site_cache" => &mut self.cache,
@@ -105,7 +101,6 @@ impl Node {
         Some(Switches {
             refresh: self.refresh?,
             life: self.life?,
-            keepalive: self.keepalive?,
             cadence: self.cadence?,
             policies: self.policies?,
             cache: self.cache?,

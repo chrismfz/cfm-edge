@@ -88,7 +88,7 @@ edge() {
     [ "$1" != now ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
     [ "$1" != now ] || echo "\"~.\" ${MIDDLE:-compare};" >"$r/conf/cfm-middle.conf"
     local rows about
-    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'origin_keepalive 1' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 7')"
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
     about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$r/lib/edge-node.policy"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
