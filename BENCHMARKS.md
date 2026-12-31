@@ -771,3 +771,30 @@ them. The CPU of the whole check:
 
 The microsecond on a page view is other rules that are asked more often: the lists of words share 128 groups, of which the texts' lists fill nearly all
 (`tests/heads.rs`, `what_runs_on_a_visitors_request`). The next rules on texts want more groups first.
+
+## 2026-12-31, night: rules 449, 450 and 451 (engine 24)
+
+`make bench-waf` on a cloud machine with 4 CPUs and nothing else running, one worker, the same cfm-edge both times: CFM's 153 rules and the 150 before them. No verdict differs.
+
+| Request | 153 rules | 150 rules |
+|---|---:|---:|
+| GET | 21 µs | 21 µs |
+| GET, 8 KB query | 655 µs | 651 µs |
+| form, 2 KB | 138 µs | 138 µs |
+| form, 1000 fields | 1.22 ms | 1.13 ms |
+| form, 36 KB | 2.48 ms | 2.47 ms |
+| JSON, 38 KB | 1.26 ms | 1.34 ms |
+| upload, 9 parts | 143 µs | 147 µs |
+| photo, 3 MB | 1.55 to 1.60 ms | 1.55 to 1.60 ms |
+
+The photo of 3 MB had +26 and +28 % in two runs of all requests, and +1, -1 and +1 % in three of the photos alone, where CFM's main against itself has +1 %: noise.
+
+**Cookies are what 449 costs,** and those requests have few. The engine alone (`RuleSet::ask`, a GET), the 147 rules of before 340, 341 and 10049, with these three and without:
+
+| Cookies | with 449 | without |
+|---|---:|---:|
+| 144 bytes | 6.1 µs | 5.2 µs |
+| 425 bytes, a shop's visitor | 9.5 µs | 7.6 µs |
+| 2.8 KB | 34 µs | 23 µs |
+
+Its first draft took each cookie apart and decoded it: 8.5, 17 and 79 µs. It looks for the words as base64 writes them instead, once through the header as it was sent.
