@@ -1089,6 +1089,24 @@ fn a_ban_is_never_behind_a_held_block() {
     assert!(behind.is_empty(), "{behind:?}");
 }
 
+/// What only logs and is to be read next to a block stands from [`LAST`] on: before it a block ends the look at the
+/// rules. An upload through a known shell is 410's 403, and which program it was is what 450 is there to say.
+#[test]
+fn a_new_rule_is_logged_next_to_a_block() {
+    let Some(cfm) = cfm() else { return };
+    let judge = Judge::read(&rules(&cfm));
+    let one = |id: u32, tag: &'static str, body: bool| One { id, tag, value: b"", number: 0, body, key: None, past: false };
+    for (block, body) in [(401, true), (402, true), (410, false), (413, false)] {
+        for (id, tag, in_body) in [(449, "COUNT", false), (450, "NAME_PY", true), (451, "SCRIPT", false)] {
+            let c = Asks { hits: vec![one(id, tag, in_body), one(block, "X", body)], over: true, ..Asks::default() };
+            let said = c.judged(&judge, &Node::default(), &PAGES[0]);
+            let head = said.split('\u{2}').next().unwrap();
+            assert!(head.starts_with(&format!("{block} block")), "{block} {id}: {said:?}");
+            assert!(said.contains(&id.to_string()), "{block} {id}: {said:?}");
+        }
+    }
+}
+
 /// The families that a site's owner cannot switch off are CFM's daemon's too: it refuses to exclude them.
 #[test]
 fn the_kept_families_are_the_daemons() {
