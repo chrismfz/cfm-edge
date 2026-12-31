@@ -149,7 +149,11 @@ x
 
 
 === TEST 7: a server without the variable, and a line that cannot be read
---- http_config eval: $main::HTTP
+--- http_config eval
+$main::HTTP . q{
+    # (another server has it, as CFM's config does)
+    server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2; server_name other; set $cfm_middle ""; }
+}
 --- config
     location / { return 200 "x\n"; }
 --- raw_requests eval
