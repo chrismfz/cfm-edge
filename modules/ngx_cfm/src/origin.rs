@@ -8,8 +8,8 @@
 //!
 //! **Everything after that is nginx's own.** The peer is made by `ngx_http_upstream_create_round_robin_peer`, which nginx
 //! uses for a `proxy_pass` to an address in a variable. Whether a connection is kept for the next request is the block's `keepalive`,
-//! which asks here for the address and compares it: a kept connection serves only the address it was made to. One that the
-//! server closed meanwhile is replaced once more, by nginx, and a new connection that fails is not tried again.
+//! which asks here for the address and compares it: a kept connection serves only the address it was made to. Where the
+//! server had closed it, nginx takes another, until one works or a new one fails; that one is not tried again.
 //!
 //! nginx compares addresses, never the TLS name a connection was opened with: **an upstream for HTTPS has
 //! `keepalive 0`** (CFM's `docs/proxy-performance.md`: a connection kept for another site's name was a 421).
@@ -22,8 +22,10 @@ use ngx::ffi::{
     ngx_http_upstream_create_round_robin_peer, ngx_http_upstream_module, ngx_http_upstream_resolved_t, ngx_http_upstream_srv_conf_t,
     ngx_inet_set_port, ngx_int_t, ngx_palloc, ngx_pcalloc, ngx_pnalloc, ngx_sock_ntop, ngx_str_t, sockaddr, sockaddr_in,
 };
+use ngx::http::HttpModuleMainConf;
 use ngx::ngx_conf_log_error;
 
+use crate::Module;
 use crate::shared::str_of;
 
 const ERROR: ngx_int_t = -1;
@@ -51,6 +53,8 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
             ngx_conf_log_error!(NGX_LOG_EMERG, cf, "cfm_origin: the upstream has a balancer already");
             return CONF_ERROR;
         }
+        let Some(m) = Module::main_conf_mut(&*cf) else { return CONF_ERROR };
+        m.origins.push(us);
         (*us).peer.init_upstream = Some(init_upstream);
         (*us).peer.data = port as usize as *mut c_void;
         ptr::null_mut()
@@ -62,6 +66,27 @@ unsafe extern "C" fn init_upstream(_cf: *mut ngx_conf_t, us: *mut ngx_http_upstr
     // SAFETY: nginx calls it once with the upstream whose `cfm_origin` was read
     unsafe { (*us).peer.init = Some(init_peer) };
     NGX_OK as ngx_int_t
+}
+
+/// Everything is read. What stands behind `cfm_origin` in its block can take its place (nginx only warns), and requests would go to
+/// the placeholder; and a `zone` takes what [`directive`] left for a list of servers.
+///
+/// # Safety
+/// nginx calls it at the end of the http block, with the upstreams that [`directive`] saw.
+pub unsafe fn check(cf: *mut ngx_conf_t, origins: &[*mut ngx_http_upstream_srv_conf_t]) -> bool {
+    for &us in origins {
+        // SAFETY: as above
+        let (us, name) = unsafe { (&*us, String::from_utf8_lossy(str_of(&(*us).host))) };
+        if us.peer.init_upstream.map(|f| f as usize) != Some(init_upstream as *const () as usize) {
+            ngx_conf_log_error!(NGX_LOG_EMERG, cf, "cfm_origin: the upstream \"{}\" has another balancer too", name);
+            return false;
+        }
+        if !us.shm_zone.is_null() {
+            ngx_conf_log_error!(NGX_LOG_EMERG, cf, "cfm_origin: the upstream \"{}\" cannot have a zone", name);
+            return false;
+        }
+    }
+    true
 }
 
 /// A request goes to the site.
@@ -106,7 +131,7 @@ unsafe extern "C" fn init_peer(r: *mut ngx_http_request_t, us: *mut ngx_http_ups
         (*ur).port = port;
         (*ur).host = name;
         (*ur).name = name;
-        // nginx reuses what a peer's data holds: a request sent on once more (an error page's own proxy) starts anew
+        // (nginx reuses what stands here, and a new request has nothing)
         (*(*r).upstream).peer.data = ptr::null_mut();
         ngx_http_upstream_create_round_robin_peer(r, ur)
     }

@@ -289,6 +289,9 @@ impl HttpModule for Module {
         // SAFETY: the configuration of the http block being finished: every
         // server's is merged, so its SSL_CTX is made
         unsafe {
+            if Module::main_conf(&*cf).is_some_and(|m| !origin::check(cf, &m.origins)) {
+                return Status::NGX_ERROR.into();
+            }
             if Module::main_conf(&*cf).is_some_and(|m| m.own) {
                 certs::callback::take_over(cf);
             }

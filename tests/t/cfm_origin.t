@@ -285,7 +285,31 @@ cfm_origin: the upstream has a balancer already
 
 
 
-=== TEST 14: outside an upstream
+=== TEST 14: another balancer behind it
+--- http_config: upstream site { server 0.0.0.1; cfm_origin 80; keepalive 4; least_conn; }
+--- must_die
+--- error_log
+cfm_origin: the upstream "site" has another balancer too
+
+
+
+=== TEST 15: Lua behind it
+--- http_config: upstream other { server 0.0.0.1; cfm_origin 80; } upstream site { server 0.0.0.1; cfm_origin 443; keepalive 0; balancer_by_lua_block { } }
+--- must_die
+--- error_log
+cfm_origin: the upstream "site" has another balancer too
+
+
+
+=== TEST 16: a zone, before it or behind it
+--- http_config: upstream site { zone z 64k; server 0.0.0.1; cfm_origin 80; keepalive 4; }
+--- must_die
+--- error_log
+cfm_origin: the upstream "site" cannot have a zone
+
+
+
+=== TEST 17: outside an upstream
 --- http_config: cfm_origin 80;
 --- must_die
 --- error_log
