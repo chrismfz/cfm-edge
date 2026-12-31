@@ -79,6 +79,8 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     crate::post::status(&mut o);
     o.push_str(r#","http3":"#);
     crate::http3::status(&mut o);
+    o.push_str(r#","node":"#);
+    crate::node::status(&mut o);
     o.push('}');
     if !out.is_null() && o.len() <= cap {
         // SAFETY: the caller's buffer, large enough

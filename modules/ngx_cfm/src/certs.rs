@@ -193,6 +193,8 @@ pub struct MainConf {
     pub cache: crate::watch::Conf,
     pub waf_excludes: crate::watch::Conf,
     pub http3: crate::watch::Conf,
+    /// `cfm_node` (node.rs)
+    pub node: crate::watch::Conf,
     /// `cfm_cache_keep on|off`, unset (off) when absent
     pub cache_keep: ngx::ffi::ngx_flag_t,
     /// `cfm_cache_hide_consent on|off`, unset (off) when absent
@@ -240,6 +242,7 @@ impl Default for MainConf {
             cache: Default::default(),
             waf_excludes: Default::default(),
             http3: Default::default(),
+            node: Default::default(),
             cache_keep: crate::UNSET,
             cache_hide: crate::UNSET,
             fp: -1,

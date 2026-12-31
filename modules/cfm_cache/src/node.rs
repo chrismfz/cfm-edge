@@ -1,0 +1,133 @@
+//! The node's switches that a request's way needs (CFM's `internal/webdetector/edge_node.go`; NATIVE-FLOW.md, step 5.4).
+//!
+//! ```text
+//! CFMNODE1 <content number> <written, Unix seconds> <SHA-256>
+//! s <switch> <number>
+//! t <one of the WAF's test addresses>
+//! end <how many lines>
+//! ```
+//!
+//! The checksum is over `<content number> <written>\n` and the rest of the file. A line this build does not know, or a switch
+//! that is not there, may be something a request must not pass without: then the file is not [`Node::whole`], and requests are
+//! `cfm.lua`'s.
+
+use crate::policy::{file, number};
+use core::net::IpAddr;
+
+/// The longest that a clearance may be good: what CFM takes at the most, 30 days.
+const LIFE_MAX: u64 = 30 * 86_400;
+
+#[derive(Debug, Default)]
+pub struct Node {
+    seq: u64,
+    written: i64,
+    /// a cleared client's cookie is made anew (`CHALLENGE_COOKIE_REFRESH`)
+    refresh: Option<bool>,
+    /// seconds that a clearance is good
+    life: Option<u32>,
+    /// the origin's kept connections (`ORIGIN_KEEPALIVE`)
+    keepalive: Option<bool>,
+    /// the pages of a cleared client are counted (`POST_CLEARANCE_CADENCE`)
+    cadence: Option<bool>,
+    /// client policies (`FP_POLICY`)
+    policies: Option<bool>,
+    /// `SITE_CACHE`, `MICRO_CACHE_ENFORCE`
+    cache: Option<bool>,
+    pages: Option<bool>,
+    tests: Vec<IpAddr>,
+    unknown: usize,
+}
+
+/// All of them, from a file that has them all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Switches {
+    pub refresh: bool,
+    pub life: u32,
+    pub keepalive: bool,
+    pub cadence: bool,
+    pub policies: bool,
+    pub cache: bool,
+    pub pages: bool,
+}
+
+impl Node {
+    /// Checks a whole file. `sha256` is the caller's.
+    pub fn open(b: &[u8], sha256: impl Fn(&[u8]) -> Option<[u8; 32]>) -> Result<Node, String> {
+        let (seq, written, rows) = file(b, "CFMNODE1", "not a node's switches", sha256)?;
+        let mut x = Node { seq, written, ..Default::default() };
+        let rows = core::str::from_utf8(rows).map_err(|_| "not a text")?;
+        let mut rows: Vec<&str> = rows.strip_suffix('\n').ok_or("cut short")?.split('\n').collect();
+        let end = rows.pop().and_then(|l| l.strip_prefix("end ")).and_then(number);
+        if end != Some(rows.len() as u64) {
+            return Err("the end is not where it should be".into());
+        }
+        for row in rows {
+            if !x.take(row) {
+                x.unknown += 1;
+            }
+        }
+        Ok(x)
+    }
+
+    fn take(&mut self, row: &str) -> bool {
+        let mut words = row.split(' ');
+        match (words.next(), words.next(), words.next(), words.next()) {
+            (Some("t"), Some(ip), None, _) => ip.parse::<IpAddr>().map(|ip| self.tests.push(ip.to_canonical())).is_ok(),
+            (Some("s"), Some("cookie_life"), Some(n), None) => match number(n) {
+                Some(n) if (1..=LIFE_MAX).contains(&n) && self.life.is_none() => {
+                    self.life = Some(n as u32);
+                    true
+                }
+                _ => false,
+            },
+            (Some("s"), Some(name), Some(n @ ("0" | "1")), None) => {
+                let to = match name {
+                    "cookie_refresh" => &mut self.refresh,
+                    "origin_keepalive" => &mut self.keepalive,
+                    "cadence" => &mut self.cadence,
+                    "policies" => &mut self.policies,
+                    "site_cache" => &mut self.cache,
+                    "micro_cache" => &mut self.pages,
+                    _ => return false,
+                };
+                // (twice is once too many)
+                to.replace(n == "1").is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// None: the file has not all of them, or something that this build does not know.
+    pub fn whole(&self) -> Option<Switches> {
+        if self.unknown > 0 {
+            return None;
+        }
+        Some(Switches {
+            refresh: self.refresh?,
+            life: self.life?,
+            keepalive: self.keepalive?,
+            cadence: self.cadence?,
+            policies: self.policies?,
+            cache: self.cache?,
+            pages: self.pages?,
+        })
+    }
+
+    /// Is it one of the WAF's test addresses?
+    pub fn tests(&self, ip: IpAddr) -> bool {
+        !self.tests.is_empty() && self.tests.contains(&ip.to_canonical())
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    pub fn written(&self) -> i64 {
+        self.written
+    }
+
+    /// The test addresses, and the lines that this build does not know.
+    pub fn counts(&self) -> [usize; 2] {
+        [self.tests.len(), self.unknown]
+    }
+}
