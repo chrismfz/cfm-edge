@@ -264,6 +264,14 @@ impl Held for Token {
     fn counts(&self, _: &mut String) {}
 }
 
+/// The daemon's token, the secret of the clearance's cookie; not called where there is none.
+pub fn with_token(f: impl FnOnce(&[u8])) {
+    // SAFETY: the worker's own, for its whole life; it is read anew by an event, not in here
+    if let Some(t) = worker().and_then(|w| unsafe { (*w.token).held() }) {
+        f(&t.0);
+    }
+}
+
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum No {

@@ -203,7 +203,7 @@ compared, then on by host:
 |---|---|---|
 | 5.1 | **The order and the end**, without nginx: `modules/cfm_flow/src/middle.rs`. What is known goes in; out comes what has to be asked next, or the end | *built* |
 | 5.2 | **What only tells the daemon something** goes without a visitor who waits for it: a WAF hit that is no challenge, a refusal, a cleared client's sign of life, the WAF's counters. A challenged client's mark stays in front of the answer, for the challenge's page asks for it | *built* |
-| 5.3 | **The comparison**: `cfm.lua` says at its end what it knew and where the request went, and cfm-edge whether it would have gone there | |
+| 5.3 | **The comparison**: `cfm.lua` says at its end what it knew and where the request went, and cfm-edge whether it would have gone there | *built* |
 | 5.4 | **A request without a body**, from the first step to the last, by cfm-edge: the cookie, the deny, the question, the pages that are kept. One with a hit of the WAF is `cfm.lua`'s at first | |
 | 5.5 | **The WAF's hits**: telling the daemon, the crawler's redirect, the challenge | |
 | 5.6 | **A body**: reading it, the login limit, keeping a form (step 4), an upload that its visitor waits for | |
@@ -218,14 +218,19 @@ request went; `tests/middle.rs` has this one do the same: 3,000 of them in the t
 the breaker does not hear of it. `told` and `untold` in the status, a line a minute in the log, and a warning of `edge_health` where it is more than a few. **Accepted**: a block that is told
 can reach the daemon after the challenge of the same client's next request, which waits, and end that challenge early. Requests side by side could always do that. The WAF's counters are sent by a timer already, for nobody waits there.
 
-**5.3, how.** `cfm.lua` has some twenty ends, and most of them (`ngx.exit`, `ngx.exec`, `ngx.redirect`) do not come back, so nothing can be asked after them. What stays is the request:
+**5.3.** `cfm_middle $cfm_middle_mode;` (http block; `modules/ngx_cfm/src/middle.rs`), by host in `/etc/cfm-edge/cfm-middle.conf`, `compare` by default in CFM's configuration, for
+hosts whose first steps are cfm-edge's. `cfm.lua` has some twenty ends, and most of them (`ngx.exit`, `ngx.exec`, `ngx.redirect`) do not come back, so nothing can be asked after them. What stays is the request:
 
 - **cfm-edge finds out for itself what needs no waiting**, before `cfm.lua` runs (in the handler of `cfm_flow front`): is the cookie good, was it taken back, does the location want a
   challenge, is there an armed deny.
 - **`cfm.lua` leaves what only it learnt** in a variable, `$cfm_middle`, as it learns it: the WAF's verdict, the daemon's decision, a scan, a form that was kept, a throttle. A variable is
   still there after `ngx.exec`.
 - **At the end of the request** (the log phase, where `cfm_log` is) `middle::next` gets both, and its end is held against what the request says: `X-CFM-Action` and `$cfm_upstream`.
-  `same`, `differ`, and `short` where it asked for something that `cfm.lua` never learnt: an order of questions that is not the same. A line a second names the two ends, no more.
+  `middle_same`; `middle_differ`, another end; `middle_fact`, where the cookie or an armed deny is not what `cfm.lua` found; `middle_short`, where it asked for something that `cfm.lua`
+  never learnt: an order of questions that is not the same. A line a second in the error log has what was known (words of ours, nothing of the client's) and both ends.
+- A request whose client went away (499) is not compared, nor one on which `cfm.lua` failed.
+- The generator of 5.1 leaves `$cfm_middle` in `middle_cfm.tsv`, so the notes of the real `cfm.lua` are tested with every one of its ends; `tests/cfm-conf.sh` holds all requests of "the
+  daemon asked" and "a POST through a challenge" to it.
 
 By host, as the others; nothing changes for the visitor.
 

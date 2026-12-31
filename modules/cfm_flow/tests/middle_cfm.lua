@@ -125,12 +125,14 @@ while n < N do
     asked, told, out, header = "", "", "site", {}
     var = { host = "a.example", uri = "/x", request_uri = "/x?a=1", args = "a=1", scheme = "https", remote_addr = "192.0.2.1", realip_remote_addr = "192.0.2.1",
       cfm_flow = "on:" .. (f.floor and "challenge" or ""), cookie_cfm_clearance = "c", cfm_upstream = "cfm_apache", cfm_edge_sc = "", content_type = "text/plain",
-      content_length = "3", arg_cfm_rt = f.back and "ntoken" or nil, cfm_force_challenge = f.forced and "1" or "0", server_addr = "127.0.0.1" }
+      content_length = "3", arg_cfm_rt = f.back and "ntoken" or nil, cfm_force_challenge = f.forced and "1" or "0", server_addr = "127.0.0.1",
+      -- what cfm-edge found out by itself
+      cfm_middle = "e C" .. (f.clear == "n" and 0 or 1) .. " F" .. (f.forced and 1 or 0) .. " f" .. (f.floor and 1 or 0) .. " D" .. (f.denied == "e" and 1 or 0) }
     ngx.ctx = {}
     method = f.kept and "POST" or "GET" -- one that comes back is a GET first
     P["cfm_cfg"] = nil -- (it reads the environment)
     chunk()
     if out == "site" and var.cfm_pass == "http://cfm_challenge" then out = "challenge" end
-    io.write(l, "\t", asked == "" and "-" or asked, " ", told == "" and "-" or told, " ", out, " ", header["X-CFM-Action"] or "-", " ", var.cfm_upstream, "\n")
+    io.write(l, "\t", asked == "" and "-" or asked, " ", told == "" and "-" or told, " ", out, " ", header["X-CFM-Action"] or "-", " ", var.cfm_upstream, "\t", var.cfm_middle, "\n")
   end
 end
