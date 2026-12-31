@@ -1803,12 +1803,18 @@ field of one plugin is data now, and ships with CFM alone:
 - **`cookies`**: each cookie, by its name; `cookie` stays the header as it was sent.
 - What a rule can match at all (`src/gate.rs`) goes by the key alone where it has one, else by the words of its operators.
 
-CFM's rules 105, 10046, 10047 and 10048 use them.
+CFM's rules 105, 340, 341, 451 and 10046 to 10049 use them.
 
 **Rule 448: a body that no POST sent.** Most rules on a body are for a POST's. The check `other_method` hits where another method has one, and CFM's judge then asks the rules on a
 request, and those on a body where all of it is there, as if a POST had sent it (`Asked::as_post`, `Host::as_post`), and records which would have hit: at `logonly`, and for no other
 use. CFM's Lua reads the bodies of all methods since; `cfm_waf_decide_v1` keeps that of a method other than POST, PUT and PATCH from every other
 rule (`Asked::apart`), which never had one there. So **an engine before 23 must not be given such a body**: its rules would act on it. CFM's package asks for the engine.
+
+### Engine 24
+
+**A rule can do another thing on a site** (`NATIVE-WAF-EXCLUDES.md`, "Another mode"): `cfm_waf_decide_v1` reads above the 16 bits of a rule's number in `skip` what the rule
+does there, and says of its hits what they would have done without that (`was`). No rule needs this engine, and an older one is never handed such a number: it leaves the entry out
+of the file.
 
 **What it may cost.** The conditions on arguments have a budget of their own (`args::BUDGET`, 2 M), for all rules of a request together: a body or cookies made to cost them the most leave
 every other rule its answer. Where it is spent, the rules that still had to ask say nothing (`nr=`), which rule 614 makes a hit of once one of them acts. The other rules' went from 20 to 21 M

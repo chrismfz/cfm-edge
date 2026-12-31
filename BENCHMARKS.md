@@ -744,3 +744,30 @@ batches of 60. Two runs, and one of `compare`, which does both:
 
 A small form costs the same. A large one is no longer written as base64 inside JSON. The first version looked through all of its memory for every form and was 6 %
 slower for the small one; it stops now when it has the room.
+
+## 2026-12-31: engine 24, what a rule does on one site
+
+`make bench-waf` (seed 1): 38,177 requests on a site without a mode of its own, engine 23 against 24, no verdict differs. The whole check, by request: 26 of 29 within
+±4 % and three off by 5 to 7 % both ways (a small XML-RPC call -7 %, a PHP file uploaded +5 %, five photos +7 %). A first run, with other tests on the machine, had +7
+to +11 % on six small POSTs that this one has between -7 and +5 %: noise.
+
+A site with a mode asks the judge twice, first as if it had none. That costs only a request that hits a rule: the judge alone, with 159 hits on one request, which no
+request has, took 2.3 ms instead of 11 µs.
+
+## 2026-12-31, evening: three rules more on engine 23
+
+`make bench-waf` on a cloud machine with 4 CPUs, one worker, the same cfm-edge both times: CFM's 150 rules (340, 341 and 10049 are new) and the 147 before
+them. The CPU of the whole check:
+
+| Request | 150 rules | 147 rules |
+|---|---:|---:|
+| GET | 16 µs | 15 µs |
+| GET, 8 KB query | 569 µs | 548 µs |
+| form, 2 KB | 149 µs | 127 µs |
+| form, 1000 fields | 922 µs | 636 µs |
+| form, 36 KB | 2.06 ms | 1.62 ms |
+| JSON, 38 KB | 1.13 ms | 590 µs |
+| post with HTML, 30 KB | 508 µs | 352 µs |
+
+The microsecond on a page view is other rules that are asked more often: the lists of words share 128 groups, of which the texts' lists fill nearly all
+(`tests/heads.rs`, `what_runs_on_a_visitors_request`). The next rules on texts want more groups first.

@@ -565,6 +565,13 @@ if [ -n "${WX:-}" ]; then
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
     wx_got=""; for _ in $(seq 60); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; done
     check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(on ){60}$' <<<"$wx_got"
+    # A rule that does another thing on a site (engine 24): only logged where it refuses, refused where it challenges.
+    wx_put 5 "$(printf "e path logonly 0 1 1 0 0 /watched/\nr 104\ns example.com\ne path logonly 0 0 0 0 0 /quiet/\ne path block 0 1 0 0 0 /harder/\nr 302\nend 3")"; sleep 2.5
+    wx_js="a?q=%3Cscript%3Ealert(1)%3C/script%3E"
+    wx_is "a rule that only logs for one site" "on refused refused" $ip "$e/watched/.env" "sub.$e/watched/.env" "$e/watched/a?q=1%20union%20select%201,2"
+    wx_is "all rules only log on a path" "on on" $ip "$e/quiet/.env" "$e/quiet/a?q=1%20union%20select%201,2"
+    wx_got="$(wx_ask $ip "$e/x/$wx_js" "$e/harder/$wx_js")"
+    check "WAF excludes: a rule that refuses on a path where it challenges elsewhere ($wx_got)" test "$wx_got" = "on refused "
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
@@ -914,6 +921,7 @@ error_log $R/akd/logs/error.log;
 events {}
 http {
     log_format q '\$request_uri \$http_x_cfm_token';
+    log_format t escape=none '\$request_method \$request_uri \$content_type \$http_x_cfm_token \$request_body';
     access_log $R/akd/logs/q.log q;
     map \$arg_uri \$said {
         default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}';
@@ -926,8 +934,10 @@ http {
         listen unix:$ak_live;
         listen unix:$R/spare/cfm_nginx.sock;
         location = /nginx/decision { if (\$arg_uri ~ "^%2Ferror") { return 500 "no"; } default_type application/json; return 200 \$said; }
-        location / { access_log off; return 200 '{}'; }
+        # what it is only told: written down when it is read
+        location / { access_log $R/akd/logs/t.log t; proxy_pass http://unix:$R/spare/read.sock:; }
     }
+    server { listen unix:$R/spare/read.sock; access_log off; location / { return 200 '{}'; } }
 }
 EOF
     "$BIN" -p "$R/akd/" -c "$R/akd/nginx.conf"
@@ -999,6 +1009,25 @@ EOF
     check "the daemon asked: the comparison finds no difference" \
         test "$(ak_n "$ak_now" differ)" = 0 -a "$(ak_n "$ak_now" failed)" = 0 -a "$(ak_n "$ak_now" same)" -ge "$(($(ak_n "$ak_before" same) + 28))"
     check "the daemon asked: answers are kept ($(ak_n "$ak_now" copies))" test "$(ak_n "$ak_now" copies)" -ge 2
+    # what it is only told: refusals, hits that are logged, and a challenge's mark, by the Lua and by cfm-edge
+    : >"$R/akd/logs/t.log"
+    for h in off on; do
+        # (each its own: a client's same hit is not told twice in some seconds)
+        case $h in off) ak_c=203.0.113.3 ;; *) ak_c=203.0.113.4 ;; esac
+        ak_ask $h.example.com http://$h.example.com:9080 ${ak_c}3 '.env' >/dev/null
+        ak_ask $h.example.com http://$h.example.com:9080 ${ak_c}4 'a?q=1%20union%20select%201,2' -A 'said "é" \x' >/dev/null
+        ak_ask $h.example.com http://$h.example.com:9080 ${ak_c}5 'a?q=<script>alert(1)</script>' -g >/dev/null
+    done
+    sleep 0.5
+    ak_t() { grep -aF "\"$1.example.com\"" "$R/akd/logs/t.log" | sed -E "s/$1\.example/H.example/g; s/203\.0\.113\.[34]([345])/CLIENT\1/g" | while IFS= read -r l; do
+        # (the order of an object's fields is nobody's)
+        printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | LC_ALL=C sort | paste -sd, -)"; done | LC_ALL=C sort; }
+    ak_t off >"$R/ak.toff"; ak_t on >"$R/ak.ton"
+    ak_told="$(ak_n "$(ak_st)" told)"
+    # (a CFM from before 5.2 tells it all by its Lua)
+    ak_want=0; if grep -q cfm_ask_tell_v1 "$CFM/configs/lua/cfm_ask.lua"; then ak_want=4; fi
+    check "the daemon told: the same by cfm.lua and by cfm-edge ($(wc -l <"$R/ak.toff") and $(wc -l <"$R/ak.ton"), cfm-edge itself $ak_told)" \
+        bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 5 ] && [ "${3:-0}" = "$4" ]' _ "$R/ak.toff" "$R/ak.ton" "$ak_told" "$ak_want"
     # it goes away: everybody passes, as by the Lua, and nobody waits long
     "$BIN" -p "$R/akd/" -c "$R/akd/nginx.conf" -s stop; sleep 0.5; rm -f "$ak_live" "$R/spare/cfm_nginx.sock"
     ak_gone=""; for i in 1 2 3 4 5; do ak_gone="$ak_gone $(ak_ask on.example.com http://on.example.com:9080 203.0.113.32 "gone$i")"; done

@@ -7,6 +7,7 @@
 #   - an answer is the caller's: two requests that ask in turn, each while the other reads a body,
 #     and on a kept connection;
 #   - a path that the site gets otherwise than it is asked about: no entry on a path counts, those on a host do;
+#   - what a rule does instead, for a host, a path, or all of the rules;
 #   - a bad call; the directive refuses what it cannot use.
 # What an entry takes is cfm_waf's tests (modules/cfm_waf/tests/excludes.rs, CFM's fixtures).
 use Test::Nginx::Socket 'no_plan';
@@ -53,7 +54,10 @@ our $HTTP = q{
             function M.said(...)
                 local rc, l = M.ask(...), {}
                 if rc ~= 0 then return tostring(rc) end
-                for k = 0, o.n - 1 do l[k + 1] = tostring(o.ids[k]) end
+                for k = 0, o.n - 1 do
+                    local id, mode = o.ids[k] % 65536, math.floor(o.ids[k] / 65536)
+                    l[k + 1] = id .. (mode > 0 and "=" .. mode or "")
+                end
                 return "0" .. (o.critical == 1 and " critical" or "") .. (l[1] and " " .. table.concat(l, ",") or "")
             end
             M.request = base.get_request
@@ -351,3 +355,22 @@ true 0
 /api/x a.test: 1; /api/x b.test: 1; 
 http://b.test/api/x a.test: 1; http://b.test/api/x b.test: 1; 
 /api/x/../../b a.test: 0 201; /api/x/../../b b.test: 0; 
+
+
+
+=== TEST 12: a rule that does another thing for a site
+--- http_config
+    cfm_waf_excludes $TEST_NGINX_HTML_DIR/p;
+--- user_files eval
+::p(["p", ::file(1, "e host block 0 2 0 0 0 a.test\nr 402\nr 701\ne path logonly 0 1 1 0 0 /api/\nr 701\ns a.test\ne host logonly 0 0 0 0 0 b.test\ne host rules 0 1 0 0 0 b.test\nr 201\ne path block 0 0 0 0 0 /api/\nend 5\n")])
+--- config eval
+::t(q{
+        for _, host in ipairs { "a.test", "b.test", "c.test" } do ngx.say(host, " ", x.said(host, "/"), " / ", x.said(host, "/api/x")) end
+        local l = x.status().loaded
+        ngx.say(l.all, " ", l.rules, " ", l.modes, " ", l.left_out)
+})
+--- response_body
+a.test 0 402=5,701=5 / 0 402=5,701=5
+b.test 0 0=1,201 / 0 0=1,201
+c.test 0 / 0
+0 1 3 1
