@@ -976,8 +976,8 @@ a=env&set=104=1 0 head=1 cleared=1/1/0 104/1/600/WAF_SECRET_FILE:T104/was=6
 a=env&set=104=3 0 head=1 cleared=1/1/1 104/3/600/WAF_SECRET_FILE:T104/was=6
 a=env&set=104=0 0 head=0 cleared=0/0/0
 a=script&set=302=5 0 head=1 cleared=5/1/0 302/5/10/WAF_XSS:T302/was=4
-a=script+env&set=302=5 0 head=1 cleared=5/1/0 104/5/10/WAF_SECRET_FILE:T104
-a=script+env&set=0=1 0 head=1 cleared=1/1/0 302/1/600/WAF_XSS:T302/was=4 104/1/600/WAF_SECRET_FILE:T104/was=6
+a=script+env&set=302=5 0 head=1 cleared=5/1/0 104/5/10/WAF_SECRET_FILE:T104 302/5/10/WAF_XSS:T302/was=4
+a=script+env&set=0=1 0 head=1 cleared=1/1/0 104/1/600/WAF_SECRET_FILE:T104/was=6 302/1/600/WAF_XSS:T302/was=4
 a=wget&set=322=1 0 head=1 cleared=1/1/0 322/1/600/WAF_RCE:T322/was=4
 a=wget&set=322=4 0 head=1 cleared=1/1/1 322/4/600/WAF_RCE:T322/was=4
 a=wget&set=0=1,322=5 0 head=1 cleared=5/1/0 322/5/10/WAF_RCE:T322/was=4
