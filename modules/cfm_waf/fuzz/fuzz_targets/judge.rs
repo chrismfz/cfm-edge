@@ -157,7 +157,9 @@ fuzz_target!(|data: &[u8]| {
     let caller = || Caller { bits: *bits, counted: HashSet::new(), wide: wide.clone() };
     let v = judge().judge(&case, &mut caller());
     for h in &v.hits {
-        let most = set.get(&h.id).copied().or(all_log.then_some(Mode::Logonly));
+        // (333 is 329 with a login's cookie)
+        let twin = set.get(&329).copied().filter(|_| h.id == 333 && !skip.contains(&333));
+        let most = set.get(&h.id).copied().or(twin).or(all_log.then_some(Mode::Logonly));
         assert!(h.was.is_some() == most.is_some() && h.action <= most.unwrap_or(Mode::Block), "{h:?} {most:?}");
     }
     let plain: Vec<u32> = skip.iter().copied().collect();

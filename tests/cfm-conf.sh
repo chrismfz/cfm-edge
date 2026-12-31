@@ -571,7 +571,7 @@ if [ -n "${WX:-}" ]; then
     wx_is "a rule that only logs for one site" "on refused refused" $ip "$e/watched/.env" "sub.$e/watched/.env" "$e/watched/a?q=1%20union%20select%201,2"
     wx_is "all rules only log on a path" "on on" $ip "$e/quiet/.env" "$e/quiet/a?q=1%20union%20select%201,2"
     wx_got="$(wx_ask $ip "$e/x/$wx_js" "$e/harder/$wx_js")"
-    check "WAF excludes: a rule that refuses on a path where it challenges elsewhere ($wx_got)" grep -qE '^30[0-9] refused $' <<<"$wx_got"
+    check "WAF excludes: a rule that refuses on a path where it challenges elsewhere ($wx_got)" test "$wx_got" = "on refused "
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 

@@ -417,7 +417,14 @@ fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: 
     for id in ids.iter().copied().filter(|id| *id != 511 && !excluded.contains(id)) {
         for mode in [Mode::Logonly, Mode::ChallengeV2, Mode::Block] {
             let (cleared, new) = ask(&[Site::entry(id, mode)], excluded);
-            assert!(new.hits.iter().all(|h| h.was.is_some() == (h.id == id) && (h.id != id || h.action <= mode)), "{id} {mode:?} {new:?}");
+            // (333 is 329 with a login's cookie)
+            let its = |i: u32| i == id || (id == 329 && i == 333 && !excluded.contains(&333));
+            assert!(new.hits.iter().all(|h| h.was.is_some() == its(h.id) && (!its(h.id) || h.action <= mode)), "{id} {mode:?} {new:?}");
+            // the other rules do what they did
+            for h in new.hits.iter().filter(|h| !its(h.id) && h.id != 614) {
+                let had = v.hits.iter().find(|o| (o.id, &o.reason) == (h.id, &h.reason));
+                assert!(had.is_none_or(|o| o.action == h.action), "{id} {mode:?}: {h:?}, {had:?}");
+            }
             let was = v.hits.iter().filter(|h| h.id == id).map(|h| h.action).max();
             // what it does less hides nothing of the others
             if mode < Mode::Block && was.is_some_and(|w| mode <= w) {
@@ -1234,8 +1241,11 @@ fn a_site_of_its_own() {
     };
     let file = [
         rule(104, "block", "WAF_SECRET_FILE", ""),
+        rule(301, "block", "WAF_SQLI", ""),
         rule(302, "challenge_v2", "WAF_XSS", r#", "modes": {"SURE": "block", "SOFT": "logonly"}"#),
         rule(322, "challenge_v2", "WAF_RCE", ""),
+        rule(329, "block", "WAF_PHP_OBJECT", ""),
+        rule(333, "block", "WAF_PHP_OBJECT", r#", "hold": true"#),
         rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
         rule(612, "logonly", "WAF_FETCH_METADATA", ""),
         rule(614, "challenge_v2", "WAF_UNREAD", ""),
@@ -1283,15 +1293,24 @@ fn a_site_of_its_own() {
     // what is off in the file stays off, and what is excluded says nothing
     assert_eq!(ask(&[(701, "X")], &[(701, Block)]), " | 0, then -");
     assert_eq!(ask(&[(104, "X")], &[(104, Disabled)]), " | 0, then -");
-    // all of them only log, 614 too, but the one that is named; behind 104's block the others would not have been asked
-    assert_eq!(ask(&[(104, "X"), (302, "X"), (614, "BUDGET")], &[(0, Logonly)]), "104:logonly<block 302:logonly<disabled 614:logonly<disabled | 104, then 104:logonly");
+    // all of them only log, 614 too, but the one that is named
+    assert_eq!(ask(&[(104, "X"), (302, "X"), (614, "BUDGET")], &[(0, Logonly)]), "104:logonly<block 302:logonly<challenge_v2 614:logonly<challenge_v2 | 104, then 104:logonly");
     assert_eq!(ask(&[(104, "X"), (302, "X")], &[(0, Logonly), (104, Block)]), "104:block<block | 104, then 104:block");
     // where all only log, what would have done the most heads it, before what only ever logs
     assert_eq!(ask(&[(612, "X"), (302, "X"), (322, "X")], &[(0, Logonly)]), "302:logonly<challenge_v2 322:logonly<challenge_v2 612:logonly<logonly | 302, then 302:logonly");
-    assert_eq!(ask(&[(302, "X"), (104, "X")], &[(302, Logonly), (104, Logonly)]), "104:logonly<block 302:logonly<disabled | 104, then 104:logonly");
+    assert_eq!(ask(&[(302, "X"), (104, "X")], &[(302, Logonly), (104, Logonly)]), "104:logonly<block 302:logonly<challenge_v2 | 104, then 104:logonly");
     assert_eq!(ask(&[(302, "SOFT"), (322, "X")], &[(322, Logonly)]), "302:logonly 322:logonly<challenge_v2 | 322, then 322:logonly");
     // 614 does not speak for a rule that only logs here
     assert_eq!(ask(&[(614, "BUDGET")], &[(104, Logonly)]), " | 0, then -");
+    // a rule that blocks elsewhere bans here too, also behind another that the site softened
+    assert_eq!(ask(&[(104, "X"), (301, "X")], &[(104, Logonly), (301, Block)]), "104:logonly<block 301:block<block | 301, then 301:block");
+    // 333 is 329 with a login's cookie, and 329 says nothing where it hit
+    let both = [(329, "X"), (333, "X")];
+    assert_eq!(ask(&both, &[]), "333:block | 333, then 333:block");
+    assert_eq!(ask(&both, &[(329, Logonly)]), "333:logonly<block | 333, then 333:logonly");
+    assert_eq!(ask(&both, &[(329, ChallengeV2)]), "333:challenge_v2<block | 333, then 333:logonly");
+    assert_eq!(ask(&both, &[(329, Logonly), (333, ChallengeV2)]), "333:logonly<block | 333, then 333:logonly");
+    assert_eq!(ask(&both, &[(329, Disabled)]), " | 0, then -");
     // no such number: nothing changes
     assert_eq!(ask(&[(104, "X")], &[(0, Block)]), "104:block | 104, then 104:block");
     assert_eq!(Site::read(&[104 | 9 << 16, 0, 1 << 20]), Site::default());

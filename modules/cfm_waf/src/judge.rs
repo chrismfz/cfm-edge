@@ -257,9 +257,12 @@ impl Site {
         self.rules.get(&id) == Some(&Mode::Disabled)
     }
 
-    /// The most that the rule does here, where the site says so.
+    /// The most that the rule does here, where the site says so. 333 is 329 with a login's cookie: what is set for
+    /// 329 is the most for it too, or whoever is logged in would meet the rule as if nothing were set.
     fn most(&self, id: u32) -> Option<Mode> {
-        self.rules.get(&id).copied().or(self.most).filter(|m| *m != Mode::Disabled)
+        let own = self.rules.get(&id).copied().filter(|m| *m != Mode::Disabled);
+        let twin = || self.rules.get(&329).copied().filter(|m| id == 333 && !self.rules.contains_key(&333) && *m != Mode::Disabled);
+        own.or_else(twin).or(self.most.filter(|_| !self.rules.contains_key(&id)))
     }
 
     /// The rule's mode here; `own`: as it is elsewhere on this node. What is off there, no site switches on.
@@ -268,7 +271,7 @@ impl Site {
             _ if own == Mode::Disabled => own,
             Some(Mode::Disabled) => own,
             Some(m) => *m,
-            None => self.most.map_or(own, |m| own.min(m)),
+            None => self.most(id).map_or(own, |m| own.min(m)),
         }
     }
 
@@ -313,8 +316,7 @@ pub struct Recorded {
     pub action: Mode,
     pub ttl: u32,
     pub reason: Vec<u8>,
-    /// Where the site sets what this rule does: what it does without that. `Disabled`: it would say nothing, or
-    /// another rule's block stands before it.
+    /// Where the site sets what this rule does: what it does without that. `Disabled`: it would say nothing.
     pub was: Option<Mode>,
 }
 
@@ -692,7 +694,7 @@ impl Judge {
         let after = after.safe();
         let mut nobody = Nobody;
         let mut run = self.run(case, None, &mut nobody);
-        let (mut most, mut most_cleared) = (Mode::Disabled, Mode::Disabled);
+        let (mut most, mut most_cleared, mut would) = (Mode::Disabled, Mode::Disabled, Mode::Disabled);
         let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
         for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
             let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
@@ -718,12 +720,10 @@ impl Judge {
                 Ok(None) => continue,
                 Err(_) => (h.tag.as_bytes().to_vec(), [rule.family.as_bytes(), b":", h.tag.as_bytes()].concat()),
             };
-            let does = match Run::tag_mode(rule, &word, mode) {
-                // these two block whatever their mode, but where it only logs
-                m if m > Mode::Logonly && (h.id == 607 || (h.id == 201 && (score(&word).is_some_and(|n| n >= 99) || has(&word, "URI_")))) => Mode::Block,
-                m => m,
-            };
             let set = case.site.most(h.id);
+            let elsewhere = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
+            would = would.max(Run::does(rule, &word, elsewhere));
+            let does = Run::does(rule, &word, mode);
             let does = set.map_or(does, |m| does.min(m));
             most = most.max(does);
             most_cleared = most_cleared.max(match does {
@@ -737,7 +737,7 @@ impl Judge {
             return Default::default();
         }
         let ttl = if most == Mode::Block { case.node.block_ttl } else { case.node.default_ttl };
-        let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec(), was: None };
+        let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec(), was: Some(would).filter(|w| *w != most) };
         let cleared = Cleared { head: 0, action: most_cleared, converted: most.challenges() };
         (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
     }
@@ -1293,6 +1293,15 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The most that a hit with this word does in a mode of its rule.
+    fn does(rule: &Judged, word: &[u8], mode: Mode) -> Mode {
+        match Self::tag_mode(rule, word, mode) {
+            // these two block whatever their mode, but where it only logs
+            m if m > Mode::Logonly && (rule.id == 607 || (rule.id == 201 && (score(word).is_some_and(|n| n >= 99) || has(word, "URI_")))) => Mode::Block,
+            m => m,
+        }
+    }
+
     /// Does it end the check?
     fn record(&mut self, id: u32, mode: Mode, ttl: u32, word: &[u8], reason: Vec<u8>) -> bool {
         let (mut mode, mut ttl) = (mode, ttl);
@@ -1305,7 +1314,7 @@ impl Run<'_, '_> {
                 }
                 mode = own;
             }
-            if mode == Mode::Block && (rule.hold || self.raised(id, &reason)) && !self.late {
+            if mode == Mode::Block && (rule.hold || self.raised(id, word, &reason)) && !self.late {
                 self.waiting.held.push(Held { id, mode, ttl, word: word.into(), reason });
                 return false;
             }
@@ -1317,7 +1326,7 @@ impl Run<'_, '_> {
         // it stands for a rule that could not say; where a client who solved a challenge is
         // still refused, that is what it is told
         let stays = id == UNANSWERED && mode < Mode::Block && before.is_some_and(|b| b.action.challenges() && high_risk(&b.reason));
-        let was = self.before(id, &reason);
+        let was = self.before(id, word, &reason);
         // of those that only log, the one that would have done the most
         let more = mode == Mode::Logonly && self.top == mode && was > before.and_then(|b| b.was).or(Some(Mode::Logonly));
         self.out.hits.push(Recorded { id, action: mode, ttl, reason, was });
@@ -1328,16 +1337,17 @@ impl Run<'_, '_> {
         mode == Mode::Block
     }
 
-    /// What this hit does without the site's own modes; `None`: it sets none for the rule.
-    fn before(&self, id: u32, reason: &[u8]) -> Option<Mode> {
+    /// What this hit does without the site's own modes; `None`: it sets none for the rule. Where another rule's block
+    /// then stood before it, that is what the rule itself does: whoever meets both must not get by the ban.
+    fn before(&self, id: u32, word: &[u8], reason: &[u8]) -> Option<Mode> {
         self.case.site.most(id)?;
         let mut hits = self.was?.iter().filter(|h| h.id == id);
         let first = hits.clone().next();
-        Some(hits.find(|h| h.reason == reason).or(first).map_or(Mode::Disabled, |h| h.action))
+        Some(hits.find(|h| h.reason == reason).or(first).map(|h| h.action).or_else(|| self.judge.rule(id).map(|r| Self::does(r, word, self.own(id)))).unwrap_or_default())
     }
 
-    fn raised(&self, id: u32, reason: &[u8]) -> bool {
-        self.before(id, reason).is_some_and(|m| m != Mode::Block)
+    fn raised(&self, id: u32, word: &[u8], reason: &[u8]) -> bool {
+        self.before(id, word, reason).is_some_and(|m| m != Mode::Block)
     }
 
     fn record_held(&mut self, h: Held) -> bool {

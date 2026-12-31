@@ -142,19 +142,22 @@ before everything, and `critical` leaves only the kept families, whatever their 
 - **A mode is the most the rule does there**, whatever a tag of it does elsewhere. A tag that only logs goes on doing so: a rule set to
   `block` refuses what it is sure of.
 - **Doing less hides nothing.** What the other rules say of the request is the same as before.
-- **`block` that was none refuses there, and bans nobody**: a mistake on one site must not cost a visitor the whole node. It waits behind the
-  blocks that ban, as a held one does, and carries what it was (`was`), by which CFM keeps it from its firewall.
+- **What the site set stays the site's**: a mistake on one must not cost a visitor the whole node. A `block` that was none refuses there and bans nobody. It
+  waits behind the blocks that ban, as a held one does. Each hit carries what it was (`was`), by which CFM keeps such a block from its firewall and
+  such a challenge from the address.
+- **Set for 329 it is for 333 too**, which is 329 with a login's cookie and speaks in its place.
 - **A challenge that the site set is over once it is solved**, of a high-risk family too. Another hit on the request that is not the site's
   is what it was.
 - **What a node or the rules file switched off, no site switches on.**
 - **In doubt the rule does what it does elsewhere**: an older cfm-edge leaves such an entry out, for it does not know the word.
 
 **What it would have done** is not guessed: where a site has a mode of its own, the judge is asked twice, first as if it had none. Every hit
-of such a rule says what it did there, or that it would have said nothing because another rule's block stands before it. The questions
+of such a rule says what it did there. Where another rule's block then stood before it, it says what the rule itself does: a request that also meets a softened rule must not get by the ban. The questions
 that count (a login, a second look at the body) are asked once for both. A site without modes is judged once, as before.
 
 `cfm_waf_excluded_v1` hands them over in `ids`: the rule in the lower 16 bits, what it does above them (0: it does not count), and the number
-0 for all rules not named; `cfm_waf_decide_v1` takes them the same way in `skip`. CFM's Lua passes them on unread, so one from before does too.
+0 for all rules not named; `cfm_waf_decide_v1` takes them the same way in `skip`. CFM's Lua passes them on unread, and one from before does too; but that one does not
+hand on `was`, so until the edge is reloaded CFM takes a site's own `block` for any other.
 
 ## How it is proven
 
