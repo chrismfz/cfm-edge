@@ -76,6 +76,7 @@ mod geo;
 mod guard;
 mod http3;
 mod log;
+mod middle;
 mod origin;
 mod shared;
 mod status;
@@ -323,6 +324,10 @@ impl HttpModule for Module {
         if flow::ANY.load(Ordering::Relaxed) && !unsafe { flow::install(cf) } {
             return Status::NGX_ERROR.into();
         }
+        // SAFETY: as above
+        if !unsafe { Module::main_conf(&*cf).is_none_or(|m| !m.middle.is() || middle::install(cf)) } {
+            return Status::NGX_ERROR.into();
+        }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
@@ -374,7 +379,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 22] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 23] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -528,6 +533,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 22] = [
         name: ngx_string!("cfm_post"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
         set: Some(post::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_middle"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(middle::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -752,6 +765,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
             log::init_worker(cycle, &m.log);
             ask::init_worker(cycle, &m.ask);
             post::init_worker(m.post);
+            middle::init_worker(&m.middle);
         }
     }
     if worker {

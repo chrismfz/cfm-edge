@@ -17,6 +17,8 @@ Fixed / Hardened / Security / Removed**.
   among them, the rules run.
 
 ### Added
+- **`cfm_middle $mode;`: at the end of a request, where cfm-edge would have sent it next to where CFM's `cfm.lua` did** (NATIVE-FLOW.md, step 5.3). It changes nothing. **The next CFM's
+  config has it and needs this cfm-edge**: upgrade it first.
 - **`cfm_origin <port>;` in an upstream: the site's own web server at the address the visitor came to** (NATIVE-FLOW.md, step 6). CFM's Lua did it for each request. Off without the
   directive. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **What CFM's daemon is only told, nobody waits for** (`cfm_ask_tell_v1`; NATIVE-FLOW.md, step 5.2): CFM's Lua hands it over where `cfm_ask` is on. An older CFM does not use it.

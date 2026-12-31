@@ -904,6 +904,21 @@ EOF
     rm -f "$R/conf/cfm-flow.conf" "$R/lib/lua/cfm_bridge_token.lua" "$R/lib/edge-tables.bin"
 fi
 
+# mid_check WHAT ATLEAST [TOKEN]: of all requests since the last time, cfm-edge would have sent each where cfm.lua did (cfm_middle, NATIVE-FLOW.md step 5.3)
+mid_was=0
+mid_check() {
+    grep -qE '^[[:space:]]*cfm_middle[[:space:]]' "$R/conf/nginx.conf" || return 0
+    local now same other
+    sleep 0.3
+    now="$(curl -s -m 5 -H "X-CFM-Token: ${3:-$ak_tok}" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
+    same="$(grep -oE '"middle_same":[0-9]+' <<<"$now" | cut -d: -f2 || true)"
+    other="$(grep -oE '"middle_(differ|fact|short)":[0-9]+' <<<"$now" | cut -d: -f2 | paste -sd+ - || true)"
+    check "$1: cfm-edge would have sent each request where cfm.lua did ($((${same:-0} - mid_was)) of them, $other not)" \
+        test "$((${same:-0} - mid_was))" -ge "$2" -a "$other" = 0+0+0
+    [ "$other" = 0+0+0 ] || grep -h 'middle_differ' "$R"/logs/*.log | sed 's/.*middle_differ/        middle_differ/; s/ while .*//' | cut -c1-260 | sort | uniq -c | sort -rn | head -12
+    mid_was="${same:-0}"
+}
+
 # The daemon asked (cfm_ask, NATIVE-FLOW.md step 3), through CFM's real configuration, by three hosts: cfm_decision.lua alone, compared
 # with cfm-edge, and cfm-edge itself. A stand-in for the daemon answers by the path, and writes down what it was asked: the same,
 # byte for byte, but for the host's name.
@@ -913,6 +928,8 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
     ak_tok="the-daemon-asked-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$ak_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-ask.conf"
+    # (and the rest of the way is compared for all of it: $cfm_middle, step 5.3)
+    echo '"~." on;' >"$R/conf/cfm-flow.conf"
     mkdir -p "$R/akd/logs" "$(dirname "$ak_live")" "$R/spare"; chmod 0755 "$R/spare"
     cat >"$R/akd/nginx.conf" <<EOF
 user nobody $NOBODY_GROUP;
@@ -1035,8 +1052,9 @@ EOF
     ak_now="$(ak_st)"
     check "the daemon asked: it is away, and is left alone after three ($ak_gone)" \
         test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
+    mid_check "the daemon asked" 100
     cp "$R/ak.conf" "$R/conf/nginx.conf"
-    rm -f "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    rm -f "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
     fi
 fi
 
@@ -1049,6 +1067,7 @@ if grep -qE '^[[:space:]]*cfm_post[[:space:]]' "$R/conf/nginx.conf"; then
     ps_tok="the-challenged-post-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$ps_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-post.conf"
+    echo '"~." on;' >"$R/conf/cfm-flow.conf"
     mkdir -p "$R/psd/logs" "$(dirname "$ps_live")"
     cat >"$R/psd/nginx.conf" <<EOF
 user nobody $NOBODY_GROUP;
@@ -1158,9 +1177,10 @@ EOF
     sleep 0.3
     check "a POST through a challenge: no line end in an address reaches the site as one ($(grep -ac '|cut$' "$R/psd/logs/o.log" || true) came back)" \
         bash -c 'grep -aq "^on.example.com|POST /x%20HTTP/1.1%0.*|cut$" "$1" && ! grep -aqE "smuggled HTTP|^[a-z.]+\|GET /smuggled" "$1"' _ "$R/psd/logs/o.log"
+    mid_check "a POST through a challenge" 100 "$ps_tok"
     "$BIN" -p "$R/psd/" -c "$R/psd/nginx.conf" -s stop; sleep 0.5
     else bad "a POST through a challenge: no daemon and origin: $(head -3 "$R/psd/start.log")"; fi
-    rm -f "$ps_live" "$R/conf/cfm-post.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    rm -f "$ps_live" "$R/conf/cfm-flow.conf" "$R/conf/cfm-post.conf" "$R/lib/lua/cfm_bridge_token.lua"
     fi
 fi
 
@@ -1570,7 +1590,7 @@ EOF
     check "the log line: the panel ports' and a refused request's" test "$(log_n $'\t/panel\t') $(log_n $'\t/refused\tHTTP/1.1\t400\t')" = "2 1"
     check "the log line: all sent, none lost ($(log_lost "$log_st"))" \
         test "$(grep -c '"state":"on"' <<<"$log_st") $(log_lost "$log_st")" = "1 $(log_lost "$log_was")"
-    check "the log line: no warning for a variable that a request does not have" bash -c "! grep -aE 'uninitialized \"cfm_(micro_why|upstream)\"' '$R'/logs/error.log | grep -v ' while sending ' | head -3 | grep ."
+    check "the log line: no warning for a variable that a request does not have" bash -c "! grep -aE 'uninitialized \"cfm_(micro_why|upstream|middle)\"' '$R'/logs/error.log | grep -v ' while sending ' | head -3 | grep ."
     "$BIN" -p "$R/daemon" -c "$R/daemon/nginx.conf" -s stop || true
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 elif [ "$NGX_CFM" = 1 ]; then

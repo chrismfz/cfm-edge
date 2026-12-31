@@ -523,6 +523,11 @@ second, and at once when the daemon refuses the token. `copies`: 8m (64k to 256m
 when to look for one (`src/post.rs` has the calls, `modules/cfm_flow/src/kept.rs` whose they are and what goes when there is no room). A reload with the
 same size keeps what waits. `NATIVE-FLOW.md`, "Step 4".
 
+## `cfm_middle`
+
+`cfm_middle $mode;` (http block; off without it): `compare` has cfm-edge say at the end of each request whether it would have sent it where CFM's `cfm.lua` did. The configuration
+needs `set $cfm_middle "";`. `NATIVE-FLOW.md`, "Step 5".
+
 ## The clearance cookie (`cfm_clear`)
 
 `cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and

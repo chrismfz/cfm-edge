@@ -6,6 +6,8 @@
 //! answer there and calls again. Nothing is asked that the end does not need: a question to the daemon costs its visitor time, a scan
 //! costs ClamAV, and keeping a form takes room.
 //!
+//! [`learnt`] and [`Learnt::hold`] are for the comparison with a live `cfm.lua` (step 5.3).
+//!
 //! `tests/middle_cfm.tsv` is what the real `cfm.lua` did with every combination (`tests/middle_cfm.lua` made it).
 
 /// What a side says of a request. The strongest counts.
@@ -272,4 +274,147 @@ fn challenge(k: &Known) -> Result<End, Ask> {
     } else {
         End { to: Where::Challenge, action: "challenge", up: "cfm_challenge", ..END }
     })
+}
+
+/// What two sides knew of a request (step 5.3): cfm-edge what needs no waiting, `cfm.lua` the rest, as it learnt it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Learnt {
+    pub known: Known,
+    /// cfm-edge's own: the cookie is good; an armed deny has this client
+    cookie: Option<bool>,
+    /// it was taken back
+    back: Option<bool>,
+    deny: Option<bool>,
+    /// `cfm.lua` said what the clearance is worth: it came that far
+    said: bool,
+    /// a WAF test address, which no deny has
+    test: bool,
+}
+
+/// `$cfm_middle`: words with blanks between. `e` first; cfm-edge's `C` (cookie), `R` (taken back; only with a good one), `F` (forced), `f` (floor), `D` (deny), each 0 or 1, a deny that it cannot tell not
+/// there; then `cfm.lua`'s. None: it is none of these, or one that this does not know.
+pub fn learnt(text: &[u8]) -> Option<Learnt> {
+    let mut l = Learnt::default();
+    let k = &mut l.known;
+    let mut words = text.split(|&c| c == b' ');
+    if words.next() != Some(b"e") {
+        return None;
+    }
+    let yes = |c: u8| match c {
+        b'0' => Some(false),
+        b'1' => Some(true),
+        _ => None,
+    };
+    let act = |c: u8| match c {
+        b'a' => Some(Act::Allow),
+        b't' => Some(Act::Throttle),
+        b'c' => Some(Act::Challenge),
+        b'b' => Some(Act::Block),
+        _ => None,
+    };
+    for w in words {
+        match *w {
+            [b'C', v] => l.cookie = Some(yes(v)?),
+            [b'R', v] => l.back = Some(yes(v)?),
+            [b'F', v] => k.forced = yes(v)?,
+            [b'f', v] => k.floor = yes(v)?,
+            [b'D', v] => l.deny = Some(yes(v)?),
+            [b'P'] => k.panel_api = true,
+            [b'B'] => k.back = true,
+            [b'p'] => k.policies = true,
+            [b'z'] => k.closed = true,
+            [b'T'] => l.test = true,
+            [b'c', b'=', v @ (b'y' | b'n' | b'r')] => (k.cleared, k.revoked, l.said) = (v == b'y', v == b'r', true),
+            [b'w', b'=', ref v @ ..] => {
+                let hit = |act, c: &[u8]| Waf::Hit(Hit { act, converted: c == b"c", identity: false, burst: false, crawl: false, own: false });
+                k.waf = Some(match v {
+                    b"off" => Waf::Off,
+                    b"ex" => Waf::Excluded,
+                    b"hdr" => Waf::Headers,
+                    b"cl" => Waf::Clean,
+                    b"nv" => Waf::Unread,
+                    b"er" => Waf::Failed,
+                    [b'L', c @ ..] => hit(WafAct::Logonly, c),
+                    [b'B', c @ ..] => hit(WafAct::Block, c),
+                    [b'C', c @ ..] => hit(WafAct::Challenge, c),
+                    _ => return None,
+                });
+            }
+            [b'x', b'=', v] => {
+                let Some(Waf::Hit(h)) = &mut k.waf else { return None };
+                *(match v {
+                    b'i' => &mut h.identity,
+                    b'b' => &mut h.burst,
+                    b'k' => &mut h.crawl,
+                    b'o' => &mut h.own,
+                    _ => return None,
+                }) = true;
+            }
+            [b'l', b'=', v] => k.spared = Some(yes(v)?),
+            [b's', b'=', v] => k.infected = Some(yes(v)?),
+            [b'd', b'=', v] => k.denied = Some(yes(v)?),
+            [b'k', b'=', v] => k.kept = Some(yes(v)?),
+            // (how long is not said)
+            [b't', b'=', v] => k.wait = Some(u32::from(yes(v)?)),
+            [b'q', b'=', ip, vhost, rule, ref more @ ..] => {
+                k.decision = Some(Decision {
+                    ip: act(ip)?,
+                    vhost: act(vhost)?,
+                    rule: act(rule)?,
+                    policy: more.contains(&b'p'),
+                    not_revoked: more.contains(&b'f'),
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(l)
+}
+
+/// How the end that a request had is next to the one it would have had here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Held {
+    Same,
+    /// something that cfm-edge found out itself is not what `cfm.lua` found: which
+    Fact(&'static str),
+    /// another end: this one
+    End(&'static str, &'static str),
+    /// it would have asked something that `cfm.lua` never learnt
+    Short(Ask),
+    /// `cfm.lua` came to no end: nginx ended the request inside it (a body that never came whole, a full disk)
+    Cut,
+}
+
+impl Learnt {
+    /// `action` and `up` are the request's (`X-CFM-Action`, `$cfm_upstream`), and so is `status`.
+    pub fn hold(&self, action: &[u8], up: &[u8], status: u16) -> Held {
+        let k = &self.known;
+        if self.said && self.cookie.is_some_and(|c| c != (k.cleared || k.revoked)) {
+            return Held::Fact("cookie");
+        }
+        // (for a second or two after the daemon ended it, cfm.lua goes by the daemon's word: rare)
+        if self.said && (k.cleared || k.revoked) && self.back.is_some_and(|b| b != k.revoked) {
+            return Held::Fact("revoked");
+        }
+        // for a client that is cleared the daemon may know more; a list that is only just there is no matter of the order
+        if let (Some(ours), Some(theirs), false, true) = (self.deny, k.denied, self.test, k.policies) {
+            if ours != theirs && (ours || !k.cleared) {
+                return Held::Fact("deny");
+            }
+        }
+        // every end of cfm.lua has an action, but for the few that `next` has none for either
+        let e = match next(k) {
+            Next::Ask(_) if action.is_empty() => return Held::Cut,
+            Next::Ask(a) => return Held::Short(a),
+            Next::End(e) => e,
+        };
+        // a page that is kept has the log's own word for it
+        let to = up == e.up.as_bytes() || (up == b"cfm_apache_micro" && e.to == Where::Site { page: true });
+        let code = match e.to {
+            Where::Refused(c) => status == c,
+            _ => true,
+        };
+        // (none at all: nginx took the headers off, for a 412, or a site's 103 before its answer)
+        if to && code && (action.is_empty() || action == e.action.as_bytes()) { Held::Same } else { Held::End(e.action, e.up) }
+    }
 }

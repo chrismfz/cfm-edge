@@ -1,7 +1,7 @@
 //! `middle.rs` next to what CFM's real `cfm.lua` did (`middle_cfm.tsv`, made by `middle_cfm.lua`): what is asked, in which order, what the
 //! daemon is told, and the end.
 
-use cfm_flow::middle::{Act, Ask, Decision, End, Hit, Known, Name, Next, Waf, WafAct, Where, next};
+use cfm_flow::middle::{self, Act, Ask, Decision, End, Held, Hit, Known, Name, Next, Waf, WafAct, Where, next};
 
 /// Our line for what is so.
 fn ours(so: &str) -> String {
@@ -125,11 +125,26 @@ fn as_cfm_lua() {
     let all = std::fs::read_to_string(file).unwrap();
     let (mut n, mut bad) = (0, 0);
     for l in all.lines() {
-        let (so, theirs) = l.split_once('\t').unwrap();
+        let f: Vec<&str> = l.split('\t').collect();
+        let [so, theirs, learnt] = f[..] else { panic!("{l}") };
         let t: Vec<&str> = theirs.split(' ').collect();
         let theirs = format!("{} {} {}", t[0], if t[1] == "-" { "-".into() } else { sorted(t[1]) }, t[2..].join(" "));
         let ours = ours(so);
         n += 1;
+        // the same by what cfm.lua left in $cfm_middle (step 5.3)
+        let [.., to, action, up] = t[..] else { panic!("{l}") };
+        let (action, up) = (if action == "-" { "" } else { action }, if to == "page" { "cfm_apache_micro" } else { up });
+        // (cfm.lua takes it back where it failed)
+        let held = match middle::learnt(learnt.as_bytes()) {
+            None if learnt.is_empty() && to == "500" => Held::Same,
+            l => l.expect(learnt).hold(action.as_bytes(), up.as_bytes(), to.parse().unwrap_or(200)),
+        };
+        if held != Held::Same {
+            bad += 1;
+            if bad <= 15 {
+                eprintln!("{so}\n    {learnt}\n    {theirs}: {held:?}");
+            }
+        }
         if ours != theirs {
             bad += 1;
             if bad <= 15 {
@@ -139,4 +154,33 @@ fn as_cfm_lua() {
     }
     assert!(n >= 3000, "{n}");
     assert_eq!(bad, 0, "of {n}");
+}
+
+#[test]
+fn what_is_not_the_same() {
+    let hold = |l: &str, action: &str, up: &str, status| middle::learnt(l.as_bytes()).unwrap().hold(action.as_bytes(), up.as_bytes(), status);
+    let all = "e C0 F0 f0 D0 p c=n w=cl s=0 d=0 q=aaa";
+    assert_eq!(hold(all, "allow", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold(all, "allow", "cfm_apache_micro", 200), Held::Same);
+    assert_eq!(hold(all, "allow", "cfm_challenge", 200), Held::End("allow", "cfm_apache"));
+    assert_eq!(hold(all, "logonly", "cfm_apache", 200), Held::End("allow", "cfm_apache"));
+    assert_eq!(hold(all, "", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold(all, "", "cfm_apache_micro", 412), Held::Same);
+    assert_eq!(hold(all, "", "cfm_block", 200), Held::End("allow", "cfm_apache"));
+    assert_eq!(hold(&all.replace("w=cl", "w=L"), "logonly", "cfm_apache_micro", 200), Held::End("logonly", "cfm_apache"));
+    assert_eq!(hold(&all.replace("q=aaa", "q=aba"), "block", "cfm_block", 200), Held::End("block", "cfm_block"));
+    assert_eq!(hold(&all.replace("C0", "C1"), "allow", "cfm_apache", 200), Held::Fact("cookie"));
+    let back = "e C1 R1 F0 f0 D0 p c=r w=cl s=0 d=0 q=aaa";
+    assert_eq!(hold(back, "allow", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold(&back.replace("R1", "R0"), "allow", "cfm_apache", 200), Held::Fact("revoked"));
+    assert_eq!(hold("e C1 R1 F0 f0 D0 p c=y w=cl s=0 d=0", "allow_cookie", "cfm_apache", 200), Held::Fact("revoked"));
+    assert_eq!(hold(&all.replace("D0", "D1"), "allow", "cfm_apache", 200), Held::Fact("deny"));
+    assert_eq!(hold(&all.replace("D0", "D1 T"), "allow", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold("e C1 F0 f0 D0 p c=y w=cl s=0 d=1", "policy_deny", "cfm_block_policy", 403), Held::Same);
+    assert_eq!(hold(&all.replace(" q=aaa", ""), "allow", "cfm_apache", 200), Held::Short(Ask::Decision));
+    assert_eq!(hold("e C0 F0 f0 D0", "", "cfm_apache", 400), Held::Cut);
+    assert_eq!(hold("e C0 F0 f0 D0", "allow", "cfm_apache", 200), Held::Short(Ask::Waf));
+    for l in ["", "c=y", "e c=x", "e x=b", "e w=cl x=b", "e nonsense", "e q=aa", "e C2", "e  p"] {
+        assert!(middle::learnt(l.as_bytes()).is_none(), "{l}");
+    }
 }

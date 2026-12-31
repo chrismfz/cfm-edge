@@ -181,6 +181,8 @@ pub struct MainConf {
     pub flow_static: bool,
     /// `cfm_ask` (ask.rs)
     pub ask: crate::ask::Conf,
+    /// `cfm_middle` (middle.rs)
+    pub middle: crate::middle::Conf,
     /// `cfm_post`'s zone; null: off
     pub post: *mut ngx::ffi::ngx_shm_zone_t,
     /// `cfm_log` (log.rs)
@@ -232,6 +234,7 @@ impl Default for MainConf {
             throttle_set: false,
             uploads: crate::uploads::unset(),
             ask: Default::default(),
+            middle: Default::default(),
             post: ptr::null_mut(),
             log: Default::default(),
             geo: Default::default(),
