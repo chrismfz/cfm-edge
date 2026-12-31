@@ -242,7 +242,7 @@ $::ON . q{
             local l = assert(s:receive("*l"))
             if l == "" then break end
             if l:lower():find("^alt%-svc: ") then n = n + 1 end
-            len = tonumber(l:match("^Content%-Length: (%d+)")) or len
+            len = tonumber(l:lower():match("^content%-length: (%d+)")) or len
         end
         ngx.say(h, " ", n, " ", s:receive(len))
     end
