@@ -747,7 +747,7 @@ slower for the small one; it stops now when it has the room.
 
 ## 2026-12-31, evening: three rules more on engine 23
 
-`make bench-waf` on a cloud machine with 4 CPUs, one worker, the same cfm-edge both times: CFM's 150 rules (340, 341 and 10049 are new, all `logonly`) and the 147 before
+`make bench-waf` on a cloud machine with 4 CPUs, one worker, the same cfm-edge both times: CFM's 150 rules (340, 341 and 10049 are new) and the 147 before
 them. The CPU of the whole check:
 
 | Request | 150 rules | 147 rules |
