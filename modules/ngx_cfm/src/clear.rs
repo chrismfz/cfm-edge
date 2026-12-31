@@ -185,6 +185,8 @@ pub unsafe fn refresh(r: *mut ngx_http_request_t) {
         let more = format!("; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}", node.life, if var(r, "scheme") == b"https" { "; Secure" } else { "" });
         let line = [b"cfm_clearance=", token.as_deref().unwrap_or(had), more.as_bytes()].concat();
         flow::header(r, "Set-Cookie", &line, "set-cookie");
+        // (the guard takes out what a site says of this cookie)
+        crate::guard::ours(r, &line);
         let host = cfm_clear::normalize_host(host);
         let who = format!("{}|{}", String::from_utf8_lossy(ip), String::from_utf8_lossy(&host));
         if flow::first_in(&who, now as u64, THERE_SECS) {

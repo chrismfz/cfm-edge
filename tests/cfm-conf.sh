@@ -984,7 +984,7 @@ EOF
     : >"$R/akd/logs/q.log"
     ak_ask() {
         curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" "${@:5}" "$2/$4" \
-            | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-|cache-control:)' | sed 's/^HTTP.*\([0-9][0-9][0-9]\).*/\1/' | sort | paste -sd'|' || true
+            | tr -d '\r' | grep -viE '^(date:|$)' | sed "s/^HTTP.*\([0-9][0-9][0-9]\).*/\1/; s/$1\.example/H.example/g" | sort | paste -sd'|' || true
     }
     ak_all=0; ak_bad=0
     while read -r ak_who ak_path ak_more; do
@@ -1018,6 +1018,12 @@ EOF
 2001:db8:5::1 p
 203.0.113.31 p?cfm_nc=1&z=2
 EOF
+    # and the log has the same of each
+    ak_log() { grep -aF " host=$1.example.com " "$R/logs/access.log" | grep -aoE " (method|uri|status|up|pass|mwhy|sch|xfp_out|ucache)=(\"[^\"]*\"|[^ ]*)" | paste -sd' ' | sed 's/  method=/\n method=/g' | LC_ALL=C sort; }
+    sleep 0.3; ak_log off >"$R/ak.loff"; ak_log all >"$R/ak.lall"
+    check "the daemon asked: the log has the same of them, by cfm.lua and by cfm-edge from the first step to the last ($(wc -l <"$R/ak.loff") lines)" \
+        bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 36 ]' _ "$R/ak.loff" "$R/ak.lall"
+    [ "$(cat "$R/ak.loff")" = "$(cat "$R/ak.lall")" ] || LC_ALL=C sort "$R/ak.loff" "$R/ak.lall" | uniq -u | head -6 | cut -c1-600 | sed 's/^/        /'
     ak_tls=""
     for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on all; do
         # shellcheck disable=SC2086
@@ -1055,6 +1061,7 @@ EOF
     check "the daemon asked: answers are kept ($(ak_n "$ak_now" copies))" test "$(ak_n "$ak_now" copies)" -ge 2
     # what it is only told: refusals, hits that are logged, and a challenge's mark, by the Lua and by cfm-edge
     : >"$R/akd/logs/t.log"
+    ak_told0="$(ak_n "$(ak_st)" told)"   # (a cleared client's sign of life, above)
     for h in off on; do
         # (each its own: a client's same hit is not told twice in some seconds)
         case $h in off) ak_c=203.0.113.3 ;; *) ak_c=203.0.113.4 ;; esac
@@ -1067,7 +1074,7 @@ EOF
         # (the order of an object's fields is nobody's)
         printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | LC_ALL=C sort | paste -sd, -)"; done | LC_ALL=C sort; }
     ak_t off >"$R/ak.toff"; ak_t on >"$R/ak.ton"
-    ak_told="$(ak_n "$(ak_st)" told)"
+    ak_told="$(ak_n "$(ak_st)" told)"; ak_told=$((${ak_told:-0} - ${ak_told0:-0}))
     if [ "$ak_whole" = 1 ]; then
         ak_q all >"$R/ak.all"
         check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"

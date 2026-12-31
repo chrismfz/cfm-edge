@@ -74,7 +74,8 @@ our $HTTP = q{
 };
 our $SERVER = q{
     set $cfm_upstream "cfm_apache"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why ""; set $cfm_flow ""; set $cfm_origin_conf "1"; set $cfm_middle "";
-    set $cfm_cache_skip "1"; set $cfm_cache_gen "0"; set $cfm_force_challenge ""; set $cfm_body_buffered "1";
+    set $cfm_cache_skip "1"; set $cfm_cache_gen "0"; set $cfm_force_challenge ""; set $cfm_body_buffered "1"; set $cfm_edge_sc "";
+    cfm_clear_guard on;
     cfm_flow front $front;
     add_header X-Vars "[$cfm_upstream] $cfm_pass." always;
     access_by_lua_block { ngx.header["X-Lua"] = "ran" }
