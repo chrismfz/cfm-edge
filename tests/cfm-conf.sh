@@ -545,7 +545,7 @@ error_log $R/logs/pr.log;
 events {}
 http {
     access_log off;
-    client_body_temp_path $R/tmp-pr; proxy_temp_path $R/tmp-pr; fastcgi_temp_path $R/tmp-pr; uwsgi_temp_path $R/tmp-pr; scgi_temp_path $R/tmp-pr;
+    client_body_temp_path $R/tmp-pr; proxy_temp_path $R/tmp-pr;
     lua_shared_dict kept 1m;
     init_by_lua_block {
         local src = assert(io.open("$CFM/configs/lua/cfm.lua")):read("*a")
@@ -561,7 +561,10 @@ http {
         location / {
             set \$to http://127.0.0.1:9188;
             access_by_lua_block {
-                if ngx.req.get_method() == "POST" then return ngx.exit(ngx.print(kept.put("a", "h", ngx.var.request_uri, "POST")) and 200) end
+                if ngx.req.get_method() == "POST" then
+                    local token, why = kept.put("a", "h", ngx.var.request_uri, "POST")
+                    ngx.print(token or why); return ngx.exit(200)
+                end
                 if not kept.take("a", "h") then return ngx.exit(403) end
             }
             proxy_pass \$to;
@@ -570,7 +573,7 @@ http {
     server { listen 127.0.0.1:9188; location / { return 200 "\$request_method \$request_uri"; } }
 }
 EOF
-mkdir -p "$R/tmp-pr"
+mkdir -p "$R/tmp-pr"; chmod 0777 "$R/tmp-pr"
 if "$BIN" -p "$R" -c "$R/pr.conf"; then
     pr_got=""
     for u in '/post.php?a=1' '/%CE%B1%CE%B2/x%20y/?a=%CE%B1' '/%CE%B1' '/a%2525/+b?c' '/a//b/./c/../d?x=1'; do
@@ -580,6 +583,7 @@ if "$BIN" -p "$R" -c "$R/pr.conf"; then
     done
     check "a kept form is sent on to its own address ($pr_got)" \
         test "$pr_got" = 'POST /post.php?a=1|POST /%CE%B1%CE%B2/x%20y/?a=%CE%B1|POST /%CE%B1|POST /a%2525/+b?c|POST /a/b/d?x=1|'
+    sed 's/^/        /' "$R/logs/pr.log" | cut -c1-300 | tail -5
     "$BIN" -p "$R" -c "$R/pr.conf" -s stop || true
 else
     bad "a kept form: its nginx did not start"
