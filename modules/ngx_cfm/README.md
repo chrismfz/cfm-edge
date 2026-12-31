@@ -336,6 +336,22 @@ For LuaJIT's FFI, `cfm_waf_excluded_v1` in `src/waf_excludes.rs`: is the whole W
 rules, or all but the kept families? The answer is written into the caller's memory. **That is the only answer there is**
 since CFM's X2 (2026-12-31); before, its Lua decided and compared. Not reported: every rule runs. The native status has the list's number and counts, why a file was refused, and panics (`waf_excludes`).
 
+## The site's own web server (`cfm_origin`)
+
+`cfm_origin <port>;` in an `upstream` block: the upstream's one peer is the address that the visitor's connection came to, at that port. IPv4 and IPv6; a visitor over a unix socket has none, so 127.0.0.1.
+
+```nginx
+upstream cfm_origin_http {
+    server 0.0.0.1;           # nginx wants one; nothing connects to it
+    cfm_origin 80;
+    keepalive 32;             # after cfm_origin
+    keepalive_timeout 3s;     # below the KeepAliveTimeout of the web server
+}
+```
+
+nginx's `keepalive` keeps connections by address, whatever the site. That is right for HTTP/1.1 without TLS and wrong with it: a TLS connection was opened for one name. **An upstream for `https://` says `keepalive 0;`** (nginx keeps
+connections without being told since 1.29.7) and its locations `proxy_ssl_session_reuse off;`. `-t` fails on what is no port, on a second `cfm_origin`, and beside another balancer. Tests: `tests/t/cfm_origin.t`.
+
 ## Who offers HTTP/3 (`cfm_http3`, `cfm_alt_svc`)
 
 `cfm_http3 <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block (the parameters are `cfm_tables`' below):
