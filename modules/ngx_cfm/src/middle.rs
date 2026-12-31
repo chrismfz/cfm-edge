@@ -27,11 +27,8 @@ use crate::Module;
 use crate::flow::{self, var};
 use crate::shared::str_of;
 
-/// `cfm.lua` may not have been through, and nothing is compared, where the client went away before there was an answer (499), and where the answer has no
-/// action and one of these: nginx's own, inside `cfm.lua`, for a body that never came whole (400, 408, 413), and its 412, which takes the headers off a
-/// page from the cache.
+/// The client went away before there was an answer: `cfm.lua` may not have been through.
 const GONE: u16 = 499;
-const CUT: [u16; 4] = [400, 408, 412, 413];
 
 #[derive(Clone, Copy)]
 pub struct Conf {
@@ -151,7 +148,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> String {
         });
         let ours = var(r, "cfm_geo_native") == b"on";
         let cc = if ours { <[u8; 2]>::try_from(var(r, "cfm_geo_cc")).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic)) } else { None };
-        let asn = crate::geo::asn_of(r).flatten().map(|(n, _)| n);
+        let asn = if ours { crate::geo::asn_of(r).flatten().map(|(n, _)| n) } else { None };
         if let (Some(t), Some(ip)) = (crate::tables::tables(), address(ip)) {
             match t.denied(ip, cc, asn, now) {
                 Answer::Yes { mode: Mode::Enforce, .. } => o.push_str(" D1"),
@@ -201,10 +198,10 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
                 return;
             }
             let (action, up) = (sent(r, b"X-CFM-Action"), var(r, "cfm_upstream"));
-            if action.is_empty() && CUT.contains(&status) {
+            let held = learnt(text).map(|l| l.hold(action, up, status));
+            if held == Some(Held::Cut) {
                 return;
             }
-            let held = learnt(text).map(|l| l.hold(action, up, status));
             flow::held(&held);
             if held == Some(Held::Same) {
                 return;

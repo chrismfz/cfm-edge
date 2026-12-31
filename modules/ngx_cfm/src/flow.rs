@@ -150,6 +150,7 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
         Some(Held::End(..)) => 1,
         Some(Held::Fact(_)) | None => 2,
         Some(Held::Short(_)) => 3,
+        Some(Held::Cut) => return,
     };
     if let Some(n) = counts() {
         n.middle[i].fetch_add(1, Relaxed);

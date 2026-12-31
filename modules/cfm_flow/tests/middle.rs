@@ -163,7 +163,10 @@ fn what_is_not_the_same() {
     assert_eq!(hold(all, "allow", "cfm_apache", 200), Held::Same);
     assert_eq!(hold(all, "allow", "cfm_apache_micro", 200), Held::Same);
     assert_eq!(hold(all, "allow", "cfm_challenge", 200), Held::End("allow", "cfm_apache"));
-    assert_eq!(hold(all, "", "cfm_apache", 200), Held::End("allow", "cfm_apache"));
+    assert_eq!(hold(all, "logonly", "cfm_apache", 200), Held::End("allow", "cfm_apache"));
+    assert_eq!(hold(all, "", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold(all, "", "cfm_apache_micro", 412), Held::Same);
+    assert_eq!(hold(all, "", "cfm_block", 200), Held::End("allow", "cfm_apache"));
     assert_eq!(hold(&all.replace("w=cl", "w=L"), "logonly", "cfm_apache_micro", 200), Held::End("logonly", "cfm_apache"));
     assert_eq!(hold(&all.replace("q=aaa", "q=aba"), "block", "cfm_block", 200), Held::End("block", "cfm_block"));
     assert_eq!(hold(&all.replace("C0", "C1"), "allow", "cfm_apache", 200), Held::Fact("cookie"));
@@ -175,7 +178,8 @@ fn what_is_not_the_same() {
     assert_eq!(hold(&all.replace("D0", "D1 T"), "allow", "cfm_apache", 200), Held::Same);
     assert_eq!(hold("e C1 F0 f0 D0 p c=y w=cl s=0 d=1", "policy_deny", "cfm_block_policy", 403), Held::Same);
     assert_eq!(hold(&all.replace(" q=aaa", ""), "allow", "cfm_apache", 200), Held::Short(Ask::Decision));
-    assert_eq!(hold("e C0 F0 f0 D0", "", "cfm_apache", 499), Held::Short(Ask::Waf));
+    assert_eq!(hold("e C0 F0 f0 D0", "", "cfm_apache", 400), Held::Cut);
+    assert_eq!(hold("e C0 F0 f0 D0", "allow", "cfm_apache", 200), Held::Short(Ask::Waf));
     for l in ["", "c=y", "e c=x", "e x=b", "e w=cl x=b", "e nonsense", "e q=aa", "e C2", "e  p"] {
         assert!(middle::learnt(l.as_bytes()).is_none(), "{l}");
     }

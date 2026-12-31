@@ -381,6 +381,8 @@ pub enum Held {
     End(&'static str, &'static str),
     /// it would have asked something that `cfm.lua` never learnt
     Short(Ask),
+    /// `cfm.lua` came to no end: nginx ended the request inside it (a body that never came whole, a full disk)
+    Cut,
 }
 
 impl Learnt {
@@ -400,7 +402,9 @@ impl Learnt {
                 return Held::Fact("deny");
             }
         }
+        // every end of cfm.lua has an action, but for the few that `next` has none for either
         let e = match next(k) {
+            Next::Ask(_) if action.is_empty() => return Held::Cut,
             Next::Ask(a) => return Held::Short(a),
             Next::End(e) => e,
         };
@@ -410,6 +414,7 @@ impl Learnt {
             Where::Refused(c) => status == c,
             _ => true,
         };
-        if to && code && action == e.action.as_bytes() { Held::Same } else { Held::End(e.action, e.up) }
+        // (none at all: nginx took the headers off, for a 412, or a site's 103 before its answer)
+        if to && code && (action.is_empty() || action == e.action.as_bytes()) { Held::Same } else { Held::End(e.action, e.up) }
     }
 }

@@ -5,7 +5,8 @@
 #   4     the same end, and each kind of another;
 #   5     what cfm-edge finds out itself: the location's challenge; a page that is kept, by ngx.exec;
 #   6     the line in the error log;
-#   7-8   nothing is said of a server without $cfm_middle, of a line that nginx cannot read, or of a body that never came whole.
+#   7-8   nothing is said of a server without $cfm_middle, of a line that nginx cannot read, or of a body that never came whole;
+#   9     a site that sends a 103 before its answer, which has nginx drop the headers.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -174,5 +175,25 @@ $main::SERVER . q{
 [400, 200]
 --- response_body_like eval
 ["400", "true 0/0/0/0"]
+--- no_error_log
+middle_differ
+
+
+
+=== TEST 9: a site's 103
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{
+    location = /early { access_by_lua_block { lua("p c=n w=cl s=0 d=0 q=aaa", "allow") } proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
+}
+--- tcp_listen: $TEST_NGINX_RAND_PORT_1
+--- tcp_reply eval
+"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nx\n"
+--- more_headers
+CF-Connecting-IP: 203.0.113.9
+--- request eval
+["GET /early"]
+--- response_body eval
+["x\n"]
 --- no_error_log
 middle_differ
