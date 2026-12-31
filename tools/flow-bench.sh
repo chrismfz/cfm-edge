@@ -112,6 +112,10 @@ for r in "$T"/*/; do
 done
 sleep 2.5   # both have read the daemon's files
 "${pin[@]}" python3 -I "$HERE/flow-speed.py" run "$T/now/pid" 19080 19043 ${BASE:+"$T/before/pid" 29080 29043}
+# who had them, in the first: a bench of cfm-edge's whole way that cfm.lua answered says nothing
+who="$(curl -s -m 5 -H 'X-CFM-Token: 0123456789abcdef0123456789abcdef' http://127.0.0.1:19080/cfm-admin/native-stats | grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' | tr -d '"' | paste -sd' ' || true)"
+echo; echo "GETs of the first by cfm-edge from the first step to the last (get_), and why the others were cfm.lua's (left_): ${who:-none}"
+if [ "${MIDDLE:-}" = on ] && ! grep -q 'get_site:' <<<"$who"; then echo "flow-bench: MIDDLE=on, and cfm-edge had none" >&2; exit 1; fi
 # (nobody listens for the log's lines, and there is no site's certificate)
 said="$(cat "$T/now/logs/error.log" ${BASE:+"$T/before/logs/error.log"} | awk '/\[(error|crit|alert|emerg)\]/ && !/ingest\.sock|cfm_certs_/' )"
 if [ -n "$said" ]; then
