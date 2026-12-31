@@ -51,7 +51,7 @@ use crate::{LocConf, Module};
 /// A ban is said in the log once in so many seconds.
 const LOG_SECS: u32 = 60;
 const SAID: usize = 1024;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5732; // "CFMFLOW2"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5734; // "CFMFLOW4"
 const ZONE: usize = 192 * 1024;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -132,8 +132,32 @@ struct Counts {
     /// the front, compared: what the Lua said of it
     same: AtomicU64,
     differ: AtomicU64,
+    /// the rest of the way, compared (`middle.rs`): the same end, another, a fact that is not the same, something `cfm.lua` never learnt
+    middle: [AtomicU64; MIDDLE.len()],
+    /// when there was last another end or something never learnt
+    middle_at: AtomicU64,
     /// the bans last said in the log
     said: [[AtomicU64; WAYS]; SAID],
+}
+
+const MIDDLE: [&str; 4] = ["middle_same", "middle_differ", "middle_fact", "middle_short"];
+
+/// What the comparison of the middle came to; None: words that this does not know.
+pub fn held(what: &Option<cfm_flow::middle::Held>) {
+    use cfm_flow::middle::Held;
+    let i = match what {
+        Some(Held::Same) => 0,
+        Some(Held::End(..)) => 1,
+        Some(Held::Fact(_)) | None => 2,
+        Some(Held::Short(_)) => 3,
+        Some(Held::Cut) => return,
+    };
+    if let Some(n) = counts() {
+        n.middle[i].fetch_add(1, Relaxed);
+        if matches!(i, 1 | 3) {
+            n.middle_at.store(now() as u64, Relaxed);
+        }
+    }
 }
 
 static COUNTS: AtomicPtr<Counts> = AtomicPtr::new(ptr::null_mut());
@@ -289,6 +313,12 @@ pub fn status(o: &mut String) {
             for (name, a) in all {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
             }
+            if crate::middle::on() {
+                let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));
+                for (name, a) in MIDDLE.iter().zip(&c.middle) {
+                    let _ = write!(o, r#","{name}":{}"#, n(a));
+                }
+            }
         }
     }
     o.push('}');
@@ -431,6 +461,7 @@ unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &[ngx_i
             Front::Leave => declined,
             Front::On { .. } => {
                 set(r, vars[FLOW], what.word().as_bytes());
+                crate::middle::begin(r, what.word().contains("challenge"));
                 declined
             }
             Front::Pass(by) => {
@@ -714,11 +745,20 @@ unsafe fn banned(r: *mut ngx_http_request_t, asks: By) -> Option<bool> {
 
 /// # Safety
 /// `v` is null or a live request's.
-unsafe fn text<'a>(v: *const ngx_http_variable_value_t) -> &'a [u8] {
+pub unsafe fn text<'a>(v: *const ngx_http_variable_value_t) -> &'a [u8] {
     // SAFETY: as above
     unsafe {
         if v.is_null() || (*v).not_found() != 0 || (*v).data.is_null() { &[] } else { core::slice::from_raw_parts((*v).data, (*v).len() as usize) }
     }
+}
+
+/// A variable of the configuration, by its index.
+///
+/// # Safety
+/// `r` is live, in its worker's thread; used only while it lives.
+pub unsafe fn indexed<'a>(r: *mut ngx_http_request_t, index: ngx_int_t) -> &'a [u8] {
+    // SAFETY: as above
+    unsafe { text(ngx_http_get_indexed_variable(r, index as ngx_uint_t)) }
 }
 
 /// A variable by its name.
@@ -744,7 +784,7 @@ pub unsafe fn var<'a>(r: *mut ngx_http_request_t, name: &'static str) -> &'a [u8
 ///
 /// # Safety
 /// `r` is live.
-unsafe fn keep<'a>(r: *mut ngx_http_request_t, parts: &[&[u8]]) -> Option<&'a [u8]> {
+pub unsafe fn keep<'a>(r: *mut ngx_http_request_t, parts: &[&[u8]]) -> Option<&'a [u8]> {
     let all = parts.concat();
     // SAFETY: as above; room for all of it
     unsafe {
@@ -761,7 +801,7 @@ unsafe fn keep<'a>(r: *mut ngx_http_request_t, parts: &[&[u8]]) -> Option<&'a [u
 ///
 /// # Safety
 /// `r` is live, `index` its configuration's; `to` lives as long as the request.
-unsafe fn set(r: *mut ngx_http_request_t, index: ngx_int_t, to: &[u8]) {
+pub unsafe fn set(r: *mut ngx_http_request_t, index: ngx_int_t, to: &[u8]) {
     // SAFETY: as above
     unsafe {
         let v = &mut *(*r).variables.add(index as usize);

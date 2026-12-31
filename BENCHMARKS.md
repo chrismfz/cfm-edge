@@ -771,3 +771,25 @@ them. The CPU of the whole check:
 
 The microsecond on a page view is other rules that are asked more often: the lists of words share 128 groups, of which the texts' lists fill nearly all
 (`tests/heads.rs`, `what_runs_on_a_visitors_request`). The next rules on texts want more groups first.
+
+## 2026-12-31, evening: the nodes, with steps 2 and 3 on, 4 compared, and 5.2
+
+**What:** `tools/edge-cost.sh` (40 s) at the hour of the baseline of 2026-12-30, and from the access logs how long a GET is in the flow before it goes to the site (`luams`), 37 minutes
+before (19:20 to 19:57) and after (20:05 to 20:42) the deploy of 20:02 that brought steps 4 and 5.2. cfm-edge 1.31.11-20261231.174943, cfm 2026.12.31-1.174808. 5.1 runs for no request yet.
+
+| Node | CPU a request, 30 Dec | 31 Dec | static, then / now | In the flow, before the deploy | after | p95 | p99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| orion | 1.63 ms | 1.48 ms | 50 / 49 % | 0.60 ms | 0.61 ms | 1 | 2 |
+| titan | 1.27 ms | 1.22 ms | 51 / 43 % | 0.44 ms | 0.44 ms | 1 | 1 |
+| rigel | 0.87 ms | 1.02 ms | 77 / 47 % | 0.38 ms | 0.37 ms | 1 | 1 |
+| mars | 2.65 ms | 2.47 ms | 30 / 33 % | 0.70 ms | 0.68 ms | 2 | 2 |
+| earth | 2.93 ms | 3.06 ms | 33 / 30 % | 0.76 ms | 0.76 ms | 2 | 2 |
+| qualityweb | 4.10 ms | 4.24 ms | 43 / 28 % | 1.06 ms | 1.11 ms | 2 | 4 |
+| virgo | 5.40 ms | 6.05 ms | 26 / 27 % | 1.17 ms | 1.10 ms | 2 | 3 |
+| speedhost | 1.01 ms | 0.87 ms | 56 / 60 % | 0.20 ms | 0.23 ms | 1 | 1 |
+
+p95 and p99 are after the deploy, in whole milliseconds; before it they were the same but for virgo's p99 (4). Of 240,261 GETs after it. Where the log still had the evening of the 30th
+uncut, the same hour was 0.75 ms (orion), 0.55 (titan), 1.59 (qualityweb), 1.41 (virgo) and 0.33 (speedhost): with steps 2 and 3 on, a GET is through sooner on all five.
+
+**What it does not show:** a gain in CPU. Four nodes are lower and four higher, by as much as one 40 s run differs from another, on New Year's Eve, with fewer static files on some. It shows
+no large mistake. The containers' runs above say what each step costs.
