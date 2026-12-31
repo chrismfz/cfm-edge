@@ -417,8 +417,8 @@ fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: 
     for id in ids.iter().copied().filter(|id| *id != 511 && !excluded.contains(id)) {
         for mode in [Mode::Logonly, Mode::ChallengeV2, Mode::Block] {
             let (cleared, new) = ask(&[Site::entry(id, mode)], excluded);
-            // (333 is 329 with a login's cookie)
-            let its = |i: u32| i == id || (id == 329 && i == 333 && !excluded.contains(&333));
+            // (333 is 329 with a login's cookie, and 613 goes with 604)
+            let its = |i: u32| i == id || ([(329, 333), (604, 613)].contains(&(id, i)) && !excluded.contains(&i));
             assert!(new.hits.iter().all(|h| h.was.is_some() == its(h.id) && (!its(h.id) || h.action <= mode)), "{id} {mode:?} {new:?}");
             // the other rules do what they did
             for h in new.hits.iter().filter(|h| !its(h.id) && h.id != 614) {
@@ -437,6 +437,16 @@ fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: 
             // a block that is the site's alone never takes the place of one that bans
             if let (Some(h), Some(n)) = (v.headline().filter(|h| h.action == Mode::Block && h.id != id && bans(h.id)), new.headline()) {
                 assert!(!n.raised(), "{id} {mode:?}: {h:?} {v:?} {new:?}");
+            }
+            // only to log is never more than to be excluded, with a solved challenge or without one
+            if mode == Mode::Logonly {
+                let (off_cleared, off) = ask(&[Site::entry(id, Mode::Disabled)], excluded);
+                let most = |v: &Verdict| v.headline().map_or(Mode::Logonly, |h| h.action.max(Mode::Logonly));
+                assert!(most(&new) <= most(&off), "{id}: {new:?} {off:?}");
+                let most = |c: Option<cfm_waf::judge::Cleared>| c.map_or(Mode::Logonly, |c| c.action.max(Mode::Logonly));
+                // (only the headline is converted, so where another rule heads it the two are not to compare)
+                let same = off.headline().is_none_or(|o| new.hits.iter().any(|n| n.id == o.id));
+                assert!(!same || most(cleared) <= most(off_cleared), "{id}, cleared: {new:?} {off:?}");
             }
             // who solved the site's challenge is through, but for what another rule says
             if let (Some(c), Some(h)) = (cleared, new.headline()) {
@@ -1247,7 +1257,9 @@ fn a_site_of_its_own() {
         rule(329, "block", "WAF_PHP_OBJECT", ""),
         rule(333, "block", "WAF_PHP_OBJECT", r#", "hold": true"#),
         rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(604, "challenge_v2", "WAF_HDR", ""),
         rule(612, "logonly", "WAF_FETCH_METADATA", ""),
+        rule(613, "block", "WAF_HDR", ""),
         rule(614, "challenge_v2", "WAF_UNREAD", ""),
         rule(701, "disabled", "WAF_SSRF", ""),
     ];
@@ -1280,7 +1292,14 @@ fn a_site_of_its_own() {
     // a challenge of the site's is over once it is solved, of a family of high risk too
     assert_eq!(ask(&[(322, "X")], &[]), "322:challenge_v2 | 322, then 322:block");
     assert_eq!(ask(&[(322, "X")], &[(322, ChallengeV2)]), "322:challenge_v2<challenge_v2 | 322, then 322:logonly");
-    assert_eq!(ask(&[(302, "X"), (322, "X")], &[(302, ChallengeClick)]), "302:challenge_click<challenge_v2 322:challenge_v2 | 302, then 322:block");
+    assert_eq!(ask(&[(302, "X"), (322, "X")], &[(302, ChallengeClick)]), "302:challenge_click<challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    // the mode it has already changes nothing for who solved a challenge
+    let two = [(302, "X"), (322, "X")];
+    assert_eq!(ask(&two, &[]), "302:challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    assert_eq!(ask(&two, &[(302, ChallengeV2)]), "302:challenge_v2<challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    // but what would have headed it without the site's is what it was, as where the site's rule does less
+    assert_eq!(ask(&[(612, "X"), (322, "X")], &[(612, ChallengeClick)]), "322:challenge_v2 612:challenge_click<logonly | 612, then 322:block");
+    assert_eq!(ask(&[(104, "X"), (322, "X")], &[(104, ChallengeV2)]), "104:challenge_v2<block 322:challenge_v2 | 104, then 322:block");
     // a refusal of the site's, behind one that bans
     assert_eq!(ask(&[(302, "X")], &[(302, Block)]), "302:block<challenge_v2 | 302, then 302:block");
     assert_eq!(ask(&[(302, "X"), (104, "X")], &[(302, Block)]), "104:block | 104, then 104:block");
@@ -1311,6 +1330,10 @@ fn a_site_of_its_own() {
     assert_eq!(ask(&both, &[(329, ChallengeV2)]), "333:challenge_v2<block | 333, then 333:logonly");
     assert_eq!(ask(&both, &[(329, Logonly), (333, ChallengeV2)]), "333:logonly<block | 333, then 333:logonly");
     assert_eq!(ask(&both, &[(329, Disabled)]), " | 0, then -");
+    // 613 stands down where 604 is off, and does no more than 604 where that is set
+    assert_eq!(ask(&[(604, "X"), (613, "X")], &[]), "604:challenge_v2 613:block | 613, then 613:block");
+    assert_eq!(ask(&[(604, "X"), (613, "X")], &[(604, Logonly)]), "604:logonly<challenge_v2 613:logonly<block | 613, then 613:logonly");
+    assert_eq!(ask(&[(604, "X"), (613, "X")], &[(604, Disabled)]), " | 0, then -");
     // no such number: nothing changes
     assert_eq!(ask(&[(104, "X")], &[(0, Block)]), "104:block | 104, then 104:block");
     assert_eq!(Site::read(&[104 | 9 << 16, 0, 1 << 20]), Site::default());

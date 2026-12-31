@@ -257,12 +257,20 @@ impl Site {
         self.rules.get(&id) == Some(&Mode::Disabled)
     }
 
-    /// The most that the rule does here, where the site says so. 333 is 329 with a login's cookie: what is set for
-    /// 329 is the most for it too, or whoever is logged in would meet the rule as if nothing were set.
+    /// What the site has the rule do, by its number. 333 is 329 with a login's cookie, and 613 stands down where 604 is
+    /// off: what is set for the first is the most for the second too, or who is let go by the one would meet the other.
+    fn named(&self, id: u32) -> Option<Mode> {
+        let first = match id {
+            333 => 329,
+            613 => 604,
+            _ => id,
+        };
+        self.rules.get(&id).or_else(|| self.rules.get(&first)).copied().filter(|m| *m != Mode::Disabled)
+    }
+
+    /// The most that the rule does here, where the site says so.
     fn most(&self, id: u32) -> Option<Mode> {
-        let own = self.rules.get(&id).copied().filter(|m| *m != Mode::Disabled);
-        let twin = || self.rules.get(&329).copied().filter(|m| id == 333 && !self.rules.contains_key(&333) && *m != Mode::Disabled);
-        own.or_else(twin).or(self.most.filter(|_| !self.rules.contains_key(&id)))
+        self.named(id).or(self.most.filter(|_| !self.rules.contains_key(&id)))
     }
 
     /// The rule's mode here; `own`: as it is elsewhere on this node. What is off there, no site switches on.
@@ -664,10 +672,18 @@ impl Judge {
         let hit = &v.hits[head];
         let held = |id: u32| self.held(id);
         if hit.action.challenges() && hit.was.is_some() {
-            // The site asked for a challenge, and it is solved. One behind it that is not the site's is what it is.
-            let theirs = v.hits.iter().enumerate().filter(|(_, h)| h.action.challenges() && h.was.is_none());
-            let other = theirs.map(|(i, h)| (if high_risk(&h.reason) { after.high_risk } else { after.challenge }, i)).max_by_key(|(m, i)| (*m, usize::MAX - i));
-            let (action, head) = other.unwrap_or((Mode::Logonly, head));
+            // The site asked for a challenge, and it is solved. Another hit is what it is only where it would head the
+            // verdict without the site's modes, or without the rules that do less here.
+            let less = |h: &Recorded| h.was.is_some_and(|w| w > h.action);
+            let mut natural: Option<(usize, Mode)> = None;
+            for (i, h) in v.hits.iter().enumerate().filter(|(_, h)| !less(h)) {
+                let does = h.was.unwrap_or(h.action);
+                if natural.is_none_or(|(_, m)| does > m) {
+                    natural = Some((i, does));
+                }
+            }
+            let theirs = natural.filter(|(i, m)| m.challenges() && v.hits[*i].was.is_none());
+            let (head, action) = theirs.map_or((head, Mode::Logonly), |(i, _)| (i, if high_risk(&v.hits[i].reason) { after.high_risk } else { after.challenge }));
             return Some(Cleared { head, action, converted: true });
         }
         if hit.action == Mode::Block {
@@ -1314,7 +1330,8 @@ impl Run<'_, '_> {
                 }
                 mode = own;
             }
-            if mode == Mode::Block && (rule.hold || self.raised(id, word, &reason)) && !self.late {
+            let hold = rule.hold;
+            if mode == Mode::Block && !self.late && (hold || self.before(id, &reason).is_some_and(|m| m != Mode::Block)) {
                 self.waiting.held.push(Held { id, mode, ttl, word: word.into(), reason });
                 return false;
             }
@@ -1322,11 +1339,11 @@ impl Run<'_, '_> {
         if mode == Mode::Disabled || self.skipped(id) || (self.case.critical_only && !among(&KEPT_FAMILIES, &reason)) {
             return false;
         }
+        let was = self.before(id, &reason);
         let before = self.out.headline();
         // it stands for a rule that could not say; where a client who solved a challenge is
         // still refused, that is what it is told
         let stays = id == UNANSWERED && mode < Mode::Block && before.is_some_and(|b| b.action.challenges() && high_risk(&b.reason));
-        let was = self.before(id, word, &reason);
         // of those that only log, the one that would have done the most
         let more = mode == Mode::Logonly && self.top == mode && was > before.and_then(|b| b.was).or(Some(Mode::Logonly));
         self.out.hits.push(Recorded { id, action: mode, ttl, reason, was });
@@ -1338,16 +1355,21 @@ impl Run<'_, '_> {
     }
 
     /// What this hit does without the site's own modes; `None`: it sets none for the rule. Where another rule's block
-    /// then stood before it, that is what the rule itself does: whoever meets both must not get by the ban.
-    fn before(&self, id: u32, word: &[u8], reason: &[u8]) -> Option<Mode> {
+    /// then stood before it, that is what the rule does when it alone hits: whoever meets both must not get by the ban.
+    fn before(&mut self, id: u32, reason: &[u8]) -> Option<Mode> {
         self.case.site.most(id)?;
-        let mut hits = self.was?.iter().filter(|h| h.id == id);
-        let first = hits.clone().next();
-        Some(hits.find(|h| h.reason == reason).or(first).map(|h| h.action).or_else(|| self.judge.rule(id).map(|r| Self::does(r, word, self.own(id)))).unwrap_or_default())
-    }
-
-    fn raised(&self, id: u32, word: &[u8], reason: &[u8]) -> bool {
-        self.before(id, word, reason).is_some_and(|m| m != Mode::Block)
+        let find = |hits: &[Recorded]| {
+            let mut its = hits.iter().filter(|h| h.id == id);
+            let first = its.clone().next();
+            its.find(|h| h.reason == reason).or(first).map(|h| h.action)
+        };
+        if let Some(m) = find(self.was?) {
+            return Some(m);
+        }
+        let only = |hits: &[Hit]| -> Vec<Hit> { hits.iter().filter(|h| h.id == id).cloned().collect() };
+        let site = self.case.site.elsewhere().unwrap_or_default();
+        let case = Case { site: &site, request: &only(self.case.request), body: &only(self.case.body), ..*self.case };
+        Some(find(&self.judge.verdict(&case, None, &mut *self.host).hits).unwrap_or_default())
     }
 
     fn record_held(&mut self, h: Held) -> bool {
@@ -1568,7 +1590,7 @@ impl Run<'_, '_> {
         }
         let peer = q.peer.unwrap_or_default();
         let direct = peer.is_empty() || q.client.unwrap_or_default() == peer;
-        let mode = if direct && !self.case.site.rules.contains_key(&501) { mode.min(self.case.node.login_direct) } else { mode };
+        let mode = if direct && self.case.site.named(501).is_none() { mode.min(self.case.node.login_direct) } else { mode };
         if mode == Mode::Disabled || self.case.critical_only || !self.over(501, tag) {
             return false;
         }
@@ -1730,7 +1752,7 @@ impl Run<'_, '_> {
             return false;
         };
         // a site where everything only logs is to hear of what would have acted
-        let mode = if self.case.site.rules.contains_key(&id) { self.mode(id) } else { self.own(id) };
+        let mode = if self.case.site.named(id).is_some() { self.mode(id) } else { self.own(id) };
         mode > Mode::Logonly || (mode == rule.mode && mode != Mode::Disabled && rule.modes.iter().any(|(_, m)| *m != Mode::Logonly))
     }
 
@@ -1762,7 +1784,8 @@ impl Run<'_, '_> {
         let mut body = None;
         if let Some(h) = self.near(ID).filter(|_| self.has_body()) {
             let key = h.key.clone().unwrap_or_default();
-            if h.tag == "BODY" && (self.skipped(420) || self.off(420)) {
+            let let_go = self.skipped(420) || self.off(420) || self.case.site.named(420) == Some(Mode::Logonly);
+            if h.tag == "BODY" && let_go {
                 // a body in pieces that contradict each other is what 420 refuses, and its
                 // site let that go
                 let rules: Vec<u8> = part(h).bytes().map(|c| if c == b'.' { b',' } else { c }).collect();

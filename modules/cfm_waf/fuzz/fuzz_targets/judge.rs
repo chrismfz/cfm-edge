@@ -157,8 +157,9 @@ fuzz_target!(|data: &[u8]| {
     let caller = || Caller { bits: *bits, counted: HashSet::new(), wide: wide.clone() };
     let v = judge().judge(&case, &mut caller());
     for h in &v.hits {
-        // (333 is 329 with a login's cookie)
-        let twin = set.get(&329).copied().filter(|_| h.id == 333 && !skip.contains(&333));
+        // (333 is 329 with a login's cookie, and 613 goes with 604)
+        let first = [(333, 329), (613, 604)].iter().find(|(i, _)| *i == h.id && !skip.contains(i)).map(|(_, f)| *f);
+        let twin = first.and_then(|f| set.get(&f)).copied();
         let most = set.get(&h.id).copied().or(twin).or(all_log.then_some(Mode::Logonly));
         assert!(h.was.is_some() == most.is_some() && h.action <= most.unwrap_or(Mode::Block), "{h:?} {most:?}");
     }

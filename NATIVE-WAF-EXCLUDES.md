@@ -145,14 +145,16 @@ before everything, and `critical` leaves only the kept families, whatever their 
 - **What the site set stays the site's**: a mistake on one must not cost a visitor the whole node. A `block` that was none refuses there and bans nobody. It
   waits behind the blocks that ban, as a held one does. Each hit carries what it was (`was`), by which CFM keeps such a block from its firewall and
   such a challenge from the address.
-- **Set for 329 it is for 333 too**, which is 329 with a login's cookie and speaks in its place.
-- **A challenge that the site set is over once it is solved**, of a high-risk family too. Another hit on the request that is not the site's
-  is what it was.
+- **Rules that look at each other.** What is set for 329 is set for 333 too (329 with a login's cookie, which speaks in its place), and for 604 for 613, which stands
+  down where 604 is off. 614 lets a body go that only 420 refuses where 420 only logs.
+- **A challenge that the site set is over once it is solved**, of a high-risk family too. Another hit on the request is what it was
+  only where it would have headed the verdict without the site's modes, or where the site's rule does less there.
+- **To only log is never more than to be excluded**, for any two rules, with a solved challenge or without one.
 - **What a node or the rules file switched off, no site switches on.**
 - **In doubt the rule does what it does elsewhere**: an older cfm-edge leaves such an entry out, for it does not know the word.
 
 **What it would have done** is not guessed: where a site has a mode of its own, the judge is asked twice, first as if it had none. Every hit
-of such a rule says what it did there. Where another rule's block then stood before it, it says what the rule itself does: a request that also meets a softened rule must not get by the ban. The questions
+of such a rule says what it did there. Where another rule's block then stood before it, the judge is asked once more about this rule alone: a request that also meets a softened rule must not get by the ban. The questions
 that count (a login, a second look at the body) are asked once for both. A site without modes is judged once, as before.
 
 `cfm_waf_excluded_v1` hands them over in `ids`: the rule in the lower 16 bits, what it does above them (0: it does not count), and the number
