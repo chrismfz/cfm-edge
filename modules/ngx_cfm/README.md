@@ -502,6 +502,12 @@ variable is `on`, and only says what it would do where it is `compare`; with any
 second, and at once when the daemon refuses the token. `copies`: 8m (64k to 256m); a reload with another size begins with none. `timeout`: 300ms (10ms to 10s).
 `NATIVE-FLOW.md`, "Step 3".
 
+## `cfm_post`
+
+`cfm_post <size>;` (http block; off without it; 1m to 1g): memory for the POSTs that wait for their visitor to solve a challenge. CFM's Lua says which to keep and
+when to look for one (`src/post.rs` has the calls, `modules/cfm_flow/src/kept.rs` whose they are and what goes when there is no room). A reload with the
+same size keeps what waits. `NATIVE-FLOW.md`, "Step 4".
+
 ## The clearance cookie (`cfm_clear`)
 
 `cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and

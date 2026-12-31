@@ -730,3 +730,17 @@ batches of 60. Two or three runs each where a range is given:
 
 No gain, and no loss beyond the noise, whose size the form shows: +5, +2 and 0 % in three runs of the same. The time until the answer did not change either. What
 a kept answer costs was then cut a little (the parts of the question that are not in its key are no longer read for it), after these runs.
+
+## 2026-12-31: a POST through a challenge, kept by cfm-edge itself (`cfm_post`, NATIVE-FLOW.md step 4)
+
+`make bench-flow`, 4 cores, one worker; "before" is CFM's main of the day on the same cfm-edge, whose Lua keeps it. CPU a request, first quartile of 24
+batches of 60. Two runs, and one of `compare`, which does both:
+
+| Request | cfm-edge keeps it (`on`) | `compare` |
+|---|---:|---:|
+| challenged form, 2 KB, TLS (670 to 720 µs) | -4 and +3 % | +6 % |
+| challenged form, 300 KB, TLS (10 ms) | -10 and -10 % | - |
+| challenged form, 2 KB, and back, TLS (2,330 to 2,400 µs for both requests) | -1 and +2 % | +3 % |
+
+A small form costs the same. A large one is no longer written as base64 inside JSON. The first version looked through all of its memory for every form and was 6 %
+slower for the small one; it stops now when it has the room.

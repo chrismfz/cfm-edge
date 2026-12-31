@@ -83,7 +83,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 1 | **Static files, and what does not run.** The Lua of the static location; the dead bypass of `cfm.lua` goes. *Built: "Step 1" below* | 48 % | - |
 | 2 | **The first steps**: the bypass list with a site's lockdown, banned clients, the node's own addresses, `/.well-known/`, user agents under an emergency rule, a fingerprint's deny. *Built, compared by default: "Step 2" below* | a few % more, and all that is refused there | - |
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice. *Built, compared by default: "Step 3" below* | - | - |
-| 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
+| 4 | **A POST through a challenge**: keeping it and putting it back. *Built, compared by default: "Step 4" below* | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
 | 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header: *built, "Step 6" below*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
 | 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
@@ -164,6 +164,34 @@ request through, and the breaker. `modules/cfm_flow` has all of it without nginx
 - **The panel ports** ask by the Lua until step 7. What only tells the daemon something (a WAF hit, a solved challenge's sign of life) does too: next, with this client.
 - `tests/t/cfm_ask.t`: a daemon that hangs, dies, talks nonsense, closes; a new token; a client that leaves; 150 at once; a reload. `tests/cfm-conf.sh` ("the
   daemon asked"): CFM's real configuration by the three modes, the same questions and the same outcome.
+
+## Step 4: a POST through a challenge
+
+```nginx
+cfm_post 16m;                                                                                    # http block: the memory for them
+map $host $cfm_post_mode { hostnames; default compare; include /etc/cfm-edge/cfm-post.con[f]; }  # "example.com on;"
+```
+
+A form that is sent when its visitor has to solve a challenge first is kept, the visitor goes to the challenge with a token in the address, and the GET that
+comes back with it becomes the POST that was sent. `cfm.lua` did both (`store_post_resume`, `try_apply_post_resume`), in the memory that has the bans.
+`modules/cfm_flow/src/kept.rs` is the store, without nginx; `modules/ngx_cfm/src/post.rs` reads the request and makes it the other one.
+
+- **How often** (3 nodes, 3 to 5 days, 2026-12-31): 24,800 kept, 11 came back. Nearly all that send a POST into a challenge are bots, so what is compared on the
+  nodes is the keeping. That what comes back is right is the tests' to show.
+- **Memory of its own**: what waits can no longer take room from bans and decisions. A client (an IPv6 one is its /64) has 16 at the most and one large one (over 64 KB), all large
+  ones half of the memory; where there is no room the oldest goes, a small one never for a large one. `cfm.lua` refused a large one when room was short.
+- **As before**: 90 s, 512 KB, forms, JSON, text and multipart; only for the address and the host it came from, once. A token is 128 random bits.
+- **The address goes to the site byte for byte as it was sent.** From `cfm.lua` it was nginx's own spelling of the path (`//` was `/`).
+- **A form on a page that itself came back this way** has that page's token in its address, in front of the new one. `cfm.lua` read the first, and the form was lost;
+  here the last counts first.
+- **Only for the path it came with, byte for byte.** What nginx knows of an address (is it as it was sent, has it to be escaped for the site) is in bits of the request that belong to
+  the address the GET came with. Any other path leaves it where it is (`unfit`); a browser that follows the redirect has the same.
+- **Only a plain GET is made a POST**: HTTP/1.0 or later, no body, no length above 0, no transfer encoding, and its body read (`cfm.lua` calls `ngx.req.read_body()`; step 5 has to).
+- **`compare`**: `cfm.lua` keeps it and puts it back; cfm-edge keeps it too, and says then whether address, path, type and body are the same (`same`, `differ`; `gone`: it had to go here already, which `cfm.lua` has no limit for).
+- **`on`**: cfm-edge keeps it; one that it cannot keep is `cfm.lua`'s. A token says by its first letter whose it is, so changing the mode loses none.
+- A worker that dies in the middle leaves nothing half linked: an entry counts from its last write, and a block says itself whose it is.
+- `tests/t/cfm_post.t`, and `tests/cfm-conf.sh` ("a POST through a challenge"): CFM's real configuration by the three modes, the challenge's redirect, another
+  client that comes first, and what reaches the site.
 
 ## Step 6: around it
 
