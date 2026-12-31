@@ -6,6 +6,7 @@
 #   - an entry taken back, an end that comes, a damaged file, one over max=; the spare;
 #   - an answer is the caller's: two requests that ask in turn, each while the other reads a body,
 #     and on a kept connection;
+#   - a path that the site gets otherwise than it is asked about: no entry on a path counts, those on a host do;
 #   - a bad call; the directive refuses what it cannot use.
 # What an entry takes is cfm_waf's tests (modules/cfm_waf/tests/excludes.rs, CFM's fixtures).
 use Test::Nginx::Socket 'no_plan';
@@ -56,6 +57,15 @@ our $HTTP = q{
                 return "0" .. (o.critical == 1 and " critical" or "") .. (l[1] and " " .. table.concat(l, ",") or "")
             end
             M.request = base.get_request
+            -- what is said of a request for this target; more: headers
+            function M.at(target, host, more)
+                local s = assert(ngx.socket.tcp())
+                assert(s:connect("127.0.0.1", ngx.var.server_port))
+                assert(s:send("GET " .. target .. " HTTP/1.0\r\nHost: " .. host .. "\r\n" .. (more or "") .. "\r\n"))
+                local said = assert(s:receive("*a")):match("\r\n\r\n(.*)$")
+                s:close()
+                return said
+            end
             function M.status()
                 local b = ffi.new("unsigned char[4096]")
                 return require("cjson").decode(ffi.string(b, C.cfm_native_status_v1(b, 4096))).waf_excludes
@@ -72,7 +82,8 @@ our $HTTP = q{
         end
     }
 };
-sub t { my ($lua) = @_; "location = /t { content_by_lua_block { local x = require 'x'\n $lua } }" }
+our $SAID = "location ~* ^/(?:api|asn|b|cc) { content_by_lua_block { local x = require 'x'\n ngx.print(x.said(ngx.var.host, ngx.var.uri, tonumber(ngx.var.http_flags))) } }\n";
+sub t { my ($lua) = @_; $::SAID . "location = /t { content_by_lua_block { local x = require 'x'\n $lua } }" }
 sub p { [map { [$_->[0], $_->[1]] } @_] }
 
 add_block_preprocessor(sub {
@@ -111,8 +122,8 @@ __DATA__
         ngx.say(x.wait(function() return x.ask("off.test", "/") == 1 end))
         local s = x.status()
         ngx.say(s.state, " ", s.loaded.seq, " ", s.loaded.all, " ", s.loaded.critical, " ", s.loaded.rules, " ", s.loaded.left_out, " ", s.panics, " ", s.trouble == ngx.null)
-        ngx.say(x.said("www.off.test", "/x"), ", ", x.said("a.test", "/api/x/y"), ", ", x.said("b.test", "/API/x"), ", ", x.said("b.test", "/api"), ", ", x.said("owner.test", "/api/x"))
-        ngx.say(x.said("", "/api/x"), ", ", x.said(nil, nil), ", ", x.said("_", "/api/x"))
+        ngx.say(x.said("www.off.test", "/x"), ", ", x.at("/api/x/y", "a.test"), ", ", x.at("/API/x", "b.test"), ", ", x.at("/api", "b.test"), ", ", x.at("/api/x", "owner.test"))
+        ngx.say(x.said("", "/t"), ", ", x.said(nil, nil), ", ", x.said("_", "/api/x"))
         x.put("none")
         ngx.say(x.wait(function() return x.ask("off.test", "/") == 0 end), " ", x.status().loaded.seq, " ", tonumber(x.o.seq))
 })
@@ -121,7 +132,7 @@ __DATA__
 true
 on 1 1 1 2 0 0 true
 1, 0 402,415, 0 402, 0, 0 critical 402
-0, 0, 0 402
+0, 0, 0
 true 2 2
 
 
@@ -172,24 +183,15 @@ true true
     cfm_waf_excludes $TEST_NGINX_HTML_DIR/p;
 --- user_files eval
 ::p(["geo.bin", $::GEO], ["p", ::file(1, "e path rules 0 1 0 1 0 /cc\nr 402\nc GR\ne path rules 0 1 0 0 1 /asn\nr 404\nn 6799\ne path rules 0 1 0 1 1 /both\nr 415\nc GR\nn 6799\nend 3\n")])
---- config
-    location = /who { content_by_lua_block {
-        local x = require 'x'
-        local l = {}
-        for k, p in ipairs { "/cc", "/asn", "/both" } do l[k] = x.said("a.test", p, 1) .. " " .. x.said("a.test", p) end
-        ngx.header["Content-Length"] = #table.concat(l, "; ")
-        ngx.print(table.concat(l, "; "))
-    } }
-    location = /t { content_by_lua_block {
+--- config eval
+::t(q{
         -- GR 6799, CY 6799, GR and no network, no record at all
         for _, ip in ipairs { "94.68.0.0", "94.68.42.0", "94.64.0.1", "1.0.0.1" } do
-            local s = assert(ngx.socket.tcp())
-            assert(s:connect("127.0.0.1", ngx.var.server_port))
-            assert(s:send("GET /who HTTP/1.0\r\nHost: x\r\nX-Real-IP: " .. ip .. "\r\n\r\n"))
-            ngx.say(ip, ": ", assert(s:receive("*a")):match("\r\n\r\n(.*)$"))
-            s:close()
+            local l, by = {}, "X-Real-IP: " .. ip .. "\r\n"
+            for k, p in ipairs { "/cc", "/asn", "/both" } do l[k] = x.at(p, "a.test", by .. "Flags: 1\r\n") .. " " .. x.at(p, "a.test", by) end
+            ngx.say(ip, ": ", table.concat(l, "; "))
         end
-    } }
+})
 --- response_body
 94.68.0.0: 0 402 0; 0 404 0; 0 415 0
 94.68.42.0: 0 0; 0 404 0; 0 0
@@ -204,9 +206,9 @@ true true
 --- user_files eval
 ::p(["p", $::ONE])
 --- config
-    location = /up { content_by_lua_block {
+    location = /api/x { content_by_lua_block {
         local x = require 'x'
-        local all, ids = x.ask(ngx.var.arg_h, "/api/x"), {}
+        local all, ids = x.ask(ngx.var.arg_h, ngx.var.uri), {}
         for k = 0, x.o.n - 1 do ids[k + 1] = x.o.ids[k] end
         ngx.req.read_body()
         ngx.say(all, " ", table.concat(ids, ","), " ", #ngx.req.get_body_data())
@@ -216,7 +218,7 @@ true true
             local s = assert(ngx.socket.tcp())
             s:settimeout(5000)
             assert(s:connect("127.0.0.1", ngx.var.server_port))
-            s.send_ = function(h) assert(s:send("POST /up?h=" .. h .. " HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab")) end
+            s.send_ = function(h) assert(s:send("POST /api/x?h=" .. h .. " HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nab")) end
             s.done = function()
                 assert(s:send("cd"))
                 local n
@@ -308,3 +310,44 @@ true 1 1 true
 true 1 1700000060
 true 0 2 true
 true 0
+
+
+
+=== TEST 11: the path as it was sent, on a kept connection
+--- http_config
+    cfm_waf_excludes $TEST_NGINX_HTML_DIR/p;
+--- user_files eval
+::p(["p", ::file(1, "e path all 0 0 0 0 0 /api/x\ne path rules 0 1 0 0 0 /v?/*\nr 402\ne host rules 0 1 0 0 0 a.test\nr 201\nend 3\n")])
+--- config
+    location ~ ^/(?:api|b|v1) { content_by_lua_block {
+        local x = require 'x'
+        local said = x.said(ngx.var.host, ngx.var.uri)
+        ngx.header["Content-Length"] = #said
+        ngx.print(said)
+    } }
+    location = /t { content_by_lua_block {
+        local s = assert(ngx.socket.tcp())
+        assert(s:connect("127.0.0.1", ngx.var.server_port))
+        for _, target in ipairs { "/api/x", "/api/x/y?a=/../b", "/api/%78", "/b/../api/x", "/b/..%2fapi/x", "//api/x", "/api%2Fx", "/v1/x", "/v1/./x", "/api/x",
+                                  "http://b.test/api/x", "/api/x/../../b" } do
+            for _, host in ipairs { "a.test", "b.test" } do
+                assert(s:send("GET " .. target .. " HTTP/1.1\r\nHost: " .. host .. "\r\n\r\n"))
+                local head = assert(s:receiveuntil("\r\n\r\n"))()
+                ngx.print(target, " ", host, ": ", assert(s:receive(tonumber(head:lower():match("content%-length: (%d+)")))), "; ")
+            end
+            ngx.say()
+        end
+    } }
+--- response_body
+/api/x a.test: 1; /api/x b.test: 1; 
+/api/x/y?a=/../b a.test: 1; /api/x/y?a=/../b b.test: 1; 
+/api/%78 a.test: 1; /api/%78 b.test: 1; 
+/b/../api/x a.test: 0 201; /b/../api/x b.test: 0; 
+/b/..%2fapi/x a.test: 0 201; /b/..%2fapi/x b.test: 0; 
+//api/x a.test: 0 201; //api/x b.test: 0; 
+/api%2Fx a.test: 0 201; /api%2Fx b.test: 0; 
+/v1/x a.test: 0 201,402; /v1/x b.test: 0 402; 
+/v1/./x a.test: 0 201; /v1/./x b.test: 0; 
+/api/x a.test: 1; /api/x b.test: 1; 
+http://b.test/api/x a.test: 1; http://b.test/api/x b.test: 1; 
+/api/x/../../b a.test: 0 201; /api/x/../../b b.test: 0; 

@@ -108,7 +108,7 @@ a canary**.
   the rules file may fail `-t` (a downgraded edge must still start): a bad
   file loads no rule, a rule the engine cannot run is left out. The module is
   built to unwind for one reason: a WAF question asked by the Lua (a rule of
-  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, a hit's file of `cfm_waf_upload_v1`, a form's names of `cfm_waf_fields_v1`, the verdict of `cfm_waf_judge_v1` and `cfm_waf_decide_v1`, the excludes of `cfm_waf_excluded_v1`) that
+  `cfm_waf_request_v1`, the body of `cfm_waf_body_v1`, the verdict of `cfm_waf_decide_v1`, the excludes of `cfm_waf_excluded_v1`) that
   panics costs its own answer, not the worker.
   So does one in the line of a request (`cfm_log`): that request has none.
   `cfm_flow` (a static file's way and a request's first steps, NATIVE-FLOW.md) catches its own too: that request gets CFM's `cfm.lua`.

@@ -1,5 +1,5 @@
 //! The uploaded files of a request on which a rule has hit, for CFM's Lua, which has no reader of
-//! its own (`cfm_waf_upload_v1`): what the file is called, for the log, and whether a hit that
+//! its own: what the file is called, for the log, and whether a hit that
 //! only chance may have made stands on WordPress's own media upload, where CFM lets it go. Nothing
 //! here is asked of a request without a hit.
 

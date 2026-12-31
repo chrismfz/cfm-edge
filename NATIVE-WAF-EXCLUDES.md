@@ -91,6 +91,8 @@ entries is normal (another scope, other rules), and so is a number that no rule 
   daemon writes the file anew every minute, as it does the tables; `edge_health` compares its number with the edge's, and is critical when the edge refuses the
   file or is behind for more than 10 seconds, for then an exclude that was taken back goes on. *(A change: today they end after 15 seconds.)*
 - **The host is `$host`, the path `$uri`**, as today, and given by the caller: decoded, without the query, `_` without a Host header.
+- **An entry on a path counts only where the path is as it was sent** (since 2026-12-31): the site gets the target of the request as the
+  client wrote it, so what the rules are switched off for has to be what the client asked for. Otherwise the rules run. An entry on a host is not asked that.
 - **Client:** the country and the network as `cfm_native.lua` has them: only where cfm-edge's table decides (`cfm edge geo native`), and only of the client
   itself. Both lists on one entry: both must take it. Not known: the entry does not take the client.
 

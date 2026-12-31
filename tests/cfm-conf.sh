@@ -455,97 +455,37 @@ if [ -n "${WAF_RULES:-}" ]; then
     fi
     check "native WAF: no question without an answer (no kind=waf_no_answer, no waf_request_error)" \
         bash -c "! grep -hE 'kind=waf_(no_answer|request_error|parity) ' '$R'/logs/*.log"
-    if [ -f "$CFM/configs/lua/cfm_waf_judge.lua" ]; then
-        # What the Lua makes of a hit, next to the engine's own judge (cfm_waf_judge_v1), through CFM's
-        # whole request path. One connection is one worker, which counts what agrees by 32.
-        jd_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-        printf 'return "%s"\n' "$jd_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-        jd_u=http://example.com:9080
-        jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
-        jd_hits=("$jd_u/.env" "$jd_u/a?q=1%20union%20select%201,2" "$jd_u/a?q=<script>alert(1)</script>" "$jd_u/a?f=../../../../etc/passwd"
-            "$jd_u/c99.php" "$jd_u/shell.php?cmd=id" "$jd_u/adminer.php" "$jd_u/a?f=php://filter/resource=a" "$jd_u/a?debug=true"
-            "$jd_u/a?u=gopher://127.0.0.1/" "$jd_u/wp-content/uploads/a.php" "$jd_u/a?x=%0d%0aSet-Cookie:a=b" "$jd_u/a?x=O:8:%22stdClass%22:0:{}")
-        curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true
-        for _ in 1 2 3; do
-            curl "${jd_as[@]}" -o /dev/null -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
-            curl "${jd_as[@]}" -o /dev/null -d 'a=1 union select 1,2 from users&b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
-        done
-        jd_st=""
-        for _ in $(seq 30); do
-            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-            [ -n "$jd_st" ] && break
+    # What cfm-edge makes of requests, through CFM's whole request
+    # path: the code, and what the edge says it did (X-CFM-Action; there is no origin and no daemon here, so a request that
+    # passes ends in a 502). As the last Lua had it.
+    jd_u=http://example.com:9080
+    jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
+    jd_one() { curl -g "${jd_as[@]}" -o /dev/null -D - "$@" | tr -d '\r' | awk 'NR == 1 { c = $2 } tolower($1) == "x-cfm-action:" { a = $2 } END { printf "%s/%s ", c, a }' || true; }
+    jd_all() { local u; for u in "$@"; do jd_one "$jd_u$u"; done; }
+    jd_block='403/block '
+    jd_got="$(jd_all /.env '/a?q=1%20union%20select%201,2' '/a?f=../../../../etc/passwd' /c99.php '/shell.php?cmd=id' '/a?f=php://filter/resource=a')"
+    check "native WAF: the engine's blocks, through CFM's request path ($jd_got)" test "$jd_got" = "$jd_block$jd_block$jd_block$jd_block$jd_block$jd_block"
+    jd_got="$(jd_all '/a?q=<script>alert(1)</script>' /adminer.php)"
+    check "native WAF: its challenges ($jd_got)" grep -qE '^([0-9]+/challenge[a-z_]* ){2}$' <<<"$jd_got"
+    jd_got="$(jd_all '/a?n=1' /)"
+    check "native WAF: and who passes ($jd_got)" grep -qE '^([0-9]+/allow ){2}$' <<<"$jd_got"
+    jd_got="$(jd_one -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php")$(jd_one -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php")"
+    check "native WAF: an upload and a form ($jd_got)" test "$jd_got" = "$jd_block$jd_block"
+    # A node with settings of its own: the engine is told, and one that cannot be read costs itself alone.
+    printf 'return { rule_secret_file_path = "logonly", rule_xss = "nonsense", xmlrpc_jetpack_nets = { { 1 }, true } }\n' >"$R/lib/lua/cfm_waf_config.lua"; chmod a+r "$R/lib/lua/cfm_waf_config.lua"
+    if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
+        for _ in $(seq 40); do
+            jd_got="$(jd_all /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd')"
+            grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got" && break
             sleep 0.5
         done
-        echo "  $jd_st"
-        check "native WAF: the engine's judge makes of the hits what CFM's Lua does" \
-            bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && grep -q "\"failed\":0[,}]" <<<"$1"' _ "$jd_st"
-        grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
-        # And with the engine deciding alone (WAF_JUDGE = native, a CFM that has it): the same answers to the same
-        # requests, of the path, the body and an upload, and none that the Lua had to give.
-        if grep -q '"native"' "$CFM/configs/lua/cfm_waf_judge.lua"; then
-            jd_ask() {
-                local each=() u
-                for u in "${jd_hits[@]}"; do each+=(-o /dev/null "$u"); done
-                curl -g "${jd_as[@]}" -w '%{http_code} ' "${each[@]}" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code}\n' -d 'a=b' "$jd_u/index.php" || true
-            }
-            jd_lua="$(jd_ask)"
-            printf 'return { waf_judge = "native" }\n' >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"
-            for _ in $(seq 60); do
-                jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-                grep -q '"by":"native"' <<<"$jd_st" && break
-                sleep 0.5
-            done
-            sleep 11 # every worker reads the file anew within 10 s
-            jd_native="$(jd_ask)"
-            # one connection is one worker, which counts by 256
-            for _ in 1 2 3 4; do curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true; done
-            curl "${jd_as[@]}" "$jd_u/a?n=[1-300]" >/dev/null || true # (no -g: curl makes 300 of it)
-            sleep 0.5
-            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-            echo "  the Lua    $jd_lua"; echo "  the engine $jd_native"; echo "  $jd_st"
-            check "native WAF: the engine alone answers as CFM's Lua does" test -n "$jd_lua" -a "$jd_lua" = "$jd_native"
-            check "native WAF: and it decided, each time" \
-                bash -c 'grep -q "\"by\":\"native\"" <<<"$1" && grep -q "\"decided\":[1-9]" <<<"$1" && grep -q "\"undecided\":0[,}]" <<<"$1"' _ "$jd_st"
-            grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
-            rm -f "$R/lib/lua/cfm_bridge_config.lua"
-        fi
-        rm -f "$R/lib/lua/cfm_bridge_token.lua"
+        check "native WAF: a node's own settings ($jd_got)" grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got"
+        check "native WAF: and those that nobody knows are said" bash -c "grep -hq 'cfm_waf_config.lua: NOT applied' '$R'/logs/*.log"
+        rm -f "$R/lib/lua/cfm_waf_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
-        # A CFM whose Lua decides nothing (since 2026-12-30): what cfm-edge makes of requests, through CFM's whole request
-        # path: the code, and what the edge says it did (X-CFM-Action; there is no origin and no daemon here, so a request that
-        # passes ends in a 502). As the last Lua had it.
-        jd_u=http://example.com:9080
-        jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
-        jd_one() { curl -g "${jd_as[@]}" -o /dev/null -D - "$@" | tr -d '\r' | awk 'NR == 1 { c = $2 } tolower($1) == "x-cfm-action:" { a = $2 } END { printf "%s/%s ", c, a }' || true; }
-        jd_all() { local u; for u in "$@"; do jd_one "$jd_u$u"; done; }
-        jd_block='403/block '
-        jd_got="$(jd_all /.env '/a?q=1%20union%20select%201,2' '/a?f=../../../../etc/passwd' /c99.php '/shell.php?cmd=id' '/a?f=php://filter/resource=a')"
-        check "native WAF: the engine's blocks, through CFM's request path ($jd_got)" test "$jd_got" = "$jd_block$jd_block$jd_block$jd_block$jd_block$jd_block"
-        jd_got="$(jd_all '/a?q=<script>alert(1)</script>' /adminer.php)"
-        check "native WAF: its challenges ($jd_got)" grep -qE '^([0-9]+/challenge[a-z_]* ){2}$' <<<"$jd_got"
-        jd_got="$(jd_all '/a?n=1' /)"
-        check "native WAF: and who passes ($jd_got)" grep -qE '^([0-9]+/allow ){2}$' <<<"$jd_got"
-        jd_got="$(jd_one -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php")$(jd_one -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php")"
-        check "native WAF: an upload and a form ($jd_got)" test "$jd_got" = "$jd_block$jd_block"
-        # A node with settings of its own: the engine is told, and one that cannot be read costs itself alone.
-        printf 'return { rule_secret_file_path = "logonly", rule_xss = "nonsense", xmlrpc_jetpack_nets = { { 1 }, true } }\n' >"$R/lib/lua/cfm_waf_config.lua"; chmod a+r "$R/lib/lua/cfm_waf_config.lua"
-        if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
-            for _ in $(seq 40); do
-                jd_got="$(jd_all /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd')"
-                grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got" && break
-                sleep 0.5
-            done
-            check "native WAF: a node's own settings ($jd_got)" grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got"
-            check "native WAF: and those that nobody knows are said" bash -c "grep -hq 'cfm_waf_config.lua: NOT applied' '$R'/logs/*.log"
-            rm -f "$R/lib/lua/cfm_waf_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-        else
-            bad "native WAF: a node's own settings: the edge did not reload"
-        fi
-        check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
+        bad "native WAF: a node's own settings: the edge did not reload"
     fi
+    check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
 fi
 
 if [ -n "${WX:-}" ]; then
