@@ -69,6 +69,7 @@ use core::ffi::{c_char, c_void};
 
 mod certs;
 mod clear;
+mod ask;
 mod flow;
 mod fp;
 mod geo;
@@ -353,7 +354,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 17] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 18] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -480,6 +481,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 17] = [
         post: ptr::null_mut(),
     },
     ngx_command_t {
+        name: ngx_string!("cfm_ask"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(ask::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
         name: ngx_string!("cfm_flow"),
         type_: (NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE12) as ngx_uint_t,
         set: Some(flow::directive),
@@ -528,6 +537,7 @@ unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
         geo::exit_worker();
     }
     log::exit_worker();
+    ask::exit_worker();
 }
 
 /// One line per process (workers, the cache manager and loader, a single
@@ -681,7 +691,10 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     unsafe { flow::init_worker(cycle, zone, mcf.map_or((false, false), |m| (m.flow_static, m.flow_front))) };
     if let Some(m) = mcf.filter(|_| worker) {
         // SAFETY: a worker with its live cycle
-        unsafe { log::init_worker(cycle, &m.log) };
+        unsafe {
+            log::init_worker(cycle, &m.log);
+            ask::init_worker(cycle, &m.ask);
+        }
     }
     if worker {
         status::READY.store(true, Ordering::Relaxed);

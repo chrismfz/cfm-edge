@@ -8,6 +8,11 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Added
+- **`cfm_ask <socket> token=<file>;`: cfm-edge can ask CFM's daemon for its decision on a request itself** (NATIVE-FLOW.md, step 3), without ever waiting for it
+  in the way of other requests: it keeps connections and answers, and leaves a daemon alone that does not answer. Off without the directive. **The next CFM's config has it (compared) and
+  needs this cfm-edge**: upgrade it first.
+
 ### Changed
 - `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
