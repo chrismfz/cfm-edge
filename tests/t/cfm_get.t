@@ -5,6 +5,7 @@
 #   3     whose requests are cfm.lua's;
 #   4     a hit of the WAF is, with the verdict: a login is counted once;
 #   5     no daemon: it passes;
+#   8     the daemon hears how many requests the WAF looked at;
 #   6     who asked is gone;
 #   7     many at once, on kept connections, and over HTTP/2.
 use Test::Nginx::Socket 'no_plan';
@@ -57,6 +58,7 @@ our $HTTP = q{
     }
     server { listen unix:$TEST_NGINX_HTML_DIR/d.sock; location / { content_by_lua_block {
         local d, h = ngx.shared.seen, ngx.var.arg_host or ""
+        if ngx.var.uri == "/nginx/waf/stats" then ngx.req.read_body() d:set("stats", ngx.req.get_body_data()) return ngx.exit(200) end
         d:incr("n", 1, 0)
         if ngx.var.uri == "/nginx/ok/touch" then ngx.req.read_body() d:set("touch", (d:get("touch") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
         if h == "slow.example" then ngx.sleep(0.1) end
@@ -81,6 +83,7 @@ our $SERVER = q{
         local s = require("cjson").decode(ffi.string(b, ffi.C.cfm_native_status_v1(b, 8192))).flow
         ngx.say(("%d %d %d %d %d asked=%d"):format(s.get_site, s.get_challenge, s.get_refused, s.get_hit, s.get_failed, ngx.shared.seen:get("n") or 0))
     } }
+    location = /stats { cfm_flow off; access_by_lua_block { return } content_by_lua_block { ngx.sleep(0.05) ngx.say((ngx.shared.seen:get("stats"):gsub('"hour_unix":%d+', "H"))) } }
     location = /touch { cfm_flow off; access_by_lua_block { return } content_by_lua_block { ngx.sleep(0.05) ngx.say(ngx.shared.seen:get("touch")) } }
 };
 our $WHO = "CF-Connecting-IP: 203.0.113.9";
@@ -205,6 +208,21 @@ $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = decide()/
 ["!X-Lua\nX-CFM-Action: allow", ("X-Lua: 0 1:301/5\n!X-CFM-Action") x 7, "X-Lua: 0 1:501/3", "X-Lua: 0 0", "!X-None"]
 --- response_body eval
 [("page\n") x 10, "1 0 0 8 0 asked=1\n"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: the daemon hears how many requests the WAF looked at
+--- http_config eval: $main::HTTP
+--- config eval: $main::SERVER
+--- user_files eval: [@main::FILES]
+--- request eval
+["GET /", "GET /stats"]
+--- more_headers eval
+[main::who("a.example"), ""]
+--- response_body eval
+["page\n", qq({"rows":[{H,"host":"","count":1},{H,"host":"a.example","count":1}]}\n)]
 --- no_error_log
 [error]
 
