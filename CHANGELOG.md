@@ -8,6 +8,14 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Removed
+- `cfm_waf_judge_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`: only a CFM from before 2026-12-31 asked them. **Upgrade CFM with it, or first**: with
+  such a CFM, where its Lua still decides, WordPress's own media uploads can be refused and the WAF's log has no file names.
+
+### Security
+- `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; for any other, one with a doubled slash
+  among them, the rules run.
+
 ### Added
 - **Native WAF engine 23: a rule can name a field** (NATIVE-WAF.md, "Engine 23"): `args`, `args_get`, `args_post` and `cookies` give a request's arguments one by one, as PHP
   decodes them, a JSON body's too. So a rule for a plugin's hole ships with CFM alone. And rule 448 says which rules a body would have met that no POST sent, for the log: it

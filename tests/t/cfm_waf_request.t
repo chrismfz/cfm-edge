@@ -31,18 +31,11 @@
 #   19    a client that is a proxy; and a caller of engine 13's, who does not say;
 #   20    what cfm_body says of a body, as the variable has it;
 #   22    rule 614: a rule that acts panicked, and is then not run any more;
-#   23-24 cfm_waf_upload_v1;
-#   25-26 cfm_waf_fields_v1, and both on a kept connection;
-#   27    cfm_waf_judge_v1: the verdict on the hits of the last question, a body's line with them, an
-#         exclude, the site owner's switch, a panel's host and its web disk, each count that the caller made;
-#   28    the second question with more of the body;
-#   29    calls it does not know, and a question about another request;
-#   30    on a kept connection: each request's own headers;
-#   31    cfm_waf_decide_v1, the same in one call: the hits, the headline, a cleared client's;
-#   32    its counts, on a kept connection: over the limit, nobody to count, another client;
-#   33    its second look, the rules that could not say, and calls it does not know;
-#   34    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection;
-#   35    engine 23: the arguments one by one (rules 105, 10046 to 10048), and rule 448: the body of a
+#   23    cfm_waf_decide_v1: the hits, the headline, a cleared client's;
+#   24    its counts, on a kept connection: over the limit, nobody to count, another client;
+#   25    its second look, the rules that could not say, and calls it does not know;
+#   26    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection;
+#   27    engine 23: the arguments one by one (rules 105, 10046 to 10048), and rule 448: the body of a
 #         DELETE, a GET or a PUT as if a POST had sent it, which no other rule reads, on a kept connection.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
@@ -110,15 +103,8 @@ our $HttpConfig = <<'_EOC_';
             } cfm_waf_answer_t;
             int cfm_waf_request_v1(void *r, const cfm_waf_request_t *q, cfm_waf_answer_t *out);
             int cfm_waf_loaded_v1(const unsigned char *set, size_t len, unsigned int id);
-            typedef struct { uint32_t size, leave; cfm_waf_str_t name; } cfm_waf_upload_t;
-            int cfm_waf_upload_v1(void *r, const cfm_waf_request_t *q, uint32_t id, size_t at, cfm_waf_upload_t *out);
-            typedef struct { uint32_t size, reserved; uint64_t names; cfm_waf_str_t first; } cfm_waf_fields_t;
-            int cfm_waf_fields_v1(void *r, const unsigned char *body, size_t len, const unsigned char *names, size_t names_len, cfm_waf_fields_t *out);
-            typedef struct { uint32_t size, flags; cfm_waf_str_t line; const uint32_t *skip; size_t skips; uint32_t over, reserved; } cfm_waf_judge_t;
             typedef struct { uint32_t id, action, ttl, reserved; cfm_waf_str_t reason; } cfm_waf_ruling_t;
             typedef struct { uint32_t id, reserved; cfm_waf_str_t text; } cfm_waf_note_t;
-            typedef struct { uint32_t size, hits, notes, head, asked, reserved; const cfm_waf_ruling_t *hit; const cfm_waf_note_t *note; } cfm_waf_verdict_t;
-            int cfm_waf_judge_v1(void *r, const cfm_waf_request_t *q, const cfm_waf_judge_t *how, cfm_waf_verdict_t *out);
             typedef struct { uint32_t size, flags; cfm_waf_str_t line; const uint32_t *skip; size_t skips; cfm_waf_str_t count_as; size_t wide;
                              uint32_t after_challenge, after_high_risk; } cfm_waf_decide_t;
             typedef struct { uint32_t size, hits, notes, silents, head, cleared, cleared_head, turned, uncounted, failed;
@@ -126,13 +112,6 @@ our $HttpConfig = <<'_EOC_';
             int cfm_waf_decide_v1(void *r, const cfm_waf_request_t *q, const cfm_waf_decide_t *how, cfm_waf_decision_t *out);
             int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);
         ]]
-        -- cfm_waf_fields_v1: what it returns, the names' bits and the first one's value
-        function fields(body, names, size)
-            local o = ffi.new("cfm_waf_fields_t")
-            o.size = size or ffi.sizeof(o)
-            local n = ffi.C.cfm_waf_fields_v1(base.get_request(), body, body and #body or 0, names, #names, o)
-            return n .. " " .. tonumber(o.names) .. " " .. (o.first.data ~= nil and ffi.string(o.first.data, o.first.len) or "nil")
-        end
         local function given(of)
             local q = ffi.new("cfm_waf_request_t")
             q.size = of.size or ffi.sizeof(q)
@@ -144,33 +123,6 @@ our $HttpConfig = <<'_EOC_';
                 if v then q[k].data, q[k].len = ffi.cast("const unsigned char *", v), #v end
             end
             return q
-        end
-        -- cfm_waf_upload_v1: what it returns, the leave and the name
-        function upload(of, id, at)
-            local q, o = given(of), ffi.new("cfm_waf_upload_t")
-            o.size, o.leave = of.out or ffi.sizeof(o), 9
-            local n = ffi.C.cfm_waf_upload_v1(base.get_request(), q, id, at, o)
-            return n .. " " .. o.leave .. " " .. (o.name.data ~= nil and ffi.string(o.name.data, o.name.len) or "nil")
-        end
-        -- cfm_waf_judge_v1: what it returns, the head, whose counts it asked for, each hit and note
-        function judge(of, how)
-            local q, j, v = given(of), ffi.new("cfm_waf_judge_t"), ffi.new("cfm_waf_verdict_t")
-            j.size, v.size = how.size or ffi.sizeof(j), how.out or ffi.sizeof(v)
-            j.flags, j.over = how.flags or 0, how.over or 0
-            if how.line then j.line.data, j.line.len = ffi.cast("const unsigned char *", how.line), #how.line end
-            local skip = ffi.new("uint32_t[?]", #(how.skip or {}) + 1, how.skip or {})
-            j.skip, j.skips = skip, how.skips or #(how.skip or {})
-            local n = ffi.C.cfm_waf_judge_v1(base.get_request(), q, j, v)
-            local s = { tostring(n) }
-            if n == 0 then
-                s[2] = "head=" .. v.head .. " asked=" .. v.asked
-                for i = 0, v.hits - 1 do
-                    local h = v.hit[i]
-                    s[#s + 1] = h.id .. "/" .. h.action .. "/" .. h.ttl .. "/" .. ffi.string(h.reason.data, h.reason.len)
-                end
-                for i = 0, v.notes - 1 do s[#s + 1] = "note:" .. v.note[i].id .. "=" .. ffi.string(v.note[i].text.data, v.note[i].text.len) end
-            end
-            return table.concat(s, " ")
         end
         -- cfm_waf_decide_v1: what it returns, the head, a cleared client's (the action, the head, whether it was a
         -- challenge), each hit, note and rule that could not say
@@ -750,258 +702,7 @@ GET /t
 
 
 
-=== TEST 23: cfm_waf_upload_v1: the file of a hit, and WordPress's own upload
---- http_config eval: $::HttpConfig
---- config
-    client_body_buffer_size 64k;
-    access_by_lua_block {
-        ngx.req.read_body()
-        local b = ngx.req.get_body_data()
-        local q = this()
-        q.raw_uri, q.query, q.body, q.cookie = ngx.var.request_uri, ngx.var.args, b, ngx.var.http_cookie
-        local at = (b:find("<?", 1, true) or 0) - 1
-        ngx.say(upload(q, 415, at), " | ", upload(q, 401, 0), " | ", upload(q, 414, 0), " | ", upload(q, 426, #b))
-        ngx.exit(200)
-    }
---- raw_requests eval
-my @wp = ("Cookie: wordpress_logged_in_1=a", "X-WP-Nonce: 0a1b");
-my $photo = [["post", undef, "1"], ["file", "a-1.jpg", "\xff\xd8\xff<?=x"]];
-[::parts("/wp-json/wp/v2/media/7/sideload", $photo, @wp), ::parts("/", [["file", "b.jpg", "x"], ["f", "s.PHP7", "x"]], @wp),
- ::parts("/wp-json/wp/v2/media?rest_route=/x", $photo, @wp), ::parts("/wp-json/wp/v2/media", $photo, "X-WP-Nonce: 0a1b"),
- ::parts("/", [["f", "a.zip", "PK\3\4" . "\0" x 22 . "\5\0\0\0a.php"]]), ::post("/", "a=1")]
---- response_body eval
-["0 1 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n", "0 0 nil | 0 0 s.PHP7 | 0 0 nil | 0 0 nil\n",
- "0 0 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n", "0 0 a-1.jpg | 0 0 nil | 0 0 nil | 0 0 nil\n",
- "0 0 nil | 0 0 nil | 0 0 a.php | 0 0 nil\n", "0 0 nil | 0 0 nil | 0 0 nil | 0 0 nil\n"]
---- no_error_log
-[error]
-
-
-
-=== TEST 24: cfm_waf_upload_v1: a call it does not know, and a caller without a body
---- http_config eval: $::HttpConfig
---- config
-    location = /t {
-        content_by_lua_block {
-            local q = { uri = "/", body = "x" }
-            local size = require("ffi").offsetof("cfm_waf_request_t", "body")
-            ngx.say(upload({ uri = "/", out = 8 }, 415, 0))
-            ngx.say(upload({ uri = "/", size = size }, 415, 0))
-            ngx.say(upload({ uri = "/" }, 401, 0), " ", upload(q, 414, 0), " ", upload(q, 415, 0))
-            local C = require("ffi").C
-            ngx.say(C.cfm_waf_upload_v1(nil, nil, 401, 0, nil))
-        }
-    }
---- request
-GET /t
---- response_body
--2 9 nil
--2 0 nil
-0 0 nil 0 0 nil 0 0 nil
--2
---- no_error_log
-[error]
-
-
-
-=== TEST 25: cfm_waf_fields_v1: which names a form carries, in the log phase too
---- http_config eval: $::HttpConfig
---- config
-    client_body_buffer_size 64k;
-    access_by_lua_block {
-        ngx.req.read_body()
-        local b = ngx.req.get_body_data() or ""
-        ngx.say(fields(b, "action,email,log"), " | ", fields(b, "email"), " | ", fields(nil, "a"), " ", fields(b, "a", 8))
-        ngx.exit(200)
-    }
-    log_by_lua_block { ngx.log(ngx.WARN, "logged: ", fields(ngx.req.get_body_data() or "", "action,email,log"), ";") }
---- raw_requests eval
-[::post("/?log=1", "Email=a&action=x+y&action=x%20y"), ::parts("/", [["log", undef, "a"], ["email", "a.txt", "x"], ["action", undef, "1"], ["action", undef, "2"]]),
- ::post("/", "{\"email\":1}", "application/json"), ::get("/")]
---- response_body eval
-["0 3 x y | 0 1 a | -2 0 nil -2 0 nil\n", "0 5 nil | 0 0 nil | -2 0 nil -2 0 nil\n",
- "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n", "0 0 nil | 0 0 nil | -2 0 nil -2 0 nil\n"]
---- error_log eval
-qr/logged: 0 (3 x y|5 nil|0 nil);/
---- no_error_log
-[error]
-logged: -
-
-
-
-=== TEST 26: both on a kept connection: each request's own headers
---- http_config eval: $::HttpConfig
---- config
-    location = /t {
-        content_by_lua_block {
-            local sock = ngx.socket.tcp()
-            assert(sock:connect("127.0.0.1", ngx.var.server_port))
-            local form = '--x\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\n\r\nabc\r\n--x--\r\n'
-            for _, r in ipairs{ { "multipart/form-data; boundary=x", form, "0a" }, { "application/x-www-form-urlencoded", "email=1" },
-                                { "multipart/form-data; boundary=x", form }, { "multipart/form-data; boundary=x", form, "0b" } } do
-                assert(sock:send("POST /wp-json/wp/v2/media HTTP/1.1\r\nHost: t\r\nCookie: wordpress_logged_in_1=a\r\nContent-Type: " .. r[1]
-                    .. (r[3] and "\r\nX-WP-Nonce: " .. r[3] or "") .. "\r\nContent-Length: " .. #r[2] .. "\r\n\r\n" .. r[2]))
-                assert(sock:receiveuntil("\r\n\r\n"))()
-                assert(sock:receive("*l"))
-                ngx.say(assert(sock:receive("*l")))
-                assert(sock:receive(7) == "\r\n0\r\n\r\n")
-            end
-            sock:close()
-        }
-    }
-    location /wp-json/ {
-        client_body_buffer_size 64k;
-        content_by_lua_block {
-            ngx.req.read_body()
-            local q = this()
-            q.raw_uri, q.query, q.body, q.cookie = ngx.var.request_uri, ngx.var.args, ngx.req.get_body_data(), ngx.var.http_cookie
-            ngx.print(upload(q, 415, (q.body:find("abc", 1, true) or 1) - 1), " | ", fields(q.body, "email,file"), "\n")
-        }
-    }
---- request
-GET /t
---- response_body
-0 1 a.jpg | 0 0 nil
-0 0 nil | 0 1 1
-0 0 a.jpg | 0 0 nil
-0 1 a.jpg | 0 0 nil
---- no_error_log
-[error]
-
-
-
-=== TEST 27: cfm_waf_judge_v1: what is done with the hits of the last question
---- http_config eval: $::On
---- user_files eval: ::rules(@::JUDGED)
---- config
-    client_body_buffer_size 64k;
-    access_by_lua_block {
-        ngx.req.read_body()
-        local q = this()
-        q.raw_uri, q.query, q.body, q.client, q.peer = ngx.var.request_uri, ngx.var.args or "", ngx.req.get_body_data(), "203.0.113.9", "192.0.2.1"
-        local a = ngx.req.get_uri_args()
-        ask(q)
-        ngx.say(judge(q, { line = q.body and ngx.var.cfm_waf_hits, skip = a.skip and { 7, tonumber(a.skip) }, flags = tonumber(a.flags), over = tonumber(a.over) }))
-        ngx.exit(200)
-    }
---- raw_requests eval
-[::get("/?a=env+union+script"), ::get("/?a=env"), ::get("/?a=script&skip=302"), ::get("/?a=union&flags=1"), ::get("/?login"), ::get("/?login&over=1"),
- ::get("/?login&over=6"), ::post("/?a=script", "x=<?php"), ::post("/wp-admin/update.php?action=upload-plugin&a=env", "x=<?php"), ::get("/?a=1"),
- ::get("/?a=env&flags=4"), ::get("/?a=env&flags=2"), ::get("/cpsess1/?a=svg"), ::get("/cpsess1/?a=svg&flags=2"), ::get("/cpsess1/?a=svg&flags=4"),
- ::get("/?rpc&over=4"), ::get("/?rpc&over=3"), ::get("/?hd&over=2"), ::get("/?hd&over=5")]
---- response_body eval
-["0 head=1 asked=0 301/5/10/WAF_SQLI 104/5/10/WAF_SECRET_FILE:T104\n",
- "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
- "0 head=0 asked=0\n", "0 head=0 asked=0\n",
- "0 head=0 asked=1\n", "0 head=1 asked=1 501/3/600/WAF_AUTH_BURST:T501\n", "0 head=0 asked=1\n",
- "0 head=2 asked=0 302/3/600/WAF_XSS:T302 404/5/10/WAF_PHP_WEBSHELL_BODY:T404\n",
- "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
- "0 head=0 asked=0\n",
- "0 head=0 asked=0\n", "0 head=1 asked=0 104/5/10/WAF_SECRET_FILE:T104\n",
- "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n", "0 head=0 asked=0\n", "0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330\n",
- "0 head=1 asked=4 512/3/1800/WAF_AUTH_BURST:T512\n", "0 head=0 asked=4\n",
- "0 head=1 asked=2 502/3/600/WAF_AUTH_BURST:AUTH_WP_LOGIN_HEAD\n", "0 head=0 asked=2\n"]
---- no_error_log
-[error]
-
-
-
-=== TEST 28: cfm_waf_judge_v1: the second question, with more of the body
---- http_config eval: $::On
---- user_files eval: ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'), ::judged(427, '"phase": "body", "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["nothing here"]}]', "logonly", "WAF_PADDED", '{"pos": 6070}'))
---- config
-    client_body_buffer_size 64k;
-    access_by_lua_block {
-        ngx.req.read_body()
-        local q = this()
-        q.query, q.body, q.budget = ngx.var.args or "", ngx.req.get_body_data(), 8192
-        ngx.say(ask(q))
-        ngx.say(judge(q, {}))
-        q.budget = 16384
-        ngx.say(ask(q))
-        ngx.say(judge(q, { flags = 8 }))
-        ngx.exit(200)
-    }
---- raw_requests eval
-[::post("/?a=script", "a=1&" . "x" x 9000 . "&b=proto")]
---- response_body_like eval
-[qr/\A1 302:T302=a=script\@2\n0 head=1 asked=8 302\/3\/600\/WAF_XSS:T302\n2 302:T302=a=script\@2 303:T303=\S*\@\d+\n/s
- . qr/0 head=1 asked=8 302\/3\/600\/WAF_XSS:T302 427\/1\/600\/WAF_PADDED:WIDE:303 note:427=wide=303:T303 len=9012\n\z/s]
---- no_error_log
-[error]
-
-
-
-=== TEST 29: cfm_waf_judge_v1: no rules, calls it does not know, and a question about another request
---- http_config eval: $::On
---- user_files eval: ::rules(@::JUDGED)
---- config
-    location = /t {
-        content_by_lua_block {
-            local C = require("ffi").C
-            local q = { uri = "/", query = "union" }
-            ngx.say(judge(q, {}))
-            ask(q)
-            ngx.say(judge(q, { size = 8 }), " ", judge(q, { out = 8 }), " ", judge({ uri = "/", size = 100 }, {}), " ", judge(q, { skips = 5000 }), " ",
-                C.cfm_waf_judge_v1(nil, nil, nil, nil))
-            ngx.say(judge(q, { line = "v=1 set=000000000000 done=1 404:X;t=raw;o=0;past=0" }), " ", judge(q, { line = "" }))
-            ngx.say(judge(q, {}))
-            ngx.say(judge(q, { flags = 8 }))
-        }
-    }
---- request
-GET /t
---- response_body
--3
--2 -2 -2 -2 -2
--5 -5
-0 head=1 asked=0 301/5/10/WAF_SQLI
--3
---- no_error_log
-[error]
-
-
-
-=== TEST 30: cfm_waf_judge_v1: on a kept connection, each request's own hits and headers
---- http_config eval: $::On
---- user_files eval: ::rules(::judged(330, ::on_line("script"), "challenge_v2", "WAF_XSS_BODY", '{"pos": 30}'))
---- config
-    location = /t {
-        content_by_lua_block {
-            local sock = ngx.socket.tcp()
-            assert(sock:connect("127.0.0.1", ngx.var.server_port))
-            for _, h in ipairs{ "X-A: 1", "Referer: http://shop.test/", "X-A: 1", "Authorization: Basic x", "X-A: 1" } do
-                assert(sock:send("GET /j?a=script HTTP/1.1\r\nHost: shop.test\r\n" .. h .. "\r\n\r\n"))
-                assert(sock:receiveuntil("\r\n\r\n"))()
-                assert(sock:receive("*l"))
-                ngx.say(assert(sock:receive("*l")))
-                assert(sock:receive(7) == "\r\n0\r\n\r\n")
-            end
-            sock:close()
-        }
-    }
-    location /j {
-        content_by_lua_block {
-            local q = this()
-            q.query = ngx.var.args
-            ask(q)
-            ngx.print(judge(q, {}), "\n")
-        }
-    }
---- request
-GET /t
---- response_body
-0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
-0 head=0 asked=0
-0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
-0 head=0 asked=0
-0 head=1 asked=0 330/3/600/WAF_XSS_BODY:T330
---- no_error_log
-[error]
-
-
-
-=== TEST 31: cfm_waf_decide_v1: the hits, the headline, and what a client who has solved a challenge gets
+=== TEST 23: cfm_waf_decide_v1: the hits, the headline, and what a client who has solved a challenge gets
 --- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED, ::judged(322, ::on_line("wget"), "challenge_v2", "WAF_RCE", '{"pos": 36}'))
 --- config
@@ -1032,7 +733,7 @@ GET /t
 
 
 
-=== TEST 32: cfm_waf_decide_v1 counts by itself, on a kept connection
+=== TEST 24: cfm_waf_decide_v1 counts by itself, on a kept connection
 --- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED)
 --- config
@@ -1075,7 +776,7 @@ GET /t
 
 
 
-=== TEST 33: cfm_waf_decide_v1: the second look, rules that could not say, and calls it does not know
+=== TEST 25: cfm_waf_decide_v1: the second look, rules that could not say, and calls it does not know
 --- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'), ::judged(427, '"phase": "body", "where": [{"t": "raw"}], "head": 2048, "match": [{"op": "pm", "v": ["nothing here"]}]', "logonly", "WAF_PADDED", '{"pos": 6070}'))
 --- config
@@ -1108,7 +809,7 @@ GET /t
 
 
 
-=== TEST 34: cfm_waf_node_v1: what a node sets for itself, for every request after it on a kept connection
+=== TEST 26: cfm_waf_node_v1: what a node sets for itself, for every request after it on a kept connection
 --- http_config eval: $::On
 --- user_files eval: ::rules(@::JUDGED)
 --- config
@@ -1153,7 +854,7 @@ head=0 head=0 0 head=1 cleared=1/1/1 501/3/600/WAF_AUTH_BURST:T501
 
 
 
-=== TEST 35: the arguments one by one, and the body of a request that is no POST
+=== TEST 27: the arguments one by one, and the body of a request that is no POST
 --- http_config eval: $::On
 --- user_files eval
 ::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'),

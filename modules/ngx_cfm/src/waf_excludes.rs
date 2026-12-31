@@ -23,6 +23,8 @@
 //! int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
 //! ```
 //!
+//! An entry on a path counts where `uri` is the request's own path as it was sent, for the site gets it as sent.
+//!
 //! 1: the whole WAF is off for it; 0: it runs, but for what `out` says; -1: not reported; -2: a bad call.
 //! Nothing of the answer is this module's memory: between this question and the WAF's the request's body is read,
 //! and other requests of the worker ask.
@@ -33,7 +35,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cfm_waf::excludes::{Client, Excludes, Said};
+use cfm_waf::excludes::{Client, Excludes, Said, plain};
 use ngx::ffi::{NGX_LOG_CRIT, ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_request_t, ngx_time};
 use ngx::ngx_log_error;
 
@@ -185,7 +187,8 @@ pub unsafe extern "C" fn cfm_waf_excluded_v1(r: *mut c_void, input: *const In, o
         let said = catch_unwind(AssertUnwindSafe(|| {
             let (host, uri) = (input.host.get().unwrap_or_default(), input.uri.get().unwrap_or_default());
             let mut who = Asks { r, ours: input.flags & OUR_CLIENT != 0, known: None };
-            x.ask(host, uri, ngx_time() as i64, &mut who)
+            let plain = plain(crate::shared::str_of(&(*r).unparsed_uri), uri);
+            x.ask(host, uri, plain, ngx_time() as i64, &mut who)
         }));
         match said {
             Ok(Said::All) => 1,

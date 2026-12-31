@@ -1538,7 +1538,8 @@ An engine before 18 leaves the rule out, as any that is for a later one.
 ### Engine 19
 
 For CFM's Lua, which gives up its own reader of a form's fields and files (chrismfz/cfm
-`edge-native/0017-php-field-reader`). No rule needs it in its `engine_min`.
+`edge-native/0017-php-field-reader`). No rule needs it in its `engine_min`. `cfm_waf_upload_v1` and
+`cfm_waf_fields_v1` went on 2026-12-31: since engine 21 `cfm_waf_decide_v1` reads the files itself.
 
 - **Rule 333 lets WP All Import's upload go by itself** (`cfm_waf/src/objects.rs`, `all_import`): a shop's
   product export, whose PHP object stands in the uploaded file and nowhere else, on the plugin's
@@ -1569,7 +1570,7 @@ plan stays as the record; CFM's `docs/ROADMAP.md` §1 says what would reopen it.
 
 **`cfm_waf_judge_v1`** says what is done with the hits of the last `cfm_waf_request_v1` (`NATIVE-WAF-DECIDE.md`): every hit that counts, with its action,
 its time and its reason, which one heads them, and what is to be logged. It is given the body's line, the vhost's excludes and what the caller's
-counts said. It counts nothing, and no rule runs again. CFM's Lua decides by its own `check()` and compares the two. No rule needs this engine.
+counts said. It counts nothing, and no rule runs again. CFM's Lua decides by its own `check()` and compares the two. No rule needs this engine. (Gone on 2026-12-31: `cfm_waf_decide_v1` decides.)
 
 ### Is there still a gap?
 

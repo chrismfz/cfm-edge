@@ -287,16 +287,13 @@ EOF
     # What is excluded from the WAF (NATIVE-WAF-EXCLUDES.md); a CFM from before it has no such line.
     WX=""
     if grep -qE "^[[:space:]]*cfm_waf_excludes[[:space:]]+$R/lib/waf-excludes\.policy[[:space:]]+spare=$R/spare/waf-excludes\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
-        # until CFM's X2 its Lua decided, and compared (cfm_waf_excl.lua)
-        WX=decides; [ ! -f "$CFM/configs/lua/cfm_waf_excl.lua" ] || WX=compared
+        WX=1
         wx_put() {   # <content number> <rows>
             local about; about="$1 $(date +%s)"
             printf 'CFMEXCL1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$2" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$2" >"$R/lib/waf-excludes.new"
             chmod 0644 "$R/lib/waf-excludes.new"; mv "$R/lib/waf-excludes.new" "$R/lib/waf-excludes.policy"
         }
-        wx_id=104; [ "$WX" = decides ] || wx_id=402
-        # shellcheck disable=SC2059  # the rule's number is part of the rows
-        wx_rows="$(printf "e path rules 0 1 1 0 0 /excluded/\nr $wx_id\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\ne path rules 0 1 0 1 0 /greeks/\nr $wx_id\nc GR\ne host critical 0 0 1 0 0 owner.example.com\ns owner.example.com\nend 5")"
+        wx_rows="$(printf "e path rules 0 1 1 0 0 /excluded/\nr 104\ns example.com\ne path all 0 0 0 0 0 /off/\ne path all 0 0 0 0 0 /only-here/\ne path rules 0 1 0 1 0 /greeks/\nr 104\nc GR\ne host critical 0 0 1 0 0 owner.example.com\ns owner.example.com\nend 5")"
         wx_put 1 "$wx_rows"
         ok "ngx_cfm: the WAF's excludes are in place"
     elif grep -qE '^[[:space:]]*cfm_waf_excludes[[:space:]]' "$R/conf/nginx.conf"; then
@@ -469,97 +466,37 @@ if [ -n "${WAF_RULES:-}" ]; then
     fi
     check "native WAF: no question without an answer (no kind=waf_no_answer, no waf_request_error)" \
         bash -c "! grep -hE 'kind=waf_(no_answer|request_error|parity) ' '$R'/logs/*.log"
-    if [ -f "$CFM/configs/lua/cfm_waf_judge.lua" ]; then
-        # What the Lua makes of a hit, next to the engine's own judge (cfm_waf_judge_v1), through CFM's
-        # whole request path. One connection is one worker, which counts what agrees by 32.
-        jd_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-        printf 'return "%s"\n' "$jd_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-        jd_u=http://example.com:9080
-        jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
-        jd_hits=("$jd_u/.env" "$jd_u/a?q=1%20union%20select%201,2" "$jd_u/a?q=<script>alert(1)</script>" "$jd_u/a?f=../../../../etc/passwd"
-            "$jd_u/c99.php" "$jd_u/shell.php?cmd=id" "$jd_u/adminer.php" "$jd_u/a?f=php://filter/resource=a" "$jd_u/a?debug=true"
-            "$jd_u/a?u=gopher://127.0.0.1/" "$jd_u/wp-content/uploads/a.php" "$jd_u/a?x=%0d%0aSet-Cookie:a=b" "$jd_u/a?x=O:8:%22stdClass%22:0:{}")
-        curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true
-        for _ in 1 2 3; do
-            curl "${jd_as[@]}" -o /dev/null -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
-            curl "${jd_as[@]}" -o /dev/null -d 'a=1 union select 1,2 from users&b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
-        done
-        jd_st=""
-        for _ in $(seq 30); do
-            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-            [ -n "$jd_st" ] && break
+    # What cfm-edge makes of requests, through CFM's whole request
+    # path: the code, and what the edge says it did (X-CFM-Action; there is no origin and no daemon here, so a request that
+    # passes ends in a 502). As the last Lua had it.
+    jd_u=http://example.com:9080
+    jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
+    jd_one() { curl -g "${jd_as[@]}" -o /dev/null -D - "$@" | tr -d '\r' | awk 'NR == 1 { c = $2 } tolower($1) == "x-cfm-action:" { a = $2 } END { printf "%s/%s ", c, a }' || true; }
+    jd_all() { local u; for u in "$@"; do jd_one "$jd_u$u"; done; }
+    jd_block='403/block '
+    jd_got="$(jd_all /.env '/a?q=1%20union%20select%201,2' '/a?f=../../../../etc/passwd' /c99.php '/shell.php?cmd=id' '/a?f=php://filter/resource=a')"
+    check "native WAF: the engine's blocks, through CFM's request path ($jd_got)" test "$jd_got" = "$jd_block$jd_block$jd_block$jd_block$jd_block$jd_block"
+    jd_got="$(jd_all '/a?q=<script>alert(1)</script>' /adminer.php)"
+    check "native WAF: its challenges ($jd_got)" grep -qE '^([0-9]+/challenge[a-z_]* ){2}$' <<<"$jd_got"
+    jd_got="$(jd_all '/a?n=1' /)"
+    check "native WAF: and who passes ($jd_got)" grep -qE '^([0-9]+/allow ){2}$' <<<"$jd_got"
+    jd_got="$(jd_one -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php")$(jd_one -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php")"
+    check "native WAF: an upload and a form ($jd_got)" test "$jd_got" = "$jd_block$jd_block"
+    # A node with settings of its own: the engine is told, and one that cannot be read costs itself alone.
+    printf 'return { rule_secret_file_path = "logonly", rule_xss = "nonsense", xmlrpc_jetpack_nets = { { 1 }, true } }\n' >"$R/lib/lua/cfm_waf_config.lua"; chmod a+r "$R/lib/lua/cfm_waf_config.lua"
+    if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
+        for _ in $(seq 40); do
+            jd_got="$(jd_all /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd')"
+            grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got" && break
             sleep 0.5
         done
-        echo "  $jd_st"
-        check "native WAF: the engine's judge makes of the hits what CFM's Lua does" \
-            bash -c 'grep -q "\"agree\":[1-9]" <<<"$1" && grep -q "\"differ\":0[,}]" <<<"$1" && grep -q "\"failed\":0[,}]" <<<"$1"' _ "$jd_st"
-        grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
-        # And with the engine deciding alone (WAF_JUDGE = native, a CFM that has it): the same answers to the same
-        # requests, of the path, the body and an upload, and none that the Lua had to give.
-        if grep -q '"native"' "$CFM/configs/lua/cfm_waf_judge.lua"; then
-            jd_ask() {
-                local each=() u
-                for u in "${jd_hits[@]}"; do each+=(-o /dev/null "$u"); done
-                curl -g "${jd_as[@]}" -w '%{http_code} ' "${each[@]}" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code} ' -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php" || true
-                curl "${jd_as[@]}" -o /dev/null -w '%{http_code}\n' -d 'a=b' "$jd_u/index.php" || true
-            }
-            jd_lua="$(jd_ask)"
-            printf 'return { waf_judge = "native" }\n' >"$R/lib/lua/cfm_bridge_config.lua"; chmod a+r "$R/lib/lua/cfm_bridge_config.lua"
-            for _ in $(seq 60); do
-                jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-                grep -q '"by":"native"' <<<"$jd_st" && break
-                sleep 0.5
-            done
-            sleep 11 # every worker reads the file anew within 10 s
-            jd_native="$(jd_ask)"
-            # one connection is one worker, which counts by 256
-            for _ in 1 2 3 4; do curl -g "${jd_as[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" "${jd_hits[@]}" >/dev/null || true; done
-            curl "${jd_as[@]}" "$jd_u/a?n=[1-300]" >/dev/null || true # (no -g: curl makes 300 of it)
-            sleep 0.5
-            jd_st="$(curl -s -m 5 -H "X-CFM-Token: $jd_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"judge_seen":{[^}]*}' || true)"
-            echo "  the Lua    $jd_lua"; echo "  the engine $jd_native"; echo "  $jd_st"
-            check "native WAF: the engine alone answers as CFM's Lua does" test -n "$jd_lua" -a "$jd_lua" = "$jd_native"
-            check "native WAF: and it decided, each time" \
-                bash -c 'grep -q "\"by\":\"native\"" <<<"$1" && grep -q "\"decided\":[1-9]" <<<"$1" && grep -q "\"undecided\":0[,}]" <<<"$1"' _ "$jd_st"
-            grep -h 'kind=waf_judge_' "$R"/logs/*.log | sed 's/.*kind=/  kind=/' | cut -c1-300 | head -5 || true
-            rm -f "$R/lib/lua/cfm_bridge_config.lua"
-        fi
-        rm -f "$R/lib/lua/cfm_bridge_token.lua"
+        check "native WAF: a node's own settings ($jd_got)" grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got"
+        check "native WAF: and those that nobody knows are said" bash -c "grep -hq 'cfm_waf_config.lua: NOT applied' '$R'/logs/*.log"
+        rm -f "$R/lib/lua/cfm_waf_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
-        # A CFM whose Lua decides nothing (since 2026-12-30): what cfm-edge makes of requests, through CFM's whole request
-        # path: the code, and what the edge says it did (X-CFM-Action; there is no origin and no daemon here, so a request that
-        # passes ends in a 502). As the last Lua had it.
-        jd_u=http://example.com:9080
-        jd_as=(-s --max-time 20 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.21' --resolve example.com:9080:127.0.0.1)
-        jd_one() { curl -g "${jd_as[@]}" -o /dev/null -D - "$@" | tr -d '\r' | awk 'NR == 1 { c = $2 } tolower($1) == "x-cfm-action:" { a = $2 } END { printf "%s/%s ", c, a }' || true; }
-        jd_all() { local u; for u in "$@"; do jd_one "$jd_u$u"; done; }
-        jd_block='403/block '
-        jd_got="$(jd_all /.env '/a?q=1%20union%20select%201,2' '/a?f=../../../../etc/passwd' /c99.php '/shell.php?cmd=id' '/a?f=php://filter/resource=a')"
-        check "native WAF: the engine's blocks, through CFM's request path ($jd_got)" test "$jd_got" = "$jd_block$jd_block$jd_block$jd_block$jd_block$jd_block"
-        jd_got="$(jd_all '/a?q=<script>alert(1)</script>' /adminer.php)"
-        check "native WAF: its challenges ($jd_got)" grep -qE '^([0-9]+/challenge[a-z_]* ){2}$' <<<"$jd_got"
-        jd_got="$(jd_all '/a?n=1' /)"
-        check "native WAF: and who passes ($jd_got)" grep -qE '^([0-9]+/allow ){2}$' <<<"$jd_got"
-        jd_got="$(jd_one -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php")$(jd_one -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php")"
-        check "native WAF: an upload and a form ($jd_got)" test "$jd_got" = "$jd_block$jd_block"
-        # A node with settings of its own: the engine is told, and one that cannot be read costs itself alone.
-        printf 'return { rule_secret_file_path = "logonly", rule_xss = "nonsense", xmlrpc_jetpack_nets = { { 1 }, true } }\n' >"$R/lib/lua/cfm_waf_config.lua"; chmod a+r "$R/lib/lua/cfm_waf_config.lua"
-        if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
-            for _ in $(seq 40); do
-                jd_got="$(jd_all /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd')"
-                grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got" && break
-                sleep 0.5
-            done
-            check "native WAF: a node's own settings ($jd_got)" grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got"
-            check "native WAF: and those that nobody knows are said" bash -c "grep -hq 'cfm_waf_config.lua: NOT applied' '$R'/logs/*.log"
-            rm -f "$R/lib/lua/cfm_waf_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-        else
-            bad "native WAF: a node's own settings: the edge did not reload"
-        fi
-        check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
+        bad "native WAF: a node's own settings: the edge did not reload"
     fi
+    check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
 fi
 
 if [ -n "${H3:-}" ]; then
@@ -583,8 +520,6 @@ fi
 if [ -n "${WX:-}" ]; then
     wx_tok="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     printf 'return "%s"\n' "$wx_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    # (the WAF does not run for 127.0.0.1)
-    wx_as=(-s --max-time 20 -o /dev/null --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.23' --resolve example.com:9080:127.0.0.1)
     wx_st=""
     for _ in $(seq 60); do
         wx_st="$(curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats || true)"
@@ -593,79 +528,97 @@ if [ -n "${WX:-}" ]; then
     done
     check "WAF excludes: loaded, each entry read" bash -c 'grep -o "\"waf_excludes\":{.*" <<<"$1" | grep -q "\"seq\":1\b" && grep -q "\"left_out\":0" <<<"$1" && grep -q "\"panics\":0" <<<"$1"' _ "$wx_st"
     wx_n() { curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"excludes_seen":{[^}]*}' | grep -oE "\"$1\":[0-9]+" | cut -d: -f2 || true; }
-    wx_sock=/var/run/cfm/cfm_nginx.sock
-    if [ "$WX" = decides ]; then
-        # What cfm-edge says is what happens: 403 where the WAF refuses, anything else (no origin: 502) where it lets go.
-        wx_hosts=(); for h in example.com www.example.com sub.example.com owner.example.com; do wx_hosts+=(--resolve "$h:9080:127.0.0.1"); done
-        wx_ask() {   # <client> <host and path>...: refused, or goes on
-            local ip="$1" u c; shift
-            for u in "$@"; do
-                c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --interface 127.0.0.77 -H "CF-Connecting-IP: $ip" "${wx_hosts[@]}" "http://$u" || true)"
-                case "$c" in 403) printf 'refused ' ;; 502) printf 'on ' ;; *) printf '%s ' "$c" ;; esac
-            done
-        }
-        wx_is() { local got; got="$(wx_ask "${@:3}")"; check "WAF excludes: $1 ($got)" test "$got" = "$2 "; }
-        e=example.com:9080; ip=203.0.113.24
-        wx_is "a rule that refuses, without one" refused $ip "$e/x/.env"
-        wx_is "the whole WAF off on a path" "on on" $ip "$e/off/.env" "$e/off/a?q=1%20union%20select%201,2"
-        wx_is "one rule off for one site and its www., the others not" "on on refused refused" $ip \
-            "$e/excluded/.env" "www.$e/excluded/.env" "sub.$e/excluded/.env" "$e/excluded/a?q=1%20union%20select%201,2"
-        if [ -n "${GEO:-}" ]; then
-            wx_is "one for a country, from there" on 94.64.9.9 "$e/greeks/.env"
-        fi
-        wx_is "one for a country, from elsewhere" refused $ip "$e/greeks/.env"
-        wx_is "a site owner's switch keeps the webshells out" "on refused" $ip "owner.$e/.env" "owner.$e/c99.php"
-        wx_rules=2; [ -z "${GEO:-}" ] || wx_rules=3   # (the union select on /excluded/ is one of them)
-        wx_got="all $(wx_n all) critical $(wx_n critical) rules $(wx_n rules) none $(wx_n none) failed $(wx_n failed)"
-        check "WAF excludes: counted ($wx_got)" test "$wx_got" = "all 2 critical 2 rules $((wx_rules + 1)) none 0 failed 0"
-        wx_put 2 "end 0"; sleep 2.5
-        wx_is "taken back" "refused refused" $ip "$e/off/.env" "$e/excluded/.env"
-        wx_put 3 "$wx_rows"; sleep 2.5; rm -f "$R/lib/waf-excludes.policy"; sleep 2.5
-        wx_is "there again, and it stays when the file goes" "on refused" $ip "$e/off/.env" "$e/x/.env"
-        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 2
-        wx_is "none at all: every rule runs" "refused refused" $ip "$e/off/.env" "owner.$e/.env"
-        check "WAF excludes: and that is counted ($(wx_n none)) and said" \
-            bash -c "[ '$(wx_n none)' = 2 ] && grep -q 'kind=waf_excludes_unknown ' '$R'/logs/error.log"
-        # The list is back, and the workers have it. New ones have it from their first request on: not one is refused.
-        wx_put 4 "$wx_rows"; sleep 2.5
-        wx_is "back" "on" $ip "$e/off/.env"
-        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
-        wx_got=""; for _ in $(seq 60); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; done
-        check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(on ){60}$' <<<"$wx_got"
-    # CFM's Lua decides, by a list it asks the daemon for. A stand-in for that answers here: the same list by its
-    # number as in cfm-edge's file, less one entry, so that one difference is there to find.
-    elif [ -e "$wx_sock" ]; then bad "WAF excludes: $wx_sock is there: a live node?"; else
-        mkdir -p "$R/wxd/logs" "$(dirname "$wx_sock")"
-        cat >"$R/wxd/nginx.conf" <<EOF
+    # What cfm-edge says is what happens: 403 where the WAF refuses, anything else (no origin: 502) where it lets go.
+    wx_hosts=(); for h in example.com www.example.com sub.example.com owner.example.com; do wx_hosts+=(--resolve "$h:9080:127.0.0.1"); done
+    wx_ask() {   # <client> <host and path>...: refused, or goes on
+        local ip="$1" u c; shift
+        for u in "$@"; do
+            c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --interface 127.0.0.77 -H "CF-Connecting-IP: $ip" "${wx_hosts[@]}" "http://$u" || true)"
+            case "$c" in 403) printf 'refused ' ;; 502) printf 'on ' ;; *) printf '%s ' "$c" ;; esac
+        done
+    }
+    wx_is() { local got; got="$(wx_ask "${@:3}")"; check "WAF excludes: $1 ($got)" test "$got" = "$2 "; }
+    e=example.com:9080; ip=203.0.113.24
+    wx_is "a rule that refuses, without one" refused $ip "$e/x/.env"
+    wx_is "the whole WAF off on a path" "on on" $ip "$e/off/.env" "$e/off/a?q=1%20union%20select%201,2"
+    wx_is "one rule off for one site and its www., the others not" "on on refused refused" $ip \
+        "$e/excluded/.env" "www.$e/excluded/.env" "sub.$e/excluded/.env" "$e/excluded/a?q=1%20union%20select%201,2"
+    if [ -n "${GEO:-}" ]; then
+        wx_is "one for a country, from there" on 94.64.9.9 "$e/greeks/.env"
+    fi
+    wx_is "one for a country, from elsewhere" refused $ip "$e/greeks/.env"
+    wx_is "a site owner's switch keeps the webshells out" "on refused" $ip "owner.$e/.env" "owner.$e/c99.php"
+    wx_rules=2; [ -z "${GEO:-}" ] || wx_rules=3   # (the union select on /excluded/ is one of them)
+    wx_got="all $(wx_n all) critical $(wx_n critical) rules $(wx_n rules) none $(wx_n none) failed $(wx_n failed)"
+    check "WAF excludes: counted ($wx_got)" test "$wx_got" = "all 2 critical 2 rules $((wx_rules + 1)) none 0 failed 0"
+    wx_put 2 "end 0"; sleep 2.5
+    wx_is "taken back" "refused refused" $ip "$e/off/.env" "$e/excluded/.env"
+    wx_put 3 "$wx_rows"; sleep 2.5; rm -f "$R/lib/waf-excludes.policy"; sleep 2.5
+    wx_is "there again, and it stays when the file goes" "on refused" $ip "$e/off/.env" "$e/x/.env"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 2
+    wx_is "none at all: every rule runs" "refused refused" $ip "$e/off/.env" "owner.$e/.env"
+    check "WAF excludes: and that is counted ($(wx_n none)) and said" \
+        bash -c "[ '$(wx_n none)' = 2 ] && grep -q 'kind=waf_excludes_unknown ' '$R'/logs/error.log"
+    # The list is back, and the workers have it. New ones have it from their first request on: not one is refused.
+    wx_put 4 "$wx_rows"; sleep 2.5
+    wx_is "back" "on" $ip "$e/off/.env"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+    wx_got=""; for _ in $(seq 60); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; done
+    check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(on ){60}$' <<<"$wx_got"
+    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
+
+# A form that waits for its sender to pass the challenge, and is then sent on (cfm.lua, store_post_resume and
+# try_apply_post_resume): the site gets the address it was sent to, letters that nginx decodes among them.
+cat >"$R/pr.conf" <<EOF
 user nobody $NOBODY_GROUP;
-pid $R/wxd/nginx.pid;
-error_log $R/wxd/logs/error.log;
+pid $R/pr.pid;
+error_log $R/logs/pr.log;
 events {}
 http {
     access_log off;
-    server {
-        listen unix:$wx_sock;
-        location = /nginx/waf/excludes { return 200 '{"entries":[{"type":"path","value":"/excluded/","rule_ids":[402],"scope_hosts":["example.com"]},{"type":"path","value":"/off/"},{"type":"path","value":"/greeks/","rule_ids":[402],"country_in":["GR"]},{"type":"host","value":"owner.example.com","scope_hosts":["owner.example.com"],"keep_critical":true}],"seq":1}'; }
-        location / { return 503; }
+    client_body_temp_path $R/tmp-pr; proxy_temp_path $R/tmp-pr;
+    lua_shared_dict kept 1m;
+    init_by_lua_block {
+        local src = assert(io.open("$CFM/configs/lua/cfm.lua")):read("*a")
+        local function piece(name) return assert(src:match("\\n(local function " .. name .. "%(.-\\nend)\\n"), name) end
+        local env = setmetatable({ SH = ngx.shared.kept, cjson = require "cjson.safe", lower = string.lower, log_ev = ngx.log, log_route = ngx.log,
+            CFG = { post_resume_enable = true, post_resume_max_len = 65536, post_resume_small_len = 65536, post_resume_ttl_sec = 60 },
+            ct_allows_resume = function() return true end }, { __index = _G })
+        kept = setfenv(assert(loadstring(piece("build_resume_token") .. "\\n" .. piece("store_post_resume") .. "\\n" .. piece("try_apply_post_resume") ..
+            "\\nreturn { put = store_post_resume, take = try_apply_post_resume }")), env)()
     }
+    server {
+        listen 127.0.0.1:9187;
+        location / {
+            set \$to http://127.0.0.1:9188;
+            access_by_lua_block {
+                if ngx.req.get_method() == "POST" then
+                    local token, why = kept.put("a", "h", ngx.var.request_uri, "POST")
+                    ngx.print(token or why); return ngx.exit(200)
+                end
+                if not kept.take("a", "h") then return ngx.exit(403) end
+            }
+            proxy_pass \$to;
+        }
+    }
+    server { listen 127.0.0.1:9188; location / { return 200 "\$request_method \$request_uri"; } }
 }
 EOF
-        "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf"
-        sleep 11   # the Lua asks every 10 seconds
-        curl "${wx_as[@]}" http://example.com:9080/first http://example.com:9080/excluded/x http://example.com:9080/off/x http://example.com:9080/greeks/x "http://example.com:9080/other?n=[1-70]" || true
-        # one for Greece alone: from there, by cfm-edge's table (and nobody is from there without it)
-        curl "${wx_as[@]/203.0.113.23/94.64.9.9}" http://example.com:9080/greeks/x || true
-        wx_rules=1; [ -z "${GEO:-}" ] || wx_rules=2
-        check "WAF excludes: CFM's Lua and cfm-edge say the same (all $(wx_n all), rules $(wx_n rules), neither $(wx_n neither), differ $(wx_n differ), none $(wx_n none), failed $(wx_n failed))" \
-            test "$(wx_n all) $(wx_n rules) $(wx_n neither) $(wx_n differ) $(wx_n none) $(wx_n failed)" = "1 $wx_rules 64 0 0 0"
-        curl "${wx_as[@]}" http://example.com:9080/only-here/x || true
-        check "WAF excludes: a difference is counted ($(wx_n differ)) and logged" \
-            bash -c "[ '$(wx_n differ)' = 1 ] && grep -q 'kind=waf_excludes_differ lua=neither native=all host=example.com uri=/only-here/x ' '$R'/logs/error.log"
-        [ "$(wx_n differ)" = 1 ] || curl -s -m 5 -H "X-CFM-Token: $wx_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"excludes_seen":{[^}]*}' | sed 's/^/        /' || true
-        "$BIN" -p "$R/wxd/" -c "$R/wxd/nginx.conf" -s stop 2>/dev/null || true
-        rm -f "$wx_sock"
-    fi
-    rm -f "$R/lib/lua/cfm_bridge_token.lua"
+mkdir -p "$R/tmp-pr"; chmod 0777 "$R/tmp-pr"
+if "$BIN" -p "$R" -c "$R/pr.conf"; then
+    pr_got=""
+    for u in '/post.php?a=1' '/%CE%B1%CE%B2/x%20y/?a=%CE%B1' '/%CE%B1' '/a%2525/+b?c' '/a//b/./c/../d?x=1'; do
+        t="$(curl -s -m 5 --path-as-is --data 'a=1' "http://127.0.0.1:9187$u" || true)"
+        case "$u" in *\?*) pr_u="$u&cfm_rt=$t" ;; *) pr_u="$u?cfm_rt=$t" ;; esac
+        pr_got="$pr_got$(curl -s -m 5 --path-as-is "http://127.0.0.1:9187$pr_u" || true)|"
+    done
+    check "a kept form is sent on to its own address ($pr_got)" \
+        test "$pr_got" = 'POST /post.php?a=1|POST /%CE%B1%CE%B2/x%20y/?a=%CE%B1|POST /%CE%B1|POST /a%2525/+b?c|POST /a/b/d?x=1|'
+    sed 's/^/        /' "$R/logs/pr.log" | cut -c1-300 | tail -5
+    "$BIN" -p "$R" -c "$R/pr.conf" -s stop || true
+else
+    bad "a kept form: its nginx did not start"
 fi
 
 if [ -n "${GEO:-}" ]; then

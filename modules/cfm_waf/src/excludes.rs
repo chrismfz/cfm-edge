@@ -183,6 +183,33 @@ fn first(path: &[u8]) -> Option<&[u8]> {
     path.strip_prefix(b"/")?.split(|c| *c == b'/').next()
 }
 
+/// `path` is what `target`, the request's target as it was sent, says letter by letter: nothing in it was made
+/// shorter or put together on the way, and no slash in it was written as anything else. Nor is there anything left to
+/// make shorter (`path` is the caller's word: a site would do it).
+pub fn plain(target: &[u8], path: &[u8]) -> bool {
+    let raw = target.split(|c| *c == b'?').next().unwrap_or_default();
+    let hex = |c: Option<&u8>| c.and_then(|c| (*c as char).to_digit(16)).map(|n| n as u8);
+    let (mut i, mut said) = (0, path.iter());
+    while let Some(&c) = raw.get(i) {
+        let (c, n) = match (c, hex(raw.get(i + 1)), hex(raw.get(i + 2))) {
+            (b'%', Some(a), Some(b)) => (a << 4 | b, 3),
+            (b'%', ..) => return false,
+            _ => (c, 1),
+        };
+        if said.next() != Some(&c) || (c == b'/' && n == 3) {
+            return false;
+        }
+        i += n;
+    }
+    let mut parts = path.split(|c| *c == b'/').skip(1).peekable();
+    while let Some(p) = parts.next() {
+        if p == b"." || p == b".." || (p.is_empty() && parts.peek().is_some()) {
+            return false;
+        }
+    }
+    said.next().is_none()
+}
+
 impl Entry {
     fn scope(&self, host: &[u8]) -> bool {
         !self.scoped
@@ -377,8 +404,9 @@ impl Excludes {
         self.entries.push(e);
     }
 
-    /// What is excluded for a request to `host` and `path` (`$host`, `$uri`) at `now`.
-    pub fn ask(&self, host: &[u8], path: &[u8], now: i64, who: &mut dyn Client) -> Said {
+    /// What is excluded for a request to `host` and `path` (`$host`, `$uri`) at `now`. `plain`: the path is as it was
+    /// sent ([`plain`]), for the site gets it as sent; else no entry on a path counts.
+    pub fn ask(&self, host: &[u8], path: &[u8], plain: bool, now: i64, who: &mut dyn Client) -> Said {
         let nothing = Said::Runs { critical: false, rules: Vec::new() };
         if self.entries.is_empty() || host.is_empty() || path.is_empty() {
             return nothing;
@@ -394,7 +422,7 @@ impl Excludes {
         let (mut critical, mut rules) = (false, Vec::new());
         for &at in by_host.chain(by_site).chain(by_path).chain([&self.rest]).flatten() {
             let e = &self.entries[at as usize];
-            if !e.takes(&host, &path, now, who) {
+            if !(e.host || plain) || !e.takes(&host, &path, now, who) {
                 continue;
             }
             match &e.what {
