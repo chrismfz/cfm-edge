@@ -11,6 +11,7 @@
 #   13    many at once;
 #   14    compare;
 #   16    more than a worker has connections for: the others are told so, and the daemon is not taken for away;
+#   18-20 what it is only told: nobody waits, a new token, and no word of it is a word on its answers;
 #   15    a reload: what is kept stays, no connection is left behind.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
@@ -38,6 +39,7 @@ our $LUA = q{
             int cfm_ask_start_v1(void *r, void *sem, uint64_t *id);
             int cfm_ask_take_v1(uint64_t id, unsigned char *out, size_t cap, size_t *len);
             int cfm_ask_open_v1(void);
+            int cfm_ask_tell_v1(const unsigned char *path, size_t path_len, const unsigned char *body, size_t body_len);
             int cfm_ask_compare_v1(void *r, const unsigned char *target, size_t target_len, const unsigned char *body, size_t body_len, int kept);
         ]]
         local C, buf, len, id = ffi.C, ffi.new("unsigned char[65536]"), ffi.new("size_t[1]"), ffi.new("uint64_t[1]")
@@ -62,6 +64,7 @@ our $LUA = q{
             for _, k in ipairs { ... } do o[#o + 1] = k .. "=" .. tostring(st[k]) end
             return table.concat(o, " ")
         end
+        function tell(p, b) return C.cfm_ask_tell_v1(p, #p, b, #b) end
         function open() return C.cfm_ask_open_v1() end
         function compare(t, b, kept) return C.cfm_ask_compare_v1(require("resty.core.base").get_request(), t, #t, b, #b, kept) end
         function reload()
@@ -416,3 +419,92 @@ GET /t
 --- response_body
 0 {"ip_action":"allow","vhost_action":"allow"}
 asked=1 http=0 failed=0
+
+
+
+=== TEST 18: told, and nobody waits
+--- http_config eval
+main::http(q{ ngx.req.read_body() ngx.sleep(0.4)
+    ngx.shared.seen:set("t" .. ngx.shared.seen:incr("n", 1, 0), ngx.var.request_method .. " " .. ngx.var.request_uri .. " " .. ngx.var.content_type .. " " .. ngx.var.content_length ..
+        " " .. (ngx.req.get_body_data() or "-"):sub(1, 40) .. " " .. ngx.var.http_x_cfm_token:sub(1, 4))
+    ngx.header["Content-Length"] = 0 ngx.exit(200) }, "timeout=200ms; client_body_buffer_size 128k")
+--- config
+    location = /t { content_by_lua_block {
+        local t = ngx.now()
+        ngx.say(tell("/nginx/observe", '{"ip":"192.0.2.1"}'), " ", tell("/nginx/ip", ("x"):rep(16384)))
+        ngx.update_time()
+        ngx.say(ngx.now() - t < 0.2 and "at once" or "waited")
+        -- (longer than a question's time)
+        ngx.sleep(0.6)
+        local l = { ngx.shared.seen:get("t1"), ngx.shared.seen:get("t2") }
+        table.sort(l)
+        ngx.say(l[1]) ngx.say(l[2])
+        ngx.say(status("told", "untold", "asked", "timeout", "failed", "open"))
+        ngx.say(tell("/nginx/ip", ("x"):rep(16385)), tell("nginx/ip", ""), tell("/nginx/ip HTTP/1.1\r\nA: b", ""), tell("/other", ""))
+    } }
+--- user_files eval: [@main::FILES]
+--- request
+GET /t
+--- response_body eval
+qq(0 0
+at once
+POST /nginx/ip application/json 16384 @{["x" x 40]} 0123
+POST /nginx/observe application/json 18 {"ip":"192.0.2.1"} 0123
+told=2 untold=0 asked=0 timeout=0 failed=0 open=false
+-1-1-1-1
+)
+
+
+
+=== TEST 19: a new token, a refusal, a daemon that is away: the breaker does not hear of it
+--- http_config eval
+main::http(q{ if ngx.var.http_x_cfm_token ~= ngx.shared.seen:get("token") then return ngx.exit(403) end ngx.shared.seen:incr("n", 1, 0)
+    if ngx.var.uri == "/nginx/no" then return ngx.exit(500) end ngx.header["Content-Length"] = 0 ngx.exit(200) })
+--- config
+    location = /t { content_by_lua_block {
+        local new = ("f"):rep(40)
+        ngx.shared.seen:set("token", new)
+        tell("/nginx/ip", "{}") ngx.sleep(0.1)
+        write("token.lua", 'return "' .. new .. '"\n')
+        tell("/nginx/ip", "{}") ngx.sleep(0.1)
+        tell("/nginx/no", "{}") ngx.sleep(0.1)
+        ngx.say(status("told", "untold"), " ", ngx.shared.seen:get("n"))
+        os.remove(ngx.config.prefix() .. "html/d.sock")
+        ngx.sleep(0.1)
+        -- (it is not there: the caller is told so, and tells it its own way)
+        local n = 0
+        for i = 1, 5 do n = n + tell("/nginx/ip", "{}") end
+        ngx.sleep(0.2)
+        ngx.say(open(), " ", status("connect", "timeout", "http", "open"), " ", n < 0)
+    } }
+--- user_files eval: [@main::FILES]
+--- request
+GET /t
+--- response_body_like chop
+^told=1 untold=2 2
+0 connect=0 timeout=0 http=0 open=false true$
+--- error_log
+[cfm] the daemon was not told: /nginx/ip Http(403)
+
+
+
+=== TEST 20: half of the connections stay for questions
+--- http_config eval
+main::http(q{ ngx.sleep(1) local b = '{"ip_action":"block"}' ngx.header["Content-Length"] = #b ngx.print(b) }, "timeout=3s")
+--- config
+    location / { content_by_lua_block {
+        local n = { [0] = 0, [-1] = 0 }
+        for i = 1, 400 do local rc = tell("/nginx/ip", "{}") n[rc] = n[rc] + 1 end
+        ngx.say(n[0], " ", n[-1])
+        ngx.say(ask())
+        ngx.sleep(1.2)
+        ngx.say(status("told", "untold", "full", "open"))
+    } }
+--- user_files eval: [@main::FILES]
+--- request
+GET /t
+--- timeout: 10
+--- response_body
+256 144
+0 {"ip_action":"block"}
+told=256 untold=0 full=0 open=false

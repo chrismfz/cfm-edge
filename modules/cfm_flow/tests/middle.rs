@@ -1,12 +1,12 @@
 //! `middle.rs` next to what CFM's real `cfm.lua` did (`middle_cfm.tsv`, made by `middle_cfm.lua`): what is asked, in which order, what the
 //! daemon is told, and the end.
 
-use cfm_flow::middle::{Act, Ask, Decision, End, Hit, Known, Next, Waf, WafAct, Where, next};
+use cfm_flow::middle::{Act, Ask, Decision, End, Hit, Known, Name, Next, Waf, WafAct, Where, next};
 
 /// Our line for what is so.
 fn ours(so: &str) -> String {
     let f: Vec<&str> = so.split(' ').collect();
-    let [panel, clear, back, forced, floor, policies, waf, conv, identity, burst, crawl, spared, infected, denied, ip, vhost, rule, policy, fresh, kept, wait] = f[..] else {
+    let [panel, clear, back, forced, floor, policies, waf, conv, identity, burst, crawl, spared, infected, denied, ip, vhost, rule, policy, fresh, kept, wait, closed] = f[..] else {
         panic!("{so}")
     };
     let yes = |s: &str| s == "1";
@@ -22,8 +22,8 @@ fn ours(so: &str) -> String {
         "excluded" => Waf::Excluded,
         "headers" => Waf::Headers,
         "clean" => Waf::Clean,
-        "waf_no_verdict" => Waf::Unread("waf_no_verdict"),
-        "waf_error" => Waf::Unread("waf_error"),
+        "waf_no_verdict" => Waf::Unread,
+        "waf_error" => Waf::Failed,
         "logonly" => hit(WafAct::Logonly),
         "block" => hit(WafAct::Block),
         "challenge" => hit(WafAct::Challenge),
@@ -37,6 +37,7 @@ fn ours(so: &str) -> String {
         forced: yes(forced),
         floor: yes(floor),
         policies: yes(policies),
+        closed: yes(closed),
         ..Default::default()
     };
     let mut asked = String::new();
@@ -82,11 +83,15 @@ fn ours(so: &str) -> String {
         }
     };
     let mut told = String::new();
-    if let Some(what) = end.observe {
-        told.push(if what.is_empty() { 'o' } else { 'R' });
+    if end.observe {
+        told.push(match end.name {
+            Name::Head => 'o',
+            Name::Burst => 'O',
+            Name::Back => 'R',
+        });
     }
     if end.push {
-        told.push('p');
+        told.push(if end.name == Name::Burst { 'P' } else { 'p' });
     }
     if end.not_revoked {
         told.push('v');

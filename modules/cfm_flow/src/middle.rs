@@ -23,6 +23,7 @@ pub enum Act {
 pub struct Decision {
     pub ip: Act,
     pub vhost: Act,
+    /// (`observe`, which only logs, is no act: `Allow`, and that answer is not kept)
     pub rule: Act,
     /// the client's block is only an armed policy's, which has an end
     pub policy: bool,
@@ -61,8 +62,10 @@ pub enum Waf {
     /// more header lines than are read, where that is refused
     Headers,
     Clean,
-    /// it gave no verdict, or failed: the request passes, unread
-    Unread(&'static str),
+    /// it gave no verdict: the request passes, unread
+    Unread,
+    /// it failed: the same, unless the node is to be closed then
+    Failed,
     Hit(Hit),
 }
 
@@ -81,6 +84,8 @@ pub struct Known {
     pub forced: bool,
     /// what the first steps left: a fingerprint's policy wants a challenge
     pub floor: bool,
+    /// `CFM_FAIL_OPEN=0`: where the WAF fails, the request ends
+    pub closed: bool,
     /// client policies are on
     pub policies: bool,
     pub waf: Option<Waf>,
@@ -122,6 +127,17 @@ pub enum Where {
     Refused(u16),
 }
 
+/// Which hit the daemon hears of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Name {
+    /// the one that heads the verdict
+    Head,
+    /// too many logins (501), wherever it was among them: it is what the request is refused for
+    Burst,
+    /// the one that heads it, for the reason `REPLAYED_POST_RECHALLENGED`
+    Back,
+}
+
 /// The end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct End {
@@ -132,8 +148,10 @@ pub struct End {
     pub up: &'static str,
     /// the daemon hears of the WAF's hit
     pub push: bool,
-    /// and that this was refused for it, under this rule's name or as a form that came back
-    pub observe: Option<&'static str>,
+    /// and that this was refused for it
+    pub observe: bool,
+    /// under which name it hears that
+    pub name: Name,
     /// the cookie is made anew, and the daemon hears that the client is there
     pub refresh: bool,
     /// the list of clearances that were taken back is behind
@@ -145,7 +163,7 @@ pub enum Next {
     End(End),
 }
 
-const END: End = End { to: Where::Site { page: false }, action: "", up: "cfm_apache", push: false, observe: None, refresh: false, not_revoked: false };
+const END: End = End { to: Where::Site { page: false }, action: "", up: "cfm_apache", push: false, observe: false, name: Name::Head, refresh: false, not_revoked: false };
 
 pub fn next(k: &Known) -> Next {
     match end(k) {
@@ -167,9 +185,12 @@ fn end(k: &Known) -> Result<End, Ask> {
     match k.waf.ok_or(Ask::Waf)? {
         Waf::Off | Waf::Excluded => {}
         Waf::Headers => return Ok(End { to: Where::Refused(431), ..END }),
-        w @ (Waf::Clean | Waf::Unread(_)) => {
-            if let Waf::Unread(why) = w {
-                (allow, page) = (Some(why), false);
+        Waf::Failed if k.closed => return Ok(End { to: Where::Refused(500), ..END }),
+        w @ (Waf::Clean | Waf::Unread | Waf::Failed) => {
+            match w {
+                Waf::Unread => (allow, page) = (Some("waf_no_verdict"), false),
+                Waf::Failed => (allow, page) = (Some("waf_error"), false),
+                _ => {}
             }
             if k.infected.ok_or(Ask::Scan)? {
                 return Ok(refused("clam_block", "cfm_apache"));
@@ -185,15 +206,15 @@ fn end(k: &Known) -> Result<End, Ask> {
             match h.act {
                 WafAct::Block => {
                     let action = if h.converted { "block_pc" } else { "block" };
-                    return Ok(End { push, observe: Some(""), ..refused(action, "cfm_block") });
+                    return Ok(End { push, observe: true, ..refused(action, "cfm_block") });
                 }
                 WafAct::Challenge if again => {
-                    return Ok(End { observe: Some("REPLAYED_POST_RECHALLENGED"), ..refused("block_replayed", "cfm_block") });
+                    return Ok(End { observe: true, name: Name::Back, ..refused("block_replayed", "cfm_block") });
                 }
                 WafAct::Challenge => return Ok(End { push, ..challenge(k)? }),
                 WafAct::Logonly => {
                     if h.converted && h.burst && !(k.back && k.spared.ok_or(Ask::Spared)?) {
-                        return Ok(End { push, observe: Some(""), ..refused("login_capped_pc", "cfm_block") });
+                        return Ok(End { push, observe: true, name: Name::Burst, ..refused("login_capped_pc", "cfm_block") });
                     }
                     if h.crawl {
                         return Ok(End { to: Where::WithoutCart, action: "cart_crawl_redirect", up: "cfm_redirect", push, ..END });

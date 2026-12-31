@@ -17,6 +17,7 @@ Fixed / Hardened / Security / Removed**.
   among them, the rules run.
 
 ### Added
+- **What CFM's daemon is only told, nobody waits for** (`cfm_ask_tell_v1`; NATIVE-FLOW.md, step 5.2): CFM's Lua hands it over where `cfm_ask` is on. An older CFM does not use it.
 - **`cfm_post <size>;`: cfm-edge keeps a POST that meets a challenge and puts it back** (NATIVE-FLOW.md, step 4), in memory of its own, with a limit for each
   client; the site gets the address byte for byte as it was sent. CFM's Lua still says when, and by host it does it itself with cfm-edge compared. Off without
   the directive. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.

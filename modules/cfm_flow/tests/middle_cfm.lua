@@ -48,11 +48,15 @@ P["cfm_waf_excluded"] = { skip_for = function() return f.waf == "excluded" end }
 P["cfm_decision"] = {
   plain_target = function() return true end,
   new = function()
+    local function tell(what, body)
+      -- (capital: under the name of too many logins, not of the hit that heads the verdict)
+      local burst = body.waf_rule_id == 501
+      if what == "ip_push" then told = told .. (burst and "P" or "p") elseif what == "ok_touch" then told = told .. "t"
+      elseif what == "observe" then told = told .. (body.reason == "REPLAYED_POST_RECHALLENGED" and "R" or burst and "O" or "o") end
+    end
     return {
-      rpc = function(_, what, _, _, body)
-        if what == "ip_push" then told = told .. "p" elseif what == "ok_touch" then told = told .. "t"
-        elseif what == "observe" then told = told .. (body.reason == "REPLAYED_POST_RECHALLENGED" and "R" or "o") end
-      end,
+      rpc = function(_, what, _, _, body) tell(what, body) end,
+      tell = function(_, what, _, body) tell(what, body) end,
       get = function()
         ask("Q")
         local w = { a = "allow", c = "challenge", b = "block", t = "throttle" }
@@ -84,7 +88,7 @@ _G.ngx = {
   req = { get_method = function() return method end, get_headers = function() return {} end, read_body = none,
     get_body_data = function() return "abc" end, get_uri_args = function() return {} end, start_time = function() return 0 end, set_uri_args = none },
   shared = { cfm_decisions = SH, cfm_pcw = SH, cfm_fppolicy = SH }, now = function() return 1000 end, time = function() return 1000 end,
-  log = function(l, ...) local s = table.concat({ ... }) if l == 1 and not s:find('waf_error', 1, true) then io.stderr:write(s, '\n') end end, md5 = function(s) return s end, encode_base64 = function(s) return s end, escape_uri = function(s) return s end, worker = { pid = function() return 1 end },
+  log = function(l, ...) local s = table.concat({ ... }) if l == 1 and not s:find('waf_error', 1, true) and not (f.closed and f.waf == 'waf_error') then io.stderr:write(s, '\n') end end, md5 = function(s) return s end, encode_base64 = function(s) return s end, escape_uri = function(s) return s end, worker = { pid = function() return 1 end },
   timer = { at = none }, HTTP_SEE_OTHER = 303, HTTP_POST = 8, HTTP_INTERNAL_SERVER_ERROR = 500, ERR = 1, WARN = 2, INFO = 3, DEBUG = 4,
   exit = function(c) out = tostring(c) end, exec = function(t) out = "page" end,
   redirect = function(u, c) out = c == 301 and "cart" or "kept" end,
@@ -92,10 +96,10 @@ _G.ngx = {
 local real_open = io.open
 local src = assert(real_open("configs/lua/cfm.lua")):read("*a")
 local chunk = assert((loadstring or load)(src, "=cfm.lua"))
-os.getenv = none
+os.getenv = function(k) if k == "CFM_FAIL_OPEN" and f.closed then return "0" end end
 
 local FIELDS = { "panel", "clear", "back", "forced", "floor", "policies", "waf", "conv", "identity", "burst", "crawl", "spared", "infected", "denied", "ip", "vhost", "rule",
-  "policy", "fresh", "kept", "wait" }
+  "policy", "fresh", "kept", "wait", "closed" }
 local function one(t) return t[math.random(#t)] end
 local function yes(p) return math.random() < p end
 local seen, n = {}, 0
@@ -104,7 +108,7 @@ while n < N do
   f = { panel = yes(0.02), clear = one { "n", "n", "y", "r" }, back = yes(0.3), forced = yes(0.1), floor = yes(0.15), policies = yes(0.85),
     waf = one { "off", "excluded", "headers", "clean", "clean", "clean", "waf_no_verdict", "waf_error", "logonly", "logonly", "logonly", "logonly", "block", "challenge" },
     infected = yes(0.1), denied = one { "n", "n", "n", "n", "e", "d" }, ip = one { "a", "a", "a", "c", "b" }, vhost = one { "a", "a", "a", "c", "b" }, rule = one { "a", "a", "t", "c", "b" },
-    policy = yes(0.5), fresh = yes(0.5), kept = yes(0.5), wait = yes(0.5), spared = yes(0.5), conv = false, identity = false, burst = false, crawl = false }
+    policy = yes(0.5), fresh = yes(0.5), kept = yes(0.5), wait = yes(0.5), spared = yes(0.5), closed = yes(0.1), conv = false, identity = false, burst = false, crawl = false }
   hit = f.waf == "logonly" or f.waf == "block" or f.waf == "challenge"
   if hit then f.identity, f.burst, f.crawl = yes(0.3), yes(0.3), yes(0.2) end
   -- (a client that is cleared meets no challenge: cfm-edge says what becomes of it)
@@ -124,6 +128,7 @@ while n < N do
       content_length = "3", arg_cfm_rt = f.back and "ntoken" or nil, cfm_force_challenge = f.forced and "1" or "0", server_addr = "127.0.0.1" }
     ngx.ctx = {}
     method = f.kept and "POST" or "GET" -- one that comes back is a GET first
+    P["cfm_cfg"] = nil -- (it reads the environment)
     chunk()
     if out == "site" and var.cfm_pass == "http://cfm_challenge" then out = "challenge" end
     io.write(l, "\t", asked == "" and "-" or asked, " ", told == "" and "-" or told, " ", out, " ", header["X-CFM-Action"] or "-", " ", var.cfm_upstream, "\n")
