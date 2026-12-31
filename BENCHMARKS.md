@@ -850,3 +850,29 @@ The WAF's time for an uploaded file as each node logs it, the median: with the L
 |---|---:|---:|---:|---:|---:|---:|
 | Lua | 34 to 48 ms | 18 to 20 ms | 14 to 29 ms | 13 to 16 ms | 7 to 9 ms | 6 to 13 ms |
 | engine | 2.0 to 2.7 ms | 1.9 to 2.2 ms | 1.2 ms | 0.9 to 1.1 ms | 0.6 to 0.8 ms | 0.6 to 0.7 ms |
+
+## 2026-12-31, late: 256 groups for the texts' lists of words
+
+What decides which rules are asked at all (`modules/cfm_waf/src/gate.rs`) had 128 groups for the words that rules look for in the texts, and CFM's lists filled nearly all of them: a list
+that finds no room of its own is looked for less exactly, and rules ran that had nothing in the request. The texts have 256 now. On 44 ordinary page views (`tests/heads.rs`,
+`what_runs_on_a_visitors_request`) such runs went from 144 to 44.
+
+`make bench-waf` on a cloud machine with 4 CPUs and nothing else running, one worker, the same 156 rules of CFM both times, cfm-edge with this change against the one before. No verdict differs.
+
+| Request | 256 groups | 128 groups |
+|---|---:|---:|
+| GET | 17 µs | 17 µs |
+| GET, 190-byte query | 18 µs | 20 µs |
+| GET, a long token | 20 µs | 24 µs |
+| form, 2 KB | 107 µs | 125 µs |
+| form, 36 KB | 2.02 ms | 2.28 ms |
+| form, 1000 fields | 1.13 ms | 1.14 ms |
+| JSON, 38 KB | 942 µs | 1.16 ms |
+| post with HTML, 30 KB | 368 µs | 574 µs |
+| Magento REST, 32 KB | 1.07 ms | 1.01 ms |
+| upload, 9 parts | 146 µs | 126 µs |
+| 5 photos, 20 KB each | 1.24 ms | 1.13 ms |
+| photo, 3 MB | 1.33 ms | 1.44 ms |
+
+A longer look at each text costs the multipart requests something (up to 20 µs on the small one, a tenth on five photos; +9 and +8 % in a second run), and no list there is told apart
+better for it.

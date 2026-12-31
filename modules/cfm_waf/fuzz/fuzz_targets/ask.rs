@@ -29,6 +29,8 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10048.json"),
             include_str!("../../tests/fixtures/rule-10049.json"),
             include_str!("../../tests/fixtures/rule-10050.json"),
+            include_str!("../../tests/fixtures/rule-452.json"),
+            include_str!("../../tests/fixtures/rule-453.json"),
             include_str!("../../tests/fixtures/rule-340.json"),
             include_str!("../../tests/fixtures/rule-341.json"),
             include_str!("../../tests/fixtures/rule-103.json"),
@@ -183,7 +185,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let ask = |q: &cfm_waf::Asked| {
         let a = set().ask(q);
-        assert!(a.faults.is_empty() && (a.unread.iter().all(|id| [105, 340, 341, 10046, 10047, 10048, 10049, 10050].contains(id)) || data.len() > 512 << 10));
+        assert!(a.faults.is_empty() && (a.unread.iter().all(|id| [105, 340, 341, 452, 453, 10046, 10047, 10048, 10049, 10050].contains(id)) || data.len() > 512 << 10));
         // the rules that were not asked could have said nothing
         let each = set().ask_each(q, cfm_waf::request::BUDGET);
         assert!(!each.unread.is_empty() || !a.unread.is_empty() || format!("{:?}", a.hits) == format!("{:?}", each.hits));

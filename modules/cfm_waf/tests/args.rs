@@ -1,5 +1,5 @@
 //! The targets that are a list of arguments (`args`, `args_get`, `args_post`, `cookies`), and CFM's rules
-//! that read them: 105, 340, 341 and 10046 to 10050. No Lua was ever behind these.
+//! that read them: 105, 340, 341, 452, 453 and 10046 to 10050. No Lua was ever behind these.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -14,11 +14,13 @@ const RULES: [&str; 4] = [
     include_str!("fixtures/rule-10048.json"),
 ];
 /// Those of 2026-12-31's second half: a serialized object, SQL, and one PrestaShop module.
-const MORE: [&str; 4] = [
+const MORE: [&str; 6] = [
     include_str!("fixtures/rule-340.json"),
     include_str!("fixtures/rule-341.json"),
     include_str!("fixtures/rule-10049.json"),
     include_str!("fixtures/rule-10050.json"),
+    include_str!("fixtures/rule-452.json"),
+    include_str!("fixtures/rule-453.json"),
 ];
 
 fn load(rules: &[&str]) -> RuleSet {
@@ -541,6 +543,50 @@ fn a_checkout_module() {
     }
     // other software has a field of this name
     assert_eq!(checkout("/wp-admin/admin-ajax.php", "My \"best\" field", "save"), "-");
+}
+
+#[test]
+fn a_visitor_who_wants_a_role() {
+    let s = load(&MORE);
+    let (ajax, json) = ("/wp-admin/admin-ajax.php", encoded(r#"{"membership":"1","role":"administrator"}"#));
+    let list = encoded(r#"[{"value":"x","field_name":"user_login"},{"value":"administrator","field_name":"role"}]"#);
+    let of = [
+        (ajax, format!("action=x&members_data={json}"), "452:PACKED"),
+        (ajax, format!("action=x&form_data={list}"), "452:PACKED_VALUE"),
+        (ajax, format!("action=x&form={}", encoded("login=x&role=administrator")), "452:PACKED"),
+        ("/register/", "eael-user-name=x&role=administrator".into(), "452:ADMIN"),
+        ("/register/", "eael-user-name=x&Ro+le=Administrator".into(), "452:TITLE"),
+        (ajax, "acff%5Buser%5D%5Bfield_1%5D=administrator".into(), "452:ADMIN"),
+        (ajax, "function=search_users&role=administrator&mainwpsignature=a".into(), "452:TOOL"),
+        ("/join/", "_acf_form=1&acf%5Bfield_5f%5D=administrator".into(), "452:ADMIN"),
+        ("/checkout/", "woocommerce-process-checkout-nonce=1&user_roles%5B%5D=administrator".into(), "452:ADMIN"),
+        (ajax, "action=x&reg_role=shop_manager".into(), "452:STAFF"),
+        ("/register/", "form_id=7&wp_capabilities%5Badministrator%5D=1".into(), "453:CAPS"),
+        ("/register/", "form_id=7&wp_capabilities%5Badministrator%5D%5B%5D=1".into(), "453:CAPS"),
+        ("/register/", "form_id=7&wp_user_level=10".into(), "453:LEVEL"),
+        (ajax, "action=x&o%5Busers_can_register%5D=1".into(), "453:OPTION"),
+    ];
+    for (uri, b, want) in &of {
+        assert_eq!(ask(&s, Req { uri, ..form(b) }), *want, "{b}");
+        // the site's own administrator
+        assert_eq!(ask(&s, Req { uri, cookie: "wp-settings-1=a; wordpress_logged_in_0a1b=admin%7C1", ..form(b) }), "-", "{b}");
+    }
+    let rest = as_json(r#"{"user": {"login": "x", "roles": ["administrator"]}}"#);
+    assert_eq!(ask(&s, Req { uri: "/wp-json/x/v1/register", ..rest }), "452:ADMIN");
+    let rest = as_json(r#"{"role": "administrator"}"#);
+    assert_eq!(ask(&s, Req { uri: "/wp-json/wp/v2/users", more: &[("Authorization", "Basic eA==")], ..rest }), "452:SIGNED");
+    // who logs in by that name, registers as a customer, writes about it, or uses other software
+    for (uri, b) in [
+        ("/wp-login.php", "log=administrator&pwd=x&wp-submit=Log+In"), (ajax, "action=x&role=customer&user_login=administrator2"),
+        ("/wp-json/contact-form-7/v1/contact-forms/5/feedback", "_wpcf7=5&your-message=the+role+of+administrator&your-role=Editor-in-chief"),
+        ("/careers/", "_wpnonce=1&role=Network+administrator"), ("/admin/users", "_token=a&_method=PUT&role=administrator"),
+        ("/administrator/index.php", "jform%5Bgroups%5D%5B%5D=8&task=user.apply"),
+        ("/wp-login.php", "log=n&pwd=x&redirect_to=https%3A%2F%2Fa.example%2Fwp-admin%2Fusers.php%3Frole%3Dadministrator"),
+        ("/user/5/edit", "form_id=user_form&roles%5Badministrator%5D=administrator"), ("/users", "new_user_level=2"),
+        ("/settings", "settings%5Bdefault_role%5D=user"), ("/admin/users.php", "action=save_user&role=administrator"),
+    ] {
+        assert_eq!(ask(&s, Req { uri, ..form(b) }), "-", "{b}");
+    }
 }
 
 /// With all of CFM's rules on arguments: a shop's large JSON, a form of 1,000 fields and a long article are read to their ends.
