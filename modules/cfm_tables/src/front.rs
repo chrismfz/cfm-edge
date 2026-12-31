@@ -127,7 +127,7 @@ const SCRIPTS: [&[u8]; 16] = [
 ];
 
 /// An extension of the path, at its end or before another dot or a slash, that a server runs. `path` in lower case.
-fn has_script(path: &[u8]) -> bool {
+pub fn has_script(path: &[u8]) -> bool {
     path.split(|&c| c == b'/').any(|part| {
         part.split(|&c| c == b'.').skip(1).any(|ext| {
             SCRIPTS.contains(&ext) || ext.strip_prefix(b"php").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))

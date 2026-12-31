@@ -508,6 +508,13 @@ variable is `on`, and only says what it would do where it is `compare`; with any
 `$cfm_flow`, `$cfm_upstream`, `$cfm_pass`, `$cfm_lua_ms` and `$cfm_micro_why` in the configuration. Give every location that has an access block of its own
 `cfm_flow off;`. `NATIVE-FLOW.md`, "Step 2".
 
+## `cfm_ask`
+
+`cfm_ask <socket> token=<file> [copies=<size>] [timeout=<time>];` (http block; off without it): how CFM's Lua has cfm-edge ask CFM's daemon about a request
+(`src/ask.rs` has the calls and what they answer, `modules/cfm_flow` what is asked). `token` is the file CFM writes for its Lua; it is looked at every
+second, and at once when the daemon refuses the token. `copies`: 8m (64k to 256m); a reload with another size begins with none. `timeout`: 300ms (10ms to 10s).
+`NATIVE-FLOW.md`, "Step 3".
+
 ## The clearance cookie (`cfm_clear`)
 
 `cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and

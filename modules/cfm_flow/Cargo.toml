@@ -1,0 +1,17 @@
+[package]
+name = "cfm-flow"
+version = "0.1.0"
+edition = "2021"
+description = "A request's way through cfm-edge, without nginx: what CFM's daemon is asked, and what it says"
+license = "MIT"
+publish = false
+
+# Run its tests with `cargo test` here.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+cfm-tables = { path = "../cfm_tables" }
+
+[profile.release]
+panic = "abort"

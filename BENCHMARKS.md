@@ -696,3 +696,18 @@ answer with its own (X1). Nine excludes, the most that a node has.
 touch moved by up to 6 %, so that is the noise. It is not slower, and that was the question.
 
 A list written again, as the daemon does every minute, is compared instead of read: 4 ms instead of 11 for 0.9 MB, in the crate's own test. A node's list has some hundred bytes.
+
+## 2026-12-31: asking the daemon, by cfm-edge itself (`cfm_ask`, NATIVE-FLOW.md step 3)
+
+`make bench-flow`, 4 cores, one worker; "before" is CFM's main of the day on the same cfm-edge, whose Lua asks. CPU a request, first quartile of 24
+batches of 60. Two or three runs each where a range is given:
+
+| Request | cfm-edge asks (`on`) | `compare` | with step 2 `on` too |
+|---|---:|---:|---:|
+| page, the daemon asked, TLS (1,550 µs) | 0 % | +4 % | -2 % |
+| page, the daemon's answer kept, TLS (1,430 to 1,520 µs) | +1 to +3 % | -3 % | 0 % |
+| page, refused by the daemon (480 to 550 µs) | -4 % | -1 % | -13 % |
+| form, 2 KB, TLS (1,670 to 1,790 µs) | 0 to +5 % | - | - |
+
+No gain, and no loss beyond the noise, whose size the form shows: +5, +2 and 0 % in three runs of the same. The time until the answer did not change either. What
+a kept answer costs was then cut a little (the parts of the question that are not in its key are no longer read for it), after these runs.

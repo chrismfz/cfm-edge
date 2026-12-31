@@ -8,10 +8,10 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
-### Changed
-- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
-
 ### Added
+- **`cfm_ask <socket> token=<file>;`: cfm-edge can ask CFM's daemon for its decision on a request itself** (NATIVE-FLOW.md, step 3), without ever waiting for it
+  in the way of other requests: it keeps connections and answers, and leaves a daemon alone that does not answer. Off without the directive. **The next CFM's config has it (compared) and
+  needs this cfm-edge**: upgrade it first.
 - **`cfm_http3 <file>;` and `cfm_alt_svc on;`: cfm-edge offers HTTP/3 itself**, for the sites on the daemon's list (NATIVE-FLOW.md, step 6). Off without the directives. **The next CFM's config has
   them and needs this cfm-edge**: upgrade it first.
 - **`cfm_flow front $mode;`: cfm-edge can take the first steps of a request itself** (NATIVE-FLOW.md, step 2): the bypass list with a site's lockdown, edge
@@ -144,6 +144,9 @@ Fixed / Hardened / Security / Removed**.
   (`edge_health`, `native-fp`); an older one ignores it. A CFM after that uses only
   the edge's (F6). `cfm_fp off;` turns it off too, and there no policy on a
   fingerprint acts any more. `cfm_native_status_v1` says `"tuple":true`.
+
+### Changed
+- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
 ### Security
 - **No Lua in the edge can read a site's private key from the certificate

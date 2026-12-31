@@ -82,7 +82,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 |---|---|---|---|
 | 1 | **Static files, and what does not run.** The Lua of the static location; the dead bypass of `cfm.lua` goes. *Built: "Step 1" below* | 48 % | - |
 | 2 | **The first steps**: the bypass list with a site's lockdown, banned clients, the node's own addresses, `/.well-known/`, user agents under an emergency rule, a fingerprint's deny. *Built, compared by default: "Step 2" below* | a few % more, and all that is refused there | - |
-| 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice | - | - |
+| 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice. *Built, compared by default: "Step 3" below* | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
 | 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header: *built, "Step 6" below*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
@@ -138,6 +138,32 @@ fingerprint's policy.
 - **A request that passes goes to the configuration's upstreams** where it has them. `ORIGIN_KEEPALIVE = 0` is theirs to follow (CFM's `cfm_origin_ka.lua`).
 - **What it was asked and could not say** (no list from the daemon, no counter for a rule that throttles) lets the request go on, and is counted (`none`).
 - `tests/cfm-conf.sh` ("first steps") asks CFM's real configuration the same 25 questions on both listeners by the three modes, and wants one answer.
+
+## Step 3: asking the daemon
+
+```nginx
+cfm_ask /run/cfm/cfm_nginx.sock token=/var/lib/cfm/lua/cfm_bridge_token.lua;                      # http block; copies=8m timeout=300ms
+map $host $cfm_ask_mode { hostnames; default compare; include /etc/cfm-edge/cfm-ask.con[f]; }      # "example.com on;"
+```
+
+What `cfm_decision.lua` does for the web: the question (`GET /nginx/decision?…`, byte for byte the same), the answer, the copies of the answers that let a
+request through, and the breaker. `modules/cfm_flow` has all of it without nginx; `modules/ngx_cfm/src/ask.rs` is the way to the daemon and back.
+
+- **Who waits**: only the request that asks. The socket is in nginx's event loop. `cfm.lua` still says when, and sleeps on a semaphore of lua-nginx-module's that
+  the answer posts; step 5 puts the native flow in its place.
+- **`compare`**: the Lua asks. Then `cfm_ask_compare_v1` makes the question natively from the same request, and says whether it is the same and whether the
+  answer would have been kept. The daemon is asked once. The log names the parameters that differ, never what is in them.
+- **`on`**: `cfm_ask_start_v1` and `cfm_ask_take_v1`. The Lua gets the daemon's text, or why there is none, and what follows is as before: `CFM_FAIL_OPEN` is its to follow.
+- **The copies** are in memory of their own (8 MB, 32,768 answers, all workers), apart from the POSTs that are kept. A key is a hash that nobody can aim at (SHA-256), over
+  what the Lua's had and whether the client came through a trusted proxy.
+- **The time is for the whole question** (300 ms), where the Lua had as much for each part of it.
+- **A connection that the daemon closed meanwhile costs nobody an answer**: the question goes out once more on a new one. The Lua let the request through then.
+- **512 connections a worker at the most.** A question over that is the Lua's to ask, and is counted (`full`); it says nothing of the daemon, so the breaker
+  does not hear of it. Step 5 needs another answer to it: a queue.
+- **The breaker** is as it was: 3 times in a row without an answer, 3 s of rest. The client policies' question (`cfm_fppolicy.lua`), still the Lua's, follows it too.
+- **The panel ports** ask by the Lua until step 7. What only tells the daemon something (a WAF hit, a solved challenge's sign of life) does too: next, with this client.
+- `tests/t/cfm_ask.t`: a daemon that hangs, dies, talks nonsense, closes; a new token; a client that leaves; 150 at once; a reload. `tests/cfm-conf.sh` ("the
+  daemon asked"): CFM's real configuration by the three modes, the same questions and the same outcome.
 
 ## Step 6: around it
 

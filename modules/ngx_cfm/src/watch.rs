@@ -42,6 +42,11 @@ pub struct Conf {
 }
 
 impl Conf {
+    /// A file that another directive names, looked at every second.
+    pub fn of(path: ngx_str_t) -> Self {
+        Conf { path, max: MAX_MIN, interval: INTERVAL_DEFAULT, ..Default::default() }
+    }
+
     pub fn configured(&self) -> bool {
         !self.path.data.is_null()
     }
@@ -144,6 +149,8 @@ pub struct Watch<T> {
     /// which of them it is from
     from: usize,
     loaded_at: i64,
+    /// how often there was something new
+    loads: u64,
 }
 
 /// A look at a file.
@@ -285,6 +292,7 @@ impl<T: Held> Watch<T> {
                 before: None,
                 from: 0,
                 loaded_at: 0,
+                loads: 0,
             }));
             (*w).ev.handler = Some(tick::<T>);
             (*w).ev.data = w as *mut c_void;
@@ -296,6 +304,16 @@ impl<T: Held> Watch<T> {
             ngx_add_timer(ptr::addr_of_mut!((*w).ev), (*w).interval + (ngx_worker as ngx_msec_t % 64));
             w
         }
+    }
+
+    /// Looks at the files now.
+    pub fn look_now(&mut self, log: *mut ngx_log_t) {
+        self.look(log);
+    }
+
+    /// How often there was something new: another number, another content.
+    pub fn loads(&self) -> u64 {
+        self.loads
     }
 
     pub fn held(&self) -> Option<&T> {
@@ -331,6 +349,7 @@ impl<T: Held> Watch<T> {
             }
             self.from = i;
             self.loaded_at = unix_secs();
+            self.loads += 1;
             let had = self.held.replace(t);
             if T::KEEPS {
                 self.before = had;
