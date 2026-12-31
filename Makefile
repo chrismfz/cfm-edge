@@ -350,6 +350,8 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cmp modules/cfm_cache/tests/cases.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache_cases.txt"
 	cmp modules/cfm_cache/tests/site_cache.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.policy"
 	cmp modules/cfm_cache/tests/site_cache.hosts "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.hosts"
+	cmp modules/cfm_cache/tests/http3.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_http3.policy"
+	cmp modules/cfm_cache/tests/http3.asks "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_http3.asks"
 	cd modules/cfm_cache && cargo test --locked --release
 	cd modules/cfm_fp && CFM_FP_LUA=1 cargo test --locked --release
 
@@ -363,7 +365,7 @@ fuzz-geo: sources ## libFuzzer + ASan on cfm_geo (the country and ASN table's ch
 	FUZZ_DIR=$(CURDIR)/modules/cfm_geo/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-table}" tools/fuzz-body.sh
 
 fuzz-cache: sources ## libFuzzer + ASan on cfm_cache (the Site Cache's rules and policies; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_cache/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-cache}" tools/fuzz-body.sh
+	FUZZ_DIR=$(CURDIR)/modules/cfm_cache/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-cache hosts}" tools/fuzz-body.sh
 
 fuzz-log: sources ## libFuzzer + ASan on cfm_log (the line reported of each request; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_log/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-line}" tools/fuzz-body.sh

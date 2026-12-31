@@ -74,6 +74,7 @@ mod flow;
 mod fp;
 mod geo;
 mod guard;
+mod http3;
 mod log;
 mod shared;
 mod status;
@@ -138,6 +139,8 @@ pub struct LocConf {
     guard: guard::Conf,
     /// `cfm_flow` (flow.rs)
     flow: flow::Conf,
+    /// `cfm_alt_svc on|off`, default off (http3.rs)
+    alt_svc: ngx_flag_t,
 }
 
 impl Default for LocConf {
@@ -147,6 +150,7 @@ impl Default for LocConf {
             max_uploads: UNSET as ngx_int_t,
             guard: guard::Conf::default(),
             flow: flow::Conf::default(),
+            alt_svc: UNSET,
         }
     }
 }
@@ -217,6 +221,7 @@ impl Merge for LocConf {
         }
         self.guard.merge(&prev.guard);
         self.flow.merge(&prev.flow);
+        http3::merge(&mut self.alt_svc, prev.alt_svc);
         Ok(())
     }
 }
@@ -237,6 +242,7 @@ impl HttpModule for Module {
         waf::ANY.store(false, Ordering::Relaxed);
         guard::ANY.store(false, Ordering::Relaxed);
         flow::ANY.store(false, Ordering::Relaxed);
+        http3::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(
             *mut ngx_http_request_t,
             *mut ngx_http_variable_value_t,
@@ -283,6 +289,15 @@ impl HttpModule for Module {
         unsafe {
             if Module::main_conf(&*cf).is_some_and(|m| m.own) {
                 certs::callback::take_over(cf);
+            }
+        }
+        if http3::ANY.load(Ordering::Relaxed) {
+            // SAFETY: as for cfm_clear_guard, below
+            unsafe {
+                if let Some(m) = Module::main_conf_mut(&*cf) {
+                    m.alt_svc = true;
+                }
+                http3::install();
             }
         }
         if guard::ANY.load(Ordering::Relaxed) {
@@ -354,7 +369,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 18] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 20] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -413,6 +428,22 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 18] = [
         set: Some(waf_excludes::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_http3"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(http3::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_alt_svc"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG) as ngx_uint_t,
+        set: Some(ngx_conf_set_flag_slot),
+        conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: core::mem::offset_of!(LocConf, alt_svc),
         post: ptr::null_mut(),
     },
     ngx_command_t {
@@ -679,6 +710,11 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     } else {
         ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_waf_excludes not started: nothing is said of what CFM excludes from its WAF");
     }
+    if let Some(m) = mcf.filter(|m| m.http3.configured() && worker) {
+        // SAFETY: a worker with its live cycle
+        unsafe { http3::init_worker(cycle, &m.http3) };
+    }
+    http3::start(mcf.is_some_and(|m| m.alt_svc), log);
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection
     unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };

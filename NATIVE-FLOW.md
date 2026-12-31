@@ -85,7 +85,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice. *Built, compared by default: "Step 3" below* | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
-| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header, the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
+| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header: *built, "Step 6" below*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
 | 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
 | 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
 
@@ -164,6 +164,14 @@ request through, and the breaker. `modules/cfm_flow` has all of it without nginx
 - **The panel ports** ask by the Lua until step 7. What only tells the daemon something (a WAF hit, a solved challenge's sign of life) does too: next, with this client.
 - `tests/t/cfm_ask.t`: a daemon that hangs, dies, talks nonsense, closes; a new token; a client that leaves; 150 at once; a reload. `tests/cfm-conf.sh` ("the
   daemon asked"): CFM's real configuration by the three modes, the same questions and the same outcome.
+
+## Step 6: around it
+
+**HTTP/3's header** (`modules/ngx_cfm/src/http3.rs`): `cfm_http3` has the daemon's list of the sites that offer it, `cfm_alt_svc on;` in the HTTPS server adds the header for them. It decides
+at once: one question with a yes or no, asked of both sides in the same words (`edge_http3.asks`), and in doubt the visitor is on HTTP/2. It touches nothing of the steps before.
+
+Still Lua, for every answer: whether a page that is fetched may be stored and which cookies go from it, and the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that
+may not. The mark is read at step 5's place, so the three move together.
 
 ## It must not get slower
 
