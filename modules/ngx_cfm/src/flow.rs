@@ -414,13 +414,13 @@ pub fn status(o: &mut String) {
             for (name, a) in all {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
             }
-            for (name, a) in GET.iter().zip(&c.get) {
-                let _ = write!(o, r#","{name}":{}"#, n(a));
-            }
-            for (name, a) in LEFT.iter().zip(&c.left_for) {
-                let _ = write!(o, r#","left_{name}":{}"#, n(a));
-            }
             if crate::middle::on() {
+                for (name, a) in GET.iter().zip(&c.get) {
+                    let _ = write!(o, r#","{name}":{}"#, n(a));
+                }
+                for (name, a) in LEFT.iter().zip(&c.left_for) {
+                    let _ = write!(o, r#","left_{name}":{}"#, n(a));
+                }
                 let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));
                 for (name, a) in MIDDLE.iter().zip(&c.middle) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));

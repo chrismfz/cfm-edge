@@ -937,6 +937,9 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
         ak_about="1 $(date +%s)"
         printf 'CFMNODE1 %s %s\n%s\n' "$ak_about" "$(printf '%s\n%s\n' "$ak_about" "$ak_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ak_rows" >"$R/lib/edge-node.policy"
         chmod 0644 "$R/lib/edge-node.policy"
+        # (the lists that a node always has)
+        tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
+        wx_put 9 "end 0"
     fi
     # (and the rest of the way is compared for all of it: $cfm_middle, step 5.3)
     echo '"~." on;' >"$R/conf/cfm-flow.conf"
@@ -1072,7 +1075,7 @@ EOF
         test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
     mid_check "the daemon asked" 100
     cp "$R/ak.conf" "$R/conf/nginx.conf"
-    rm -f "$R/conf/cfm-middle.conf" "$R/lib/edge-node.policy" "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    rm -f "$R/conf/cfm-middle.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy" "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
     fi
 fi
 
