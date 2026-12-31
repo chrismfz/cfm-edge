@@ -80,6 +80,7 @@ mod shared;
 mod status;
 mod uploads;
 mod cache;
+mod post;
 mod tables;
 mod watch;
 mod waf;
@@ -369,7 +370,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 20] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 21] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -515,6 +516,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 20] = [
         name: ngx_string!("cfm_ask"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(ask::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_post"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
+        set: Some(post::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -730,6 +739,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         unsafe {
             log::init_worker(cycle, &m.log);
             ask::init_worker(cycle, &m.ask);
+            post::init_worker(m.post);
         }
     }
     if worker {

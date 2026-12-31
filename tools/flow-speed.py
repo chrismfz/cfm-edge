@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 
 random.seed(7)
 HOST = "www.example.gr"
@@ -41,6 +42,7 @@ H = {
     "Sec-Fetch-Dest": "document", "Cookie": "a=b; wp_woocommerce_session=1234567890abcdef", "CF-Connecting-IP": "198.51.100.23",
 }
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+NEW = {"User-Agent": H["User-Agent"] + " unsolved"}  # the daemon has this one solve a challenge first
 CSS = "/wp-content/themes/shop/style.css?ver=6.9"
 # name: TLS, method, path (%d: another each time), host, more headers, body, status
 CASES = {
@@ -56,6 +58,9 @@ CASES = {
     "page, a banned client": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": BANNED}, None, 403),
     "page, refused by the daemon": (True, "GET", "/shop/?n=%d", "refused.example.gr", {}, None, 403),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),
+    "challenged form, 2 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
+    "challenged form, 300 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 17000, 303),
+    "challenged form, 2 KB, and back": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
 }
 
 
@@ -72,7 +77,7 @@ class Edge:
     def cpu(self):
         return int(open(f"/proc/{self.worker}/schedstat").read().split()[0])
 
-    def batch(self, case, n):
+    def batch(self, case, n, back=False):
         """µs of CPU, and µs until the answer, a request"""
         tls, method, path, host, more, body, status = case
         c, headers, took = self.con[tls], {**H, "Host": host, **more}, []
@@ -83,6 +88,13 @@ class Edge:
             c.request(method, path % self.n if "%d" in path else path, body, headers)
             r = c.getresponse()
             r.read()
+            if back:
+                to = urllib.parse.unquote(r.headers["Location"].split("next=", 1)[1])
+                c.request("GET", to, headers={**H, "Host": host})
+                b = c.getresponse()
+                b.read()
+                if b.status != 200:
+                    sys.exit(f"flow-speed: back with {to}: {b.status}")
             took.append(time.perf_counter() - t)
             if r.status != status:
                 sys.exit(f"flow-speed: {method} {host}{path}: {r.status}, not {status}")
@@ -101,11 +113,11 @@ def run(args):
         if only and not any(o in name for o in only):
             continue
         for e in edges.values():
-            e.batch(case, 400)
+            e.batch(case, 400, name.endswith("and back"))
         got = {n: [] for n in names}
         for _ in range(24):
             for n in random.sample(names, len(names)):
-                got[n].append(edges[n].batch(case, 60))
+                got[n].append(edges[n].batch(case, 60, name.endswith("and back")))
         first = {n: [sorted(x[i] for x in g)[len(g) // 4] for i in (0, 1)] for n, g in got.items()}
         row = [f"{first[n][0]:.0f} µs" for n in names]
         if two:

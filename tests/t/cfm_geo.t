@@ -638,7 +638,7 @@ true absent 0
         ngx.say(g.status_text())
 })
 --- response_body
-{"v":1,"geo":{"state":"off"},"fp":{"state":"on","tuple":true},"clear":{"guard":false},"tables":{"state":"off"},"cache":{"state":"off","keep":false,"hide_consent":false},"waf_excludes":{"state":"off","panics":0},"throttle":{"lost":null},"log":{"state":"off"},"uploads":null,"flow":{"static":false},"ask":{"state":"off"},"http3":{"state":"off","alt_svc":false}}
+{"v":1,"geo":{"state":"off"},"fp":{"state":"on","tuple":true},"clear":{"guard":false},"tables":{"state":"off"},"cache":{"state":"off","keep":false,"hide_consent":false},"waf_excludes":{"state":"off","panics":0},"throttle":{"lost":null},"log":{"state":"off"},"uploads":null,"flow":{"static":false},"ask":{"state":"off"},"post":{"state":"off"},"http3":{"state":"off","alt_svc":false}}
 --- no_error_log
 [error]
 

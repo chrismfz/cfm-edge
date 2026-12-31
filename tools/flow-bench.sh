@@ -10,8 +10,9 @@
 # once, so what is measured is the edge's. The time is the CPU of its worker, from /proc.
 #
 # ONLY='static;page'  only the requests with one of these in their name
-# FRONT=compare|off    who takes the first steps in the first checkout (cfm_flow front; default: on, cfm-edge itself)
-# ASK=compare|off      who asks the daemon there (cfm_ask; default: on, cfm-edge itself)
+# FRONT=compare|off    who takes the first steps in both checkouts (cfm_flow front; default: on, cfm-edge itself)
+# ASK=compare|off      who asks the daemon in both (cfm_ask; default: on, cfm-edge itself)
+# POST=compare|off     who keeps a challenged POST in the first (cfm_post; default: on, cfm-edge itself)
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -56,7 +57,7 @@ user nobody $group; worker_processes 1; pid $T/site/pid; error_log $T/site/logs/
 events { worker_connections 4096; }
 http {
   access_log off; keepalive_requests 1000000; client_max_body_size 0;
-  map \$arg_host \$said { default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}'; "~^refused" '{"clrrv":0,"ip_action":"block","vhost_action":"allow"}'; }
+  map \$arg_host\$arg_ua \$said { default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}'; "~^refused" '{"clrrv":0,"ip_action":"block","vhost_action":"allow"}'; "~unsolved" '{"clrrv":0,"ip_action":"allow","vhost_action":"challenge"}'; }
   server { listen 127.0.0.1:80; listen 127.0.0.1:443 ssl; ssl_certificate $T/pem/fullchain.pem; ssl_certificate_key $T/pem/privkey.pem;
     location / { add_header Cache-Control "max-age=600"; default_type text/css; return 200 "body{color:#123456}\n"; } }
   server { listen unix:$T/daemon.sock; default_type application/json;
@@ -80,8 +81,10 @@ edge() {
     echo "cfm_waf_rules $r/conf/cfm-waf.rules;" >"$r/conf/cfm-waf.conf"
     echo 'cfm_body on;' >"$r/conf/cfm-body.conf"
     : >"$r/conf/cfm-panel-listeners.conf"
-    [ "$1" != now ] || echo "\"~.\" ${FRONT:-on};" >"$r/conf/cfm-flow.conf"
-    [ "$1" != now ] || echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
+    echo "\"~.\" ${FRONT:-on};" >"$r/conf/cfm-flow.conf"
+    # (step 2 and 3 decide everywhere since 2026-12-31: on on both sides, where the other knows them)
+    echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
+    [ "$1" != now ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
     echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
