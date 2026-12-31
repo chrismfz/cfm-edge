@@ -55,6 +55,7 @@ CASES = {
     "/.well-known/ file": (False, "GET", "/.well-known/acme-challenge/Xy_9-AbC", HOST, {}, None, 200),
     "page, the daemon asked": (True, "GET", "/shop/?n=%d", HOST, {}, None, 200),
     "page, the daemon's answer kept": (True, "GET", "/shop/shoes/", HOST, {}, None, 200),
+    "page, no TLS, the daemon's answer kept": (False, "GET", "/shop/shoes/", HOST, {}, None, 200),
     "page, a banned client": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": BANNED}, None, 403),
     "page, refused by the daemon": (True, "GET", "/shop/?n=%d", "refused.example.gr", {}, None, 403),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),

@@ -1762,7 +1762,7 @@ fn long_lines() {
 #[test]
 fn the_budget() {
     // the rules on arguments have their own (tests/heads.rs)
-    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 340, 341, 10046, 10047, 10048, 10049, 10050].contains(id));
+    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 340, 341, 451, 10046, 10047, 10048, 10049, 10050].contains(id));
     let s = all_rules();
     // what each of them needs to run
     let all = "a=rocket_beacon&trp-edit-translation=1&action=rocket_beacon&action=trp_get_translations_regular&string_ids=&eval=___&sneeit_=&routestring=ajax/render/x&\

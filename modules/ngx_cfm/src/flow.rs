@@ -518,7 +518,7 @@ unsafe fn origin<'a>(r: *mut ngx_http_request_t) -> Option<&'a [u8]> {
     // SAFETY: as above
     unsafe {
         let tls = var(r, "scheme") == b"https";
-        if var(r, "cfm_origin_ka_conf") == b"1" && var(r, "cfm_ws_upgrade") != b"websocket" {
+        if var(r, "cfm_origin_conf") == b"1" && var(r, "cfm_ws_upgrade") != b"websocket" {
             return Some(if tls { b"https://cfm_origin_https" } else { b"http://cfm_origin_http" });
         }
         let to = match var(r, "server_addr") {

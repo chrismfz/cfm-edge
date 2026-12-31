@@ -204,6 +204,8 @@ pub struct MainConf {
     pub guard: bool,
     /// and `cfm_alt_svc on` (http3.rs), the same way
     pub alt_svc: bool,
+    /// the upstreams with a `cfm_origin` (origin.rs), looked at once more when all is read
+    pub origins: Vec<*mut ngx::ffi::ngx_http_upstream_srv_conf_t>,
 }
 
 impl Default for MainConf {
@@ -245,6 +247,7 @@ impl Default for MainConf {
             fp: -1,
             guard: false,
             alt_svc: false,
+            origins: Vec::new(),
         }
     }
 }
