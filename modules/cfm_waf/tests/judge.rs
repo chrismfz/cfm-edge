@@ -9,7 +9,7 @@
 //! and by pairs, then by threes of those that look at each other, then at random. A last
 //! test plants mistakes in the rules file and wants each of them found.
 use cfm_waf::json::{self, Value};
-use cfm_waf::judge::{evidence_text, high_risk, After, Case, Host, Judge, Mode, Names, Node, Recorded, Verdict};
+use cfm_waf::judge::{evidence_text, high_risk, After, Case, Host, Judge, Mode, Names, Node, Recorded, Site, Verdict, LATE};
 use cfm_waf::{escape, Asked, Hit};
 use lua::Gen;
 use std::collections::{BTreeSet, HashSet};
@@ -323,12 +323,13 @@ impl Asks {
             request_nr: &self.nr,
             body: &body_hits,
             body_nr,
-            skip: &self.skip.iter().copied().collect(),
+            site: &Site::read(&self.skip),
             critical_only: self.critical,
             node: &node,
         };
         let v = judge.judge(&case, &mut host);
         never_less_when_it_falls_over(judge, &case, &v);
+        with_modes_of_its_own(judge, &case, &v, &self.skip, &|| Answers { of: self, longer: page.longer(), asked: Vec::new() });
         let one = |r: &cfm_waf::judge::Recorded| {
             let mut s = format!("{} {} {} ", r.id, r.action.name(), r.ttl);
             for c in &r.reason {
@@ -377,11 +378,67 @@ fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
         let mut left = v.hits.iter().filter(|h| ![501, 502, 512, 614].contains(&h.id));
         assert!(left.clone().all(|h| h.action <= said.max(Mode::Logonly)), "{:?} {v:?} {instead:?}", case.request);
         let of = |h: &Recorded| match h.action {
+            Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if h.was.is_some() => Mode::Logonly,
             Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if high_risk(&h.reason) => after.high_risk,
             Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick => after.challenge,
             m => m,
         };
         assert!(left.all(|h| of(h) <= for_cleared.max(Mode::Logonly)), "{:?} {v:?} {cleared:?}", case.request);
+    }
+}
+
+/// The same request on a site that sets what a rule does there: each rule that hit, each mode, and all of them
+/// only to log.
+fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: &[u32], answers: &dyn Fn() -> Answers<'a>) {
+    let after = After { challenge: Mode::Logonly, high_risk: Mode::Block };
+    let ask = |more: &[u32], excluded: &[u32]| {
+        let site = Site::read(&[excluded, more].concat());
+        let case = Case { site: &site, ..*case };
+        let mut host = answers();
+        let new = judge.judge(&case, &mut host);
+        never_less_when_it_falls_over(judge, &case, &new);
+        let counted = |q: &&String| q.starts_with("over:") || *q == "as_post";
+        let asked: Vec<&String> = host.asked.iter().filter(counted).collect();
+        assert_eq!(asked.len(), asked.iter().collect::<HashSet<_>>().len(), "asked twice: {asked:?}");
+        (judge.cleared(&new, after), new)
+    };
+    // a rule that bans stands in front (`LATE`); 201's block is a refusal alone, wherever it stands
+    let bans = |id: u32| !judge.held(id) && id != 201 && judge.order().any(|(pos, i)| i == id && pos < LATE);
+    let ids: BTreeSet<u32> = case.request.iter().chain(case.body).map(|h| h.id).collect();
+
+    let (cleared, new) = ask(&[Site::entry(0, Mode::Logonly)], excluded);
+    assert!(new.hits.iter().all(|h| h.action == Mode::Logonly && h.was.is_some()), "{new:?}");
+    assert!(cleared.is_none_or(|c| c.action == Mode::Logonly));
+    for h in &v.hits {
+        let same = new.hits.iter().find(|n| (n.id, &n.reason) == (h.id, &h.reason));
+        assert_eq!(same.map(|n| n.was), Some(Some(h.action)), "{h:?} {v:?} {new:?}");
+    }
+    // (512 counts what 511 lets go, here as where it is excluded)
+    for id in ids.iter().copied().filter(|id| *id != 511 && !excluded.contains(id)) {
+        for mode in [Mode::Logonly, Mode::ChallengeV2, Mode::Block] {
+            let (cleared, new) = ask(&[Site::entry(id, mode)], excluded);
+            assert!(new.hits.iter().all(|h| h.was.is_some() == (h.id == id) && (h.id != id || h.action <= mode)), "{id} {mode:?} {new:?}");
+            let was = v.hits.iter().filter(|h| h.id == id).map(|h| h.action).max();
+            // what it does less hides nothing of the others
+            if mode < Mode::Block && was.is_some_and(|w| mode <= w) {
+                // (614 speaks for rules that would act: not for one that only logs here)
+                for h in v.hits.iter().filter(|h| h.id != id && h.id != 614) {
+                    let still = |n: &&Recorded| n.id == h.id && (n.reason == h.reason || h.id == 448);
+                    assert!(new.hits.iter().any(|n| still(&n)), "{id} {mode:?}: {h:?} is gone: {v:?} {new:?}");
+                }
+            }
+            // a block that is the site's alone never takes the place of one that bans
+            if let (Some(h), Some(n)) = (v.headline().filter(|h| h.action == Mode::Block && h.id != id && bans(h.id)), new.headline()) {
+                assert!(!n.raised(), "{id} {mode:?}: {h:?} {v:?} {new:?}");
+            }
+            // who solved the site's challenge is through, but for what another rule says
+            if let (Some(c), Some(h)) = (cleared, new.headline()) {
+                let alone = new.hits.iter().all(|h| h.was.is_some() || h.action == Mode::Logonly);
+                if h.was.is_some() && h.action == Mode::ChallengeV2 && alone {
+                    assert_eq!((c.action, c.converted), (Mode::Logonly, true));
+                }
+            }
+        }
     }
 }
 
@@ -875,7 +932,7 @@ fn many_headers() {
         let rules = r#"[{"id": 330, "mode": "block", "tags": ["WAF_XSS_BODY"], "phase": "request"}]"#;
         let judge = Judge::read(&json::parse(rules.as_bytes(), json::Limits::default()).unwrap());
         let hit = Asks::found(&One { id: 330, tag: "X", value: b"", number: 0, body: false, key: None, past: false });
-        let (skip, node) = (HashSet::new(), Node::default());
+        let (site, node) = (Site::default(), Node::default());
         let of = Asks::default();
         let case = Case {
             asked: &asked,
@@ -884,7 +941,7 @@ fn many_headers() {
             request_nr: &[],
             body: &[],
             body_nr: &[],
-            skip: &skip,
+            site: &site,
             critical_only: false,
             node: &node,
         };
@@ -1139,7 +1196,7 @@ fn a_body_of_another_method() {
             request_nr: &[],
             body: &[],
             body_nr: &[],
-            skip: &c.skip.iter().copied().collect(),
+            site: &Site::read(&c.skip),
             critical_only: c.critical,
             node: &node,
         };
@@ -1169,6 +1226,77 @@ fn a_body_of_another_method() {
     }
 }
 
+/// What a site that sets a rule's mode gets, in words. (Every pair of rules and every page: `with_modes_of_its_own`.)
+#[test]
+fn a_site_of_its_own() {
+    let rule = |id: u32, mode: &str, family: &str, more: &str| {
+        format!(r#"{{"id": {id}, "mode": "{mode}", "phase": "request", "tags": ["{family}"], "cfm": {{"pos": {id}}}{more}}}"#)
+    };
+    let file = [
+        rule(104, "block", "WAF_SECRET_FILE", ""),
+        rule(302, "challenge_v2", "WAF_XSS", r#", "modes": {"SURE": "block", "SOFT": "logonly"}"#),
+        rule(322, "challenge_v2", "WAF_RCE", ""),
+        rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(612, "logonly", "WAF_FETCH_METADATA", ""),
+        rule(614, "challenge_v2", "WAF_UNREAD", ""),
+        rule(701, "disabled", "WAF_SSRF", ""),
+    ];
+    let judge = Judge::read(&json::parse(format!("[{}]", file.join(",")).as_bytes(), json::Limits::default()).unwrap());
+    let ask = |hits: &[(u32, &'static str)], set: &[(u32, Mode)]| {
+        let hits: Vec<Hit> = hits.iter().map(|(id, tag)| Asks::found(&One { id: *id, tag, value: b"104", number: 1, body: false, key: None, past: false })).collect();
+        let site = Site::read(&set.iter().map(|(id, m)| Site::entry(*id, *m)).collect::<Vec<_>>());
+        let case = Case {
+            asked: &Asked { client: Some(b"203.0.113.5"), peer: Some(b"203.0.113.5"), ..Asked::default() },
+            names: Names::default(),
+            request: &hits,
+            request_nr: &[104],
+            body: &[],
+            body_nr: &[],
+            site: &site,
+            critical_only: false,
+            node: &Node::default(),
+        };
+        let of = Asks { over: true, ..Asks::default() };
+        let v = judge.judge(&case, &mut Answers { of: &of, longer: false, asked: Vec::new() });
+        let cleared = judge.cleared(&v, After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        let one = |h: &Recorded| format!("{}:{}{}", h.id, h.action.name(), h.was.map_or(String::new(), |w| format!("<{}", w.name())));
+        let hits: Vec<String> = v.hits.iter().map(one).collect();
+        let head = v.headline().map_or(0, |h| h.id);
+        format!("{} | {head}, then {}", hits.join(" "), cleared.map_or("-".into(), |c| format!("{}:{}", v.hits[c.head].id, c.action.name())))
+    };
+    use Mode::{Block, ChallengeClick, ChallengeV2, Disabled, Logonly};
+    // it logs, and says what it would have done; the others go on
+    assert_eq!(ask(&[(104, "X"), (302, "X")], &[(104, Logonly)]), "104:logonly<block 302:challenge_v2 | 302, then 302:logonly");
+    // a challenge of the site's is over once it is solved, of a family of high risk too
+    assert_eq!(ask(&[(322, "X")], &[]), "322:challenge_v2 | 322, then 322:block");
+    assert_eq!(ask(&[(322, "X")], &[(322, ChallengeV2)]), "322:challenge_v2<challenge_v2 | 322, then 322:logonly");
+    assert_eq!(ask(&[(302, "X"), (322, "X")], &[(302, ChallengeClick)]), "302:challenge_click<challenge_v2 322:challenge_v2 | 302, then 322:block");
+    // a refusal of the site's, behind one that bans
+    assert_eq!(ask(&[(302, "X")], &[(302, Block)]), "302:block<challenge_v2 | 302, then 302:block");
+    assert_eq!(ask(&[(302, "X"), (104, "X")], &[(302, Block)]), "104:block | 104, then 104:block");
+    assert_eq!(ask(&[(612, "X"), (322, "X")], &[(612, Block)]), "322:challenge_v2 612:block<logonly | 612, then 322:block");
+    // the most a rule does there, whatever a tag of it does; a tag that only logs goes on doing so
+    assert_eq!(ask(&[(302, "SURE")], &[(302, ChallengeV2)]), "302:challenge_v2<block | 302, then 302:logonly");
+    assert_eq!(ask(&[(302, "SOFT")], &[(302, Block)]), "302:logonly<logonly | 302, then 302:logonly");
+    // a login over its limit: the node's most is not the site's
+    assert_eq!(ask(&[(501, "WP")], &[(501, Block)]), "501:block<challenge_v2 | 501, then 501:block");
+    // what is off in the file stays off, and what is excluded says nothing
+    assert_eq!(ask(&[(701, "X")], &[(701, Block)]), " | 0, then -");
+    assert_eq!(ask(&[(104, "X")], &[(104, Disabled)]), " | 0, then -");
+    // all of them only log, 614 too, but the one that is named; behind 104's block the others would not have been asked
+    assert_eq!(ask(&[(104, "X"), (302, "X"), (614, "BUDGET")], &[(0, Logonly)]), "104:logonly<block 302:logonly<disabled 614:logonly<disabled | 104, then 104:logonly");
+    assert_eq!(ask(&[(104, "X"), (302, "X")], &[(0, Logonly), (104, Block)]), "104:block<block | 104, then 104:block");
+    // where all only log, what would have done the most heads it, before what only ever logs
+    assert_eq!(ask(&[(612, "X"), (302, "X"), (322, "X")], &[(0, Logonly)]), "302:logonly<challenge_v2 322:logonly<challenge_v2 612:logonly<logonly | 302, then 302:logonly");
+    assert_eq!(ask(&[(302, "X"), (104, "X")], &[(302, Logonly), (104, Logonly)]), "104:logonly<block 302:logonly<disabled | 104, then 104:logonly");
+    assert_eq!(ask(&[(302, "SOFT"), (322, "X")], &[(322, Logonly)]), "302:logonly 322:logonly<challenge_v2 | 322, then 322:logonly");
+    // 614 does not speak for a rule that only logs here
+    assert_eq!(ask(&[(614, "BUDGET")], &[(104, Logonly)]), " | 0, then -");
+    // no such number: nothing changes
+    assert_eq!(ask(&[(104, "X")], &[(0, Block)]), "104:block | 104, then 104:block");
+    assert_eq!(Site::read(&[104 | 9 << 16, 0, 1 << 20]), Site::default());
+}
+
 /// What the judge says when it could not judge, and which rules it says could not say.
 #[test]
 fn when_it_falls_over() {
@@ -1196,7 +1324,7 @@ fn when_it_falls_over() {
             request_nr: &[],
             body,
             body_nr: &[],
-            skip: &skip.iter().copied().collect(),
+            site: &Site::read(skip),
             critical_only,
             node,
         };
@@ -1232,7 +1360,7 @@ fn when_it_falls_over() {
 
     // the rules could not even be asked: 614's own, as the node and the vhost have it
     let nothing = |judge: &Judge, node: &Node, skip: &[u32]| {
-        let (v, cleared) = judge.nothing_said(node, &skip.iter().copied().collect(), After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        let (v, cleared) = judge.nothing_said(node, &Site::read(skip), After { challenge: Mode::Logonly, high_risk: Mode::Block });
         v.headline().zip(cleared).map(|(h, c)| (h.id, String::from_utf8_lossy(&h.reason).into_owned(), h.action.name(), h.ttl, c.action.name(), c.converted))
     };
     let said = |action, ttl, cleared, turned| Some((614, "WAF_UNREAD:ENGINE".to_string(), action, ttl, cleared, turned));

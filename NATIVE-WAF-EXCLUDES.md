@@ -67,7 +67,7 @@ parts of any number; and what is wrong with one file must not cost the other.
 
 ```text
 CFMEXCL1 <content number> <written, Unix seconds> <SHA-256>
-e <host|path> <all|critical|rules> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value>
+e <host|path> <all|critical|rules|a mode> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value>
 r <a rule's number, for the entry above>
 s <a host it is for, or a pattern>
 c <a country it is for>
@@ -126,6 +126,35 @@ function in `ngx_cfm`. In CFM, `internal/webdetector/edge_excludes.go` writes th
 
 Entries are found by the host's name and its parents, a path's by the sites it is for or else by its first folder, not one after the other: what site owners write costs
 a request the same with 2,000 of them as with 9 (under 0.2 µs). Only patterns and paths for every host, the operator's, are gone through. The daemon's writer for the site cache's file (number, spare, one put back from a backup) becomes a shared piece.
+
+## Another mode
+
+Since 2026-12-31 (engine 24). An exclude is all or nothing: while it is there nobody learns whether it is still needed, and a site that
+needs a rule to do *less* had to do without it. So an entry can also say **what the rule does there**: `logonly`, `challenge_v2`,
+`challenge_click` or `block` instead of `rules`. `logonly` without a rule is for all of them: the site's WAF looks and stops nobody.
+
+**What counts where two entries say another thing of one rule:** the one on a path before the one on a host. Of two of the same kind the one
+that does less. One for all rules says nothing of a rule that is named, unless it alone is on the path. The whole WAF switched off is still
+before everything, and `critical` leaves only the kept families, whatever their mode.
+
+**What must hold** (`tests/judge.rs`: every pair of rules, and the fuzzer):
+
+- **A mode is the most the rule does there**, whatever a tag of it does elsewhere. A tag that only logs goes on doing so: a rule set to
+  `block` refuses what it is sure of.
+- **Doing less hides nothing.** What the other rules say of the request is the same as before.
+- **`block` that was none refuses there, and bans nobody**: a mistake on one site must not cost a visitor the whole node. It waits behind the
+  blocks that ban, as a held one does, and carries what it was (`was`), by which CFM keeps it from its firewall.
+- **A challenge that the site set is over once it is solved**, of a high-risk family too. Another hit on the request that is not the site's
+  is what it was.
+- **What a node or the rules file switched off, no site switches on.**
+- **In doubt the rule does what it does elsewhere**: an older cfm-edge leaves such an entry out, for it does not know the word.
+
+**What it would have done** is not guessed: where a site has a mode of its own, the judge is asked twice, first as if it had none. Every hit
+of such a rule says what it did there, or that it would have said nothing because another rule's block stands before it. The questions
+that count (a login, a second look at the body) are asked once for both. A site without modes is judged once, as before.
+
+`cfm_waf_excluded_v1` hands them over in `ids`: the rule in the lower 16 bits, what it does above them (0: it does not count), and the number
+0 for all rules not named; `cfm_waf_decide_v1` takes them the same way in `skip`. CFM's Lua passes them on unread, so one from before does too.
 
 ## How it is proven
 

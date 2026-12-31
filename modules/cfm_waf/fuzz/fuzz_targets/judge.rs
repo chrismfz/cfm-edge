@@ -4,7 +4,8 @@
 // - the headline is the strongest that was recorded (but for 614's exception), and a block
 //   is never behind anything;
 // - nothing of an excluded rule is recorded, nor what a site's owner switched off;
-// - nobody is counted twice.
+// - nobody is counted twice;
+// - a rule does no more than its site says, a hit says so, and where all of a site only log, every hit is there still;
 // - who has solved a challenge gets none, and what was refused stays refused;
 // - what stands in for a verdict is one hit of 614's, and none where every rule is excluded;
 // - a rule that could not say is said to be one only if it could not;
@@ -12,7 +13,7 @@
 //   not say has a hit.
 // The first five pieces, `\xff` between them, are the page; then 5 bytes a hit.
 use cfm_waf::json::{self, Limits};
-use cfm_waf::judge::{After, Case, Host, Judge, Line, Mode, Names, Node};
+use cfm_waf::judge::{After, Case, Host, Judge, Line, Mode, Names, Node, Site};
 use cfm_waf::{Asked, Hit};
 use libfuzzer_sys::fuzz_target;
 use std::collections::HashSet;
@@ -133,6 +134,15 @@ fuzz_target!(|data: &[u8]| {
         ..Node::default()
     };
     let critical_only = flags & 32 == 32;
+    // some of the hits' rules with a mode of the site's, and now and then all of them
+    let set: Vec<(u32, Mode)> = request.iter().chain(&body).filter(|h| h.offset % 3 == 1 && !skip.contains(&h.id)).map(|h| (h.id, MODES[1 + h.offset % 5])).collect();
+    let set: std::collections::HashMap<u32, Mode> = set.into_iter().collect();
+    let mut list: Vec<u32> = skip.iter().copied().chain(set.iter().map(|(id, m)| Site::entry(*id, *m))).collect();
+    let all_log = moded % 8 == 7;
+    if all_log {
+        list.push(Site::entry(0, Mode::Logonly));
+    }
+    let site = Site::read(&list);
     let case = Case {
         asked: &asked,
         names: Names { panel: flags & 64 == 64, webdisk: flags & 128 == 128 },
@@ -140,11 +150,21 @@ fuzz_target!(|data: &[u8]| {
         request_nr: &[301, 402],
         body: &body,
         body_nr: &[404],
-        skip: &skip,
+        site: &site,
         critical_only,
         node: &node,
     };
-    let v = judge().judge(&case, &mut Caller { bits: *bits, counted: HashSet::new(), wide });
+    let caller = || Caller { bits: *bits, counted: HashSet::new(), wide: wide.clone() };
+    let v = judge().judge(&case, &mut caller());
+    for h in &v.hits {
+        let most = set.get(&h.id).copied().or(all_log.then_some(Mode::Logonly));
+        assert!(h.was.is_some() == most.is_some() && h.action <= most.unwrap_or(Mode::Block), "{h:?} {most:?}");
+    }
+    let plain: Vec<u32> = skip.iter().copied().collect();
+    let was = judge().judge(&Case { site: &Site::read(&plain), ..case }, &mut caller());
+    let quiet = judge().judge(&Case { site: &Site::read(&[&plain[..], &[Site::entry(0, Mode::Logonly)]].concat()), ..case }, &mut caller());
+    assert!(quiet.hits.iter().all(|h| h.action == Mode::Logonly));
+    assert!(was.hits.iter().all(|h| h.was.is_none() && quiet.hits.iter().any(|q| q.id == h.id && q.reason == h.reason && q.was == Some(h.action))), "{was:?} {quiet:?}");
     let after = After { challenge: MODES[usize::from(*moded) % 6], high_risk: MODES[usize::from(*bits) % 6] };
     let (instead, stands) = judge().strongest(&case, after);
     assert!(instead.hits.len() < 2 && instead.hits.iter().all(|h| h.id == 614 && h.action != Mode::Disabled));

@@ -3,6 +3,7 @@
 // that is there is one of its lines', and a question about anything is answered. What precedes the
 // first 0 byte is asked about (a host, a path), the rest is the rows. What is plain says every letter of the path.
 use cfm_waf::excludes::{Client, Excludes, Said, plain};
+use cfm_waf::judge::{Mode, Site};
 use cfm_waf::sha256;
 use libfuzzer_sys::fuzz_target;
 
@@ -27,7 +28,10 @@ fuzz_target!(|data: &[u8]| {
     let cut = asked.iter().position(|b| *b == b'/').unwrap_or(asked.len());
     let (host, path) = asked.split_at(cut);
     if let Said::Runs { rules, .. } = x.ask(host, path, true, 1_800_000_000, &mut Who) {
-        assert!(rules.windows(2).all(|w| w[0] < w[1]));
+        assert!(rules.windows(2).all(|w| w[0].0 < w[1].0));
+        let l: Vec<u32> = rules.iter().map(|(id, m)| Site::entry(*id, *m)).collect();
+        assert!(l.iter().zip(&rules).all(|(v, (id, m))| (v & 0xffff, v >> 16) == (*id, *m as u32)));
+        assert!(rules.iter().all(|(id, m)| *id > 0 || *m == Mode::Logonly));
     }
     if let Some(at) = path.iter().position(|b| *b == b' ') {
         let (target, path) = (&path[..at], &path[at + 1..]);

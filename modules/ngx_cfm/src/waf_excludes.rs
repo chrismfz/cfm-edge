@@ -18,7 +18,9 @@
 //!     uint32_t n;           /* how many ids */
 //!     uint32_t reserved;    /* 0 */
 //!     uint64_t seq;         /* the content number of the list this is from */
-//!     uint32_t ids[2048];   /* rules that do not count, ascending */
+//!     uint32_t ids[2048];   /* rules, ascending, each in 16 bits, and above them what it does here: 0: it does not
+//!                              count; else a mode, as cfm_waf_decide_v1's `action` has it (engine 24). The number
+//!                              0 is for all rules that are not named */
 //! } cfm_waf_excluded_t;
 //! int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
 //! ```
@@ -36,6 +38,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cfm_waf::excludes::{Client, Excludes, Said, plain};
+use cfm_waf::judge::Site;
 use ngx::ffi::{NGX_LOG_CRIT, ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_http_request_t, ngx_time};
 use ngx::ngx_log_error;
 
@@ -97,7 +100,7 @@ impl Held for Excludes {
     }
 
     fn counts(&self, o: &mut String) {
-        for (name, n) in ["all", "critical", "rules", "left_out"].iter().zip(self.counts()) {
+        for (name, n) in ["all", "critical", "rules", "modes", "left_out"].iter().zip(self.counts()) {
             let _ = write!(o, r#","{name}":{n}"#);
         }
     }
@@ -197,8 +200,8 @@ pub unsafe extern "C" fn cfm_waf_excluded_v1(r: *mut c_void, input: *const In, o
             Ok(Said::Runs { critical, rules }) => {
                 out.critical = critical.into();
                 out.n = rules.len() as u32;
-                for (to, id) in out.ids.iter_mut().zip(rules) {
-                    *to = id;
+                for (to, (id, mode)) in out.ids.iter_mut().zip(rules) {
+                    *to = Site::entry(id, mode);
                 }
                 0
             }
