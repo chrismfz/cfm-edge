@@ -25,13 +25,14 @@ $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 our $TOKEN = "0123456789abcdef0123456789abcdef";
 sub file { my ($magic, $rows) = @_; my $about = "1 1700000000"; "$magic $about " . sha256_hex("$about\n$rows") . "\n$rows" }
 # tests/front.bin with a list of denies: 203.0.113.66
-our $TABLES = do { local (@ARGV, $/) = ("$FindBin::Bin/../front.bin"); binmode ARGV; my $b = <>;
-    substr($b, 105, 1) = "\x02"; substr($b, 72 + 32 + 16, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("VV", 0xCB007142, 0);
+our $TABLES = do { local (@ARGV, $/) = ("$FindBin::Bin/../front.bin"); my $b = <>;
+    substr($b, 105, 1) = "\x02"; substr($b, 72 + 32 + 24, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("VVCx3", 0xCB007142, 0, 32);
     substr($b, 16, 8) = pack("Q<", length $b); substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b };
 sub node { my ($more) = @_; my @l = ("s cookie_refresh 1", "s cookie_life 3600", "s origin_keepalive 1", "s cadence 0", "s policies 1", "s site_cache 1", "s micro_cache 1", "t 203.0.113.77", @{$more // []});
     file("CFMNODE1", join("", map { "$_\n" } @l) . "end " . @l . "\n") }
-our $RULES = '{"version": 1, "engine_min": 1, "window": 32768, "rules": [{"id": 301, "tag": "T301", "tags": ["WAF_SQLI"], "phase": "request", "rev": 1, "engine_min": 1, '
-    . '"where": [{"t": "query"}], "tf": ["lowercase"], "match": [{"op": "pm", "v": ["union"]}], "judge": {"pos": 20, "say": "WAF_SQLI"}, "mode": "block"}]}';
+sub rule { my ($id, $word, $mode, $family, $pos) = @_; qq({"id": $id, "tag": "T$id", "mode": "$mode", "tags": ["$family"], "cfm": {"pos": $pos}, "phase": "request", )
+    . qq("where": [{"t": "query"}], "match": [{"op": "pm", "v": ["$word"]}]}) }
+our $RULES = '{"version": 1, "window": 32768, "rules": [' . rule(501, "login", "challenge_v2", "WAF_AUTH_BURST", 40) . ", " . rule(301, "union", "block", "WAF_SQLI", 60) . "]}";
 our @FILES = (["t.bin", $TABLES], ["n", node()], ["x", file("CFMEXCL1", "end 0\n")], ["c", file("CFMCACHE1", "h pages.example 1 0 60 0\nend 1\n")],
     ["token.lua", "return \"$TOKEN\"\n"], ["rules.json", $RULES]);
 
@@ -41,12 +42,12 @@ our $HTTP = q{
     cfm_tables $TEST_NGINX_HTML_DIR/t.bin;
     cfm_node $TEST_NGINX_HTML_DIR/n;
     cfm_waf_excludes $TEST_NGINX_HTML_DIR/x;
-    cfm_cache $TEST_NGINX_HTML_DIR/c;
+    cfm_cache_policy $TEST_NGINX_HTML_DIR/c;
     cfm_waf_rules $TEST_NGINX_HTML_DIR/rules.json;
     cfm_throttle on;
     cfm_ask $TEST_NGINX_HTML_DIR/d.sock token=$TEST_NGINX_HTML_DIR/token.lua copies=64k timeout=300ms;
     map $http_x_front $front { default on; }
-    map $http_x_mode $middle { default on; compare compare; }
+    map $http_x_mode $middle { default on; compare compare; off off; }
     cfm_middle $middle;
     map $http_upgrade $cfm_ws_upgrade { default ""; websocket websocket; }
     init_worker_by_lua_block {
@@ -70,7 +71,7 @@ our $SERVER = q{
     set $cfm_upstream "cfm_apache"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why ""; set $cfm_flow ""; set $cfm_origin_ka_conf "1"; set $cfm_middle "";
     set $cfm_cache_skip "1"; set $cfm_cache_gen "0"; set $cfm_force_challenge ""; set $cfm_body_buffered "1";
     cfm_flow front $front;
-    add_header X-Vars "$cfm_upstream $cfm_pass" always;
+    add_header X-Vars "[$cfm_upstream] $cfm_pass." always;
     access_by_lua_block { ngx.header["X-Lua"] = "ran" }
     location / { content_by_lua_block { ngx.say("page") } }
     location /forced { set $cfm_force_challenge 1; content_by_lua_block { ngx.say("page") } }
@@ -101,10 +102,10 @@ __DATA__
 --- error_code eval
 [200, 200, 200, 403, 403, 200, 200, 200, 200, 429, 403, 200]
 --- response_headers eval
-[("!X-Lua\nX-CFM-Action: allow\nX-Vars: cfm_apache http://cfm_origin_http\n!Set-Cookie") x 3, "!X-Lua\nX-CFM-Action: block\nX-Vars: cfm_block \nCache-Control: private, no-store",
- "X-CFM-Action: block\nX-Vars: cfm_block_rule ", "!X-Lua\nX-CFM-Action: challenge\nX-Vars: cfm_challenge http://cfm_challenge\n!Cache-Control",
- "!X-Lua\nX-CFM-Action: challenge_forced\nX-Vars: cfm_challenge http://cfm_challenge\nCache-Control: no-store",
- ("!X-Lua\nX-CFM-Action: allow") x 2, "!X-Lua\nX-CFM-Action: throttle\nX-Vars: cfm_apache -", "!X-Lua\nX-CFM-Action: block\nX-Vars: cfm_block_policy ", "!X-None"]
+[("!X-Lua\nX-CFM-Action: allow\nX-Vars: [cfm_apache] http://cfm_origin_http.\n!Set-Cookie") x 3, "!X-Lua\nX-CFM-Action: block\nX-Vars: [cfm_block] .\nCache-Control: private, no-store",
+ "X-CFM-Action: block\nX-Vars: [cfm_block_rule] .", "!X-Lua\nX-CFM-Action: challenge\nX-Vars: [cfm_challenge] http://cfm_challenge.\n!Cache-Control",
+ "!X-Lua\nX-CFM-Action: challenge_forced\nX-Vars: [cfm_challenge] http://cfm_challenge.\nCache-Control: no-store",
+ ("!X-Lua\nX-CFM-Action: allow") x 2, "!X-Lua\nX-CFM-Action: throttle\nX-Vars: [cfm_apache] -.", "!X-Lua\nX-CFM-Action: block\nX-Vars: [cfm_block_policy] .", "!X-None"]
 --- response_body_like eval
 ["page", "page", "^\$", "403", "403", "page", "page", "page", "page", "429", "403", qr/^5 2 4 0 0 asked=8$/]
 --- no_error_log
@@ -161,6 +162,51 @@ $main::SERVER . q{
 [("X-Lua: ran\n!X-CFM-Action") x 8, "!X-None"]
 --- response_body eval
 [("page\n") x 8, "0 0 0 0 0 asked=0\n"]
+
+
+
+=== TEST 4: a hit of the WAF
+--- http_config eval
+$main::HTTP . q{
+    init_by_lua_block {
+        local ffi, base = require "ffi", require "resty.core.base"
+        ffi.cdef [[
+            typedef struct { const unsigned char *data; size_t len; } str_t;
+            typedef struct { uint32_t size, max_headers; str_t method, uri, raw_uri, query, host, cookie, body; size_t body_budget; uint32_t body_flags, reserved; size_t body_read;
+                str_t client, peer, facts; uint32_t client_flags, reserved2; } in_t;
+            typedef struct { uint32_t id, action, ttl, was; str_t reason; } ruling_t;
+            typedef struct { uint32_t size, flags; str_t line; const uint32_t *skip; size_t skips; str_t count_as; size_t wide; uint32_t after_challenge, after_high_risk; } how_t;
+            typedef struct { uint32_t size, hits, notes, silents, head, cleared, cleared_head, turned, uncounted, failed; const ruling_t *hit; const void *note; const uint32_t *silent; } out_t;
+            int cfm_waf_decide_v1(void *r, const in_t *in, const how_t *how, out_t *out);
+        ]]
+        local function give(to, s) to.data, to.len = ffi.cast("const unsigned char *", s), #s end
+        local keep
+        -- as cfm.lua: the same question
+        function decide()
+            local i, h, o = ffi.new("in_t"), ffi.new("how_t"), ffi.new("out_t")
+            i.size, h.size, o.size = ffi.sizeof(i), ffi.sizeof(h), ffi.sizeof(o)
+            keep = { "GET", ngx.var.uri, ngx.var.request_uri, ngx.var.args or "", ngx.var.host, ngx.var.remote_addr }
+            i.max_headers, h.after_challenge, h.after_high_risk = 1000, 1, 5
+            give(i.method, keep[1]) give(i.uri, keep[2]) give(i.raw_uri, keep[3]) give(i.query, keep[4]) give(i.host, keep[5]) give(i.client, keep[6]) give(h.count_as, keep[6])
+            local rc = ffi.C.cfm_waf_decide_v1(base.get_request(), i, h, o)
+            return rc .. " " .. o.hits .. (o.hits > 0 and ":" .. o.hit[0].id .. "/" .. o.hit[0].action or "")
+        end
+    }
+}
+--- config eval
+$main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = decide()/r
+--- user_files eval: [@main::FILES]
+--- request eval
+["GET /?a=b", ("GET /?a=union+login") x 7, "GET /?a=login", "POST /?a=b\nx", "GET /status"]
+--- more_headers eval
+[(main::who("a.example")) x 10, ""]
+--- response_headers eval
+# (the eighth login in 20 s is one too many; if each were counted twice, the fourth)
+["!X-Lua\nX-CFM-Action: allow", ("X-Lua: 0 1:301/5\n!X-CFM-Action") x 7, "X-Lua: 0 1:501/3", "X-Lua: 0 0", "!X-None"]
+--- response_body eval
+[("page\n") x 10, "1 0 0 8 0 asked=1\n"]
+--- no_error_log
+[error]
 
 
 
