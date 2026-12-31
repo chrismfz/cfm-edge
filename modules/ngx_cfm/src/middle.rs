@@ -105,6 +105,15 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
+/// Is a request of this host cfm-edge's to its end, where it can be (`on`)?
+///
+/// # Safety
+/// `r` is live.
+pub unsafe fn whole(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe { Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is).is_some_and(|c| flow::indexed(r, c.mode) == b"on") }
+}
+
 /// The front is through with a request, and it goes on to `cfm.lua`.
 ///
 /// # Safety
@@ -113,7 +122,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, floor: bool) {
     // SAFETY: as above
     unsafe {
         let Some(c) = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is) else { return };
-        if flow::indexed(r, c.mode) != b"compare" {
+        if !matches!(flow::indexed(r, c.mode), b"compare" | b"on") {
             return;
         }
         // (a panic here is nobody's trouble: there is nothing to compare then)
@@ -152,7 +161,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> String {
         if let (Some(t), Some(ip)) = (crate::tables::tables(), address(ip)) {
             match t.denied(ip, cc, asn, now) {
                 Answer::Yes { mode: Mode::Enforce, .. } => o.push_str(" D1"),
-                Answer::No | Answer::Yes { .. } => o.push_str(" D0"),
+                Answer::No => o.push_str(" D0"),
                 _ => (),
             }
         }

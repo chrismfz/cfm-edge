@@ -9,10 +9,12 @@
 //! No dependencies, no panics: what it reads is a request's and a site's.
 
 mod hosts;
+pub mod node;
 mod policy;
 mod write;
 
 pub use hosts::Hosts;
+pub use node::Node;
 pub use policy::{normal_host, Policies, Policy};
 pub use write::{Done, Wrote, wrote};
 

@@ -291,14 +291,25 @@ enum State {
     Not(No),
 }
 
+/// Who waits for an answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Waits {
+    /// nobody, or nobody any more
+    No,
+    /// the Lua, on its semaphore
+    Lua(*mut c_void),
+    /// cfm-edge itself: this event of its request runs in the same round of nginx's loop (a timer of 0 ms), never from in here: what it does
+    /// then may ask again
+    Request(*mut ngx_event_t),
+}
+
 struct Ask {
     target: Vec<u8>,
     /// it is told this, and asked nothing
     tell: Option<Vec<u8>>,
     hash: Hash,
     since: u64,
-    /// the Lua's; null: nobody waits any more
-    sem: *mut c_void,
+    waits: Waits,
     state: State,
     /// which token it went out with, and that it went out once more with another
     token: u64,
@@ -722,13 +733,20 @@ fn done(i: usize, got: Result<reply::Reply, No>) {
             _ => (),
         }
     }
-    let sem = ask.sem;
+    let waits = ask.waits;
     ask.state = state;
-    if sem.is_null() {
-        w.forget(i);
-    } else {
+    match waits {
+        Waits::No => w.forget(i),
         // SAFETY: the semaphore of a request that waits, or is about to: `gone` takes it out of here when that ends
-        unsafe { ngx_http_lua_ffi_sema_post(sem, 1) };
+        Waits::Lua(sem) => unsafe { _ = ngx_http_lua_ffi_sema_post(sem, 1) },
+        // SAFETY: the same of its event; its owner takes the timer back when the request ends
+        Waits::Request(ev) => unsafe {
+            // (nginx leaves a timer as it is that is less than 300 ms off)
+            if (*ev).timer_set() != 0 {
+                ngx_del_timer(ev);
+            }
+            ngx_add_timer(ev, 0);
+        },
     }
 }
 
@@ -788,7 +806,7 @@ unsafe extern "C" fn gone(data: *mut c_void) {
     // SAFETY: the id `start` put there, in the request's pool, which is still whole
     let Some(i) = w.of(unsafe { *(data as *const u64) }) else { return };
     match &mut w.asks[i].ask {
-        Some(a) if matches!(a.state, State::Waiting) => a.sem = ptr::null_mut(),
+        Some(a) if matches!(a.state, State::Waiting) => a.waits = Waits::No,
         _ => w.forget(i),
     }
 }
@@ -852,8 +870,8 @@ unsafe fn question<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
 }
 
 /// # Safety
-/// As [`question`]'s; `sem` is an `ngx.semaphore` that lives as long as the request waits.
-unsafe fn start(r: *mut ngx_http_request_t, sem: *mut c_void) -> Option<(u64, bool)> {
+/// As [`question`]'s; who waits lives as long as the request does.
+unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)> {
     let w = worker()?;
     // SAFETY: as above
     let hash: Hash = sha256(&unsafe { known(r) }.key())?[..16].try_into().ok()?;
@@ -878,7 +896,7 @@ unsafe fn start(r: *mut ngx_http_request_t, sem: *mut c_void) -> Option<(u64, bo
     }
     // SAFETY: as above
     let target = if ready { Vec::new() } else { unsafe { question(r) }.target() };
-    let (i, id) = w.add(Ask { target, tell: None, hash, since: now, sem, state, token: 0, new_token: false });
+    let (i, id) = w.add(Ask { target, tell: None, hash, since: now, waits, state, token: 0, new_token: false });
     // SAFETY: room for the id, in the pool
     unsafe {
         ptr::write((*cleanup).data as *mut u64, id);
@@ -891,6 +909,63 @@ unsafe fn start(r: *mut ngx_http_request_t, sem: *mut c_void) -> Option<(u64, bo
     Some((id, ready))
 }
 
+/// The same question for cfm-edge itself (NATIVE-FLOW.md, step 5.4 c). Its id, and whether [`answer`] has something at once; else `ev`
+/// runs when it has. None: no `cfm_ask`, or no memory.
+///
+/// # Safety
+/// `r` is live, in its worker's thread; `ev` lives as long as `r`, and its timer is taken back when that ends.
+pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t) -> Option<(u64, bool)> {
+    // SAFETY: as above
+    let (id, ready) = unsafe { start(r, Waits::Request(ev)) }?;
+    // (no place, no daemon: it was over before it began, and the event is on its way for nothing)
+    let over = !ready && worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
+    if over {
+        // SAFETY: as above
+        unsafe {
+            if (*ev).timer_set() != 0 {
+                ngx_del_timer(ev);
+            }
+        }
+    }
+    Some((id, ready || over))
+}
+
+/// Is there a connection for one more question? Without one it is `cfm.lua`'s to ask, in its own way.
+pub fn room() -> bool {
+    worker().is_some_and(|w| !w.idle.is_empty() || w.conns.len() < MOST)
+}
+
+/// How long a request waits at the most, should its answer be lost: longer than any question takes.
+pub fn patience() -> ngx_msec_t {
+    worker().map_or(TIMEOUT, |w| w.timeout) + 1_000
+}
+
+pub enum Got {
+    /// and whether it was kept
+    Answer(Vec<u8>, bool),
+    /// the daemon has none: the request passes, and that is counted
+    None,
+    /// this worker could not ask, which says nothing of the daemon: `cfm.lua` is to
+    NotAsked,
+}
+
+/// The answer to a question, once.
+pub fn answer(id: u64) -> Got {
+    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return Got::None };
+    if let Some(a) = w.asks[i].ask.as_mut().filter(|a| matches!(a.state, State::Waiting)) {
+        // it is still on its way, and nobody waits for it any longer
+        a.waits = Waits::No;
+        return Got::None;
+    }
+    let state = w.asks[i].ask.as_mut().map(|a| core::mem::replace(&mut a.state, State::Waiting));
+    w.forget(i);
+    match state {
+        Some(State::Is { body, kept }) => Got::Answer(body, kept),
+        Some(State::Not(No::Full | No::NoToken)) => Got::NotAsked,
+        _ => Got::None,
+    }
+}
+
 /// See the module's text.
 ///
 /// # Safety
@@ -901,7 +976,7 @@ pub unsafe extern "C" fn cfm_ask_start_v1(r: *mut c_void, sem: *mut c_void, id: 
         return -1;
     }
     // SAFETY: as above
-    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, sem) })) {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, Waits::Lua(sem)) })) {
         Ok(Some((n, ready))) => {
             // SAFETY: the caller's
             unsafe { *id = n };
@@ -911,8 +986,8 @@ pub unsafe extern "C" fn cfm_ask_start_v1(r: *mut c_void, sem: *mut c_void, id: 
         Err(_) => {
             count(FAILED);
             // the caller lets go of the semaphore
-            for a in worker().into_iter().flat_map(|w| &mut w.asks).filter_map(|s| s.ask.as_mut()).filter(|a| a.sem == sem) {
-                a.sem = ptr::null_mut();
+            for a in worker().into_iter().flat_map(|w| &mut w.asks).filter_map(|s| s.ask.as_mut()).filter(|a| a.waits == Waits::Lua(sem)) {
+                a.waits = Waits::No;
             }
             -1
         }
@@ -931,7 +1006,7 @@ pub unsafe extern "C" fn cfm_ask_take_v1(id: u64, out: *mut u8, cap: usize, len:
     let Some(i) = w.of(id) else { return -7 };
     if let Some(a) = w.asks[i].ask.as_mut().filter(|a| matches!(a.state, State::Waiting)) {
         // it does not wait for it any longer
-        a.sem = ptr::null_mut();
+        a.waits = Waits::No;
         return -1;
     }
     let state = w.asks[i].ask.as_mut().map(|a| core::mem::replace(&mut a.state, State::Waiting));
@@ -960,6 +1035,12 @@ pub unsafe extern "C" fn cfm_ask_take_v1(id: u64, out: *mut u8, cap: usize, len:
         },
         _ => -7,
     }
+}
+
+/// The daemon is told something, by cfm-edge itself; false: not even begun.
+pub fn tell(path: &[u8], body: &[u8]) -> bool {
+    // SAFETY: the bytes of two slices, in a worker's own thread
+    unsafe { cfm_ask_tell_v1(path.as_ptr(), path.len(), body.as_ptr(), body.len()) == 0 }
 }
 
 /// See the module's text.
@@ -1028,7 +1109,7 @@ pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body:
             return None;
         }
         let tell = Some(core::slice::from_raw_parts(body, body_len).to_vec());
-        let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), sem: ptr::null_mut(), state: State::Waiting, token: 0, new_token: false });
+        let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
         send(i, false);
         // it is over already: it never went out, and the caller tells it its way
         if worker()?.of(id).is_none() {

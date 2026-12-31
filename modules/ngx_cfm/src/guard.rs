@@ -164,6 +164,24 @@ unsafe fn guard(r: *mut ngx_http_request_t, c: &Conf) {
     }
 }
 
+/// cfm-edge itself adds this line to an answer of the site (clear.rs): it is put with those that stay, as `cfm.lua` does.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+pub unsafe fn ours(r: *mut ngx_http_request_t, line: &[u8]) {
+    // SAFETY: as above; the index is the configuration's, the text the request's
+    unsafe {
+        let Some(c) = Module::location_conf(&*r).map(|c| c.guard).filter(|c| c.on == 1) else { return };
+        let all = match value(r, c.edge) {
+            b"" => crate::flow::keep(r, &[line]),
+            had => crate::flow::keep(r, &[had, b"\n", line]),
+        };
+        if let Some(all) = all {
+            crate::flow::set(r, c.edge, all);
+        }
+    }
+}
+
 /// A variable's value; empty when it has none.
 ///
 /// # Safety

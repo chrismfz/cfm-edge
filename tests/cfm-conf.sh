@@ -927,7 +927,20 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
     if [ -e "$ak_live" ]; then bad "the daemon asked: $ak_live is there: a live node?"; else
     ak_tok="the-daemon-asked-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$ak_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-ask.conf"
+    printf '%s\n' "off.example.com off;" "on.example.com on;" "all.example.com on;" >"$R/conf/cfm-ask.conf"
+    # a fourth host has its GETs from the first step to the last by cfm-edge (step 5.4), where CFM's config has cfm_node
+    ak_whole=0
+    if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then
+        ak_whole=1
+        echo "all.example.com on;" >"$R/conf/cfm-middle.conf"
+        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+        ak_about="1 $(date +%s)"
+        printf 'CFMNODE1 %s %s\n%s\n' "$ak_about" "$(printf '%s\n%s\n' "$ak_about" "$ak_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ak_rows" >"$R/lib/edge-node.policy"
+        chmod 0644 "$R/lib/edge-node.policy"
+        # (the lists that a node always has)
+        tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
+        wx_put 9 "end 0"
+    fi
     # (and the rest of the way is compared for all of it: $cfm_middle, step 5.3)
     echo '"~." on;' >"$R/conf/cfm-flow.conf"
     mkdir -p "$R/akd/logs" "$(dirname "$ak_live")" "$R/spare"; chmod 0755 "$R/spare"
@@ -971,17 +984,17 @@ EOF
     : >"$R/akd/logs/q.log"
     ak_ask() {
         curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" "${@:5}" "$2/$4" \
-            | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-|cache-control:)' | sed 's/^HTTP.*\([0-9][0-9][0-9]\).*/\1/' | sort | paste -sd'|' || true
+            | tr -d '\r' | grep -viE '^(date:|$)' | sed "s/^HTTP.*\([0-9][0-9][0-9]\).*/\1/; s/$1\.example/H.example/g" | sort | paste -sd'|' || true
     }
-    ak_all=0; ak_bad=0
+    ak_all=0; ak_bad=0; ak_lines="$(wc -l <"$R/logs/access.log")"
     while read -r ak_who ak_path ak_more; do
         for u in http 9080 https 9043; do
             case $u in http | https) ak_s=$u; continue ;; esac
             ak_got=()
-            for h in off cmp on; do ak_got+=("$(eval "ak_ask $h.example.com $ak_s://$h.example.com:$u '$ak_who' '$ak_path' $ak_more")"); done
+            for h in off cmp on all; do ak_got+=("$(eval "ak_ask $h.example.com $ak_s://$h.example.com:$u '$ak_who' '$ak_path' $ak_more")"); done
             ak_all=$((ak_all + 1))
-            if [ -z "${ak_got[0]}" ] || [ "${ak_got[0]}" != "${ak_got[1]}" ] || [ "${ak_got[0]}" != "${ak_got[2]}" ]; then
-                ak_bad=$((ak_bad + 1)); echo "        $ak_who /$ak_path $ak_more ($u): Lua [${ak_got[0]}] compared [${ak_got[1]}] cfm-edge [${ak_got[2]}]"
+            if [ -z "${ak_got[0]}" ] || [ "${ak_got[0]}" != "${ak_got[1]}" ] || [ "${ak_got[0]}" != "${ak_got[2]}" ] || [ "${ak_got[0]}" != "${ak_got[3]}" ]; then
+                ak_bad=$((ak_bad + 1)); echo "        $ak_who /$ak_path $ak_more ($u): Lua [${ak_got[0]}] compared [${ak_got[1]}] cfm-edge [${ak_got[2]}] all of it [${ak_got[3]}]"
             fi
         done
     done <<'EOF'
@@ -1005,13 +1018,33 @@ EOF
 2001:db8:5::1 p
 203.0.113.31 p?cfm_nc=1&z=2
 EOF
+    # and the log has the same of each
+    ak_log() { tail -n "+$((ak_lines + 1))" "$R/logs/access.log" | grep -aF " host=$1.example.com " | grep -aoE " (method|uri|status|up|pass|mwhy|sch|xfp_out|ucache)=(\"[^\"]*\"|[^ ]*)" | paste -sd' ' | sed 's/  method=/\n method=/g' | LC_ALL=C sort; }
+    sleep 0.3; ak_log off >"$R/ak.loff"; ak_log all >"$R/ak.lall"
+    check "the daemon asked: the log has the same of them, by cfm.lua and by cfm-edge from the first step to the last ($(wc -l <"$R/ak.loff") lines)" \
+        bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 36 ]' _ "$R/ak.loff" "$R/ak.lall"
+    [ "$(cat "$R/ak.loff")" = "$(cat "$R/ak.lall")" ] || LC_ALL=C sort "$R/ak.loff" "$R/ak.lall" | uniq -u | head -6 | cut -c1-600 | sed 's/^/        /'
     ak_tls=""
-    for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on; do
+    for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on all; do
         # shellcheck disable=SC2086
         ak_tls="$ak_tls $(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 $v --unix-socket "$R/spare/direct.sock" "https://$h.example.com/direct${v//[^a-z0-9]/}" || true)"
     done; done
     # (500: there is no address to go on to; one that is refused before the question would have a 403)
-    check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500"
+    check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500 500 500 500"
+    # a client that has solved a challenge: the cookie is made anew, with the same words around it, and nobody is asked
+    ak_clear=()
+    for h in off on all; do for u in http://$h.example.com:9080 https://$h.example.com:9043; do
+        ak_exp=$(($(date +%s) + 600))
+        ak_mac="$(printf '1|%s|203.0.113.36|%s.example.com|web|bm9uY2U' "$ak_exp" "$h" | openssl dgst -sha256 -hmac "$ak_tok" -r | cut -d' ' -f1)"
+        ak_c="$(printf '{"v":"1","exp":%s,"ip":"203.0.113.36","host":"%s.example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$ak_exp" "$h" "$ak_mac" | base64 -w0 | tr '+/' '-_' | tr -d =)"
+        ak_clear+=("$(curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$h.example.com:9080:127.0.0.1" --resolve "$h.example.com:9043:127.0.0.1" -H "CF-Connecting-IP: 203.0.113.36" \
+            -H "Cookie: a=b; cfm_clearance=$ak_c" "$u/challenge" | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-|cache-control:|set-cookie:)' \
+            | sed -E "s/^HTTP.*([0-9]{3}).*/\1/; s/$ak_c/THE SAME/; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/" | tr 'A-Z' 'a-z' | sort | paste -sd'|' || true)")
+    done; done
+    check "the daemon asked: a client that is cleared (${ak_clear[4]} and ${ak_clear[5]})" \
+        test "${ak_clear[0]}" = "${ak_clear[2]}" -a "${ak_clear[0]}" = "${ak_clear[4]}" -a "${ak_clear[1]}" = "${ak_clear[3]}" -a "${ak_clear[1]}" = "${ak_clear[5]}" \
+            -a "$(grep -c 'another; path=/; max-age=3600.*allow_cookie' <<<"${ak_clear[4]}")" = 1
+    [ "${ak_clear[0]}" = "${ak_clear[4]}" ] && [ "${ak_clear[1]}" = "${ak_clear[5]}" ] || printf '        %s\n' "${ak_clear[@]}"
     ak_now="$(ak_st)"
     echo "  ${ak_now:-no ask}"
     check "the daemon asked: by cfm.lua, compared, and by cfm-edge the answers do the same ($ak_all requests, $ak_bad differ)" test "$ak_bad" = 0 -a "$ak_all" = 38
@@ -1028,6 +1061,7 @@ EOF
     check "the daemon asked: answers are kept ($(ak_n "$ak_now" copies))" test "$(ak_n "$ak_now" copies)" -ge 2
     # what it is only told: refusals, hits that are logged, and a challenge's mark, by the Lua and by cfm-edge
     : >"$R/akd/logs/t.log"
+    ak_told0="$(ak_n "$(ak_st)" told)"   # (a cleared client's sign of life, above)
     for h in off on; do
         # (each its own: a client's same hit is not told twice in some seconds)
         case $h in off) ak_c=203.0.113.3 ;; *) ak_c=203.0.113.4 ;; esac
@@ -1040,7 +1074,20 @@ EOF
         # (the order of an object's fields is nobody's)
         printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | LC_ALL=C sort | paste -sd, -)"; done | LC_ALL=C sort; }
     ak_t off >"$R/ak.toff"; ak_t on >"$R/ak.ton"
-    ak_told="$(ak_n "$(ak_st)" told)"
+    ak_told="$(ak_n "$(ak_st)" told)"; ak_told=$((${ak_told:-0} - ${ak_told0:-0}))
+    if [ "$ak_whole" = 1 ]; then
+        ak_q all >"$R/ak.all"
+        check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"
+        [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.all")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.all" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
+        # a GET with a body that names no length, which only HTTP/2 can send: it is not one without a body
+        ak_body() { ak_n "$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)" left_body; }
+        ak_b0="$(ak_body)"
+        ak_b="$(printf 'x=1' | curl -sk -o /dev/null -w '%{http_version}' --http2 -X GET -T - --max-time 5 --interface 127.0.0.77 --resolve all.example.com:9043:127.0.0.1 -H 'CF-Connecting-IP: 203.0.113.37' https://all.example.com:9043/p || true)"
+        check "a GET by cfm-edge from the first step to the last: one with a body of HTTP/2 is not (over $ak_b)" test "$ak_b" = 2 -a "$(ak_body)" = "$((ak_b0 + 1))"
+        ak_f="$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
+        check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' <<<"$ak_f" | tr -d '"' | paste -sd' '))" \
+            test "$(ak_n "$ak_f" get_site)" -ge 27 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
+    fi
     # (a CFM from before 5.2 tells it all by its Lua)
     ak_want=0; if grep -q cfm_ask_tell_v1 "$CFM/configs/lua/cfm_ask.lua"; then ak_want=4; fi
     check "the daemon told: the same by cfm.lua and by cfm-edge ($(wc -l <"$R/ak.toff") and $(wc -l <"$R/ak.ton"), cfm-edge itself $ak_told)" \
@@ -1054,7 +1101,7 @@ EOF
         test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
     mid_check "the daemon asked" 100
     cp "$R/ak.conf" "$R/conf/nginx.conf"
-    rm -f "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    rm -f "$R/conf/cfm-middle.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy" "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
     fi
 fi
 

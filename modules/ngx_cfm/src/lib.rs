@@ -73,10 +73,12 @@ mod ask;
 mod flow;
 mod fp;
 mod geo;
+mod get;
 mod guard;
 mod http3;
 mod log;
 mod middle;
+mod node;
 mod origin;
 mod shared;
 mod status;
@@ -85,6 +87,7 @@ mod cache;
 mod post;
 mod tables;
 mod watch;
+mod verdict;
 mod waf;
 mod waf_body;
 mod waf_excludes;
@@ -379,7 +382,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 23] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 24] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -436,6 +439,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 23] = [
         name: ngx_string!("cfm_waf_excludes"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
         set: Some(waf_excludes::directive),
+        conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("cfm_node"),
+        type_: (NGX_HTTP_MAIN_CONF | NGX_CONF_1MORE) as ngx_uint_t,
+        set: Some(node::directive),
         conf: NGX_HTTP_MAIN_CONF_OFFSET as ngx_uint_t,
         offset: 0,
         post: ptr::null_mut(),
@@ -743,6 +754,10 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         unsafe { waf_excludes::init_worker(cycle, &m.waf_excludes) };
     } else {
         ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_waf_excludes not started: nothing is said of what CFM excludes from its WAF");
+    }
+    if let Some(m) = mcf.filter(|m| m.node.configured() && worker) {
+        // SAFETY: a worker with its live cycle
+        unsafe { node::init_worker(cycle, &m.node) };
     }
     if let Some(m) = mcf.filter(|m| m.http3.configured() && worker) {
         // SAFETY: a worker with its live cycle
