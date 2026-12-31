@@ -908,5 +908,8 @@ same cfm-edge (256 groups) and the same 156 rules both times. Not on a node when
 | photo, 200 KB | 904 µs | 1.22 ms |
 | photo, 3 MB | 1.02 ms | 1.31 ms |
 
-**The verdicts:** of 80,037 requests on a running edge (seeds 1 and 7) 98 differ, all of long bodies: what was logged acts, or more rules are named. Six lose a line in the log, on a
+**The verdicts:** of 80,037 requests on a running edge (seeds 1 and 7) 98 differ, all of long bodies: what was logged acts, more rules are named, or another block stands first. Six lose a line in the log, on a
 site that excluded the rule. Of the labelled corpora four differ, all attacks behind 8 or 16 KB of padding, refused or challenged now.
+
+**What it does not show:** how often a page, a script or SQL that somebody saves through a form is refused now where it was only logged. Those requests are not among these; the
+log of the nodes tells it.
