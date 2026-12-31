@@ -1019,12 +1019,12 @@ EOF
 203.0.113.31 p?cfm_nc=1&z=2
 EOF
     ak_tls=""
-    for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on; do
+    for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on all; do
         # shellcheck disable=SC2086
         ak_tls="$ak_tls $(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 $v --unix-socket "$R/spare/direct.sock" "https://$h.example.com/direct${v//[^a-z0-9]/}" || true)"
     done; done
     # (500: there is no address to go on to; one that is refused before the question would have a 403)
-    check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500"
+    check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500 500 500 500"
     ak_now="$(ak_st)"
     echo "  ${ak_now:-no ask}"
     check "the daemon asked: by cfm.lua, compared, and by cfm-edge the answers do the same ($ak_all requests, $ak_bad differ)" test "$ak_bad" = 0 -a "$ak_all" = 38
