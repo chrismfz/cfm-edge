@@ -913,3 +913,10 @@ site that excluded the rule. Of the labelled corpora four differ, all attacks be
 
 **What it does not show:** how often a page, a script or SQL that somebody saves through a form is refused now where it was only logged. Those requests are not among these; the
 log of the nodes tells it.
+
+## 2027-01-01, night: rule 454 and every field alone (engine 25)
+
+`make bench-waf` on a cloud machine with 4 CPUs and nothing else running, one worker: engine 25 with CFM's 157 rules, and engine 24 with the 156 before them, both reading 32 KB of every body.
+27 of 29 requests are within ±5 %, a page view the same (16 µs). A post of 30 KB of HTML, which has comments in it, costs 446 µs instead of 329; a form of 36 KB 684 instead of 749 µs, in one run.
+
+Of the labelled corpora, 10 attacks that nothing said a word about are logged now, and no request that is none.

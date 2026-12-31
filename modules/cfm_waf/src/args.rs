@@ -220,6 +220,16 @@ pub fn json(s: &[u8]) -> List {
     json_into(s, List::default())
 }
 
+/// Every string in it, names too, wherever a `"` opens one: of what is no JSON as well.
+pub(crate) fn strings(s: &[u8]) -> Vec<Vec<u8>> {
+    let (mut j, mut all) = (Json { s, i: 0, out: List::default() }, Vec::new());
+    while let Some(n) = s.get(j.i..).and_then(|s| memchr::memchr(b'"', s)) {
+        j.i += n;
+        all.push(j.string());
+    }
+    all
+}
+
 fn json_into(s: &[u8], out: List) -> List {
     let mut j = Json { s, i: 0, out };
     j.read();

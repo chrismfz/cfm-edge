@@ -668,6 +668,19 @@ impl Judge {
     /// The same verdict on a client who has solved a challenge. `None`: there is no hit.
     pub fn cleared(&self, v: &Verdict, after: After) -> Option<Cleared> {
         let after = after.safe();
+        let said = self.cleared_by_headline(v, after)?;
+        // A challenge of high risk is not let go for one that stands in front of it and says less: the first of them, of
+        // those that ban if there is one. (One that the site asked for is over once it is solved.)
+        if !v.hits[v.head?].action.challenges() || said.action >= after.high_risk {
+            return Some(said);
+        }
+        let risky = |h: &&Recorded| h.action.challenges() && h.was.is_none() && high_risk(&h.reason);
+        let first = |bans: bool| v.hits.iter().position(|h| risky(&h) && !(bans && self.held(h.id)));
+        let other = first(true).or_else(|| first(false));
+        Some(other.map_or(said, |head| Cleared { head, action: after.high_risk, converted: true }))
+    }
+
+    fn cleared_by_headline(&self, v: &Verdict, after: After) -> Option<Cleared> {
         let head = v.head?;
         let hit = &v.hits[head];
         let held = |id: u32| self.held(id);

@@ -9,7 +9,7 @@
 use std::cell::OnceCell;
 
 use crate::args;
-use crate::fields::Posted;
+use crate::fields::{From, Posted};
 use crate::magento::Call;
 use crate::req::Named;
 use crate::request::Asked;
@@ -53,6 +53,8 @@ pub(crate) enum Text {
     SqlPost,
     /// ... and each run of blanks and `+` one space
     SqlPostWs,
+    /// where a comment of SQL's may be sent, every field alone ([`sql_fields`])
+    SqlFields,
 }
 
 pub(crate) const TEXTS: usize = Text::ALL.len();
@@ -158,7 +160,7 @@ impl Asked<'_> {
 
 impl Text {
     /// By their numbers.
-    pub(crate) const ALL: [Text; 14] = [
+    pub(crate) const ALL: [Text; 15] = [
         Text::Query,
         Text::QueryNoData,
         Text::QueryPlus,
@@ -173,6 +175,7 @@ impl Text {
         Text::SqlQueryWs,
         Text::SqlPost,
         Text::SqlPostWs,
+        Text::SqlFields,
     ];
 
     /// It is made of two values with a `&` between them, which no string is looked for
@@ -198,6 +201,8 @@ impl Text {
             Text::Args | Text::ArgsWide | Text::ArgsAll if query.is_empty() => Look::Nowhere,
             Text::Body if body.is_empty() => Look::Nowhere,
             Text::Post | Text::SqlPost | Text::SqlPostWs if !q.posted() => Look::Nowhere,
+            Text::SqlFields if !may_have_comment(q, texts) => Look::Nowhere,
+            Text::SqlFields => made(self),
             Text::Query => {
                 let [a, b, c] = line();
                 Look::Of([a, b, c, b"", b""])
@@ -250,6 +255,7 @@ impl Text {
             Text::SqlQueryWs => "sql_query_ws",
             Text::SqlPost => "sql_post",
             Text::SqlPostWs => "sql_post_ws",
+            Text::SqlFields => "sql_fields",
         }
     }
 
@@ -266,6 +272,7 @@ impl Text {
             Text::SqlQueryWs => &[Text::SqlQuery],
             Text::SqlPost => &[Text::Post],
             Text::SqlPostWs => &[Text::SqlPost],
+            Text::SqlFields => &[Text::Query, Text::Post],
             _ => &[],
         }
     }
@@ -285,6 +292,8 @@ impl Text {
             Text::SqlQuery | Text::SqlQueryWs => 4 * Text::Query.reads(q),
             Text::All => Text::ArgsAll.reads(q) + Text::Body.reads(q),
             Text::Post | Text::SqlPost | Text::SqlPostWs if !q.posted() => 0,
+            // all that is held of a query and a body: cut into its fields, and each read up to five times
+            Text::SqlFields => 5 * (of(q.uri, LINE_READ) + q.query.map_or(0, <[u8]>::len) + if q.posted() { q.the_body().len() } else { 0 }),
             Text::Post | Text::SqlPost | Text::SqlPostWs => Text::All.reads(q),
         }
     }
@@ -353,6 +362,8 @@ impl Text {
             },
             Text::SqlQueryWs => ws(Text::SqlQuery),
             Text::SqlPostWs => ws(Text::SqlPost),
+            Text::SqlFields if !may_have_comment(q, texts) => Kept::Own(Vec::new()),
+            Text::SqlFields => Kept::Own(sql_fields(q, texts)),
         }
     }
 }
@@ -494,6 +505,139 @@ fn sql_query(s: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What a comment of SQL's opens with: also MySQL's `#`.
+fn no_opener(s: &[u8]) -> bool {
+    no_comment(s) && memchr::memchr(b'#', s).is_none()
+}
+
+/// Whether a comment of SQL's may stand in the path, the query or the body of a POST. Every multipart body has a `--`.
+fn may_have_comment(q: &Asked, texts: &Texts) -> bool {
+    let has = |sent: &[u8], t: Text| if plain(sent) { !no_opener(sent) } else { !no_opener(texts.get(t, q)) };
+    let long = |s: &[u8], n: usize| s.len() > n;
+    let (path, query) = (q.uri.unwrap_or(b""), q.query.unwrap_or(b""));
+    has(up_to(path, LINE_READ), Text::Query)
+        || has(up_to(query, LINE_READ), Text::Query)
+        || q.posted() && (has(q.the_body(), Text::Body) || long(q.the_body(), q.body_budget) || long(query, LINE_READ))
+}
+
+/// The path, and each field's name and value alone, a `&` between them and each run of blanks one space, read as SQL with
+/// comments may be ([`sql_alone`]); empty where none holds one. A value that is JSON gives its strings too, for programs send
+/// one in a field, or in a string of another.
+fn sql_fields(q: &Asked, texts: &Texts) -> Vec<u8> {
+    fn put(v: &[u8], deep: usize, all: &mut Vec<Vec<u8>>) {
+        all.push(lua_normalize(v));
+        if deep > 0 && json_doc(v) {
+            args::strings(v).iter().for_each(|s| put(s, deep - 1, all));
+        }
+    }
+    let mut all = vec![lua_normalize(up_to(q.uri.unwrap_or(b""), LINE_READ))];
+    let body = if q.posted() { q.the_body() } else { b"" };
+    let query_read = if q.posted() { q.args_read() } else { LINE_READ };
+    let posted = texts.posted(q);
+    for f in posted.each(q) {
+        if f.from == From::Query && f.at.start >= query_read {
+            continue;
+        }
+        // (a name of a few bytes is only a name)
+        if f.name.len() > 8 {
+            all.push(lua_normalize(&f.name));
+        }
+        put(&f.value(), 2, &mut all);
+    }
+    if let Posted::Multipart(p) = posted {
+        all.extend(p.parts.iter().filter_map(|p| p.filename.as_ref()).map(|n| lua_normalize(n)));
+    }
+    if args::is_json(q) || json_doc(body) {
+        args::strings(body).iter().for_each(|s| put(s, 1, &mut all));
+    } else if matches!(posted, Posted::Nothing) {
+        // text, XML, or a type that says nothing: what a program may take for a field
+        all.extend(lua_normalize(body).split(|c| b"&<".contains(c)).map(<[u8]>::to_vec));
+    }
+    if all.iter().all(|s| no_opener(s)) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(all.iter().map(|s| s.len() + 1).sum());
+    for s in &all {
+        out.extend(s);
+        out.push(b'&');
+        let block = find(s, b"/*", 0).is_some();
+        let how: &[As] = match (block, block && s.windows(3).any(|w| w == b"/*!" || w == b"/*m")) {
+            (_, true) => &[As::Blank, As::Nothing, As::Skipped],
+            (true, _) => &[As::Blank, As::Nothing],
+            _ if find(s, b"--", 0).is_some() => &[As::Blank],
+            _ => &[],
+        };
+        for how in how {
+            sql_alone(s, *how, false, &mut out);
+            out.push(b'&');
+        }
+        // (a colour has one too: only where a line goes on after it)
+        if memchr::memchr(b'#', s).is_some_and(|a| s[a..].contains(&b'\n')) {
+            sql_alone(s, As::Blank, true, &mut out);
+            out.push(b'&');
+        }
+    }
+    one_space(&out).unwrap_or(out)
+}
+
+/// What a `/* … */` is read as.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    /// a blank, but in front of a `(`; of an executable one its content is read on
+    Blank,
+    /// nothing, and an executable one's content with nothing around it
+    Nothing,
+    /// a blank, an executable one too: its number may be one that the server does not run
+    Skipped,
+}
+
+/// One field without its comments. A `--` opens one only in front of a blank or at the end (`1--1` is a sum);
+/// `hash`: a `#` does too.
+fn sql_alone(s: &[u8], how: As, hash: bool, out: &mut Vec<u8>) {
+    let blank = |out: &mut Vec<u8>| if how != As::Nothing { out.push(b' ') };
+    let line = |a: usize| memchr::memchr(b'\n', &s[a..]).map_or(s.len(), |n| a + n);
+    let (mut i, mut running) = (0, false);
+    while let Some(n) = s[i..].iter().position(|c| matches!(c, b'/' | b'-' | b'*' | b'#')) {
+        let a = i + n;
+        out.extend(&s[i..a]);
+        i = match s[a..] {
+            [b'*', b'/', ..] if running => {
+                running = false;
+                blank(out);
+                a + 2
+            }
+            [b'/', b'*', ref inner @ ..] => match executable(inner).filter(|_| how != As::Skipped) {
+                Some(run) => {
+                    running = true;
+                    blank(out);
+                    s.len() - run.len()
+                }
+                None => match find(s, b"*/", a + 2) {
+                    Some(b) => {
+                        if s.get(b + 2) != Some(&b'(') {
+                            blank(out);
+                        }
+                        b + 2
+                    }
+                    // no other ends either
+                    None => {
+                        out.extend(&s[a..]);
+                        return;
+                    }
+                },
+            },
+            [b'-', b'-'] => return,
+            [b'-', b'-', c, ..] if c <= b' ' => line(a),
+            [b'#', ..] if hash => line(a),
+            _ => {
+                out.push(s[a]);
+                a + 1
+            }
+        };
+    }
+    out.extend(&s[i..]);
+}
+
 /// `strip_data_uri`: where a `data:` URI starts in a path: `data:`, a media type of 59
 /// bytes at most, `,`.
 fn data_uri_at(path: &[u8]) -> Option<usize> {
@@ -523,6 +667,24 @@ mod tests {
         for (s, is) in [("a b+c", true), ("a  b", false), ("a\tb", false), ("a-b/c", true), ("a--", false), ("a\n", false), ("", true)] {
             assert_eq!(simple(s.as_bytes()), is, "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_field_alone() {
+        let of = |s: &str, how, hash| {
+            let mut out = Vec::new();
+            sql_alone(s.as_bytes(), how, hash, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        for (s, want) in [
+            ("1--1 a", "1--1 a"), ("1-- a", "1"), ("1--\na", "1\na"), ("1--", "1"), ("a/**/b/*c*/d", "a b d"), ("a/**/(b", "a(b"),
+            ("a/*b", "a/*b"), ("a/b-c*d#e", "a/b-c*d#e"), ("---- a", "--"), ("a/*!1b/*c*/d*/e", "a b d e"), ("a/*!b", "a b"), ("a*/b", "a*/b"), ("", ""),
+        ] {
+            assert_eq!(of(s, As::Blank, false), want, "{s:?}");
+        }
+        assert_eq!(of("a/*!50000b*/c/**/d", As::Nothing, false), "abcd");
+        assert_eq!(of("a/*!50000b*/c", As::Skipped, false), "a c");
+        assert_eq!(of("a#b\nc", As::Blank, true), "a\nc");
     }
 
     #[test]
