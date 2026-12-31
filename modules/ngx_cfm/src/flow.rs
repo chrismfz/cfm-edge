@@ -51,7 +51,7 @@ use crate::{LocConf, Module};
 /// A ban is said in the log once in so many seconds.
 const LOG_SECS: u32 = 60;
 const SAID: usize = 1024;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5733; // "CFMFLOW3"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5734; // "CFMFLOW4"
 const ZONE: usize = 192 * 1024;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -134,6 +134,8 @@ struct Counts {
     differ: AtomicU64,
     /// the rest of the way, compared (`middle.rs`): the same end, another, a fact that is not the same, something `cfm.lua` never learnt
     middle: [AtomicU64; MIDDLE.len()],
+    /// when there was last another end or something never learnt
+    middle_at: AtomicU64,
     /// the bans last said in the log
     said: [[AtomicU64; WAYS]; SAID],
 }
@@ -151,6 +153,9 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
     };
     if let Some(n) = counts() {
         n.middle[i].fetch_add(1, Relaxed);
+        if matches!(i, 1 | 3) {
+            n.middle_at.store(now() as u64, Relaxed);
+        }
     }
 }
 
@@ -308,7 +313,7 @@ pub fn status(o: &mut String) {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
             }
             if crate::middle::on() {
-                o.push_str(r#","middle":true"#);
+                let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));
                 for (name, a) in MIDDLE.iter().zip(&c.middle) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));
                 }
@@ -739,7 +744,7 @@ unsafe fn banned(r: *mut ngx_http_request_t, asks: By) -> Option<bool> {
 
 /// # Safety
 /// `v` is null or a live request's.
-unsafe fn text<'a>(v: *const ngx_http_variable_value_t) -> &'a [u8] {
+pub unsafe fn text<'a>(v: *const ngx_http_variable_value_t) -> &'a [u8] {
     // SAFETY: as above
     unsafe {
         if v.is_null() || (*v).not_found() != 0 || (*v).data.is_null() { &[] } else { core::slice::from_raw_parts((*v).data, (*v).len() as usize) }

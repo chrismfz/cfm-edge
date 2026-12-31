@@ -282,6 +282,8 @@ pub struct Learnt {
     pub known: Known,
     /// cfm-edge's own: the cookie is good; an armed deny has this client
     cookie: Option<bool>,
+    /// it was taken back
+    back: Option<bool>,
     deny: Option<bool>,
     /// `cfm.lua` said what the clearance is worth: it came that far
     said: bool,
@@ -289,7 +291,7 @@ pub struct Learnt {
     test: bool,
 }
 
-/// `$cfm_middle`: words with blanks between. `e` first; cfm-edge's `C` (cookie), `F` (forced), `f` (floor), `D` (deny), each 0 or 1, a deny that it cannot tell not
+/// `$cfm_middle`: words with blanks between. `e` first; cfm-edge's `C` (cookie), `R` (taken back; only with a good one), `F` (forced), `f` (floor), `D` (deny), each 0 or 1, a deny that it cannot tell not
 /// there; then `cfm.lua`'s. None: it is none of these, or one that this does not know.
 pub fn learnt(text: &[u8]) -> Option<Learnt> {
     let mut l = Learnt::default();
@@ -313,6 +315,7 @@ pub fn learnt(text: &[u8]) -> Option<Learnt> {
     for w in words {
         match *w {
             [b'C', v] => l.cookie = Some(yes(v)?),
+            [b'R', v] => l.back = Some(yes(v)?),
             [b'F', v] => k.forced = yes(v)?,
             [b'f', v] => k.floor = yes(v)?,
             [b'D', v] => l.deny = Some(yes(v)?),
@@ -386,6 +389,10 @@ impl Learnt {
         let k = &self.known;
         if self.said && self.cookie.is_some_and(|c| c != (k.cleared || k.revoked)) {
             return Held::Fact("cookie");
+        }
+        // (for a second or two after the daemon ended it, cfm.lua goes by the daemon's word: rare)
+        if self.said && (k.cleared || k.revoked) && self.back.is_some_and(|b| b != k.revoked) {
+            return Held::Fact("revoked");
         }
         // for a client that is cleared the daemon may know more; a list that is only just there is no matter of the order
         if let (Some(ours), Some(theirs), false, true) = (self.deny, k.denied, self.test, k.policies) {

@@ -1579,7 +1579,7 @@ EOF
     check "the log line: the panel ports' and a refused request's" test "$(log_n $'\t/panel\t') $(log_n $'\t/refused\tHTTP/1.1\t400\t')" = "2 1"
     check "the log line: all sent, none lost ($(log_lost "$log_st"))" \
         test "$(grep -c '"state":"on"' <<<"$log_st") $(log_lost "$log_st")" = "1 $(log_lost "$log_was")"
-    check "the log line: no warning for a variable that a request does not have" bash -c "! grep -aE 'uninitialized \"cfm_(micro_why|upstream)\"' '$R'/logs/error.log | grep -v ' while sending ' | head -3 | grep ."
+    check "the log line: no warning for a variable that a request does not have" bash -c "! grep -aE 'uninitialized \"cfm_(micro_why|upstream|middle)\"' '$R'/logs/error.log | grep -v ' while sending ' | head -3 | grep ."
     "$BIN" -p "$R/daemon" -c "$R/daemon/nginx.conf" -s stop || true
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 elif [ "$NGX_CFM" = 1 ]; then

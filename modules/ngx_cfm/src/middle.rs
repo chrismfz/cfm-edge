@@ -27,8 +27,11 @@ use crate::Module;
 use crate::flow::{self, var};
 use crate::shared::str_of;
 
-/// A client that went away before there was an answer: `cfm.lua` may not have been through.
+/// `cfm.lua` may not have been through, and nothing is compared, where the client went away before there was an answer (499), and where the answer has no
+/// action and one of these: nginx's own, inside `cfm.lua`, for a body that never came whole (400, 408, 413), and its 412, which takes the headers off a
+/// page from the cache.
 const GONE: u16 = 499;
+const CUT: [u16; 4] = [400, 408, 412, 413];
 
 #[derive(Clone, Copy)]
 pub struct Conf {
@@ -138,6 +141,13 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> String {
             let b = Bound { ip, host: var(r, "host"), scope: b"web", secret };
             let good = cfm_clear::check(var(r, "cookie_cfm_clearance"), &b, now, &digest) == Verdict::Ok;
             let _ = write!(o, " C{}", bit(good));
+            if let (true, Some(t), Some(ip)) = (good, crate::tables::tables(), address(ip)) {
+                match t.revoked(ip, now) {
+                    Answer::Yes { mode: Mode::Enforce, .. } => o.push_str(" R1"),
+                    Answer::No | Answer::Yes { .. } => o.push_str(" R0"),
+                    _ => (),
+                }
+            }
         });
         let ours = var(r, "cfm_geo_native") == b"on";
         let cc = if ours { <[u8; 2]>::try_from(var(r, "cfm_geo_cc")).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic)) } else { None };
@@ -180,12 +190,20 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
     unsafe {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let Some(c) = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is) else { return };
-            let text = flow::indexed(r, c.at);
+            // (its slot: nginx warns of one that was never set, as on the panel's ports or for a line it cannot read)
+            let v = (*r).variables.add(c.at as usize);
+            if (*v).valid() == 0 {
+                return;
+            }
+            let text = flow::text(v);
             let status = (*r).headers_out.status as u16;
             if text.is_empty() || status == GONE || r != (*r).main {
                 return;
             }
             let (action, up) = (sent(r, b"X-CFM-Action"), var(r, "cfm_upstream"));
+            if action.is_empty() && CUT.contains(&status) {
+                return;
+            }
             let held = learnt(text).map(|l| l.hold(action, up, status));
             flow::held(&held);
             if held == Some(Held::Same) {

@@ -167,6 +167,10 @@ fn what_is_not_the_same() {
     assert_eq!(hold(&all.replace("w=cl", "w=L"), "logonly", "cfm_apache_micro", 200), Held::End("logonly", "cfm_apache"));
     assert_eq!(hold(&all.replace("q=aaa", "q=aba"), "block", "cfm_block", 200), Held::End("block", "cfm_block"));
     assert_eq!(hold(&all.replace("C0", "C1"), "allow", "cfm_apache", 200), Held::Fact("cookie"));
+    let back = "e C1 R1 F0 f0 D0 p c=r w=cl s=0 d=0 q=aaa";
+    assert_eq!(hold(back, "allow", "cfm_apache", 200), Held::Same);
+    assert_eq!(hold(&back.replace("R1", "R0"), "allow", "cfm_apache", 200), Held::Fact("revoked"));
+    assert_eq!(hold("e C1 R1 F0 f0 D0 p c=y w=cl s=0 d=0", "allow_cookie", "cfm_apache", 200), Held::Fact("revoked"));
     assert_eq!(hold(&all.replace("D0", "D1"), "allow", "cfm_apache", 200), Held::Fact("deny"));
     assert_eq!(hold(&all.replace("D0", "D1 T"), "allow", "cfm_apache", 200), Held::Same);
     assert_eq!(hold("e C1 F0 f0 D0 p c=y w=cl s=0 d=1", "policy_deny", "cfm_block_policy", 403), Held::Same);

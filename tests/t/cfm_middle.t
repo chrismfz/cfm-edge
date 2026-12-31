@@ -4,7 +4,8 @@
 #   3     which requests are compared at all;
 #   4     the same end, and each kind of another;
 #   5     what cfm-edge finds out itself: the location's challenge; a page that is kept, by ngx.exec;
-#   6     the line in the error log.
+#   6     the line in the error log;
+#   7-8   nothing is said of a server without $cfm_middle, of a line that nginx cannot read, or of a body that never came whole.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -143,3 +144,35 @@ GET /end
 x
 --- error_log
 [cfm] middle_differ End("block", "cfm_block") by=[e F0 f0 p c=n w=cl s=0 d=0 q=aba] was=[allow cfm_apache 200]
+
+
+
+=== TEST 7: a server without the variable, and a line that cannot be read
+--- http_config eval: $main::HTTP
+--- config
+    location / { return 200 "x\n"; }
+--- raw_requests eval
+["GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", "GET\r\n\r\n"]
+--- error_code eval
+[200, 400]
+--- no_error_log
+uninitialized
+middle_differ
+
+
+
+=== TEST 8: a body in chunks that cannot be read, and no difference
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{
+    location = /body { access_by_lua_block { ngx.var.cfm_middle = ngx.var.cfm_middle .. " p c=n" ngx.var.cfm_upstream = "cfm_apache" ngx.req.read_body() lua("w=cl s=0 d=0 q=aaa", "allow") } content_by_lua_block { ngx.say("x") } }
+}
+--- raw_requests eval
+["POST /body HTTP/1.1\r\nHost: a\r\nCF-Connecting-IP: 203.0.113.9\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+ "GET /status HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"]
+--- error_code eval
+[400, 200]
+--- response_body_like eval
+["400", "true 0/0/0/0"]
+--- no_error_log
+middle_differ

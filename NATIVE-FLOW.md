@@ -226,9 +226,10 @@ hosts whose first steps are cfm-edge's. `cfm.lua` has some twenty ends, and most
 - **`cfm.lua` leaves what only it learnt** in a variable, `$cfm_middle`, as it learns it: the WAF's verdict, the daemon's decision, a scan, a form that was kept, a throttle. A variable is
   still there after `ngx.exec`.
 - **At the end of the request** (the log phase, where `cfm_log` is) `middle::next` gets both, and its end is held against what the request says: `X-CFM-Action` and `$cfm_upstream`.
-  `middle_same`; `middle_differ`, another end; `middle_fact`, where the cookie or an armed deny is not what `cfm.lua` found; `middle_short`, where it asked for something that `cfm.lua`
-  never learnt: an order of questions that is not the same. A line a second in the error log has what was known (words of ours, nothing of the client's) and both ends.
-- A request whose client went away (499) is not compared, nor one on which `cfm.lua` failed.
+  `middle_same`; `middle_differ`, another end; `middle_fact`, where the cookie, its being taken back or an armed deny is not what `cfm.lua` found; `middle_short`, where it asked for something that `cfm.lua`
+  never learnt: an order of questions that is not the same. A line a second and worker in the error log has what was known (words of ours, nothing of the client's) and both ends.
+- A request whose client went away is not compared (499; 400, 408 or 413 without an action, for a body that never came whole), nor one on which `cfm.lua` failed, nor a page from the
+  cache that nginx refuses with 412.
 - The generator of 5.1 leaves `$cfm_middle` in `middle_cfm.tsv`, so the notes of the real `cfm.lua` are tested with every one of its ends; `tests/cfm-conf.sh` holds all requests of "the
   daemon asked" and "a POST through a challenge" to it.
 
