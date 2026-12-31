@@ -13,6 +13,7 @@
 # FRONT=compare|off    who takes the first steps in both checkouts (cfm_flow front; default: on, cfm-edge itself)
 # ASK=compare|off      who asks the daemon in both (cfm_ask; default: on, cfm-edge itself)
 # POST=compare|off     who keeps a challenged POST in the first (cfm_post; default: on, cfm-edge itself)
+# MIDDLE=on|off        who has a GET from the first step to the last in the first (cfm_middle; default: compare, cfm.lua)
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -85,6 +86,11 @@ edge() {
     # (step 2 and 3 decide everywhere since 2026-12-31: on on both sides, where the other knows them)
     echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
     [ "$1" != now ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
+    [ "$1" != now ] || echo "\"~.\" ${MIDDLE:-compare};" >"$r/conf/cfm-middle.conf"
+    local rows about
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'origin_keepalive 1' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 7')"
+    about="1 $(date +%s)"
+    printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$r/lib/edge-node.policy"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
     echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"

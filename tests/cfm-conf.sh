@@ -927,7 +927,17 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
     if [ -e "$ak_live" ]; then bad "the daemon asked: $ak_live is there: a live node?"; else
     ak_tok="the-daemon-asked-check-of-this-run-only-0123456789"
     printf 'return "%s"\n' "$ak_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
-    printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-ask.conf"
+    printf '%s\n' "off.example.com off;" "on.example.com on;" "all.example.com on;" >"$R/conf/cfm-ask.conf"
+    # a fourth host has its GETs from the first step to the last by cfm-edge (step 5.4), where CFM's config has cfm_node
+    ak_whole=0
+    if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then
+        ak_whole=1
+        echo "all.example.com on;" >"$R/conf/cfm-middle.conf"
+        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'origin_keepalive 1' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 7')"
+        ak_about="1 $(date +%s)"
+        printf 'CFMNODE1 %s %s\n%s\n' "$ak_about" "$(printf '%s\n%s\n' "$ak_about" "$ak_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ak_rows" >"$R/lib/edge-node.policy"
+        chmod 0644 "$R/lib/edge-node.policy"
+    fi
     # (and the rest of the way is compared for all of it: $cfm_middle, step 5.3)
     echo '"~." on;' >"$R/conf/cfm-flow.conf"
     mkdir -p "$R/akd/logs" "$(dirname "$ak_live")" "$R/spare"; chmod 0755 "$R/spare"
@@ -978,10 +988,10 @@ EOF
         for u in http 9080 https 9043; do
             case $u in http | https) ak_s=$u; continue ;; esac
             ak_got=()
-            for h in off cmp on; do ak_got+=("$(eval "ak_ask $h.example.com $ak_s://$h.example.com:$u '$ak_who' '$ak_path' $ak_more")"); done
+            for h in off cmp on all; do ak_got+=("$(eval "ak_ask $h.example.com $ak_s://$h.example.com:$u '$ak_who' '$ak_path' $ak_more")"); done
             ak_all=$((ak_all + 1))
-            if [ -z "${ak_got[0]}" ] || [ "${ak_got[0]}" != "${ak_got[1]}" ] || [ "${ak_got[0]}" != "${ak_got[2]}" ]; then
-                ak_bad=$((ak_bad + 1)); echo "        $ak_who /$ak_path $ak_more ($u): Lua [${ak_got[0]}] compared [${ak_got[1]}] cfm-edge [${ak_got[2]}]"
+            if [ -z "${ak_got[0]}" ] || [ "${ak_got[0]}" != "${ak_got[1]}" ] || [ "${ak_got[0]}" != "${ak_got[2]}" ] || [ "${ak_got[0]}" != "${ak_got[3]}" ]; then
+                ak_bad=$((ak_bad + 1)); echo "        $ak_who /$ak_path $ak_more ($u): Lua [${ak_got[0]}] compared [${ak_got[1]}] cfm-edge [${ak_got[2]}] all of it [${ak_got[3]}]"
             fi
         done
     done <<'EOF'
@@ -1041,6 +1051,14 @@ EOF
         printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | LC_ALL=C sort | paste -sd, -)"; done | LC_ALL=C sort; }
     ak_t off >"$R/ak.toff"; ak_t on >"$R/ak.ton"
     ak_told="$(ak_n "$(ak_st)" told)"
+    if [ "$ak_whole" = 1 ]; then
+        ak_q all >"$R/ak.all"
+        check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"
+        [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.all")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.all" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
+        ak_f="$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
+        check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"get_[a-z]+":[0-9]+' <<<"$ak_f" | paste -sd' '))" \
+            test "$(ak_n "$ak_f" get_site)" -ge 20 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
+    fi
     # (a CFM from before 5.2 tells it all by its Lua)
     ak_want=0; if grep -q cfm_ask_tell_v1 "$CFM/configs/lua/cfm_ask.lua"; then ak_want=4; fi
     check "the daemon told: the same by cfm.lua and by cfm-edge ($(wc -l <"$R/ak.toff") and $(wc -l <"$R/ak.ton"), cfm-edge itself $ak_told)" \
@@ -1054,7 +1072,7 @@ EOF
         test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
     mid_check "the daemon asked" 100
     cp "$R/ak.conf" "$R/conf/nginx.conf"
-    rm -f "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    rm -f "$R/conf/cfm-middle.conf" "$R/lib/edge-node.policy" "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
     fi
 fi
 
