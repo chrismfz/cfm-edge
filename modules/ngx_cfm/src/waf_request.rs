@@ -50,57 +50,17 @@
 //! lines than `max_headers`, until engine 17: a sender chose that. Since 18 the first
 //! `max_headers` are read, as the caller reads them.)
 //!
-//! A later engine puts its fields behind these; `size` says which the caller has.
-//!
-//! `cfm_waf_upload_v1`: of a request on whose uploaded files a rule on a body has hit, what CFM's
-//! Lua needs beside the hit and has no reader of its own for. Asked of nothing else, so it costs a
-//! request without such a hit nothing. What `leave` is worth is the caller's to decide.
-//!
-//! ```c
-//! typedef struct {
-//!     uint32_t size;         /* sizeof of this struct */
-//!     uint32_t leave;        /* id 415: 1 the request is WordPress's own media upload, and every
-//!                               file in it has a media extension (cfm_waf's files.rs) */
-//!     cfm_waf_str_t name;    /* a file's name as it was sent; NULL: not found. id 401: the one it
-//!                               refuses; 414: the one in the zip; any other: of the file that the
-//!                               body's byte `at` (the hit's `o=`) is in */
-//! } cfm_waf_upload_t;
-//! int cfm_waf_upload_v1(void *r, const cfm_waf_request_t *in, uint32_t id, size_t at, cfm_waf_upload_t *out);
-//! ```
-//!
-//! 0: `out` is written, its memory this worker's and good until the next call. Less: nothing is
-//! reported (`leave` 0, `name` NULL): -2 not a call this engine knows (`out` may be as it was), -4 it
-//! panicked (a line at crit says so).
-//!
-//! `cfm_waf_fields_v1`: which of some names a form carries, for the line that CFM logs of a
-//! registration or a contact form (never a value but that of the first name).
-//!
-//! ```c
-//! typedef struct {
-//!     uint32_t size;         /* sizeof of this struct */
-//!     uint32_t reserved;     /* 0 */
-//!     uint64_t names;        /* bit n: the body has a field of the n-th name */
-//!     cfm_waf_str_t first;   /* the first name's value, if every one it was sent with is the
-//!                               same; else NULL */
-//! } cfm_waf_fields_t;
-//! int cfm_waf_fields_v1(void *r, const unsigned char *body, size_t len,
-//!                       const unsigned char *names, size_t names_len, cfm_waf_fields_t *out);
-//! ```
-//!
-//! `names`: up to 64 in lowercase, a `,` between two. The body is read by the request's own method
-//! and Content-Type, as PHP reads it; one that is no form has none of them. The answers are those of
-//! `cfm_waf_upload_v1`.
+//! A later engine puts its fields behind these; `size` says which the caller has. CFM asks `cfm_waf_decide_v1`
+//! (`waf_judge.rs`); this is the rules without the verdict, for the tests.
 
 use core::ffi::{c_int, c_void};
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 
-use cfm_waf::{Answer, Asked, Hit, fields, files};
+use cfm_waf::{Answer, Asked, Hit, files};
 use ngx::ffi::{NGX_LOG_CRIT, ngx_http_request_t};
 use ngx::ngx_log_error;
 
-use crate::shared::str_of;
 use crate::waf::{WORKER_SET, headers};
 
 pub(crate) const NO_RULES: c_int = -1;
@@ -204,24 +164,10 @@ struct Held {
     hits: Vec<Hit>,
     out: Vec<HitOut>,
     unread: Vec<u32>,
-    /// the request it was about, and the hits of the answer before it
-    of: usize,
-    before: (usize, Vec<Hit>, Vec<u32>),
 }
 
 thread_local! {
     static HELD: RefCell<Held> = RefCell::default();
-}
-
-/// The last answer's hits and what could not say, for the judge; `twice`: those of the one
-/// before it, and the hits of the last next to them. `None`: it was about another request.
-pub(crate) fn with_answers<T>(r: *mut ngx_http_request_t, twice: bool, f: impl FnOnce(&[Hit], &[u32], &[Hit]) -> T) -> Option<T> {
-    HELD.with_borrow(|h| match twice {
-        _ if h.of != r as usize => None,
-        false => Some(f(&h.hits, &h.unread, &[])),
-        true if h.before.0 != h.of => None,
-        true => Some(f(&h.before.1, &h.before.2, &h.hits)),
-    })
 }
 
 /// What the caller says of its request, with the header lines it reads.
@@ -304,8 +250,7 @@ pub unsafe extern "C" fn cfm_waf_request_v1(
         let a = asked(r, input, |q| set.ask(q));
         faults(r, &a);
         HELD.with_borrow_mut(|h| {
-            h.before = (h.of, std::mem::replace(&mut h.hits, a.hits), std::mem::replace(&mut h.unread, a.unread));
-            h.of = r as usize;
+            (h.hits, h.unread) = (a.hits, a.unread);
             if h.hits.is_empty() && h.unread.is_empty() {
                 return 0;
             }
@@ -361,132 +306,11 @@ pub(crate) unsafe fn panicked(r: *mut ngx_http_request_t, what: &str) -> c_int {
     PANICKED
 }
 
-/// What `cfm_waf_upload_v1` answers.
-#[repr(C)]
-pub struct UploadOut {
-    size: u32,
-    leave: u32,
-    name: Str,
-}
-
-const LEAVE_WORDPRESS: u32 = 1;
-
 /// The name of the file that a rule's hit is in.
 pub(crate) fn file_name(q: &Asked, id: u32, at: usize) -> Option<Vec<u8>> {
     match id {
         401 => files::refused(q).map(|n| n.into_owned()),
         414 => files::zipped(q).map(|n| n.into_owned()),
         _ => files::at(q, at),
-    }
-}
-
-thread_local! {
-    /// What the last answer's string is: a file's name or a field's value.
-    static NAME: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
-/// See the module's text.
-///
-/// # Safety
-/// As [`cfm_waf_request_v1`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_waf_upload_v1(
-    r: *mut c_void,
-    input: *const In,
-    id: u32,
-    at: usize,
-    out: *mut UploadOut,
-) -> c_int {
-    if out.is_null() {
-        return BAD_CALL;
-    }
-    // SAFETY: the caller's word; each `size` is read before anything behind it
-    unsafe {
-        if ((*out).size as usize) < size_of::<UploadOut>() {
-            return BAD_CALL;
-        }
-        (*out).leave = 0;
-        (*out).name = Str::none();
-        if r.is_null() || input.is_null() || ((*input).size as usize) < SECOND_IN {
-            return BAD_CALL;
-        }
-        let r = r as *mut ngx_http_request_t;
-        let said = catch_unwind(AssertUnwindSafe(|| {
-            asked(r, input, |q| {
-                (file_name(q, id, at), if id == 415 && files::wordpress_media(q) { LEAVE_WORDPRESS } else { 0 })
-            })
-        }));
-        let Ok((name, leave)) = said else {
-            return panicked(r, "the files of an upload");
-        };
-        (*out).leave = leave;
-        if let Some(name) = name {
-            NAME.with_borrow_mut(|held| {
-                *held = name;
-                (*out).name = Str::of(held);
-            });
-        }
-        0
-    }
-}
-
-/// What `cfm_waf_fields_v1` answers.
-#[repr(C)]
-pub struct FieldsOut {
-    size: u32,
-    reserved: u32,
-    names: u64,
-    first: Str,
-}
-
-/// See the module's text.
-///
-/// # Safety
-/// `r` is the live request the caller runs for; `body` points to `len` bytes, `names` to
-/// `names_len` and `out` to its struct, for the length of the call. To be called in a worker's own
-/// thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cfm_waf_fields_v1(
-    r: *mut c_void,
-    body: *const u8,
-    len: usize,
-    names: *const u8,
-    names_len: usize,
-    out: *mut FieldsOut,
-) -> c_int {
-    if out.is_null() {
-        return BAD_CALL;
-    }
-    // SAFETY: the caller's word; `size` is read before anything behind it
-    unsafe {
-        if ((*out).size as usize) < size_of::<FieldsOut>() {
-            return BAD_CALL;
-        }
-        (*out).names = 0;
-        (*out).first = Str::none();
-        let (Some(body), Some(names)) = (Str { data: body, len }.get(), Str { data: names, len: names_len }.get()) else {
-            return BAD_CALL;
-        };
-        if r.is_null() {
-            return BAD_CALL;
-        }
-        let r = r as *mut ngx_http_request_t;
-        let said = catch_unwind(AssertUnwindSafe(|| {
-            let hs = headers(r);
-            let names: Vec<&[u8]> = names.split(|&c| c == b',').collect();
-            let method = str_of(&(*r).method_name);
-            fields::named(&Asked { method, body: Some(body), headers: &hs, ..Asked::default() }, &names)
-        }));
-        let Ok((found, first)) = said else {
-            return panicked(r, "the fields of a form");
-        };
-        (*out).names = found;
-        if let Some(v) = first {
-            NAME.with_borrow_mut(|held| {
-                *held = v;
-                (*out).first = Str::of(held);
-            });
-        }
-        0
     }
 }

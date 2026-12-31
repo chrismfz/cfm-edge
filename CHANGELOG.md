@@ -8,6 +8,14 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Removed
+- `cfm_waf_judge_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`: only a CFM from before 2026-12-31 asked them. **Upgrade CFM with it, or first**: with
+  such a CFM, where its Lua still decides, WordPress's own media uploads can be refused and the WAF's log has no file names.
+
+### Security
+- `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; for any other, one with a doubled slash
+  among them, the rules run.
+
 ### Added
 - **`cfm_ask <socket> token=<file>;`: cfm-edge can ask CFM's daemon for its decision on a request itself** (NATIVE-FLOW.md, step 3), without ever waiting for it
   in the way of other requests: it keeps connections and answers, and leaves a daemon alone that does not answer. Off without the directive. **The next CFM's config has it (compared) and

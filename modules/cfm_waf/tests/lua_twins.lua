@@ -493,22 +493,6 @@ function checks.leaves(s)
   return bit[det.upload_chance_let_go(v[7], h, v[2], v[3], "www.example.com")]
     .. bit[det.is_wp_all_import_upload(v[2]:match("^[^?]*"), v[1], v[3], v[7], h)]
 end
--- fields::named: the names (a `,` between two) in front of the request, which is as for `fields`; those the
--- body has, and the first one's value if every one is the same, as CFM's log-cfm.lua read them
-function checks.named(s)
-  local all, at = {}, 1
-  while at <= #s do
-    local n, e = s:match("^(%d+):()", at)
-    all[#all + 1], at = s:sub(e, e + n - 1), e + n
-  end
-  local ct, want, names, out = { unpack(all, 5) }, {}, {}, {}
-  for n in all[1]:gmatch("[^,]+") do want[n], names[#names + 1] = true, n end
-  local f = det.php_request_fields(all[2]:lower(), "", all[4], { ["content-type"] = #ct > 1 and ct or ct[1] }, want)
-  for i, n in ipairs(names) do if f[n] then out[#out + 1] = i end end
-  local v = f[names[1]]
-  for i = 2, v and #v or 0 do if v[i] ~= v[1] then v = nil break end end
-  return table.concat(out, ",") .. "=" .. (v and tohex(v[1]) or "-")
-end
 -- the requests CFM kept with what a real PHP registered of each: how many, and one
 local kept
 function checks.fields_kept(s)

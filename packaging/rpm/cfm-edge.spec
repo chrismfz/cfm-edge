@@ -370,9 +370,6 @@ nm -D --defined-only "$bin" | grep -qw cfm_waf_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_request_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_rate_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_body_v1
-nm -D --defined-only "$bin" | grep -qw cfm_waf_upload_v1
-nm -D --defined-only "$bin" | grep -qw cfm_waf_fields_v1
-nm -D --defined-only "$bin" | grep -qw cfm_waf_judge_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_decide_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_node_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_excluded_v1

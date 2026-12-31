@@ -81,8 +81,8 @@ questions are asked through its caller, so that a test can answer them and nothi
    - An engine that is missing is an alarm in CFM (`waf-native-rules` critical), not a warning, and the request passes.
    - `tests/judge.rs` compares with the Lua in CFM's record, with today's modes. A rule that came since is left out by itself; one that is judged
      otherwise on purpose goes into `OTHERWISE`, with a test of its own.
-   - `cfm_waf_judge_v1`, `cfm_waf_request_v1`, `cfm_waf_upload_v1` and `cfm_waf_fields_v1` have no caller in this CFM. They stay for the CFM before
-     it, which is the way back, and go after that.
+   - `cfm_waf_judge_v1`, `cfm_waf_upload_v1` and `cfm_waf_fields_v1`, which only the CFM before asked, went on 2026-12-31. `cfm_waf_request_v1`, the
+     rules without the verdict, is what this repository's own cases ask.
 
 **Not here: the excludes.** They have a matcher, a scope, an expiry and a writer of their own; the judge gets their result
 from the Lua. Their plan is `NATIVE-WAF-EXCLUDES.md`. With it: `/etc/cfm/cfm_waf_config.lua` is a Lua program, no node has one, and it should become a plain
