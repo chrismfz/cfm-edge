@@ -11,8 +11,8 @@
 //! which asks here for the address and compares it: a kept connection serves only the address it was made to. Where the
 //! server had closed it, nginx takes another, until one works or a new one fails; that one is not tried again.
 //!
-//! nginx compares addresses, never the TLS name a connection was opened with: **an upstream for HTTPS has
-//! `keepalive 0`** (CFM's `docs/proxy-performance.md`: a connection kept for another site's name was a 421).
+//! nginx compares addresses, never the site or the TLS name a connection was opened for, and the sites of an address belong to
+//! different people: **the upstreams say `keepalive 0`** (CFM's `docs/proxy-performance.md`).
 
 use core::ffi::{c_char, c_void};
 use core::ptr;
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
     // SAFETY: as above: the block's srv_conf has the upstream module's configuration
     unsafe {
         let args = core::slice::from_raw_parts((*(*cf).args).elts as *const ngx_str_t, (*(*cf).args).nelts);
-        let port = core::str::from_utf8(str_of(&args[1])).ok().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0);
+        let port = core::str::from_utf8(str_of(&args[1])).ok().filter(|p| p.bytes().all(|b| b.is_ascii_digit())).and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0);
         let Some(port) = port else {
             ngx_conf_log_error!(NGX_LOG_EMERG, cf, "cfm_origin: a port, 1 to 65535");
             return CONF_ERROR;
@@ -95,7 +95,7 @@ unsafe extern "C" fn init_peer(r: *mut ngx_http_request_t, us: *mut ngx_http_ups
     // long as the request does
     unsafe {
         let (pool, port) = ((*r).pool, (*us).peer.data as usize as u16);
-        // asks the system once a connection, where the listening socket has no address of its own
+        // asks the system, where the listening socket has no address of its own
         if ngx_connection_local_sockaddr((*r).connection, ptr::null_mut(), 0) != NGX_OK as ngx_int_t {
             return ERROR;
         }

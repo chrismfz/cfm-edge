@@ -212,7 +212,7 @@ $main::LOC =~ s/location = .status/location = \/many { cfm_flow off; access_by_l
 
 === TEST 10: where it goes
 --- http_config eval: $main::HTTP
---- config eval: $main::LOC . 'location /old { set $cfm_origin_conf ""; return 200 "x"; }' =~ s/return 200 "x";/content_by_lua_block { ngx.say("x") }/r
+--- config eval: $main::LOC . 'location /old { set $cfm_origin_conf ""; set $cfm_origin_ka_conf "1"; return 200 "x"; }' =~ s/return 200 "x";/content_by_lua_block { ngx.say("x") }/r
 --- user_files eval
 [["t.bin", $main::BIN]]
 --- request eval

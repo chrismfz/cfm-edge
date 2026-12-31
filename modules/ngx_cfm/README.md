@@ -344,13 +344,12 @@ since CFM's X2 (2026-12-31); before, its Lua decided and compared. Not reported:
 upstream cfm_origin_http {
     server 0.0.0.1;           # nginx wants one; nothing connects to it
     cfm_origin 80;
-    keepalive 32;
-    keepalive_timeout 3s;     # below the KeepAliveTimeout of the web server
+    keepalive 0;              # a connection for each request
 }
 ```
 
-nginx's `keepalive` keeps connections by address, whatever the site. That is right for HTTP/1.1 without TLS and wrong with it: a TLS connection was opened for one name. **An upstream for `https://` says `keepalive 0;`** (nginx keeps
-connections without being told since 1.29.7) and its locations `proxy_ssl_session_reuse off;`. `-t` fails on what is no port, on a second `cfm_origin`, beside another balancer (`least_conn`, Lua) and with a `zone`. Tests: `tests/t/cfm_origin.t`.
+**`keepalive 0;` belongs into it.** nginx keeps connections without being told since 1.29.7, by address and whatever the site, and the sites of an address belong to different people; over TLS the connection was opened for one name besides, so the
+locations of an `https://` upstream also say `proxy_ssl_session_reuse off;`. Where one owner has the whole address, nginx's `keepalive` works on top of it. `-t` fails on what is no port, on a second `cfm_origin`, beside another balancer (`least_conn`, Lua) and with a `zone`. Tests: `tests/t/cfm_origin.t`.
 
 ## Who offers HTTP/3 (`cfm_http3`, `cfm_alt_svc`)
 

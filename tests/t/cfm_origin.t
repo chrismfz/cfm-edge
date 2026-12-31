@@ -30,6 +30,7 @@ our $SITE = q{
         listen [::]:$TEST_NGINX_RAND_PORT_1;
         location / { return 200 "$server_addr c$connection r$connection_requests $host $request_method\n"; }
         location = /gone { return 404 "gone c$connection\n"; }
+        location = /o/gone2 { if ($connection_requests = 2) { return 444; } return 200 "fresh c$connection r$connection_requests\n"; }
         location = /o/close { keepalive_timeout 0; return 200 "$server_addr c$connection r$connection_requests $host $request_method\n"; }
     }
     init_by_lua_block {
@@ -111,7 +112,7 @@ __DATA__
 
 
 
-=== TEST 3: a kept connection goes after its time, after its requests, and when the site closes it
+=== TEST 3: with a pool, a connection goes after its time, after its requests, and with the site's `Connection: close`
 --- http_config eval: ::up("keepalive 8; keepalive_timeout 300ms; keepalive_requests 2;")
 --- config eval
 ::t(q{
@@ -301,7 +302,7 @@ cfm_origin: the upstream "site" has another balancer too
 
 
 
-=== TEST 16: a zone, before it or behind it
+=== TEST 16: a zone
 --- http_config: upstream site { zone z 64k; server 0.0.0.1; cfm_origin 80; keepalive 4; }
 --- must_die
 --- error_log
@@ -309,7 +310,36 @@ cfm_origin: the upstream "site" cannot have a zone
 
 
 
-=== TEST 17: outside an upstream
+=== TEST 17: keepalive 0, as CFM's: a connection for each request, whatever the site
+--- http_config eval: ::up("keepalive 0;")
+--- config eval
+::t(q{ x.say("127.0.0.1"); x.say("127.0.0.1"); x.say("127.0.0.1", "/o", "b.test") })
+--- response_body
+127.0.0.1 c1 r1 a.test GET
+127.0.0.1 c2 r1 a.test GET
+127.0.0.1 c3 r1 b.test GET
+
+
+
+=== TEST 18: a pool where the site closes a connection it has just been asked on: another one for a GET
+--- http_config eval: ::up("keepalive 8; keepalive_timeout 3s;")
+--- config eval
+::t(q{ x.say("127.0.0.1"); x.say("127.0.0.1", "/o/gone2") })
+--- response_body
+127.0.0.1 c1 r1 a.test GET
+fresh c2 r1
+
+
+
+=== TEST 19: a number with a sign
+--- http_config: upstream site { server 0.0.0.1; cfm_origin +80; }
+--- must_die
+--- error_log
+cfm_origin: a port, 1 to 65535
+
+
+
+=== TEST 20: outside an upstream
 --- http_config: cfm_origin 80;
 --- must_die
 --- error_log

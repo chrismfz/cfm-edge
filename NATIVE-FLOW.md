@@ -227,8 +227,8 @@ would take all sites of a node down.
 at once: one question with a yes or no, asked of both sides in the same words (`edge_http3.asks`), and in doubt the visitor is on HTTP/2. It touches nothing of the steps before.
 
 **The connections to the site's own web server** (`modules/ngx_cfm/src/origin.rs`): `cfm_origin <port>;` in an upstream makes the address that the visitor came to its one peer, a copy of the connection's own.
-All else is nginx's: CFM's configuration keeps port 80's connections for 3 s, below Apache's 5, and none of port 443, for nginx compares addresses and not the name that a TLS connection was opened with. CFM's Lua
-(`cfm_origin_ka`) and its three settings are gone (`edge-native/0025-origin-connections` there). It decided at once: there is nothing to choose. An older CFM, whose configuration still has the Lua's upstreams, runs on it as before.
+All else is nginx's. CFM's configuration keeps no connection for the next request (`keepalive 0`): nginx compares addresses, and the sites of an address belong to different people. CFM's Lua
+(`cfm_origin_ka`) and its three settings are gone (`edge-native/0025-origin-connections` there). It decided at once: there is nothing to choose. An older CFM, whose configuration still has the Lua's upstreams, runs on it; what cfm-edge lets pass itself goes to the address directly then.
 
 Still Lua, for every answer: whether a page that is fetched may be stored and which cookies go from it, and the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that
 may not. The mark is read at step 5's place, so the three move together.

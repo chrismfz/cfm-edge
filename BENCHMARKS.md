@@ -779,8 +779,8 @@ for each request, without its TLS.
 
 | | Lua balancer | `cfm_origin` | connections for 200 requests, both |
 |---|---:|---:|---:|
-| port 80, connections kept | 42.6 µs | 40.9 µs | 1 or 2 |
-| port 443, none kept | 66.3 µs | 64.9 µs | 200 |
+| port 80, a `keepalive` pool | 42.6 µs | 40.9 µs | 1 or 2 |
+| port 443, no pool | 66.3 µs | 64.9 µs | 200 |
 
 So 1.5 µs a request. **In the whole edge it does not show** (`make bench-flow`, a page without TLS, four runs, one with the sides swapped): +2 %, -1 %, +5 %, -11 % around 250 to 310 µs, which is the noise of the run. It was done to be rid of the
 Lua, not for speed.
@@ -792,7 +792,7 @@ Lua, not for speed.
 | virgo | 22 % | 32 % | 38 % | 42 % | 46 % |
 | orion | 42 % | 57 % | 65 % | 72 % | 76 % |
 
-A new connection to port 80 takes 0.09 ms in the mean (titan), and port 80 is 2 to 10 % of what goes to the sites. It stays at 3 s, below the 5 s of Apache.
+A new connection to port 80 takes 0.09 ms in the mean (titan), and port 80 is 2 to 10 % of what goes to the sites. So keeping them is worth nothing that anyone would notice, and CFM keeps none since that day, on port 80 neither: the sites of an address belong to different people.
 
 ## 2026-12-31: uploads on the nodes, the Lua's WAF and the engine's
 
