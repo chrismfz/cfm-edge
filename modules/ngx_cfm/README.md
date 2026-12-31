@@ -336,6 +336,14 @@ For LuaJIT's FFI, `cfm_waf_excluded_v1` in `src/waf_excludes.rs`: is the whole W
 rules, or all but the kept families? The answer is written into the caller's memory. **That is the only answer there is**
 since CFM's X2 (2026-12-31); before, its Lua decided and compared. Not reported: every rule runs. The native status has the list's number and counts, why a file was refused, and panics (`waf_excludes`).
 
+## Who offers HTTP/3 (`cfm_http3`, `cfm_alt_svc`)
+
+`cfm_http3 <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block (the parameters are `cfm_tables`' below):
+the sites whose owner turned HTTP/3 on, in the text file the daemon writes (`/var/lib/cfm/http3.policy`; the lines: `modules/cfm_cache/src/hosts.rs`).
+Where `cfm_alt_svc on;` stands (http, server or location, off by default) every answer for a host on it says `Alt-Svc: h3=":443"; ma=300`, in the place
+of any the site sent. No list, or a host that is not on it: no header, and the visitor stays on HTTP/2. A header filter, there only where a location has it on;
+each process says at info whether it is. The native status has the list's number and counts (`http3`).
+
 ## The Site Cache's rules (`cfm_cache_policy`)
 
 `cfm_cache_policy <path> [spare=<path>] [max=<size>] [interval=<time>] [owner=<uid>];` in the http block

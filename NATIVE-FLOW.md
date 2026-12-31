@@ -85,7 +85,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
-| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header, the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
+| 6 | **Around it**: the origin's connections (`cfm_origin_ka`), the header filter (HTTP/3's header: *built, "Step 6" below*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
 | 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
 | 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
 
@@ -138,6 +138,14 @@ fingerprint's policy.
 - **A request that passes goes to the configuration's upstreams** where it has them. `ORIGIN_KEEPALIVE = 0` is theirs to follow (CFM's `cfm_origin_ka.lua`).
 - **What it was asked and could not say** (no list from the daemon, no counter for a rule that throttles) lets the request go on, and is counted (`none`).
 - `tests/cfm-conf.sh` ("first steps") asks CFM's real configuration the same 25 questions on both listeners by the three modes, and wants one answer.
+
+## Step 6: around it
+
+**HTTP/3's header** (`modules/ngx_cfm/src/http3.rs`): `cfm_http3` has the daemon's list of the sites that offer it, `cfm_alt_svc on;` in the HTTPS server adds the header for them. It decides
+at once: one question with a yes or no, asked of both sides in the same words (`edge_http3.asks`), and in doubt the visitor is on HTTP/2. It touches nothing of the steps before.
+
+Still Lua, for every answer: whether a page that is fetched may be stored and which cookies go from it, and the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that
+may not. The mark is read at step 5's place, so the three move together.
 
 ## It must not get slower
 

@@ -301,6 +301,20 @@ EOF
     elif [ -f "$CFM/configs/lua/cfm_waf_excluded.lua" ]; then
         bad "ngx_cfm: CFM's Lua asks cfm-edge what is excluded, and its config has no cfm_waf_excludes line"
     fi
+    # The sites that offer HTTP/3 (NATIVE-FLOW.md, "Step 6"); a CFM from before it has a Lua for them (cfm_h3_config.lua).
+    H3=""
+    if grep -qE "^[[:space:]]*cfm_http3[[:space:]]+$R/lib/http3\.policy[[:space:]]+spare=$R/spare/http3\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
+        H3=1
+        h3_put() {   # <content number> <rows>
+            local about; about="$1 $(date +%s)"
+            printf 'CFMHTTP31 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$2" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$2" >"$R/lib/http3.new"
+            chmod 0644 "$R/lib/http3.new"; mv "$R/lib/http3.new" "$R/lib/http3.policy"
+        }
+        h3_put 1 $'h example.com\nh *.h3.example.com\nend 2'
+        ok "ngx_cfm: the sites with HTTP/3 are in place"
+    elif [ ! -f "$CFM/configs/lua/cfm_h3_config.lua" ]; then
+        bad "ngx_cfm: CFM has no Lua for HTTP/3's header, and its config no cfm_http3 line that this test knows"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -483,6 +497,24 @@ if [ -n "${WAF_RULES:-}" ]; then
         bad "native WAF: a node's own settings: the edge did not reload"
     fi
     check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
+fi
+
+if [ -n "${H3:-}" ]; then
+    # Every answer of the HTTPS server says it for a host on the list, whoever gave it; the others none, and none over HTTP.
+    h3_ask() {   # <host> <path> [scheme and port]: an answer, and the headers of its name
+        local at="${3:-https 9043}"
+        curl -sk -o /dev/null -D - --max-time 10 --resolve "$1:${at#* }:127.0.0.1" "${at% *}://$1:${at#* }$2" | tr -d '\r' \
+            | sed -nE '1s/^HTTP.* [1-5][0-9]{2} ?.*/answered/p; s/^[Aa]lt-[Ss]vc:/alt-svc:/p' | tr '\n' '|' || true
+    }
+    h3_says='answered|alt-svc: h3=":443"; ma=300|'
+    for _ in $(seq 40); do [ "$(h3_ask example.com /)" != "$h3_says" ] || break; sleep 0.25; done
+    h3_got=""; for u in / /a.css /__cfm_challenge /__cfm_nothing /cfm-admin; do h3_got="$h3_got$(h3_ask example.com "$u")"; done
+    check "HTTP/3: each answer of a site on the list offers it, once ($h3_got)" test "$h3_got" = "$h3_says$h3_says$h3_says$h3_says$h3_says"
+    check "HTTP/3: and one below a *." test "$(h3_ask a.h3.example.com /)" = "$h3_says"
+    h3_got="$(h3_ask www.example.com /)$(h3_ask h3.example.com /)$(h3_ask example.com / "http 9080")"
+    check "HTTP/3: no other host, and not over HTTP ($h3_got)" test "$h3_got" = "answered|answered|answered|"
+    h3_put 2 "end 0"; sleep 2.5
+    check "HTTP/3: taken back" test "$(h3_ask example.com /)" = "answered|"
 fi
 
 if [ -n "${WX:-}" ]; then
