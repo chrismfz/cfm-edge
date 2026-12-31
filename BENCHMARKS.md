@@ -697,6 +697,25 @@ touch moved by up to 6 %, so that is the noise. It is not slower, and that was t
 
 A list written again, as the daemon does every minute, is compared instead of read: 4 ms instead of 11 for 0.9 MB, in the crate's own test. A node's list has some hundred bytes.
 
+## 2026-12-31: engine 23, five rules more
+
+`make bench-waf` on a cloud machine with 4 CPUs (Xeon 2.1 GHz), one worker: engine 23 both times, with CFM's 147 rules (105, 448, 10046, 10047 and 10048 are new, all `logonly`) and
+with the 142 before them. The CPU of the whole check:
+
+| Request | 147 rules | 142 rules |
+|---|---:|---:|
+| GET | 15 µs | 14 µs |
+| GET, 8 KB query | 492 µs | 359 µs |
+| login, 100 bytes | 42 µs | 38 µs |
+| form, 2 KB | 93 µs | 91 µs |
+| form, 1000 fields | 620 µs | 406 µs |
+| form, 36 KB | 1.60 ms | 1.48 ms |
+| JSON, 38 KB | 601 µs | 589 µs |
+| photo, 20 KB | 853 µs | 707 µs |
+
+What costs is a query or a body longer than its texts are read: there the rules on arguments cannot be left out unasked. Made to cost the most, they add up to 4 ms to a request
+(`args::BUDGET`), and as much again where rule 448 asks twice; a first version without that budget added 11 to 24. Not shown: engine 22 against 23 with the same rules.
+
 ## 2026-12-31: asking the daemon, by cfm-edge itself (`cfm_ask`, NATIVE-FLOW.md step 3)
 
 `make bench-flow`, 4 cores, one worker; "before" is CFM's main of the day on the same cfm-edge, whose Lua asks. CPU a request, first quartile of 24

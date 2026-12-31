@@ -50,7 +50,7 @@ our $R416 = '{"id": 416, "name": "rule_php_file_body", "description": "A body th
   . ' "all_of": [{"where": [{"t": "header", "key": "content-type"}], "tf": ["lowercase"],'
   . ' "match": [{"op": "pm", "v": ["multipart/"], "negate": true}]}],'
   . ' "when": {"method": ["POST", "PUT", "PATCH"]}}';
-our $RBAD = '{"id": 9, "tag": "X", "where": [{"t": "args"}], "match": [{"op": "pm", "v": "a"}]}';
+our $RBAD = '{"id": 9, "tag": "X", "where": [{"t": "json"}], "match": [{"op": "pm", "v": "a"}]}';
 our $RMAL = '{"id": 90002, "tag": "MALFORMED", "where": [{"t": "body_status"}],'
   . ' "match": [{"op": "eq", "v": ["malformed"]}]}';
 sub rules { '{"version": 1, "engine_min": 1, "window": 32768, "rules": [' . join(",", @_) . ']}' }
@@ -221,7 +221,7 @@ body filter installed
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
 [qr/ngx_cfm: cfm_waf_rules: 1 rules loaded, set=\w{12}/,
- qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=22 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
+ qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=23 sha256=\w{64} set=\w{12} window=32768 loaded=1$/m,
  "ngx_cfm: cfm_body off everywhere: body filter installed for cfm_waf_rules"]
 --- no_error_log
 [error]
@@ -317,7 +317,7 @@ hits=[nil]
 --- response_body_like eval
 qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- error_log eval
-[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=22 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20args%3A%20not%20in%20this%20engine/]
+[qr/\[warn\].*ngx_cfm: cfm_waf_rules \S+rules\.json: engine=23 sha256=(\w{12})\w{52} set=\1 window=32768 loaded=1 not_loaded=9:where\.t%20json%3A%20not%20in%20this%20engine/]
 --- no_error_log
 [error]
 
@@ -334,7 +334,7 @@ qr/\Ahits=\[v=1 set=\w{12} done=1 \Q$::HIT\E\]\n\z/
 --- response_body
 hits=[nil]
 --- error_log eval
-[qr/\[warn\].*cfm_waf_rules \S+: engine=22 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
+[qr/\[warn\].*cfm_waf_rules \S+: engine=23 sha256=\w{64} set=\w{12} window=32768 loaded=0 error=not%20JSON/,
  "ngx_cfm: cfm_waf_rules: no rule loaded: no WAF engine"]
 --- no_error_log
 [error]
@@ -380,7 +380,7 @@ qr/\[warn\].*cfm_waf_rules \S+none\.json: .* loaded=0 error=unreadable/
 --- raw_request eval
 ::post("/ffi", $::PHP)
 --- response_body
-v1=22 416=1 402=0 other=0 short=0
+v1=23 416=1 402=0 other=0 short=0
 --- no_error_log
 [error]
 
@@ -1268,7 +1268,7 @@ sub zip { my ($n) = @_; "PK\3\4" . "\0" x 22 . pack("v", length $n) . "\0\0$n" .
 --- response_body_like eval
 [qr/^before=nil 0 v=1 set=\w{12} done=1 facts=no$/]
 --- error_log eval
-qr/cfm_waf_rules \S+: engine=22 .* loaded=2 disabled=416$/m
+qr/cfm_waf_rules \S+: engine=23 .* loaded=2 disabled=416$/m
 --- no_error_log
 [error]
 

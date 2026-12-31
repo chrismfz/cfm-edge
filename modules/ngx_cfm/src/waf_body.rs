@@ -88,6 +88,32 @@ unsafe fn read(r: *mut ngx_http_request_t, body: &[u8]) -> Option<Held> {
     }
 }
 
+/// The line of hits on a body as if a POST had sent it, whatever the request's method is; None: there is no
+/// rule on a body.
+///
+/// # Safety
+/// `r` is a live request, to be read in its worker's own thread.
+pub(crate) unsafe fn read_as_post(r: *mut ngx_http_request_t, set: &'static cfm_waf::RuleSet, body: &[u8]) -> Option<Vec<u8>> {
+    // SAFETY: as in `read`
+    unsafe {
+        let main = (*r).main;
+        if set.rules.is_empty() {
+            return None;
+        }
+        let mut kept = waf::Capture::of(set, main, b"POST");
+        let ct = content_type((*main).headers_in.content_type);
+        // without cfm_body the rules on the bytes as they were sent, as of any body here
+        let lcf = Module::location_conf(&*main).filter(|c| c.body == 1);
+        let scan = lcf.map(|c| scanner(&ct, Some(c.max_uploads), Some(&kept)));
+        kept.feed(body);
+        if let Some(mut s) = scan {
+            s.feed(body);
+            kept.facts(&mut s.finish());
+        }
+        Some(kept.line_of(set, main, b"POST"))
+    }
+}
+
 /// See the module's text.
 ///
 /// # Safety

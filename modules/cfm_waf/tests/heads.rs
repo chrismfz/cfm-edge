@@ -773,7 +773,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 117, "{}", s.summary());
+    assert_eq!(s.request.len(), 122, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -809,7 +809,8 @@ fn what_runs_on_a_visitors_request() {
     }
     // a word of a list that stands in one by chance (`/wp-includes/`) is no harm; those on a
     // request as a whole need a word of their own
-    assert!(run.len() <= 2 * uas.len() * paths.len(), "{run:#?}");
+    // (100 of these with engine 23's rules, 88 before: 309 shares its group with more words)
+    assert!(run.len() <= 5 * uas.len() * paths.len() / 2, "{run:#?}");
     assert!(run.iter().all(|r| !WHOLE.contains(&&r.0.to_string()[..])), "{run:#?}");
 }
 
@@ -820,12 +821,13 @@ const BODY: [&str; 24] = [
 ];
 
 /// Those on a request as a whole (tests/requests.rs, which has the requests that cost them most).
-const WHOLE: [&str; 55] = [
+const WHOLE: [&str; 60] = [
     "329", "333", "338", "440", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
     "10019", "10020", "10025", "10026", "10029", "10030", "10034", "10036", "10037", "10042", "10043",
     "10001", "10002", "10003", "10014", "10016", "10021", "10022", "10024", "10027", "10028", "10031", "10033", "10038", "10039", "10040",
     "10041", "10044", "10045",
     "337", "418", "419", "420", "501", "502", "510", "511", "512", "531",
+    "105", "448", "10046", "10047", "10048",
 ];
 
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
@@ -833,7 +835,7 @@ const WHOLE: [&str; 55] = [
 /// (32 KB), whatever it is made of, and with a fifth of the budget left.
 #[test]
 fn the_budget() {
-    const WORDS: [&str; 121] = [
+    const WORDS: [&str; 129] = [
         "a", "/", ".", "%", "%2", "%25", "%252", "(", "()", "() ", "() \t", "%28%29", "%28%29 ", "{", "charset", "charset=", "charset = \"",
         "boundary", "boundary=", ";boundary=", ";boundary=php2shel", ";boundary=nphp61", ";boundary=---", "poc boundary = ", "msie ",
         "msie 9", "trident/", "/.git", "/.env/passwd/old/backup.zip", "/config.ph", "/api", "data:", "data:a/", "data:a/b", ";base64", ",",
@@ -845,6 +847,7 @@ fn the_budget() {
         "://2130706433/", "://0x7f000001", "://0177.0.0.", "${jndi:", "${${env:a:-", "${lower:j}", "%24%7b", "touch ", ";tee a.php ", "wget a>",
         "=PHNjcmlwdD5h&", "=%50%48", "<!entity ", "<!doctype a system ", "get / http/1.", "\r\nset-cookie", "{\"a\":\"\\u003c", "\\u0024", "&_get[", "\u{3c0}", "ngrok.io/",
         "/wp-content/uploads/", "/.php", "/wp-content/cache/autoptimize/autoptimize_", "{{a.__class__", "{%__class_", "{|map('exec", "<%=exec", "${'.exec", "\n嘊location",
+        "a=../&", "a=/etc/passw&", "{\"a\":\"../", "[\"", "\\u002e", "ppom[fields][a][b][org]=&", "generalsettings[][settings][f_list]=a&", "\"f_list\":\"a\\\\",
     ];
     let of = |id: &str| std::fs::read_to_string(format!("{}/tests/fixtures/rule-{id}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let six = ["104", "336", "410", "413", "447", "602", "612"].map(of);
@@ -860,7 +863,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 117, "{}", s.summary());
+                assert_eq!(s.request.len(), 122, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })
@@ -886,10 +889,13 @@ impl Worst {
 }
 
 /// Requests made of `w`: how long the slowest took, and what the dearest needs.
+///
+/// The rules on arguments have a budget of their own, and may say no more when that is spent: it is no other's.
 fn dearest(w: &str, s: &RuleSet, back: &RuleSet) -> Worst {
+    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 10046, 10047, 10048].contains(id));
     // the least that answers everything, to 64 K, were no rule left out for what it needs
     let price = |q: &Asked, least: usize| {
-        let all = |b: usize| [s, back].iter().all(|s| s.ask_within(q, b).unread.is_empty() && s.ask_each(q, b).unread.is_empty());
+        let all = |b: usize| [s, back].iter().all(|s| all_said(&s.ask_within(q, b)) && all_said(&s.ask_each(q, b)));
         let (mut no, mut yes) = (least >> 16, cfm_waf::request::BUDGET >> 16);
         // most need no more than the dearest so far
         if all(least) {
@@ -910,7 +916,7 @@ fn dearest(w: &str, s: &RuleSet, back: &RuleSet) -> Worst {
         let from = std::time::Instant::now();
         let a = s.ask(q);
         let took = from.elapsed().as_micros() as usize;
-        assert!(a.unread.is_empty() && a.faults.is_empty(), "{}: {:?}", what(), a.unread);
+        assert!(all_said(&a) && a.faults.is_empty(), "{}: {:?}", what(), a.unread);
         let p = price(q, worst.dear.0);
         if p > worst.dear.0 {
             worst.dear = (p, what());
@@ -943,6 +949,13 @@ fn dearest(w: &str, s: &RuleSet, back: &RuleSet) -> Worst {
             see(&q, &|| format!("{w} in {} {} {at}", String::from_utf8_lossy(own[1]), heads.len()));
         }
     }
+    // cookies, and a JSON body whose values stand deep in it: what the rules on arguments read
+    let (cookie, json) = (format!("a={w}; ").repeat(380_000 / (w.len() + 4)), format!(r#"{{"ppom": {{"fields": {{"{}": {{"org": ["{w}",{}"#, "k".repeat(225), "1,".repeat(15_000)));
+    let q = Asked {
+        method: b"POST", uri: Some(b"/xmlrpc.php"), raw_uri: Some(v), query: Some(v), cookie: Some(cookie.as_bytes()),
+        headers: &[(b"Content-Type", b"application/json")], body: Some(json.as_bytes()), body_budget: json.len(), ..Asked::default()
+    };
+    see(&q, &|| format!("{w} in cookies and JSON"));
     // 1,000 short lines
     let short = &v[..v.len().min(400)];
     let names: Vec<Vec<u8>> = (0..1000).map(|i| format!("x-{}", i / 2).into_bytes()).collect();

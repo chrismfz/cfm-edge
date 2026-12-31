@@ -71,7 +71,7 @@ fn rule_416() {
 fn not_loaded_per_rule() {
     let cases: &[(&str, &str)] = &[
         (
-            r#"{"id": 9, "tag": "X", "where": [{"t": "args"}], "match": [{"op": "pm", "v": "a"}]}"#,
+            r#"{"id": 9, "tag": "X", "where": [{"t": "json"}], "match": [{"op": "pm", "v": "a"}]}"#,
             "not in this engine",
         ),
         // a later engine's rule says so, whatever else is new to this one
@@ -312,7 +312,7 @@ fn file_level() {
     let set = RuleSet::load(br#"{"version": 1, "rules": []}"#);
     assert!(set.error.is_none());
     assert_eq!(set.window, 32768);
-    assert!(set.summary().starts_with("engine=22 sha256="));
+    assert!(set.summary().starts_with("engine=23 sha256="));
 }
 
 /// `mode` and `hold` are CFM's; a rule at `disabled` is read like any other, and not run.

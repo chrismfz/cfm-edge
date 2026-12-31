@@ -34,7 +34,9 @@
 #   23    cfm_waf_decide_v1: the hits, the headline, a cleared client's;
 #   24    its counts, on a kept connection: over the limit, nobody to count, another client;
 #   25    its second look, the rules that could not say, and calls it does not know;
-#   26    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection.
+#   26    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection;
+#   27    engine 23: the arguments one by one (rules 105, 10046 to 10048), and rule 448: the body of a
+#         DELETE, a GET or a PUT as if a POST had sent it, which no other rule reads, on a kept connection.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -847,5 +849,93 @@ GET /t
 111100000
 0 head=1 cleared=1/1/0 301/1/71/WAF_SQLI
 head=0 head=0 0 head=1 cleared=1/1/1 501/3/600/WAF_AUTH_BURST:T501
+--- no_error_log
+[error]
+
+
+
+=== TEST 27: the arguments one by one, and the body of a request that is no POST
+--- http_config eval: $::On
+--- user_files eval
+::rules(@::JUDGED, ::judged(303, '"phase": "request", "where": [{"t": "scan_all"}], "match": [{"op": "pm", "v": ["proto"]}]', "block", "WAF_JS_PROTO", '{"pos": 60}'),
+    map { join "", ::fixture("rule-$_.json") } 105, 448, 10046 .. 10048)
+--- config
+    location = /t {
+        content_by_lua_block {
+            local sock = ngx.socket.tcp()
+            assert(sock:connect("127.0.0.1", ngx.var.server_port))
+            local function send(method, path, ct, body)
+                assert(sock:send(method .. " /j" .. path .. " HTTP/1.1\r\nHost: shop.test\r\nContent-Type: " .. ct .. "\r\nContent-Length: " .. #body .. "\r\n\r\n" .. body))
+                assert(sock:receiveuntil("\r\n\r\n"))()
+                assert(sock:receive("*l"))
+                local said = assert(sock:receive("*l"))
+                assert(sock:receive(7) == "\r\n0\r\n\r\n")
+                ngx.say(method, " ", said)
+            end
+            local form, json = "application/x-www-form-urlencoded", "application/json"
+            send("POST", "", form, "a=1&f=..%2F..%2Fwp-config.php")
+            send("POST", "", json, '{"a": [{"f": "..\\/..\\/x"}]}')
+            send("POST", "", form, "ppom[fields][a][b][org]=x/y")
+            send("POST", "/wp-json/batch/v1", json, '{"requests": []}')
+            for _, m in ipairs{ "POST", "PUT", "DELETE", "GET" } do
+                send(m, "", form, "a=proto")
+                send(m, "", form, "a=<?php")
+            end
+            send("DELETE", "", json, '{"f": "../../x"}')
+            send("GET", "", form, "a=1")
+            send("GET", "?a=proto", form, "a=proto")
+            send("DELETE", "", form, "")
+            send("DELETE", "", form, "a=proto&b=" .. ("x"):rep(40000))
+            -- where cfm_body reads the body too
+            send("DELETE", "b", form, "a=<?php")
+            send("POST", "b", form, "a=<?php")
+            sock:close()
+        }
+    }
+    location /j {
+        client_body_buffer_size 64k;
+        content_by_lua_block {
+            ngx.req.read_body()
+            local q = this()
+            q.query, q.cookie, q.budget, q.read = ngx.var.args or "", "", 8192, 32768
+            q.body = (ngx.req.get_body_data() or ""):sub(1, 32768)
+            q.facts = ngx.var.cfm_body_facts
+            ngx.print(decide(q, { line = q.body ~= "" and ngx.var.cfm_waf_hits or nil, wide = 32768 }), "\n")
+        }
+    }
+    location /jb {
+        cfm_body on;
+        client_body_buffer_size 64k;
+        content_by_lua_block {
+            ngx.req.read_body()
+            local q = this()
+            q.query, q.cookie, q.budget, q.read = ngx.var.args or "", "", 8192, 32768
+            q.body = (ngx.req.get_body_data() or ""):sub(1, 32768)
+            q.facts = ngx.var.cfm_body_facts
+            ngx.print(decide(q, { line = q.body ~= "" and ngx.var.cfm_waf_hits or nil, wide = 32768 }), "\n")
+        }
+    }
+--- request
+GET /t
+--- response_body
+POST 0 head=1 cleared=1/1/0 105/1/600/WAF_TRAVERSAL_FIELD:FILE
+POST 0 head=1 cleared=1/1/0 105/1/600/WAF_TRAVERSAL_FIELD:CLIMB
+POST 0 head=1 cleared=1/1/0 10047/1/600/WAF_CVE:FILE_PATH
+POST 0 head=1 cleared=1/1/0 10048/1/600/WAF_CVE:GUEST
+POST 0 head=1 cleared=5/1/0 303/5/10/WAF_JS_PROTO:T303
+POST 0 head=1 cleared=5/1/0 404/5/10/WAF_PHP_WEBSHELL_BODY:T404
+PUT 0 head=1 cleared=5/1/0 303/5/10/WAF_JS_PROTO:T303
+PUT 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:PUT:404 note:448=method=PUT as_post=404:T404 len=7
+DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:303 note:448=method=DELETE as_post=303:T303 len=7
+DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:404 note:448=method=DELETE as_post=404:T404 len=7
+GET 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:GET:303 note:448=method=GET as_post=303:T303 len=7
+GET 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:GET:404 note:448=method=GET as_post=404:T404 len=7
+DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:105 note:448=method=DELETE as_post=105:CLIMB len=16
+GET 0 head=0 cleared=0/0/0
+GET 0 head=1 cleared=5/1/0 303/5/10/WAF_JS_PROTO:T303
+DELETE 0 head=0 cleared=0/0/0
+DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:303 note:448=method=DELETE as_post=303:T303 len=32768
+DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:404 note:448=method=DELETE as_post=404:T404 len=7
+POST 0 head=1 cleared=5/1/0 404/5/10/WAF_PHP_WEBSHELL_BODY:T404
 --- no_error_log
 [error]

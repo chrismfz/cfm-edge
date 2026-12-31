@@ -26,7 +26,7 @@ use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
-pub const BUDGET: usize = 20 << 20;
+pub const BUDGET: usize = 21 << 20;
 /// How many times a rule may panic in one worker: then it is asked no more there, for what it does to every
 /// visitor's request is worse than its loss. What all of them share is always asked again: without it there is no
 /// rule at all, and a sender who found such a request would switch the WAF off with three of them.
@@ -66,8 +66,37 @@ pub struct Asked<'a> {
     pub proxy: bool,
     /// `$cfm_body_facts`, if the Lua got one
     pub facts: Option<&'a [u8]>,
+    /// The body of a request whose method the rules read none of ([`Asked::apart`]): only
+    /// the check `other_method` knows that it is there.
+    pub other_body: Option<&'a [u8]>,
+    /// and what cfm_body says of that
+    pub other_facts: Option<&'a [u8]>,
     /// every request header line in order, names as sent
     pub headers: &'a [(&'a [u8], &'a [u8])],
+}
+
+impl<'a> Asked<'a> {
+    /// With the body of a method that has none as a rule put aside: the rules on a request read a body
+    /// next to the query whatever the method, and were never asked with one here.
+    pub fn apart(self) -> Asked<'a> {
+        let usual = [&b"post"[..], b"put", b"patch"].iter().any(|m| self.method.eq_ignore_ascii_case(m));
+        match usual {
+            true => self,
+            false => Asked { other_body: self.body, other_facts: self.facts, body: None, facts: None, ..self },
+        }
+    }
+
+    /// The body of a request that is no POST, wherever it stands; None: there is none.
+    pub fn not_posted(&self) -> Option<&'a [u8]> {
+        let body = [self.body, self.other_body].into_iter().flatten().find(|b| !b.is_empty());
+        body.filter(|_| !self.method.eq_ignore_ascii_case(b"post"))
+    }
+
+    /// The same request, as if that were a POST's: what [`crate::judge`]'s rule 448 asks about.
+    pub fn as_post(&self) -> Option<Asked<'a>> {
+        let body = self.not_posted()?;
+        Some(Asked { method: b"POST", body: Some(body), facts: self.facts.or(self.other_facts), other_body: None, other_facts: None, body_unread: false, body_unmeasured: false, ..*self })
+    }
 }
 
 /// Not a rule's id: what every rule needs, before the first of them.
