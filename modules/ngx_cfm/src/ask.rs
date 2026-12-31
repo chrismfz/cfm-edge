@@ -17,13 +17,16 @@
 //! int cfm_ask_open_v1(void);
 //! int cfm_ask_compare_v1(void *r, const unsigned char *target, size_t target_len,
 //!                        const unsigned char *body, size_t body_len, int kept);
+//! int cfm_ask_tell_v1(const unsigned char *path, size_t path_len, const unsigned char *body, size_t body_len);
 //! ```
 //!
 //! `start`: 0, `sem` is posted when there is an answer; 1, there is one already; -1, no `cfm_ask`, or no memory: nothing was begun. `take`,
 //! once: 0 the daemon's answer, 1 a kept one, its bytes in `out`; or what went wrong: -1 no answer in time, -2 the daemon is not
 //! there, -3 it is left alone just now, -4 there is no token, -5 it said something else than 200 (`len` is what), -6 what came was no answer, -7
 //! no such question, or no room in `out`; -8 this worker has no connection left for it, which says nothing of the daemon: ask it another way. `open`: 1, it is left alone. `compare`: what the Lua asked and heard, next to what this
-//! would have: 0 the same. It counts, and says in the log which parameters differ.
+//! would have: 0 the same. It counts, and says in the log which parameters differ. `tell`: something that the
+//! daemon is only told (JSON, by POST), and nobody waits for: 0, it is on its way, for 3 s at the most; -1, tell it another way. That has half of the
+//! connections at the most, and says nothing of whether the daemon answers questions.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write as _;
@@ -54,6 +57,10 @@ use crate::shared::{safe, sha256, str_of};
 use crate::watch::{self, Held, Watch};
 
 const TIMEOUT: ngx_msec_t = 300;
+/// For what the daemon is only told: nobody waits.
+const TELL: ngx_msec_t = 3_000;
+/// The longest that it is told.
+const TOLD_MOST: usize = 16 << 10;
 /// Below the daemon's own 75 s, so that it is mostly this side that closes.
 const IDLE: ngx_msec_t = 60_000;
 /// Connections of a worker: those that wait for a question, and all.
@@ -148,8 +155,9 @@ struct Shared {
     silent_at: AtomicI64,
 }
 
-const COUNTS: [&str; 14] =
-    ["asked", "copies", "timeout", "connect", "broken", "http", "left_alone", "no_token", "too_long", "again", "failed", "same", "differ", "full"];
+const COUNTS: [&str; 16] = [
+    "asked", "copies", "timeout", "connect", "broken", "http", "left_alone", "no_token", "too_long", "again", "failed", "same", "differ", "full", "told", "untold",
+];
 const ASKED: usize = 0;
 const COPY: usize = 1;
 const LEFT_ALONE: usize = 6;
@@ -160,6 +168,8 @@ const FAILED: usize = 10;
 const SAME: usize = 11;
 const DIFFER: usize = 12;
 const FULL: usize = 13;
+const TOLD: usize = 14;
+const UNTOLD: usize = 15;
 
 static SHARED: AtomicPtr<Shared> = AtomicPtr::new(ptr::null_mut());
 
@@ -275,6 +285,8 @@ enum State {
 
 struct Ask {
     target: Vec<u8>,
+    /// it is told this, and asked nothing
+    tell: Option<Vec<u8>>,
     hash: Hash,
     since: u64,
     /// the Lua's; null: nobody waits any more
@@ -314,6 +326,9 @@ struct Worker {
     idle: Vec<*mut Conn>,
     conns: Vec<*mut Conn>,
     differ_at: i64,
+    /// how many of `asks` only tell, and when it was last said that one did not get there
+    tells: usize,
+    untold_at: i64,
 }
 
 thread_local! {
@@ -346,6 +361,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
             idle: Vec::new(),
             conns: Vec::new(),
             differ_at: 0,
+            tells: 0,
+            untold_at: 0,
         };
         WORKER.set(Box::into_raw(Box::new(w)));
     }
@@ -475,19 +492,27 @@ fn send(i: usize, new: bool) {
     let Some(w) = worker() else { return };
     let Some(ask) = w.asks[i].ask.as_mut() else { return };
     let waited = ms().saturating_sub(ask.since) as ngx_msec_t;
-    if waited >= w.timeout {
+    let most = if ask.tell.is_some() { TELL } else { w.timeout };
+    if waited >= most {
         return done(i, Err(No::Timeout));
     }
     // SAFETY: the worker's own, for its whole life
     let Some(token) = (unsafe { (*w.token).held() }) else { return done(i, Err(No::NoToken)) };
     // SAFETY: as above
     ask.token = unsafe { (*w.token).loads() };
-    let mut out = Vec::with_capacity(ask.target.len() + 192);
-    for part in [&b"GET "[..], &ask.target, b" HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nX-CFM-Token: ", &token.0, b"\r\n\r\n"] {
+    let body = ask.tell.as_deref().unwrap_or_default();
+    let what = if ask.tell.is_some() { &b"POST "[..] } else { b"GET " };
+    let mut out = Vec::with_capacity(ask.target.len() + body.len() + 256);
+    for part in [what, &ask.target, b" HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nX-CFM-Token: ", &token.0, b"\r\n"] {
         out.extend(part);
     }
+    if ask.tell.is_some() {
+        out.extend(format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()).as_bytes());
+    }
+    out.extend(b"\r\n");
+    out.extend(body);
     let kept = if new { None } else { w.idle.pop() };
-    let left = w.timeout - waited;
+    let left = most - waited;
     let conn = match kept.map_or_else(connect, Ok) {
         Ok(conn) => conn,
         Err(no) => return done(i, Err(no)),
@@ -640,7 +665,13 @@ fn done(i: usize, got: Result<reply::Reply, No>) {
                 ngx_log_error!(NGX_LOG_WARN, w.log, "[cfm] the daemon has a new token: read, and asked again");
                 return send(i, false);
             }
+            if ask.tell.is_some() {
+                return w.told(i, Err(No::Http(r.code)));
+            }
             State::Not(No::Http(r.code))
+        }
+        got if ask.tell.is_some() => {
+            return w.told(i, got.and_then(|r| if (200..300).contains(&r.code) { Ok(()) } else { Err(No::Http(r.code)) }));
         }
         Ok(r) if r.code == 200 => {
             let keep = answer::may_keep(&r.body) == Some(true);
@@ -703,15 +734,31 @@ fn say(log: *mut ngx_log_t, what: Option<Say>) {
 }
 
 impl Worker {
+    /// What the daemon was to hear is over.
+    fn told(&mut self, i: usize, got: Result<(), No>) {
+        count(if got.is_ok() { TOLD } else { UNTOLD });
+        let now = ngx_time() as i64;
+        if let Err(no) = got
+            && now - self.untold_at >= 60
+            && let Some(ask) = &self.asks[i].ask
+        {
+            self.untold_at = now;
+            ngx_log_error!(NGX_LOG_WARN, self.log, "[cfm] the daemon was not told: {} {:?} (said once a minute)", safe(&ask.target), no);
+        }
+        self.forget(i);
+    }
+
     fn forget(&mut self, i: usize) {
         let s = &mut self.asks[i];
-        if s.ask.take().is_some() {
+        if let Some(ask) = s.ask.take() {
+            self.tells -= usize::from(ask.tell.is_some());
             s.used = s.used.wrapping_add(1);
             self.free.push(i);
         }
     }
 
     fn add(&mut self, ask: Ask) -> (usize, u64) {
+        self.tells += usize::from(ask.tell.is_some());
         let i = self.free.pop().unwrap_or_else(|| {
             self.asks.push(Slot { used: 1, ask: None });
             self.asks.len() - 1
@@ -823,7 +870,7 @@ unsafe fn start(r: *mut ngx_http_request_t, sem: *mut c_void) -> Option<(u64, bo
     }
     // SAFETY: as above
     let target = if ready { Vec::new() } else { unsafe { question(r) }.target() };
-    let (i, id) = w.add(Ask { target, hash, since: now, sem, state, token: 0, new_token: false });
+    let (i, id) = w.add(Ask { target, tell: None, hash, since: now, sem, state, token: 0, new_token: false });
     // SAFETY: room for the id, in the pool
     unsafe {
         ptr::write((*cleanup).data as *mut u64, id);
@@ -953,6 +1000,45 @@ pub unsafe extern "C" fn cfm_ask_compare_v1(
         ngx_log_error!(NGX_LOG_WARN, w.log, "[cfm] ask_differ in={}", names.join(","));
     }
     1
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `path` and `body` point to their bytes. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body: *const u8, body_len: usize) -> c_int {
+    // SAFETY: the worker's own; the caller's bytes, copied in this call
+    let told = catch_unwind(AssertUnwindSafe(|| unsafe {
+        // (half of the connections stay for questions; and where there is no token yet, the caller has its own way)
+        let w = worker().filter(|w| (*w.token).held().is_some() && w.tells < MOST / 2)?;
+        if path.is_null() || body.is_null() || body_len > TOLD_MOST {
+            return None;
+        }
+        let target = core::slice::from_raw_parts(path, path_len).to_vec();
+        if !target.starts_with(b"/nginx/") || !target.iter().all(u8::is_ascii_graphic) {
+            return None;
+        }
+        let tell = Some(core::slice::from_raw_parts(body, body_len).to_vec());
+        let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), sem: ptr::null_mut(), state: State::Waiting, token: 0, new_token: false });
+        send(i, false);
+        // it is over already: it never went out, and the caller tells it its way
+        if worker()?.of(id).is_none() {
+            if let Some(s) = shared() {
+                s.counts[UNTOLD].fetch_sub(1, Relaxed);
+            }
+            return None;
+        }
+        Some(())
+    }));
+    match told {
+        Ok(Some(())) => 0,
+        Ok(None) => -1,
+        Err(_) => {
+            count(FAILED);
+            -1
+        }
+    }
 }
 
 /// The part of the module's status.

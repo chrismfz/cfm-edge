@@ -193,6 +193,34 @@ comes back with it becomes the POST that was sent. `cfm.lua` did both (`store_po
 - `tests/t/cfm_post.t`, and `tests/cfm-conf.sh` ("a POST through a challenge"): CFM's real configuration by the three modes, the challenge's redirect, another
   client that comes first, and what reaches the site.
 
+## Step 5: the middle
+
+The clearance, the WAF's verdict, an armed deny, the daemon's decision, the rules, and where the request goes. One look at titan (2026-12-31, 120,000 requests):
+of those that come this far, over 90 % are a GET without a body, whose only wait is the daemon's answer; 6 % are a POST, which has to be read first. So it goes in parts, each
+compared, then on by host:
+
+| | What | |
+|---|---|---|
+| 5.1 | **The order and the end**, without nginx: `modules/cfm_flow/src/middle.rs`. What is known goes in; out comes what has to be asked next, or the end | *built* |
+| 5.2 | **What only tells the daemon something** goes without a visitor who waits for it: a WAF hit that is no challenge, a refusal, a cleared client's sign of life, the WAF's counters. A challenged client's mark stays in front of the answer, for the challenge's page asks for it | *built* |
+| 5.3 | **The comparison**: `cfm.lua` says at its end what it knew and where the request went, and cfm-edge whether it would have gone there | |
+| 5.4 | **A request without a body**, from the first step to the last, by cfm-edge: the cookie, the deny, the question, the pages that are kept. One with a hit of the WAF is `cfm.lua`'s at first | |
+| 5.5 | **The WAF's hits**: telling the daemon, the crawler's redirect, the challenge | |
+| 5.6 | **A body**: reading it, the login limit, keeping a form (step 4), an upload that its visitor waits for | |
+| 5.7 | **More questions than connections**: a queue in place of `full`; `cfm.lua` asks them now | |
+
+**5.1.** `next()` begins at the front each time and needs no state but what is known, so the caller can wait in between. Nothing is asked that the end does not need.
+`modules/cfm_flow/tests/middle_cfm.lua` runs CFM's real `cfm.lua` with made-up answers and writes down what it asked, in which order, what it told the daemon, and where the
+request went; `tests/middle.rs` has this one do the same: 3,000 of them in the tree, 300,000 at the desk, all 21 ends. After a change of `cfm.lua`'s middle the file is made anew.
+
+**5.2.** `cfm_ask_tell_v1`, on the connections of step 3, wherever `cfm_ask` is `on`: it is sent, and the request goes on. 3 s and 16 KB at the most, and half of the connections
+(else `cfm.lua` tells it, and its visitor waits: that slows a flood down as before). What becomes of it says nothing about whether the daemon answers questions, so
+the breaker does not hear of it. `told` and `untold` in the status, a line a minute in the log, and a warning of `edge_health` where it is more than a few. **Accepted**: a block that is told
+can reach the daemon after the challenge of the same client's next request, which waits, and end that challenge early. Requests side by side could always do that. The WAF's counters are sent by a timer already, for nobody waits there.
+
+**A fault in the flow itself lets the request pass, with an alarm** (decided 2026-12-31): counted, and a warning of `edge_health`. It is what `cfm.lua` does; else one fault of ours
+would take all sites of a node down.
+
 ## Step 6: around it
 
 **HTTP/3's header** (`modules/ngx_cfm/src/http3.rs`): `cfm_http3` has the daemon's list of the sites that offer it, `cfm_alt_svc on;` in the HTTPS server adds the header for them. It decides

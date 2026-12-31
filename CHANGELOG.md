@@ -17,6 +17,7 @@ Fixed / Hardened / Security / Removed**.
   among them, the rules run.
 
 ### Added
+- **What CFM's daemon is only told, nobody waits for** (`cfm_ask_tell_v1`; NATIVE-FLOW.md, step 5.2): CFM's Lua hands it over where `cfm_ask` is on. An older CFM does not use it.
 - **Native WAF engine 24: a rule can do another thing on one site** (NATIVE-WAF-EXCLUDES.md, "Another mode"): only log, challenge or refuse, for a host or a path, where before it could
   only be switched off; and all rules of a site can only log. The hit says what it would have done without that. **The next CFM needs this cfm-edge**: upgrade it first.
 - **`cfm_post <size>;`: cfm-edge keeps a POST that meets a challenge and puts it back** (NATIVE-FLOW.md, step 4), in memory of its own, with a limit for each
