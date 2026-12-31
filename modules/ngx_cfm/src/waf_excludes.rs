@@ -82,6 +82,10 @@ impl Held for Excludes {
         catch_unwind(|| Excludes::open(&file)).unwrap_or_else(|_| Err("its reader panicked".into()))
     }
 
+    fn renew(&mut self, file: &[u8]) -> bool {
+        catch_unwind(AssertUnwindSafe(|| self.renew(file))).unwrap_or(false)
+    }
+
     fn seq(&self) -> u64 {
         self.seq()
     }

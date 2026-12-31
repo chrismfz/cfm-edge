@@ -8,6 +8,9 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Changed
+- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
+
 ### Added
 - **`cfm_waf_excludes <file>;`: cfm-edge reads what CFM excludes from its WAF** (NATIVE-WAF-EXCLUDES.md) and answers for a request's host, path and client
   (`cfm_waf_excluded_v1`). Off without the directive. **The next CFM's config has it and needs this cfm-edge**; its Lua still decides, and compares.

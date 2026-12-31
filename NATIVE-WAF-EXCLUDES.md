@@ -1,6 +1,6 @@
 # The WAF's excludes, answered by cfm-edge
 
-**Status, 2026-12-30: the plan, reviewed (what that changed is at the end). X0 and X1 are being built.** It follows `NATIVE-WAF-DECIDE.md`, which left
+**Status, 2026-12-31:** X0 and X1 run on all 8 nodes since 01:33 (Athens). X2, where cfm-edge decides, is built; CFM's record of the Lua that goes with it is `edge-native/0023-waf-excludes`. It follows `NATIVE-WAF-DECIDE.md`, which left
 the excludes out.
 
 **In one line:** CFM's daemon writes its excludes into a small file, as it does the bans and the site cache's policies, and cfm-edge says
@@ -176,6 +176,6 @@ them on a busy site, so it goes by the list's number now; a change that could no
 room; the checks said "the same" where nothing had been compared or the file was refused; and entries on one path for many sites were gone through one by one.
 
 A third one, again of the code (10.8 million questions, no difference), changed: a save no longer holds the list's lock, for the Lua decides by a list it asks for under it; a list of which
-entries were left out has no number; one account has a share of the room; and the Lua's own copy of the list cannot carry another's number. Two things it measured are left for X2: a file at its
-limit of 1 MB takes a worker 60 ms to read, once a minute (today's take none), and an operator's pattern of a thousand letters against a path of 32 KB takes 63 ms (a site owner cannot write one).
+entries were left out has no number; one account has a share of the room; and the Lua's own copy of the list cannot carry another's number. Two things it measured: a file at its
+limit of 1 MB took a worker up to 60 ms to read, once a minute (since X2 the same list written again is not read again, only compared: 4 ms for 0.9 MB), and an operator's pattern of a thousand letters against a path of 32 KB takes 63 ms (a site owner cannot write one).
 The two sides lower-case 55 letters of recent alphabets otherwise, as their Unicode tables are of other years; none is Greek, Latin or Cyrillic in use.

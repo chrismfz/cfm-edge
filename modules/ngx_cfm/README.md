@@ -346,8 +346,8 @@ something keeps it and waits for new content.
 `NATIVE-WAF-EXCLUDES.md`). Off by default: every answer is then "not reported".
 
 For LuaJIT's FFI, `cfm_waf_excluded_v1` in `src/waf_excludes.rs`: is the whole WAF off for this host and path, or some
-rules, or all but the kept families? The answer is written into the caller's memory. **CFM's Lua decides still and compares**
-(X1). The native status has the list's number and counts, why a file was refused, and panics (`waf_excludes`).
+rules, or all but the kept families? The answer is written into the caller's memory. **That is the only answer there is**
+since CFM's X2 (2026-12-31); before, its Lua decided and compared. Not reported: every rule runs. The native status has the list's number and counts, why a file was refused, and panics (`waf_excludes`).
 
 ## The Site Cache's rules (`cfm_cache_policy`)
 
