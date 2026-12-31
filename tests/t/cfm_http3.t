@@ -166,6 +166,7 @@ c.test []
 === TEST 5: whatever answers: a file, a redirect, an error, an answer of the Lua's, the site with one of its own
 --- http_config eval
 $::ON . q{
+    proxy_cache_path $TEST_NGINX_HTML_DIR/cache keys_zone=kept:1m;
     server {
         listen $TEST_NGINX_RAND_PORT_1;
         location / { add_header alt-svc 'h2="evil.test:1"'; add_header Alt-Svc clear; return 200 "site\n"; }
@@ -176,13 +177,20 @@ $::ON . q{
 --- config eval
 ::t(q{
     x.put("one"); x.wait(x.has)
-    for _, path in ipairs { "/f.txt", "/moved", "/gone", "/lua", "/site", "/site2", "/bad\1" } do
+    for _, path in ipairs { "/f.txt", "/moved", "/gone", "/lua", "/many", "/kept", "/kept", "/site", "/site2", "/bad\1" } do
         ngx.say((path:gsub("%c", "")), " [", x.says("a.test", path), "] [", x.says("c.test", path), "]")
     end
 }) . q{
     location = /f.txt { root html; }
     location = /moved { return 301 /ok; }
     location = /lua { content_by_lua_block { ngx.header["Alt-Svc"] = "mine"; ngx.say("x") } }
+    location = /many { content_by_lua_block {
+        for i = 1, 70 do ngx.header["X-" .. i] = "v" end
+        ngx.header["Alt-Svc"] = "mine"
+        for i = 71, 90 do ngx.header["X-" .. i] = "v" end
+        ngx.say("x")
+    } }
+    location = /kept { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; proxy_cache kept; proxy_cache_key $uri; proxy_cache_valid any 1m; }
     location /site { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
     location /site2 { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; proxy_hide_header Alt-Svc; }
 }
@@ -191,6 +199,9 @@ $::ON . q{
 /moved [h3=":443"; ma=300] []
 /gone [h3=":443"; ma=300] []
 /lua [h3=":443"; ma=300] [mine]
+/many [h3=":443"; ma=300] [mine]
+/kept [h3=":443"; ma=300] [h2="evil.test:1" | clear]
+/kept [h3=":443"; ma=300] [h2="evil.test:1" | clear]
 /site [h3=":443"; ma=300] [h2="evil.test:1" | clear]
 /site2 [h3=":443"; ma=300] []
 /bad [] []
@@ -233,18 +244,17 @@ $::ON . q{
             if l:lower():find("^alt%-svc: ") then n = n + 1 end
             len = tonumber(l:match("^Content%-Length: (%d+)")) or len
         end
-        s:receive(len)
-        ngx.say(h, " ", n)
+        ngx.say(h, " ", n, " ", s:receive(len))
     end
 }) . q{
     location = /sub { content_by_lua_block { local r = ngx.location.capture("/ok"); ngx.header.content_length = 1; ngx.print(r.header["Alt-Svc"] and "y" or "n") } }
 }
 --- response_body
-a.test 1
-c.test 0
-x.b.test 1
-c.test 0
-a.test 1
+a.test 1 n
+c.test 0 n
+x.b.test 1 n
+c.test 0 n
+a.test 1 n
 
 
 

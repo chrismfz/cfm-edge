@@ -564,19 +564,20 @@ fi
 
 if [ -n "${H3:-}" ]; then
     # Every answer of the HTTPS server says it for a host on the list, whoever gave it; the others none, and none over HTTP.
-    h3_ask() {   # <host> <path> [scheme and port]: the headers of its name
+    h3_ask() {   # <host> <path> [scheme and port]: an answer, and the headers of its name
         local at="${3:-https 9043}"
-        curl -sk -o /dev/null -D - --max-time 10 --resolve "$1:${at#* }:127.0.0.1" "${at% *}://$1:${at#* }$2" | tr -d '\r' | grep -i '^alt-svc:' | tr 'A-Z\n' 'a-z|' || true
+        curl -sk -o /dev/null -D - --max-time 10 --resolve "$1:${at#* }:127.0.0.1" "${at% *}://$1:${at#* }$2" | tr -d '\r' \
+            | sed -nE '1s/^HTTP.* [1-5][0-9]{2} ?.*/answered/p; s/^[Aa]lt-[Ss]vc:/alt-svc:/p' | tr '\n' '|' || true
     }
-    h3_says='alt-svc: h3=":443"; ma=300|'
-    for _ in $(seq 40); do [ -n "$(h3_ask example.com /)" ] && break; sleep 0.25; done
+    h3_says='answered|alt-svc: h3=":443"; ma=300|'
+    for _ in $(seq 40); do [ "$(h3_ask example.com /)" != "$h3_says" ] || break; sleep 0.25; done
     h3_got=""; for u in / /a.css /__cfm_challenge /__cfm_nothing /cfm-admin; do h3_got="$h3_got$(h3_ask example.com "$u")"; done
     check "HTTP/3: each answer of a site on the list offers it, once ($h3_got)" test "$h3_got" = "$h3_says$h3_says$h3_says$h3_says$h3_says"
     check "HTTP/3: and one below a *." test "$(h3_ask a.h3.example.com /)" = "$h3_says"
     h3_got="$(h3_ask www.example.com /)$(h3_ask h3.example.com /)$(h3_ask example.com / "http 9080")"
-    check "HTTP/3: no other host, and not over HTTP ($h3_got)" test -z "$h3_got"
+    check "HTTP/3: no other host, and not over HTTP ($h3_got)" test "$h3_got" = "answered|answered|answered|"
     h3_put 2 "end 0"; sleep 2.5
-    check "HTTP/3: taken back" test -z "$(h3_ask example.com /)"
+    check "HTTP/3: taken back" test "$(h3_ask example.com /)" = "answered|"
 fi
 
 if [ -n "${WX:-}" ]; then
