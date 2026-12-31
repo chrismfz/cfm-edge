@@ -20,12 +20,13 @@ use cfm_tables::{Answer, Mode, address};
 use cfm_waf::sha256::digest;
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_AGAIN, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
+    NGX_AGAIN, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
     ngx_http_core_run_phases, ngx_http_finalize_request, ngx_http_request_t, ngx_http_run_posted_requests, ngx_http_test_reading, ngx_int_t,
     ngx_pool_cleanup_add, ngx_time,
 };
 use ngx::ngx_log_error;
 
+use crate::ask::Got;
 use crate::flow::{self, Left, var};
 use crate::shared::{safe, str_of};
 use crate::verdict::{Said, verdict};
@@ -156,7 +157,9 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> 
     unsafe {
         let method = str_of(&(*r).method_name);
         let length = var(r, "http_content_length");
-        if !matches!(method, b"GET" | b"HEAD") || !matches!(length, b"" | b"0") || !var(r, "http_transfer_encoding").is_empty() {
+        // (one that names a body's type has the engine read more of the query)
+        let body = !matches!(length, b"" | b"0") || !var(r, "http_transfer_encoding").is_empty() || !var(r, "http_content_type").is_empty();
+        if body || !matches!(method, b"GET" | b"HEAD") {
             return Err(Left::Body);
         }
         if !var(r, "arg_cfm_rt").is_empty() {
@@ -186,17 +189,25 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> 
         if known.cleared && !matches!(t.revoked(ip, now), Answer::No | Answer::Yes { mode: Mode::Log, .. }) {
             return Err(Left::Revoked);
         }
-        if switches.policies {
+        // (with FP_POLICY = 0 the question has no fingerprint in it, which cfm-edge would say)
+        if !switches.policies {
+            return Err(Left::Policies);
+        }
+        {
             let ours = var(r, "cfm_geo_native") == b"on";
             let cc = if ours { <[u8; 2]>::try_from(var(r, "cfm_geo_cc")).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic)) } else { None };
             let asn = if ours { crate::geo::asn_of(r).flatten().map(|(n, _)| n) } else { None };
             known.denied = Some(match t.denied(ip, cc, asn, now) {
                 Answer::Yes { mode: Mode::Enforce, .. } => true,
-                Answer::No | Answer::Yes { .. } => false,
-                // the daemon knows: it is asked about one that is not cleared anyway
+                Answer::No => false,
+                // the daemon knows, or decides (`EDGE_CLIENT_DENY = log`): it is asked about one that is not cleared anyway
                 _ if known.cleared => return Err(Left::Deny),
                 _ => false,
             });
+        }
+        // before the WAF looks, which counts logins: a request is not handed over after that
+        if !known.cleared && !known.forced && known.denied != Some(true) && !crate::ask::room() {
+            return Err(Left::Busy);
         }
         let mut out = Decision::empty();
         known.waf = Some(match verdict(r, &mut out)? {
@@ -222,6 +233,10 @@ unsafe extern "C" fn answered(ev: *mut ngx_event_t) {
         let s = (*ev).data as *mut State;
         let r = (*s).r;
         let c = (*r).connection;
+        // (it went on without: this one is late)
+        if !(*s).waits {
+            return;
+        }
         (*s).waits = false;
         if ngx_handle_read_event((*c).read, 0) != Status::NGX_OK.into() {
             ngx_http_finalize_request(r, Status::NGX_ERROR.into());
@@ -259,6 +274,8 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                             Some((id, true)) => (*s).id = id,
                             Some((id, false)) => {
                                 ((*s).id, (*s).waits) = (id, true);
+                                // its own time too: it keeps a worker that is to end until it is through, and none waits for good
+                                ngx_add_timer(&raw mut (*s).ev, crate::ask::patience());
                                 // (a client that goes away meanwhile is noticed)
                                 (*r).read_event_handler = Some(ngx_http_test_reading);
                                 (*r).write_event_handler = Some(ngx_http_core_run_phases);
@@ -267,13 +284,26 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                                 }
                                 return NGX_AGAIN as ngx_int_t;
                             }
-                            None => (),
+                            // (no memory)
+                            None => {
+                                flow::left(Left::NoMemory);
+                                return Status::NGX_DECLINED.into();
+                            }
                         }
                     }
                     // no answer: it passes, as `cfm.lua` has it (cfm_ask counts and says so)
-                    if let Some((body, from)) = crate::ask::answer((*s).id) {
-                        kept = from;
-                        said = answer::read(&body, var(r, "host"), from).unwrap_or_default();
+                    match crate::ask::answer((*s).id) {
+                        Got::Answer(body, from) => {
+                            kept = from;
+                            said = answer::read(&body, var(r, "host"), from).unwrap_or_default();
+                        }
+                        Got::None => (),
+                        // (there was room when it began: rare)
+                        Got::NotAsked => {
+                            flow::left(Left::Busy);
+                            (*s).id = 0;
+                            return Status::NGX_DECLINED.into();
+                        }
                     }
                     (*s).known.decision = Some(said.decision);
                 }

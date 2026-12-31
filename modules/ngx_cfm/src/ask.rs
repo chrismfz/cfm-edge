@@ -740,7 +740,13 @@ fn done(i: usize, got: Result<reply::Reply, No>) {
         // SAFETY: the semaphore of a request that waits, or is about to: `gone` takes it out of here when that ends
         Waits::Lua(sem) => unsafe { _ = ngx_http_lua_ffi_sema_post(sem, 1) },
         // SAFETY: the same of its event; its owner takes the timer back when the request ends
-        Waits::Request(ev) => unsafe { ngx_add_timer(ev, 0) },
+        Waits::Request(ev) => unsafe {
+            // (nginx leaves a timer as it is that is less than 300 ms off)
+            if (*ev).timer_set() != 0 {
+                ngx_del_timer(ev);
+            }
+            ngx_add_timer(ev, 0);
+        },
     }
 }
 
@@ -924,15 +930,39 @@ pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t) -> Option<(u
     Some((id, ready || over))
 }
 
-/// The answer to a question, once, and whether it was kept. None: there is none, and that is counted.
-pub fn answer(id: u64) -> Option<(Vec<u8>, bool)> {
-    let w = worker()?;
-    let i = w.of(id)?;
+/// Is there a connection for one more question? Without one it is `cfm.lua`'s to ask, in its own way.
+pub fn room() -> bool {
+    worker().is_some_and(|w| !w.idle.is_empty() || w.conns.len() < MOST)
+}
+
+/// How long a request waits at the most, should its answer be lost: longer than any question takes.
+pub fn patience() -> ngx_msec_t {
+    worker().map_or(TIMEOUT, |w| w.timeout) + 1_000
+}
+
+pub enum Got {
+    /// and whether it was kept
+    Answer(Vec<u8>, bool),
+    /// the daemon has none: the request passes, and that is counted
+    None,
+    /// this worker could not ask, which says nothing of the daemon: `cfm.lua` is to
+    NotAsked,
+}
+
+/// The answer to a question, once.
+pub fn answer(id: u64) -> Got {
+    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return Got::None };
+    if let Some(a) = w.asks[i].ask.as_mut().filter(|a| matches!(a.state, State::Waiting)) {
+        // it is still on its way, and nobody waits for it any longer
+        a.waits = Waits::No;
+        return Got::None;
+    }
     let state = w.asks[i].ask.as_mut().map(|a| core::mem::replace(&mut a.state, State::Waiting));
     w.forget(i);
     match state {
-        Some(State::Is { body, kept }) => Some((body, kept)),
-        _ => None,
+        Some(State::Is { body, kept }) => Got::Answer(body, kept),
+        Some(State::Not(No::Full | No::NoToken)) => Got::NotAsked,
+        _ => Got::None,
     }
 }
 

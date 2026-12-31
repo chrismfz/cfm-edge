@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5737; // "CFMFLOW7"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5738; // "CFMFLOW8"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -146,6 +146,8 @@ struct Counts {
     get: [AtomicU64; GET.len()],
     left_for: [AtomicU64; LEFT.len()],
     seen_at: AtomicU64,
+    /// all hosts together, of two hours; then each
+    seen_all: [Place; 2],
     seen: [Place; SEEN],
     /// the cleared clients that last told the daemon that they are there
     there: [[AtomicU64; WAYS]; THERE],
@@ -193,11 +195,11 @@ pub fn seen(host: &[u8]) -> bool {
     seen::count(&n.seen, host, now / 3600);
     if !host.is_empty() {
         // all of them together
-        seen::count(&n.seen, b"", now / 3600);
+        seen::count(&n.seen_all, b"", now / 3600);
     }
     let last = n.seen_at.load(Relaxed);
     if now.saturating_sub(last) >= SEEN_SECS && n.seen_at.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-        for b in seen::bodies(&n.seen, now / 3600, TOLD) {
+        for b in [&n.seen_all[..], &n.seen].into_iter().flat_map(|all| seen::bodies(all, now / 3600, TOLD)) {
             crate::ask::tell(b"/nginx/waf/stats", b.as_bytes());
         }
     }
@@ -246,9 +248,15 @@ pub enum Left {
     Excludes,
     Verdict,
     NoMemory,
+    /// more header lines than the WAF reads: said in the log, or refused
+    Headers,
+    /// `FP_POLICY = 0`
+    Policies,
+    /// no connection is left for a question
+    Busy,
 }
-const LEFT: [&str; 15] =
-    ["body", "form", "pages", "panel", "test", "revoked", "deny", "hit", "switches", "lists", "token", "waf_settings", "excludes", "verdict", "no_memory"];
+const LEFT: [&str; 18] =
+    ["body", "form", "pages", "panel", "test", "revoked", "deny", "hit", "switches", "lists", "token", "waf_settings", "excludes", "verdict", "no_memory", "headers", "policies", "busy"];
 
 pub fn left(why: Left) {
     if let Some(n) = counts() {
@@ -948,6 +956,24 @@ pub unsafe fn set(r: *mut ngx_http_request_t, index: ngx_int_t, to: &[u8]) {
 /// `r` is live, its headers not sent.
 pub unsafe fn header(r: *mut ngx_http_request_t, name: &'static str, value: &[u8], lower: &'static str) -> *mut ngx_table_elt_t {
     let s = |t: &'static str| ngx_str_t { len: t.len(), data: t.as_ptr() as *mut u8 };
+    // one of the name, whoever set it before (the request may come by twice); of cookies as many as there are
+    if name != "Set-Cookie" {
+        // SAFETY: as above; nginx's list, parts of `nelts` elements each
+        unsafe {
+            let mut part = &raw mut (*r).headers_out.headers.part;
+            while !part.is_null() {
+                for i in 0..(*part).nelts as usize {
+                    let h = ((*part).elts as *mut ngx_table_elt_t).add(i);
+                    if (*h).hash != 0 && str_of(&*(&raw const (*h).key)).eq_ignore_ascii_case(name.as_bytes()) {
+                        let Some(value) = keep(r, &[value]) else { return ptr::null_mut() };
+                        (*h).value = ngx_str_t { len: value.len(), data: value.as_ptr() as *mut u8 };
+                        return h;
+                    }
+                }
+                part = (*part).next;
+            }
+        }
+    }
     // SAFETY: as above; nginx reads the texts, which are static or the request's
     unsafe {
         let Some(value) = keep(r, &[value]) else { return ptr::null_mut() };

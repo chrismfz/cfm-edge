@@ -7,7 +7,9 @@
 #   5     no daemon: it passes;
 #   8     the daemon hears how many requests the WAF looked at;
 #   6     who asked is gone;
-#   7     many at once, on kept connections, and over HTTP/2.
+#   7     many at once, on kept connections;
+#   9     more questions than a worker has connections: the others are cfm.lua's, and none passes undecided;
+#   10    a deny that is only logged here is the daemon's to decide, for a cleared client.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -15,7 +17,7 @@ use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 master_on();
 workers(1);
-worker_connections(1024);
+worker_connections(4096);
 no_shuffle();
 no_root_location();
 repeat_each(1);
@@ -29,6 +31,7 @@ sub file { my ($magic, $rows) = @_; my $about = "1 1700000000"; "$magic $about "
 our $TABLES = do { local (@ARGV, $/) = ("$FindBin::Bin/../front.bin"); my $b = <>;
     substr($b, 105, 1) = "\x02"; substr($b, 72 + 32 + 24, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("VVCx3", 0xCB007142, 0, 32);
     substr($b, 16, 8) = pack("Q<", length $b); substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b };
+our $LOGGED = do { my $b = $TABLES; substr($b, 105, 1) = "\x01"; substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b };
 sub node { my ($more) = @_; my @l = ("s cookie_refresh 1", "s cookie_life 3600", "s origin_keepalive 1", "s cadence 0", "s policies 1", "s site_cache 1", "s micro_cache 1", "t 203.0.113.77", @{$more // []});
     file("CFMNODE1", join("", map { "$_\n" } @l) . "end " . @l . "\n") }
 sub rule { my ($id, $word, $mode, $family, $pos) = @_; qq({"id": $id, "tag": "T$id", "mode": "$mode", "tags": ["$family"], "cfm": {"pos": $pos}, "phase": "request", )
@@ -53,16 +56,16 @@ our $HTTP = q{
     map $http_upgrade $cfm_ws_upgrade { default ""; websocket websocket; }
     init_worker_by_lua_block {
         local ffi = require "ffi"
-        ffi.cdef "void cfm_waf_told_v1(int enabled, uint32_t max_headers, int refuse); int cfm_native_status_v1(unsigned char *out, size_t cap);"
-        if not untold then ffi.C.cfm_waf_told_v1(1, 1000, 0) end
+        ffi.cdef "void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);"
+        if not untold then ffi.C.cfm_waf_told_v1(1, 1000, 2048) end
     }
     server { listen unix:$TEST_NGINX_HTML_DIR/d.sock; location / { content_by_lua_block {
         local d, h = ngx.shared.seen, ngx.var.arg_host or ""
         if ngx.var.uri == "/nginx/waf/stats" then ngx.req.read_body() d:set("stats", ngx.req.get_body_data()) return ngx.exit(200) end
         d:incr("n", 1, 0)
         if ngx.var.uri == "/nginx/ok/touch" then ngx.req.read_body() d:set("touch", (d:get("touch") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
-        if h == "slow.example" then ngx.sleep(0.1) end
-        local b = ({ ["block.example"] = '{"ip_action":"block","vhost_action":"allow"}', ["rule.example"] = '{"ip_action":"allow","vhost_action":"allow","rule_action":"block","rule_id":"r_1"}',
+        if h == "slow.example" then ngx.sleep(0.1) elseif h == "full.example" then ngx.sleep(0.2) end
+        local b = ({ ["full.example"] = '{"ip_action":"block","vhost_action":"allow"}', ["block.example"] = '{"ip_action":"block","vhost_action":"allow"}', ["rule.example"] = '{"ip_action":"allow","vhost_action":"allow","rule_action":"block","rule_id":"r_1"}',
             ["chal.example"] = '{"ip_action":"allow","vhost_action":"challenge"}',
             ["thr.example"] = '{"ip_action":"allow","vhost_action":"allow","rule_action":"throttle","rule_id":"r_2","throttle_rate":0.2,"throttle_per":"vhost"}' })[h]
             or '{"ip_action":"allow","vhost_action":"allow"}'
@@ -162,14 +165,14 @@ $main::SERVER . q{
 --- config eval: $main::SERVER
 --- user_files eval: [@main::FILES]
 --- request eval
-["POST /\nx=1", "GET /?cfm_rt=1", "GET /", "GET /", "GET /", "GET /", "GET /", "GET /\nabc", "GET /status?why=1"]
+["POST /\nx=1", "GET /?cfm_rt=1", "GET /", "GET /", "GET /", "GET /", "GET /", "GET /\nabc", "GET /", "GET /status?why=1"]
 --- more_headers eval
 [(main::who("a.example")) x 2, main::who("pages.example"), main::who("webmail.a.example"), "CF-Connecting-IP: 203.0.113.77\nHost: a.example", main::who("a.example") . "\nX-Mode: compare",
- main::who("a.example") . "\nX-Mode: off", main::who("a.example"), ""]
+ main::who("a.example") . "\nX-Mode: off", main::who("a.example"), main::who("a.example") . "\nContent-Type: application/json", ""]
 --- response_headers eval
-[("X-Lua: ran\n!X-CFM-Action") x 8, "!X-None"]
+[("X-Lua: ran\n!X-CFM-Action") x 9, "!X-None"]
 --- response_body eval
-[("page\n") x 8, "0 0 0 0 0 asked=0\nbody=2 form=1 pages=1 panel=1 test=1\n"]
+[("page\n") x 9, "0 0 0 0 0 asked=0\nbody=3 form=1 pages=1 panel=1 test=1\n"]
 
 
 
@@ -306,3 +309,68 @@ $main::SERVER . q{
 --- timeout: 10
 --- no_error_log
 [error]
+
+
+
+=== TEST 9: more questions than connections
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{
+    location = /go { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
+        local refused, lua, bad = 0, 0, 0
+        local s = {}
+        for i = 1, 700 do
+            s[i] = assert(ngx.socket.tcp())
+            s[i]:settimeout(8000)
+            assert(s[i]:connect("127.0.0.1", ngx.var.server_port))
+            assert(s[i]:send("GET /?" .. i .. " HTTP/1.0\r\nHost: full.example\r\nCF-Connecting-IP: 203.0.113.9\r\n\r\n"))
+        end
+        for i = 1, 700 do
+            local a = assert(s[i]:receive("*a"))
+            if a:find("^HTTP/1.1 403") then refused = refused + 1 elseif a:find("X-Lua: ran", 1, true) then lua = lua + 1 else bad = bad + 1 end
+        end
+        ngx.say(refused + lua, " ", lua > 0 and "some by the Lua" or "none by the Lua", " ", bad)
+    } }
+}
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body
+700 some by the Lua 0
+--- timeout: 15
+--- no_error_log
+[error]
+
+
+
+=== TEST 10: a deny that is only logged here
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{
+    location = /go { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef [[int cfm_clear_mint_v1(const unsigned char *ip, size_t ip_len, const unsigned char *host, size_t host_len, const unsigned char *scope, size_t scope_len,
+            const unsigned char *secret, size_t secret_len, int64_t exp, unsigned char *out, size_t cap);
+            int cfm_clear_check_v1(const unsigned char *t, size_t tl, const unsigned char *ip, size_t il, const unsigned char *h, size_t hl, const unsigned char *s, size_t sl, const unsigned char *k, size_t kl, int64_t now);]]
+        local key, b = "0123456789abcdef0123456789abcdef", ffi.new("unsigned char[4096]")
+        local function get(host, ip, path)
+            local n = ffi.C.cfm_clear_mint_v1(ip, #ip, "chal.example", 12, "web", 3, key, #key, ngx.time() + 60, b, 4096)
+            local s = assert(ngx.socket.tcp())
+            assert(s:connect("127.0.0.1", ngx.var.server_port))
+            assert(s:send("GET " .. (path or "/") .. " HTTP/1.0\r\nHost: " .. host .. "\r\nCF-Connecting-IP: " .. ip .. "\r\nCookie: a=b; cfm_clearance=" .. ffi.string(b, n) .. "\r\n\r\n"))
+            local a = assert(s:receive("*a"))
+            local t, more = a:match("Set%-Cookie: cfm_clearance=([^;]+)(;[^\r]*)")
+            ngx.say(a:match("^HTTP/1.1 (%d+)"), " ", a:match("X%-CFM%-Action: (%S+)"), " ", a:match("X%-Lua") or "native", " ",
+                t and ffi.C.cfm_clear_check_v1(t, #t, ip, #ip, host, #host, "web", 3, key, #key, ngx.time() + 3500) or "-", " ", more or "-")
+        end
+        get("chal.example", "203.0.113.9") get("chal.example", "203.0.113.66")
+    } }
+}
+--- user_files eval: [["t.bin", $main::LOGGED], @main::FILES[1 .. $#main::FILES]]
+--- request eval
+["GET /go", "GET /status?why=1"]
+--- response_body eval
+["200 allow_cookie native 0 ; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax\n200 nil X-Lua - -\n", "1 0 0 0 0 asked=1\ndeny=1\n"]
+--- no_error_log
+[error]
+

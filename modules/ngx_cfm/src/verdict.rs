@@ -5,10 +5,11 @@
 //! here knows it, and requests are `cfm.lua`'s:
 //!
 //! ```c
-//! void cfm_waf_told_v1(int enabled, uint32_t max_headers, int refuse);
+//! void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget);
 //! ```
 //!
-//! after the last of them: is the WAF on, how many header lines are read, and is a request with more refused.
+//! after the last of them: is the WAF on, how many header lines are read, and how much of a body whose
+//! type is not named: the engine reads the query by it too.
 //!
 //! A verdict with a hit is `cfm.lua`'s request. It is not judged twice (a login would count twice): the next
 //! `cfm_waf_decide_v1` for the same request, with nothing of another between, is given this one ([`given`]).
@@ -48,7 +49,7 @@ pub enum Said {
 struct Told {
     enabled: bool,
     max_headers: u32,
-    refuse: bool,
+    body_budget: usize,
 }
 
 thread_local! {
@@ -59,8 +60,8 @@ thread_local! {
 
 /// See the module's text. In a worker's own thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn cfm_waf_told_v1(enabled: c_int, max_headers: u32, refuse: c_int) {
-    TOLD.set(Some(Told { enabled: enabled != 0, max_headers, refuse: refuse != 0 }));
+pub extern "C" fn cfm_waf_told_v1(enabled: c_int, max_headers: u32, body_budget: u32) {
+    TOLD.set(Some(Told { enabled: enabled != 0, max_headers, body_budget: body_budget as usize }));
 }
 
 /// # Safety
@@ -124,8 +125,8 @@ pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Result<
         if always_alone(ip) || !never_alone(ip) && t.alone(ip).ok_or(Left::Lists)? {
             return Ok(Said::Off);
         }
-        if told.refuse && crate::waf::headers(r).len() > told.max_headers as usize {
-            return Err(Left::Verdict);
+        if told.max_headers != 0 && crate::waf::headers(r).len() > told.max_headers as usize {
+            return Err(Left::Headers);
         }
         let key = cfm_tables::client(ip, Some(t));
         // as the Lua: no length was given, and the location does not hold a body back to measure it
@@ -137,7 +138,7 @@ pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Result<
             str_of(&(*r).args),
             host,
             var(r, "http_cookie"),
-            (told.max_headers, no_length, BODY_CUT),
+            (told.max_headers, no_length, told.body_budget, BODY_CUT),
             (addr, var(r, "realip_remote_addr"), t.proxy(ip).ok_or(Left::Lists)?),
         );
         let how = Decide::of(critical, &skip, key.as_deref().map_or(addr, str::as_bytes), BODY_CUT, (LOGONLY, BLOCK));

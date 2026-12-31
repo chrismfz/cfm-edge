@@ -161,7 +161,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> String {
         if let (Some(t), Some(ip)) = (crate::tables::tables(), address(ip)) {
             match t.denied(ip, cc, asn, now) {
                 Answer::Yes { mode: Mode::Enforce, .. } => o.push_str(" D1"),
-                Answer::No | Answer::Yes { .. } => o.push_str(" D0"),
+                Answer::No => o.push_str(" D0"),
                 _ => (),
             }
         }
