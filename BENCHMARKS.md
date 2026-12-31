@@ -819,3 +819,17 @@ uncut, the same hour was 0.75 ms (orion), 0.55 (titan), 1.59 (qualityweb), 1.41 
 
 **What it does not show:** a gain in CPU. Four nodes are lower and four higher, by as much as one 40 s run differs from another, on New Year's Eve, with fewer static files on some. It shows
 no large mistake. The containers' runs above say what each step costs.
+
+## 2026-12-31, night: a GET from the first step to the last, by cfm-edge itself (NATIVE-FLOW.md step 5.4)
+
+**What:** `ONLY=page MIDDLE=on make bench-flow`: the first has its GETs by cfm-edge to their end, the other by `cfm.lua` with steps 2 and 3 on, as on the nodes. Two runs; CPU of the worker, and the
+time to the answer in the first run.
+
+| Request | cfm-edge | `cfm.lua` | change | second run | answer |
+|---|---:|---:|---:|---:|---:|
+| page, the daemon asked | 1353 µs | 1510 µs | -10 % | -11 % | -5 % |
+| page, the daemon's answer kept | 1236 µs | 1431 µs | -14 % | -14 % | -8 % |
+| page, refused by the daemon | 226 µs | 435 µs | -48 % | -35 % | -31 % |
+| page, a crawler of the bypass list (the same on both sides) | 1230 µs | 1219 µs | +1 % | -1 % | +2 % |
+
+**What it does not show:** a node. A page is TLS, compression and nginx's proxy as well, so what is saved is the same 160 to 200 µs whatever the site does.

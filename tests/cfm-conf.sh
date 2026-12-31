@@ -1025,6 +1025,20 @@ EOF
     done; done
     # (500: there is no address to go on to; one that is refused before the question would have a 403)
     check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500 500 500 500"
+    # a client that has solved a challenge: the cookie is made anew, with the same words around it, and nobody is asked
+    ak_clear=()
+    for h in off on all; do for u in http://$h.example.com:9080 https://$h.example.com:9043; do
+        ak_exp=$(($(date +%s) + 600))
+        ak_mac="$(printf '1|%s|203.0.113.36|%s.example.com|web|bm9uY2U' "$ak_exp" "$h" | openssl dgst -sha256 -hmac "$ak_tok" -r | cut -d' ' -f1)"
+        ak_c="$(printf '{"v":"1","exp":%s,"ip":"203.0.113.36","host":"%s.example.com","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$ak_exp" "$h" "$ak_mac" | base64 -w0 | tr '+/' '-_' | tr -d =)"
+        ak_clear+=("$(curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$h.example.com:9080:127.0.0.1" --resolve "$h.example.com:9043:127.0.0.1" -H "CF-Connecting-IP: 203.0.113.36" \
+            -H "Cookie: a=b; cfm_clearance=$ak_c" "$u/challenge" | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-|cache-control:|set-cookie:)' \
+            | sed -E "s/^HTTP.*([0-9]{3}).*/\1/; s/$ak_c/THE SAME/; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/" | tr 'A-Z' 'a-z' | sort | paste -sd'|' || true)")
+    done; done
+    check "the daemon asked: a client that is cleared (${ak_clear[4]} and ${ak_clear[5]})" \
+        test "${ak_clear[0]}" = "${ak_clear[2]}" -a "${ak_clear[0]}" = "${ak_clear[4]}" -a "${ak_clear[1]}" = "${ak_clear[3]}" -a "${ak_clear[1]}" = "${ak_clear[5]}" \
+            -a "$(grep -c 'another; path=/; max-age=3600.*allow_cookie' <<<"${ak_clear[4]}")" = 1
+    [ "${ak_clear[0]}" = "${ak_clear[4]}" ] && [ "${ak_clear[1]}" = "${ak_clear[5]}" ] || printf '        %s\n' "${ak_clear[@]}"
     ak_now="$(ak_st)"
     echo "  ${ak_now:-no ask}"
     check "the daemon asked: by cfm.lua, compared, and by cfm-edge the answers do the same ($ak_all requests, $ak_bad differ)" test "$ak_bad" = 0 -a "$ak_all" = 38
@@ -1060,7 +1074,7 @@ EOF
         [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.all")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.all" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
         ak_f="$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
         check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' <<<"$ak_f" | tr -d '"' | paste -sd' '))" \
-            test "$(ak_n "$ak_f" get_site)" -ge 20 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
+            test "$(ak_n "$ak_f" get_site)" -ge 27 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
     fi
     # (a CFM from before 5.2 tells it all by its Lua)
     ak_want=0; if grep -q cfm_ask_tell_v1 "$CFM/configs/lua/cfm_ask.lua"; then ak_want=4; fi

@@ -17,7 +17,7 @@ for n in names:
     off += len(n)
 lists = {  # list: (mode, records)
     0: (2, [struct.pack("<II", ip("203.0.113.10"), 0)]),
-    1: (0, []),
+    1: (2, []),
     2: (2, []),
     3: (2, [struct.pack("<III", *at[0], 0)]),
     4: (2, []),
