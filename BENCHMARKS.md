@@ -659,3 +659,23 @@ runs the same rules on both sides, so its +5 % is taken for the measurement's ow
 
 **Whether they agree:** 31,799 requests against the Lua's own verdict (`BASE_JUDGE=lua`), 134 of the 142 rules hit: no difference. BlazeHTTP's and
 GoTestWAF's labelled requests (34,697): no answer changed.
+
+## 2026-12-31: what is excluded from the WAF, without the Lua
+
+**What:** the whole edge with a CFM whose Lua no longer keeps and matches the list of WAF excludes (`NATIVE-WAF-EXCLUDES.md`, step X2), against the CFM before it, which did and compared cfm-edge's
+answer with its own (X1). Nine excludes, the most that a node has.
+
+**Where:** `make bench-flow BASE_DIR=`, twice, a Debian 13 container on a build machine with 4 cores (Xeon at 2.6 GHz), one cfm-edge (engine 22) for both sides.
+
+| Request | Change, first run | second run |
+|---|---:|---:|
+| page, the daemon asked | −1 % | −2 % |
+| page, the daemon's answer kept | −1 % | 0 % |
+| page, refused by the daemon | −5 % | +4 % |
+| form, 2 KB | −3 % | −1 % |
+| static file, which asks nothing about excludes | 0 % | −1 % |
+
+**No difference that this can show.** A page is 1.3 to 1.7 ms here, and what went is a few µs of it (4.5 µs for the Lua's match with nine entries, measured alone, against under 0.2 µs). Rows that the change cannot
+touch moved by up to 6 %, so that is the noise. It is not slower, and that was the question.
+
+A list written again, as the daemon does every minute, is compared instead of read: 4 ms instead of 11 for 0.9 MB, in the crate's own test. A node's list has some hundred bytes.
