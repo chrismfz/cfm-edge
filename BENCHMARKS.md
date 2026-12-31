@@ -730,3 +730,21 @@ batches of 60. Two or three runs each where a range is given:
 
 No gain, and no loss beyond the noise, whose size the form shows: +5, +2 and 0 % in three runs of the same. The time until the answer did not change either. What
 a kept answer costs was then cut a little (the parts of the question that are not in its key are no longer read for it), after these runs.
+
+## 2026-12-31, evening: three rules more on engine 23
+
+`make bench-waf` on a cloud machine with 4 CPUs, one worker, the same cfm-edge both times: CFM's 150 rules (340, 341 and 10049 are new, all `logonly`) and the 147 before
+them. The CPU of the whole check:
+
+| Request | 150 rules | 147 rules |
+|---|---:|---:|
+| GET | 16 µs | 15 µs |
+| GET, 8 KB query | 569 µs | 548 µs |
+| form, 2 KB | 149 µs | 127 µs |
+| form, 1000 fields | 922 µs | 636 µs |
+| form, 36 KB | 2.06 ms | 1.62 ms |
+| JSON, 38 KB | 1.13 ms | 590 µs |
+| post with HTML, 30 KB | 508 µs | 352 µs |
+
+The microsecond on a page view is other rules that are asked more often: the lists of words share 128 groups, of which the texts' lists fill nearly all
+(`tests/heads.rs`, `what_runs_on_a_visitors_request`). The next rules on texts want more groups first.
