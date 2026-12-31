@@ -1,5 +1,5 @@
-//! The uploaded files of a request on which a rule has hit, for CFM's Lua, which has no reader of
-//! its own: what the file is called, for the log, and whether a hit that
+//! The uploaded files of a request on which a rule has hit, for the judge
+//! (judge.rs): what the file is called, for the log, and whether a hit that
 //! only chance may have made stands on WordPress's own media upload, where CFM lets it go. Nothing
 //! here is asked of a request without a hit.
 

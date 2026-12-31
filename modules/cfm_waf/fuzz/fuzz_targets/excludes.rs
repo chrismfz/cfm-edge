@@ -35,8 +35,9 @@ fuzz_target!(|data: &[u8]| {
         let sent = target.split(|c| *c == b'?').next().unwrap();
         if plain(target, path) {
             assert!(slashes(sent) == slashes(path) && path.len() <= sent.len());
+            assert!(!path.windows(2).any(|w| w == b"//") && !path.windows(4).any(|w| w == b"/../"));
         }
-        assert_eq!(plain(path, path), !path.contains(&b'%') && !path.contains(&b'?'));
+        assert!(!plain(path, path) || !path.contains(&b'%') && !path.contains(&b'?'));
     }
     // (the case of a host does not count, and the same list written again changes nothing)
     let said = x.ask(host, b"/", true, 1_800_000_000, &mut Who);

@@ -317,6 +317,14 @@ fn a_path_as_it_was_sent() {
         ("", "/", false),
         ("?a", "/", false),
         ("*", "*", true),
+        ("/", "/", true),
+        ("/a/...", "/a/...", true),
+        ("/a/.b/", "/a/.b/", true),
+        ("/a/../b", "/a/../b", false),
+        ("/a/./b", "/a/./b", false),
+        ("/a/..", "/a/..", false),
+        ("/a//b", "/a//b", false),
+        ("//", "//", false),
     ] {
         assert_eq!(plain(target.as_bytes(), path.as_bytes()), is, "{target} {path}");
     }

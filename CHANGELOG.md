@@ -9,11 +9,12 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Removed
-- `cfm_waf_judge_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`: only a CFM from before 2026-12-31 asked them. **With such a CFM this cfm-edge has no
-  file names in the WAF's log and no comparison**; it decides as before.
+- `cfm_waf_judge_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`: only a CFM from before 2026-12-31 asked them. **Upgrade CFM with it, or first**: with
+  such a CFM, where its Lua still decides, WordPress's own media uploads can be refused and the WAF's log has no file names.
 
 ### Security
-- `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; otherwise the rules run.
+- `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; for any other, one with a doubled slash
+  among them, the rules run.
 
 ### Changed
 - `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.

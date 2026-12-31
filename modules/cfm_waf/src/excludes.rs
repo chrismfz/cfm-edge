@@ -184,7 +184,8 @@ fn first(path: &[u8]) -> Option<&[u8]> {
 }
 
 /// `path` is what `target`, the request's target as it was sent, says letter by letter: nothing in it was made
-/// shorter or put together on the way, and no slash in it was written as anything else.
+/// shorter or put together on the way, and no slash in it was written as anything else. Nor is there anything left to
+/// make shorter (`path` is the caller's word: a site would do it).
 pub fn plain(target: &[u8], path: &[u8]) -> bool {
     let raw = target.split(|c| *c == b'?').next().unwrap_or_default();
     let hex = |c: Option<&u8>| c.and_then(|c| (*c as char).to_digit(16)).map(|n| n as u8);
@@ -199,6 +200,12 @@ pub fn plain(target: &[u8], path: &[u8]) -> bool {
             return false;
         }
         i += n;
+    }
+    let mut parts = path.split(|c| *c == b'/').skip(1).peekable();
+    while let Some(p) = parts.next() {
+        if p == b"." || p == b".." || (p.is_empty() && parts.peek().is_some()) {
+            return false;
+        }
     }
     said.next().is_none()
 }
@@ -398,7 +405,7 @@ impl Excludes {
     }
 
     /// What is excluded for a request to `host` and `path` (`$host`, `$uri`) at `now`. `plain`: the path is as it was
-    /// sent ([`plain`]), which is what the site gets; else no entry on a path counts.
+    /// sent ([`plain`]), for the site gets it as sent; else no entry on a path counts.
     pub fn ask(&self, host: &[u8], path: &[u8], plain: bool, now: i64, who: &mut dyn Client) -> Said {
         let nothing = Said::Runs { critical: false, rules: Vec::new() };
         if self.entries.is_empty() || host.is_empty() || path.is_empty() {

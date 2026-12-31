@@ -23,7 +23,7 @@
 //! int cfm_waf_excluded_v1(void *r, const cfm_waf_excluded_in_t *in, cfm_waf_excluded_t *out);
 //! ```
 //!
-//! An entry on a path counts where `uri` is the request's own path as it was sent: that is what the site gets.
+//! An entry on a path counts where `uri` is the request's own path as it was sent, for the site gets it as sent.
 //!
 //! 1: the whole WAF is off for it; 0: it runs, but for what `out` says; -1: not reported; -2: a bad call.
 //! Nothing of the answer is this module's memory: between this question and the WAF's the request's body is read,
