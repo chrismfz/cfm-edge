@@ -177,7 +177,7 @@ $::ON . q{
 ::t(q{
     x.put("one"); x.wait(x.has)
     for _, path in ipairs { "/f.txt", "/moved", "/gone", "/lua", "/site", "/site2", "/bad\1" } do
-        ngx.say(path:sub(1, 6), " [", x.says("a.test", path), "] [", x.says("c.test", path), "]")
+        ngx.say((path:gsub("%c", "")), " [", x.says("a.test", path), "] [", x.says("c.test", path), "]")
     end
 }) . q{
     location = /f.txt { root html; }
