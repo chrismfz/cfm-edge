@@ -187,7 +187,7 @@ pub unsafe extern "C" fn cfm_waf_excluded_v1(r: *mut c_void, input: *const In, o
         let said = catch_unwind(AssertUnwindSafe(|| {
             let (host, uri) = (input.host.get().unwrap_or_default(), input.uri.get().unwrap_or_default());
             let mut who = Asks { r, ours: input.flags & OUR_CLIENT != 0, known: None };
-            let plain = plain(crate::str_of(&(*r).unparsed_uri), uri);
+            let plain = plain(crate::shared::str_of(&(*r).unparsed_uri), uri);
             x.ask(host, uri, plain, ngx_time() as i64, &mut who)
         }));
         match said {

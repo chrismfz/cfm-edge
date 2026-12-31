@@ -61,7 +61,6 @@ use cfm_waf::{Answer, Asked, Hit, files};
 use ngx::ffi::{NGX_LOG_CRIT, ngx_http_request_t};
 use ngx::ngx_log_error;
 
-use crate::shared::str_of;
 use crate::waf::{WORKER_SET, headers};
 
 pub(crate) const NO_RULES: c_int = -1;
