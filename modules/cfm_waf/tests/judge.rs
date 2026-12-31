@@ -448,6 +448,14 @@ fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: 
                 let same = off.headline().is_none_or(|o| new.hits.iter().any(|n| n.id == o.id));
                 assert!(!same || most(cleared) <= most(off_cleared), "{id}, cleared: {new:?} {off:?}");
             }
+            // nor does a mode let a solved challenge through where both nothing set and the rule off would refuse it
+            // (444 speaks only where the rule is off, not where it does something else: what refuses has to be here too;
+            // and 614 goes only where the rule is off, or only logs: where it stays it heads as on any site)
+            let refuses = |c: Option<cfm_waf::judge::Cleared>| c.is_some_and(|c| c.action == Mode::Block);
+            let (off_cleared, off) = ask(&[Site::entry(id, Mode::Disabled)], excluded);
+            let both = refuses(judge.cleared(v, after)) && off_cleared.is_some_and(|c| c.action == Mode::Block && new.hits.iter().any(|n| n.id == off.hits[c.head].id));
+            let goes = new.hits.iter().any(|h| h.id == 614) && !off.hits.iter().any(|h| h.id == 614);
+            assert!(!both || goes || refuses(cleared), "{id} {mode:?}: {v:?} {new:?} {off:?}");
             // who solved the site's challenge is through, but for what another rule says
             if let (Some(c), Some(h)) = (cleared, new.headline()) {
                 let alone = new.hits.iter().all(|h| h.was.is_some() || h.action == Mode::Logonly);
@@ -1254,6 +1262,7 @@ fn a_site_of_its_own() {
         rule(301, "block", "WAF_SQLI", ""),
         rule(302, "challenge_v2", "WAF_XSS", r#", "modes": {"SURE": "block", "SOFT": "logonly"}"#),
         rule(322, "challenge_v2", "WAF_RCE", ""),
+        rule(323, "challenge_v2", "WAF_RCE", ""),
         rule(329, "block", "WAF_PHP_OBJECT", ""),
         rule(333, "block", "WAF_PHP_OBJECT", r#", "hold": true"#),
         rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
@@ -1297,6 +1306,17 @@ fn a_site_of_its_own() {
     let two = [(302, "X"), (322, "X")];
     assert_eq!(ask(&two, &[]), "302:challenge_v2 322:challenge_v2 | 302, then 302:logonly");
     assert_eq!(ask(&two, &[(302, ChallengeV2)]), "302:challenge_v2<challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    // one of high risk that is let go here hides no other
+    let two = [(322, "X"), (323, "X")];
+    assert_eq!(ask(&two, &[]), "322:challenge_v2 323:challenge_v2 | 322, then 322:block");
+    for (mode, name) in [(ChallengeV2, "challenge_v2"), (ChallengeClick, "challenge_click")] {
+        assert_eq!(ask(&two, &[(322, mode)]), format!("322:{name}<challenge_v2 323:challenge_v2 | 322, then 323:block"));
+    }
+    // nor does 614, which stands behind a challenge of high risk
+    assert_eq!(ask(&[(322, "X"), (612, "X"), (614, "BUDGET")], &[(612, ChallengeClick)]).split_once(" | ").unwrap().1, "612, then 322:block");
+    // nor does it let 614 go past one of high risk
+    let node = |modes: &[(u32, Mode)]| ask(&[(104, "X"), (322, "X"), (614, "BUDGET")], modes).split_once(" | ").unwrap().1.to_string();
+    assert_eq!(node(&[(104, ChallengeV2)]), "104, then 322:block");
     // but what would have headed it without the site's is what it was, as where the site's rule does less
     assert_eq!(ask(&[(612, "X"), (322, "X")], &[(612, ChallengeClick)]), "322:challenge_v2 612:challenge_click<logonly | 612, then 322:block");
     assert_eq!(ask(&[(104, "X"), (322, "X")], &[(104, ChallengeV2)]), "104:challenge_v2<block 322:challenge_v2 | 104, then 322:block");

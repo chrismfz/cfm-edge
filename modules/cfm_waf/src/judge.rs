@@ -671,19 +671,24 @@ impl Judge {
         let head = v.head?;
         let hit = &v.hits[head];
         let held = |id: u32| self.held(id);
-        if hit.action.challenges() && hit.was.is_some() {
-            // The site asked for a challenge, and it is solved. Another hit is what it is only where it would head the
-            // verdict without the site's modes, or without the rules that do less here.
-            let less = |h: &Recorded| h.was.is_some_and(|w| w > h.action);
+        if hit.action.challenges() && v.hits.iter().any(|h| h.was.is_some()) {
+            // A challenge that the site asked for is over once it is solved. Another hit is what it is only where it would
+            // head the verdict without the site's modes; or, where one of them lets this client go (the rule does less, or
+            // its challenge refuses elsewhere, solved or not), without the rules that they are for.
+            let solved = |h: &Recorded| if high_risk(&h.reason) { after.high_risk } else { after.challenge };
+            let less = |h: &Recorded| h.was.is_some_and(|w| w > h.action || (w.challenges() && solved(h) == Mode::Block));
+            let lets_go = v.hits.iter().any(less);
             let mut natural: Option<(usize, Mode)> = None;
-            for (i, h) in v.hits.iter().enumerate().filter(|(_, h)| !less(h)) {
+            for (i, h) in v.hits.iter().enumerate().filter(|(_, h)| !lets_go || h.was.is_none()) {
                 let does = h.was.unwrap_or(h.action);
-                if natural.is_none_or(|(_, m)| does > m) {
+                let behind = natural.is_some_and(|(b, m)| stands_behind(h.id, does, m, &v.hits[b].reason));
+                if natural.is_none_or(|(_, m)| does > m) && !behind {
                     natural = Some((i, does));
                 }
             }
             let theirs = natural.filter(|(i, m)| m.challenges() && v.hits[*i].was.is_none());
-            let (head, action) = theirs.map_or((head, Mode::Logonly), |(i, _)| (i, if high_risk(&v.hits[i].reason) { after.high_risk } else { after.challenge }));
+            let theirs = theirs.map(|(i, _)| i).or((hit.was.is_none()).then_some(head));
+            let (head, action) = theirs.map_or((head, Mode::Logonly), |i| (i, solved(&v.hits[i])));
             return Some(Cleared { head, action, converted: true });
         }
         if hit.action == Mode::Block {
@@ -841,6 +846,12 @@ impl Host for Nobody {
     fn wordpress_media(&mut self) -> bool {
         false
     }
+}
+
+/// 614 stands for a rule that could not say; where a client who solved a challenge is still refused by the headline there
+/// is, that is what it is told.
+fn stands_behind(id: u32, mode: Mode, head: Mode, reason: &[u8]) -> bool {
+    id == UNANSWERED && mode < Mode::Block && head.challenges() && high_risk(reason)
 }
 
 /// Of 201's word.
@@ -1341,9 +1352,7 @@ impl Run<'_, '_> {
         }
         let was = self.before(id, &reason);
         let before = self.out.headline();
-        // it stands for a rule that could not say; where a client who solved a challenge is
-        // still refused, that is what it is told
-        let stays = id == UNANSWERED && mode < Mode::Block && before.is_some_and(|b| b.action.challenges() && high_risk(&b.reason));
+        let stays = before.is_some_and(|b| stands_behind(id, mode, b.action, &b.reason));
         // of those that only log, the one that would have done the most
         let more = mode == Mode::Logonly && self.top == mode && was > before.and_then(|b| b.was).or(Some(Mode::Logonly));
         self.out.hits.push(Recorded { id, action: mode, ttl, reason, was });

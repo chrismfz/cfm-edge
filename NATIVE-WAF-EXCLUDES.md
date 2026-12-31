@@ -148,7 +148,8 @@ before everything, and `critical` leaves only the kept families, whatever their 
 - **Rules that look at each other.** What is set for 329 is set for 333 too (329 with a login's cookie, which speaks in its place), and for 604 for 613, which stands
   down where 604 is off. 614 lets a body go that only 420 refuses where 420 only logs.
 - **A challenge that the site set is over once it is solved**, of a high-risk family too. Another hit on the request is what it was
-  only where it would have headed the verdict without the site's modes, or where the site's rule does less there.
+  only where it would have headed the verdict without the site's modes; or, where one of them lets this client go, without the rules that they
+  are for: a rule that is let go hides no other.
 - **To only log is never more than to be excluded**, for any two rules, with a solved challenge or without one.
 - **What a node or the rules file switched off, no site switches on.**
 - **In doubt the rule does what it does elsewhere**: an older cfm-edge leaves such an entry out, for it does not know the word.
