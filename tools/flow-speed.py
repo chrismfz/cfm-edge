@@ -39,7 +39,7 @@ H = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Encoding": "gzip, deflate, br", "Accept-Language": "el-GR,el;q=0.9", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Dest": "document", "Cookie": "a=b; wp_woocommerce_session=1234567890abcdef", "CF-Connecting-IP": "198.51.100.23",
+    "Sec-Fetch-Dest": "document", "Cookie": "a=b; wp_woocommerce_session=1234567890abcdef", "CF-Connecting-IP": "203.0.113.23",
 }
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 NEW = {"User-Agent": H["User-Agent"] + " unsolved"}  # the daemon has this one solve a challenge first

@@ -526,7 +526,7 @@ same size keeps what waits. `NATIVE-FLOW.md`, "Step 4".
 ## `cfm_middle`
 
 `cfm_middle $mode;` (http block; off without it): `compare` has cfm-edge say at the end of each request whether it would have sent it where CFM's `cfm.lua` did. The configuration
-needs `set $cfm_middle "";`. `NATIVE-FLOW.md`, "Step 5".
+needs `set $cfm_middle "";`. `on`: a GET or HEAD without a body is cfm-edge's to its end, with `cfm_node <file>;`, the node's switches. `NATIVE-FLOW.md`, "Step 5".
 
 ## The clearance cookie (`cfm_clear`)
 

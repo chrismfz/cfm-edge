@@ -850,3 +850,17 @@ The WAF's time for an uploaded file as each node logs it, the median: with the L
 |---|---:|---:|---:|---:|---:|---:|
 | Lua | 34 to 48 ms | 18 to 20 ms | 14 to 29 ms | 13 to 16 ms | 7 to 9 ms | 6 to 13 ms |
 | engine | 2.0 to 2.7 ms | 1.9 to 2.2 ms | 1.2 ms | 0.9 to 1.1 ms | 0.6 to 0.8 ms | 0.6 to 0.7 ms |
+
+## 2026-12-31, night: a GET from the first step to the last, by cfm-edge itself (NATIVE-FLOW.md step 5.4)
+
+**What:** `ONLY=page MIDDLE=on make bench-flow`: the first has its GETs by cfm-edge to their end, the other by `cfm.lua` with steps 2 and 3 on, as on the nodes. Two runs; CPU of the worker, and the
+time to the answer in the first run.
+
+| Request | cfm-edge | `cfm.lua` | change | second run | answer |
+|---|---:|---:|---:|---:|---:|
+| page, the daemon asked | 1297 µs | 1479 µs | -12 % | -16 % | -6 % |
+| page, the daemon's answer kept | 1223 µs | 1393 µs | -12 % | -14 % | -9 % |
+| page, refused by the daemon | 249 µs | 441 µs | -43 % | -47 % | -27 % |
+| page, a crawler of the bypass list (the same on both sides) | 1158 µs | 1139 µs | +2 % | -1 % | -1 % |
+
+**What it does not show:** a node. A page is TLS, compression and nginx's proxy as well, so what is saved is the same 170 to 230 µs whatever the site does.

@@ -13,6 +13,7 @@
 # FRONT=compare|off    who takes the first steps in both checkouts (cfm_flow front; default: on, cfm-edge itself)
 # ASK=compare|off      who asks the daemon in both (cfm_ask; default: on, cfm-edge itself)
 # POST=compare|off     who keeps a challenged POST in the first (cfm_post; default: on, cfm-edge itself)
+# MIDDLE=on|off        who has a GET from the first step to the last in the first (cfm_middle; default: compare, cfm.lua)
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -85,8 +86,13 @@ edge() {
     # (step 2 and 3 decide everywhere since 2026-12-31: on on both sides, where the other knows them)
     echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
     [ "$1" != now ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
+    [ "$1" != now ] || echo "\"~.\" ${MIDDLE:-compare};" >"$r/conf/cfm-middle.conf"
+    local rows about
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    about="1 $(date +%s)"
+    printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$r/lib/edge-node.policy"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
-    echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
+    echo 'return { clearance_refresh = true, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
     python3 -I "$HERE/flow-speed.py" files "$cfm/scripts/tests/fixtures/edge_tables.bin" "$r/lib"
     cp "$T/waf-excludes.policy" "$r/lib/"
@@ -106,6 +112,10 @@ for r in "$T"/*/; do
 done
 sleep 2.5   # both have read the daemon's files
 "${pin[@]}" python3 -I "$HERE/flow-speed.py" run "$T/now/pid" 19080 19043 ${BASE:+"$T/before/pid" 29080 29043}
+# who had them, in the first: a bench of cfm-edge's whole way that cfm.lua answered says nothing
+who="$(curl -s -m 5 -H 'X-CFM-Token: 0123456789abcdef0123456789abcdef' http://127.0.0.1:19080/cfm-admin/native-stats | grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' | tr -d '"' | paste -sd' ' || true)"
+echo; echo "GETs of the first by cfm-edge from the first step to the last (get_), and why the others were cfm.lua's (left_): ${who:-none}"
+if [ "${MIDDLE:-}" = on ] && ! grep -q 'get_site:' <<<"$who"; then echo "flow-bench: MIDDLE=on, and cfm-edge had none" >&2; exit 1; fi
 # (nobody listens for the log's lines, and there is no site's certificate)
 said="$(cat "$T/now/logs/error.log" ${BASE:+"$T/before/logs/error.log"} | awk '/\[(error|crit|alert|emerg)\]/ && !/ingest\.sock|cfm_certs_/' )"
 if [ -n "$said" ]; then

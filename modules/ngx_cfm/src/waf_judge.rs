@@ -109,9 +109,27 @@ struct Held {
     hits: Vec<Ruling>,
     notes: Vec<Note>,
     silent: Vec<u32>,
+    cleared: Option<Cleared>,
+    uncounted: u32,
+    failed: bool,
 }
 
 impl Held {
+    fn say(&self, o: &mut Decision) {
+        o.hits = self.hits.len() as u32;
+        o.notes = self.notes.len() as u32;
+        o.silents = self.silent.len() as u32;
+        o.head = self.verdict.head.map_or(0, |i| i as u32 + 1);
+        o.cleared = self.cleared.as_ref().map_or(0, |c| c.action as u32);
+        o.cleared_head = self.cleared.as_ref().map_or(0, |c| c.head as u32 + 1);
+        o.turned = self.cleared.as_ref().is_some_and(|c| c.converted).into();
+        o.uncounted = self.uncounted;
+        o.failed = self.failed.into();
+        o.hit = self.hits.as_ptr();
+        o.note = self.notes.as_ptr();
+        o.silent = self.silent.as_ptr();
+    }
+
     fn hold(&mut self, verdict: Verdict) {
         self.verdict = verdict;
         self.hits.clear();
@@ -204,6 +222,35 @@ pub struct Decision {
     hit: *const Ruling,
     note: *const Note,
     silent: *const u32,
+}
+
+impl Decide {
+    /// `skip` and `count_as` have to live as long as this is used.
+    pub(crate) fn of(critical: bool, skip: &[u32], count_as: &[u8], wide: usize, (after_challenge, after_high_risk): (u32, u32)) -> Decide {
+        Decide {
+            size: size_of::<Decide>() as u32,
+            flags: if critical { CRITICAL_ONLY } else { 0 },
+            line: Str::none(),
+            skip: skip.as_ptr(),
+            skips: skip.len(),
+            count_as: Str::of(count_as),
+            wide,
+            after_challenge,
+            after_high_risk,
+        }
+    }
+}
+
+impl Decision {
+    pub(crate) fn empty() -> Decision {
+        // SAFETY: numbers and pointers, for which 0 is a value
+        Decision { size: size_of::<Decision>() as u32, ..unsafe { core::mem::zeroed() } }
+    }
+
+    /// Nothing matched, and there is nothing to say of it in the log.
+    pub(crate) fn quiet(&self) -> bool {
+        self.hits == 0 && self.notes == 0 && self.silents == 0 && self.uncounted == 0 && self.failed == 0
+    }
 }
 
 /// How often the judge fell over in this worker, and how many times that is a line of its own.
@@ -314,6 +361,11 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
             return BAD_CALL;
         }
         let how = &*how;
+        // cfm-edge has asked about this request itself, just now (verdict.rs)
+        if crate::verdict::given(r) {
+            HELD.with_borrow(|h| h.say(&mut *out));
+            return 0;
+        }
         let after = |n: u32| [Mode::Logonly, Mode::Block].into_iter().find(|m| *m as u32 == n);
         let (Some(challenge), Some(high_risk)) = (after(how.after_challenge), after(how.after_high_risk)) else {
             return BAD_CALL;
@@ -391,20 +443,8 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         });
         HELD.with_borrow_mut(|h| {
             h.hold(said.verdict);
-            h.silent = said.silent;
-            let o = &mut *out;
-            o.hits = h.hits.len() as u32;
-            o.notes = h.notes.len() as u32;
-            o.silents = h.silent.len() as u32;
-            o.head = h.verdict.head.map_or(0, |i| i as u32 + 1);
-            o.cleared = said.cleared.map_or(0, |c| c.action as u32);
-            o.cleared_head = said.cleared.map_or(0, |c| c.head as u32 + 1);
-            o.turned = said.cleared.is_some_and(|c| c.converted).into();
-            o.uncounted = said.uncounted;
-            o.failed = said.failed.into();
-            o.hit = h.hits.as_ptr();
-            o.note = h.notes.as_ptr();
-            o.silent = h.silent.as_ptr();
+            (h.silent, h.cleared, h.uncounted, h.failed) = (said.silent, said.cleared, said.uncounted, said.failed);
+            h.say(&mut *out);
         });
         0
     }
