@@ -167,7 +167,8 @@ fuzz_target!(|data: &[u8]| {
     let was = judge().judge(&Case { site: &Site::read(&plain), ..case }, &mut caller());
     let quiet = judge().judge(&Case { site: &Site::read(&[&plain[..], &[Site::entry(0, Mode::Logonly)]].concat()), ..case }, &mut caller());
     assert!(quiet.hits.iter().all(|h| h.action == Mode::Logonly));
-    assert!(was.hits.iter().all(|h| h.was.is_none() && quiet.hits.iter().any(|q| q.id == h.id && q.reason == h.reason && q.was == Some(h.action))), "{was:?} {quiet:?}");
+    // (444 is not asked where one of the rules it goes behind has spoken, and one that waits as a held block has not yet)
+    assert!(was.hits.iter().all(|h| h.was.is_none() && (h.id == 444 || quiet.hits.iter().any(|q| q.id == h.id && q.reason == h.reason && q.was == Some(h.action)))), "{was:?} {quiet:?}");
     let after = After { challenge: MODES[usize::from(*moded) % 6], high_risk: MODES[usize::from(*bits) % 6] };
     let (instead, stands) = judge().strongest(&case, after);
     assert!(instead.hits.len() < 2 && instead.hits.iter().all(|h| h.id == 614 && h.action != Mode::Disabled));
