@@ -235,6 +235,21 @@ hosts whose first steps are cfm-edge's. `cfm.lua` has some twenty ends, and most
 
 By host, as the others; nothing changes for the visitor.
 
+**5.4, how.** A GET or HEAD without a body, on a host whose first steps are cfm-edge's, goes from `cfm_flow front`'s handler to its end in the same handler. Not at first: one that carries a
+kept form (`cfm_rt`), one for cPanel's API through its subdomain, and one with a hit of the WAF. They are `cfm.lua`'s, whole. In parts, each built and tested alone:
+
+| | What | |
+|---|---|---|
+| a | **The node's switches** in a file for cfm-edge, as the lists are (`cfm_bridge_config.lua` has them for the Lua): is the clearance made anew and how long is it good, the origin's kept connections, the cache and its pages, the cadence of cleared clients, the WAF's test addresses. The Lua's environment variables (`cfm_cfg.lua`) are constants here: nginx hands three of them to its workers, none of them a GET's but the daemon's timeout, which `cfm_ask` has | |
+| b | **The verdict** (`cfm_waf_decide_v1`) for a request that cfm-edge reads itself: the same input as `cfm_waf_native_request.lua` makes. A hit hands the request over; the verdict stays with it and `cfm.lua` is given that one, so that nothing is counted twice (logins, `xmlrpc.php`) | |
+| c | **The wait**: `cfm_ask` answers a request as it answers a semaphore. The handler returns `NGX_AGAIN`, and the answer runs the request's phases on. A client that goes away takes its place back, as now | |
+| d | **The ends**: to the site; to a page that is kept (`@cfm_micro_*`); the challenge's page; 403; 429 with `Retry-After`. With the headers, the log's words and the lines of `cfm.lua` | |
+| e | **What goes with it**: the cookie made anew, the client's sign of life every 120 s, the WAF's count of requests by host, the list of clearances taken back that is behind, `cfm_pcw` (kept as evidence: CFM's `docs/challenge.md`) | |
+| f | **On by host**: `cfm_middle`'s mode gets `on` next to `compare`. The conf's test asks everything of both and holds the answers against each other; the bench has the page cases in both ways | |
+
+The order is `middle::next`'s, which 5.3 compares with live requests first; f does not go on anywhere before that is clean on all nodes. A cleared client while an armed deny exists that
+cfm-edge cannot tell by itself has the daemon asked (`/nginx/ippolicy`): `cfm.lua`'s at first.
+
 **A fault in the flow itself lets the request pass, with an alarm** (decided 2026-12-31): counted, and a warning of `edge_health`. It is what `cfm.lua` does; else one fault of ours
 would take all sites of a node down.
 
