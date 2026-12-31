@@ -280,3 +280,31 @@ true true
 ok
 --- error_log
 cfm_waf_excludes not started
+
+
+
+=== TEST 10: the same list written again: its time is new, and it goes on; then another one, a damaged one, none
+--- http_config
+    cfm_waf_excludes $TEST_NGINX_HTML_DIR/p interval=100ms;
+--- user_files eval
+my $rows = "e host all 0 0 0 0 0 off.test\nend 1\n";
+::p(["p", ::file(1, $rows)], ["again", ::file(1, $rows, 1700000060)], ["bad", substr(::file(1, $rows, 1700000120), 0, -1)], ["other", ::file(2, "end 0\n", 1700000180)])
+--- config eval
+::t(q{
+        local function now(at) return x.wait(function() return x.status().loaded.written == at end) end
+        ngx.say(x.said("off.test", "/"), " ", x.status().loaded.written)
+        x.put("again")
+        ngx.say(now(1700000060), " ", x.said("off.test", "/"), " ", x.status().loaded.all, " ", x.status().trouble == ngx.null)
+        x.put("bad")
+        ngx.say(x.wait(function() return x.status().trouble ~= ngx.null end), " ", x.said("off.test", "/"), " ", x.status().loaded.written)
+        x.put("other")
+        ngx.say(now(1700000180), " ", x.said("off.test", "/"), " ", x.status().loaded.seq, " ", x.status().trouble == ngx.null)
+        os.remove(x.dir .. "p")
+        ngx.say(x.wait(function() return x.status().trouble ~= ngx.null end), " ", x.said("off.test", "/"))
+})
+--- response_body
+1 1700000000
+true 1 1 true
+true 1 1700000060
+true 0 2 true
+true 0

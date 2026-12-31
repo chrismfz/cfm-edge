@@ -69,6 +69,8 @@ pub enum Said {
 pub struct Excludes {
     seq: u64,
     written: i64,
+    /// the file after its first line (`renew`)
+    body: Vec<u8>,
     entries: Vec<Entry>,
     /// Entries left out.
     left: usize,
@@ -297,22 +299,37 @@ impl Entry {
     }
 }
 
+/// A file's content number, when it was written, and what follows its first line; checked against its sum.
+fn parts(b: &[u8]) -> Result<(u64, i64, &[u8]), String> {
+    let nl = b.iter().take(256).position(|&c| c == b'\n').ok_or("not a file of excludes")?;
+    let head: Vec<&[u8]> = b[..nl].split(|c| *c == b' ').collect();
+    let [b"CFMEXCL1", seq, written, sum] = head[..] else { return Err("not a file of excludes".into()) };
+    let rest = &b[nl + 1..];
+    let of = sha256::digest(&[seq, b" ", written, b"\n", rest].concat());
+    if sha256::hex(&of).as_bytes() != sum {
+        return Err("damaged: the checksum does not match".into());
+    }
+    let written = number(written).and_then(|n| i64::try_from(n).ok()).ok_or("no time")?;
+    Ok((number(seq).ok_or("no content number")?, written, rest))
+}
+
 impl Excludes {
+    /// Is `b` this same list, written again? The daemon does so every minute, and a long one takes a while to read.
+    /// Then its time is taken over.
+    pub fn renew(&mut self, b: &[u8]) -> bool {
+        match parts(b) {
+            Ok((seq, written, rest)) if seq == self.seq && rest == self.body => {
+                self.written = written;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Checks a whole file.
     pub fn open(b: &[u8]) -> Result<Excludes, String> {
-        let nl = b.iter().take(256).position(|&c| c == b'\n').ok_or("not a file of excludes")?;
-        let head: Vec<&[u8]> = b[..nl].split(|c| *c == b' ').collect();
-        let [b"CFMEXCL1", seq, written, sum] = head[..] else { return Err("not a file of excludes".into()) };
-        let rest = &b[nl + 1..];
-        let of = sha256::digest(&[seq, b" ", written, b"\n", rest].concat());
-        if sha256::hex(&of).as_bytes() != sum {
-            return Err("damaged: the checksum does not match".into());
-        }
-        let mut x = Excludes {
-            seq: number(seq).ok_or("no content number")?,
-            written: number(written).and_then(|n| i64::try_from(n).ok()).ok_or("no time")?,
-            ..Default::default()
-        };
+        let (seq, written, rest) = parts(b)?;
+        let mut x = Excludes { seq, written, body: rest.to_vec(), ..Default::default() };
         let mut lines = rest.strip_suffix(b"\n").ok_or("cut short")?.split(|c| *c == b'\n').enumerate().peekable();
         let mut said = 0u64;
         loop {
