@@ -411,7 +411,7 @@ pub fn uploads_status(o: &mut String) {
     );
 }
 
-const SUN_PATH: usize = 108;
+pub const SUN_PATH: usize = 108;
 
 #[repr(C)]
 struct Address {
@@ -426,7 +426,7 @@ unsafe extern "C" {
 }
 
 /// std's waits when the listener's queue is full; this never does.
-fn connect(path: &[u8]) -> io::Result<UnixStream> {
+pub fn connect(path: &[u8]) -> io::Result<UnixStream> {
     const AF_UNIX: c_int = 1;
     const STREAM_NONBLOCK_CLOEXEC: c_int = 1 | 0o4_000 | 0o2_000_000;
     let mut a = Address { family: AF_UNIX as u16, path: [0; SUN_PATH] };

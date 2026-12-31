@@ -179,6 +179,8 @@ pub struct MainConf {
     pub flow_front: bool,
     /// some location has `cfm_flow static`
     pub flow_static: bool,
+    /// `cfm_ask` (ask.rs)
+    pub ask: crate::ask::Conf,
     /// `cfm_log` (log.rs)
     pub log: crate::log::Conf,
     /// `cfm_geo_table` (geo.rs owns it)
@@ -225,6 +227,7 @@ impl Default for MainConf {
             flow_static: false,
             throttle_set: false,
             uploads: crate::uploads::unset(),
+            ask: Default::default(),
             log: Default::default(),
             geo: Default::default(),
             tables: Default::default(),

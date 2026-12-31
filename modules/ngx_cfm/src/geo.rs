@@ -872,10 +872,14 @@ impl Worker {
         );
     }
 
-    fn lookup(&self, a: &Address) -> Option<Answer> {
-        self.current(|v, _, _| match a {
-            Address::V4(a) => v.lookup4(u32::from_be_bytes(*a)),
-            Address::V6(a) => v.lookup6(a),
+    /// The answer, and when its ASN database was built.
+    fn lookup(&self, a: &Address) -> Option<(Answer, u64)> {
+        self.current(|v, _, _| {
+            let a = match a {
+                Address::V4(a) => v.lookup4(u32::from_be_bytes(*a)),
+                Address::V6(a) => v.lookup6(a),
+            }?;
+            Some((a, v.asn().build as u64))
         })?
     }
 
@@ -1090,6 +1094,8 @@ unsafe fn client(r: *mut ngx_http_request_t) -> Option<Address> {
 /// so from one table, whenever they are read.
 struct Told {
     mark: u64,
+    /// the ASN database's
+    build: u64,
     who: Address,
     /// the variables' text, in this order; an empty one is "not reported"
     len: [u8; 2],
@@ -1128,13 +1134,13 @@ unsafe fn told<'a>(w: &Worker, r: *mut ngx_http_request_t) -> Option<&'a Told> {
             }
             c = (*c).next;
         }
-        let a = w.lookup(&who)?;
+        let (a, build) = w.lookup(&who)?;
         let c = ngx_pool_cleanup_add(pool, size_of::<Told>());
         if c.is_null() {
             return None;
         }
         let t = (*c).data as *mut Told;
-        ptr::write(t, Told::new(who, a));
+        ptr::write(t, Told::new(who, a, build));
         (*c).handler = Some(told_mark);
         Some(&*t)
     }
@@ -1155,9 +1161,26 @@ pub unsafe fn of_client(r: *mut ngx_http_request_t) -> (Option<[u8; 2]>, Option<
     }
 }
 
+/// The network of the request's own client, 0 where there is no record, and its database's build. The outer None: there is no table;
+/// the inner one: it is not reported.
+///
+/// # Safety
+/// A live request.
+pub unsafe fn asn_of(r: *mut ngx_http_request_t) -> Option<Option<(u32, u64)>> {
+    // SAFETY: as in `variable`
+    unsafe {
+        let w = ptr::addr_of!(WORKER).read();
+        if w.is_null() {
+            return NOT_STARTED.load(Ordering::Relaxed).then_some(None);
+        }
+        let t = told(&*w, r);
+        Some(t.and_then(|t| core::str::from_utf8(&t.text[1][..t.len[1].into()]).ok()?.parse().ok().map(|n| (n, t.build))))
+    }
+}
+
 impl Told {
-    fn new(who: Address, a: Answer) -> Told {
-        let mut t = Told { mark: 0, who, len: [0; 2], text: [[0; 10]; 2] };
+    fn new(who: Address, a: Answer, build: u64) -> Told {
+        let mut t = Told { mark: 0, build, who, len: [0; 2], text: [[0; 10]; 2] };
         match a.country {
             Field::NotReported => (),
             Field::NoRecord => t.put(0, b"--"),

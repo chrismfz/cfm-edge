@@ -735,7 +735,7 @@ unsafe fn find(r: *mut ngx_http_request_t, name: &'static str) -> *mut ngx_http_
 ///
 /// # Safety
 /// As [`find`]'s; used only while the request lives.
-unsafe fn var<'a>(r: *mut ngx_http_request_t, name: &'static str) -> &'a [u8] {
+pub unsafe fn var<'a>(r: *mut ngx_http_request_t, name: &'static str) -> &'a [u8] {
     // SAFETY: as above
     unsafe { text(find(r, name)) }
 }
