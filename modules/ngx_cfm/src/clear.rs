@@ -24,11 +24,13 @@ use core::ptr;
 use std::fmt::Write;
 
 use cfm_clear::Bound;
+use cfm_flow::seen::{goes_to_a_page, json};
 use cfm_waf::sha256::digest;
-use ngx::ffi::{ngx_http_request_t, ngx_time};
+use ngx::ffi::{NGX_LOG_WARN, ngx_http_request_t, ngx_time};
+use ngx::ngx_log_error;
 
 use crate::flow::{self, var};
-use crate::shared::str_of;
+use crate::shared::{safe, str_of};
 
 unsafe extern "C" {
     /// OpenSSL's; 1 when all `n` bytes are random.
@@ -128,18 +130,33 @@ pub unsafe extern "C" fn cfm_clear_mint_v1(
 /// Seconds between two signs of life of a cleared client.
 const THERE_SECS: u32 = 120;
 
-/// A text of JSON.
-fn json(b: &[u8]) -> String {
-    let mut o = String::from("\"");
-    for c in String::from_utf8_lossy(b).chars() {
-        match c {
-            '"' | '\\' => o.extend(['\\', c]),
-            c if c < ' ' => _ = write!(o, "\\u{:04x}", c as u32),
-            c => o.push(c),
+/// How many pages a cleared client goes to in a minute, as CFM's `cfm_pcw.lua` counts them: evidence for the log, nothing follows from it.
+const PACE_MS: u32 = 60_000;
+const HARDEN: c_int = 30;
+const DENY: c_int = 60;
+const SAY_SECS: u32 = 300;
+
+/// # Safety
+/// `r` is live, in its worker's thread.
+unsafe fn pace(r: *mut ngx_http_request_t, ip: &[u8], host: &[u8], now: u64) {
+    // SAFETY: as above; the bytes of slices that live through the call
+    unsafe {
+        let purpose = match var(r, "http_sec_purpose") {
+            b"" => var(r, "http_purpose"),
+            p => p,
+        };
+        if !goes_to_a_page(var(r, "http_accept"), var(r, "http_sec_fetch_dest"), purpose) {
+            return;
+        }
+        // (no rule of the WAF has the number 0)
+        let n = crate::waf_rate::cfm_waf_rate_v1(0, host.as_ptr(), host.len(), ip.as_ptr(), ip.len(), PACE_MS);
+        let verdict = if n >= DENY { "would_deny" } else { "would_harden" };
+        let (ip, host) = (safe(ip), safe(host));
+        if n >= HARDEN && flow::first_in(&format!("pcw|{ip}|{host}|{verdict}"), now, SAY_SECS) {
+            let log = (*(*r).connection).log;
+            ngx_log_error!(NGX_LOG_WARN, log, "[cfm_pcw] post_clearance_burst ip={} host={} navs={} window=60 verdict={}", ip, host, n, verdict);
         }
     }
-    o.push('"');
-    o
 }
 
 /// A cleared client's request passes (get.rs): its cookie is made anew, for as long again, and the daemon hears now and then that it is there.
@@ -171,9 +188,15 @@ pub unsafe fn refresh(r: *mut ngx_http_request_t) {
         let host = cfm_clear::normalize_host(host);
         let who = format!("{}|{}", String::from_utf8_lossy(ip), String::from_utf8_lossy(&host));
         if flow::first_in(&who, now as u64, THERE_SECS) {
-            let body = format!(r#"{{"ip":{},"host":{},"scope":"web","ttl_sec":{}}}"#, json(ip), json(&host), node.life);
-            let to = b"/nginx/ok/touch";
-            crate::ask::cfm_ask_tell_v1(to.as_ptr(), to.len(), body.as_ptr(), body.len());
+            let mut body = String::from("{\"ip\":");
+            json(&mut body, ip);
+            body.push_str(",\"host\":");
+            json(&mut body, &host);
+            let _ = write!(body, ",\"scope\":\"web\",\"ttl_sec\":{}}}", node.life);
+            crate::ask::tell(b"/nginx/ok/touch", body.as_bytes());
+        }
+        if node.cadence {
+            pace(r, ip, &host, now as u64);
         }
     }
 }

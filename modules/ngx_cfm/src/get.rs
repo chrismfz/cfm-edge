@@ -189,7 +189,10 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Option<Known> {
         known.waf = Some(match verdict(r, &mut out)? {
             Said::Off => Waf::Off,
             Said::Excluded => Waf::Excluded,
-            Said::Clean => Waf::Clean,
+            Said::Clean => {
+                flow::seen(var(r, "host"));
+                Waf::Clean
+            }
             Said::Hit => {
                 flow::get(flow::GET_HIT);
                 return None;

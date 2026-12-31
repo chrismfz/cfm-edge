@@ -31,6 +31,7 @@ use core::ptr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::Relaxed};
 
+use cfm_flow::seen::{self, Place};
 use cfm_tables::said::{self, WAYS};
 use cfm_tables::front::{self, Edge, Listed, Pass, Refuse, Verdict as Front};
 use cfm_tables::{Answer, Mode, Policy, UaAction, address, always_alone, client, keys, never_alone};
@@ -52,8 +53,12 @@ use crate::{LocConf, Module};
 const LOG_SECS: u32 = 60;
 const SAID: usize = 1024;
 const THERE: usize = 4096;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5735; // "CFMFLOW5"
-const ZONE: usize = 512 * 1024;
+/// Hosts of an hour whose requests the WAF looked at, and how often the daemon hears of them.
+const SEEN: usize = 6144;
+const SEEN_SECS: u64 = 60;
+const TOLD: usize = 16_000;
+const MAGIC: u64 = 0x4346_4d46_4c4f_5736; // "CFMFLOW6"
+const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
 const UA_LIMIT: u32 = 20;
@@ -139,6 +144,8 @@ struct Counts {
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
     get: [AtomicU64; GET.len()],
+    seen_at: AtomicU64,
+    seen: [Place; SEEN],
     /// the cleared clients that last told the daemon that they are there
     there: [[AtomicU64; WAYS]; THERE],
     /// the bans last said in the log
@@ -177,6 +184,39 @@ pub fn get(what: usize) {
     if let Some(n) = counts() {
         n.get[what].fetch_add(1, Relaxed);
     }
+}
+
+/// The WAF looked at a request of this host, whoever asked it to. False: nothing counts here.
+pub fn seen(host: &[u8]) -> bool {
+    let Some(n) = counts() else { return false };
+    let now = now() as u64;
+    seen::count(&n.seen, host, now / 3600);
+    if !host.is_empty() {
+        // all of them together
+        seen::count(&n.seen, b"", now / 3600);
+    }
+    let last = n.seen_at.load(Relaxed);
+    if now.saturating_sub(last) >= SEEN_SECS && n.seen_at.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        for b in seen::bodies(&n.seen, now / 3600, TOLD) {
+            crate::ask::tell(b"/nginx/waf/stats", b.as_bytes());
+        }
+    }
+    true
+}
+
+/// For `cfm.lua`, which asks the WAF about the requests that are its own: 1, counted; 0, nothing counts here.
+///
+/// # Safety
+/// `host` is null or readable for `len` bytes. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_seen_v1(host: *const u8, len: usize) -> c_int {
+    let host: &[u8] = if host.is_null() {
+        &[]
+    } else {
+        // SAFETY: as above
+        unsafe { core::slice::from_raw_parts(host, len) }
+    };
+    catch_unwind(|| seen(host)).unwrap_or(false).into()
 }
 
 /// Has this client told the daemon that it is there, in the last `secs`? If not, it has now.

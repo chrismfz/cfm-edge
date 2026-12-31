@@ -1007,6 +1007,12 @@ pub unsafe extern "C" fn cfm_ask_take_v1(id: u64, out: *mut u8, cap: usize, len:
     }
 }
 
+/// The daemon is told something, by cfm-edge itself; false: not even begun.
+pub fn tell(path: &[u8], body: &[u8]) -> bool {
+    // SAFETY: the bytes of two slices, in a worker's own thread
+    unsafe { cfm_ask_tell_v1(path.as_ptr(), path.len(), body.as_ptr(), body.len()) == 0 }
+}
+
 /// See the module's text.
 #[unsafe(no_mangle)]
 pub extern "C" fn cfm_ask_open_v1() -> c_int {
