@@ -819,3 +819,34 @@ uncut, the same hour was 0.75 ms (orion), 0.55 (titan), 1.59 (qualityweb), 1.41 
 
 **What it does not show:** a gain in CPU. Four nodes are lower and four higher, by as much as one 40 s run differs from another, on New Year's Eve, with fewer static files on some. It shows
 no large mistake. The containers' runs above say what each step costs.
+
+## 2026-12-31, evening: the connections to the site's own web server (`cfm_origin`, NATIVE-FLOW.md step 6)
+
+**The step alone.** One worker, a site on the same machine that answers at once, no TLS on either side, one visitor's connection; the CPU of the worker, 8,000 requests a row in 40 shuffled rounds. "443" is only the port: a connection
+for each request, without its TLS.
+
+| | Lua balancer | `cfm_origin` | connections for 200 requests, both |
+|---|---:|---:|---:|
+| port 80, a `keepalive` pool | 42.6 µs | 40.9 µs | 1 or 2 |
+| port 443, no pool | 66.3 µs | 64.9 µs | 200 |
+
+So 1.5 µs a request. **In the whole edge it does not show** (`make bench-flow`, a page without TLS, four runs, one with the sides swapped): +2 %, -1 %, +5 %, -11 % around 250 to 310 µs, which is the noise of the run. It was done to be rid of the
+Lua, not for speed.
+
+**How long a connection is worth keeping**, from the access logs of two nodes: the share of port-80 requests that find one, by how long it is kept.
+
+| | 1 s | 2 s | 3 s | 4 s | 5 s |
+|---|---:|---:|---:|---:|---:|
+| virgo | 22 % | 32 % | 38 % | 42 % | 46 % |
+| orion | 42 % | 57 % | 65 % | 72 % | 76 % |
+
+A new connection to port 80 takes 0.09 ms in the mean (titan), and port 80 is 2 to 10 % of what goes to the sites. So keeping them is worth nothing that anyone would notice, and CFM keeps none since that day, on port 80 neither: the sites of an address belong to different people.
+
+## 2026-12-31: uploads on the nodes, the Lua's WAF and the engine's
+
+The WAF's time for an uploaded file as each node logs it, the median: with the Lua's rules, and with the engine's since 2026-12-28.
+
+| | virgo | qualityweb | earth | orion, mars | titan, rigel | speedhost |
+|---|---:|---:|---:|---:|---:|---:|
+| Lua | 34 to 48 ms | 18 to 20 ms | 14 to 29 ms | 13 to 16 ms | 7 to 9 ms | 6 to 13 ms |
+| engine | 2.0 to 2.7 ms | 1.9 to 2.2 ms | 1.2 ms | 0.9 to 1.1 ms | 0.6 to 0.8 ms | 0.6 to 0.7 ms |

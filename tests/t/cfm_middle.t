@@ -44,7 +44,7 @@ our $HTTP = q{
 };
 our $SERVER = q{
     set $cfm_flow ""; set $cfm_middle ""; set $cfm_upstream ""; set $cfm_pass ""; set $cfm_lua_ms ""; set $cfm_micro_why ""; set $cfm_force_challenge "";
-    set $cfm_origin_ka_conf ""; set $cfm_ws_upgrade "";
+    set $cfm_origin_conf ""; set $cfm_ws_upgrade "";
     cfm_flow front $front;
     location = /status { cfm_flow off; content_by_lua_block { ngx.say(status()) } }
     location / { access_by_lua_block { lua("c=n w=cl s=0 d=0 q=aaa", "allow") } content_by_lua_block { ngx.say(ngx.var.cfm_middle == "" and "not" or "compared") } }

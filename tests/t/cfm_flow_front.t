@@ -36,7 +36,7 @@ our $HTTP = q{
     map $http_x_mode $mode { default on; ~. $http_x_mode; }
 };
 our $VARS = q{
-    set $cfm_upstream "-"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why "-"; set $cfm_flow "-"; set $cfm_origin_ka_conf "1";
+    set $cfm_upstream "-"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why "-"; set $cfm_flow "-"; set $cfm_origin_conf "1";
     set $cfm_cache_skip "1"; set $cfm_cache_gen "0";
     set_real_ip_from 127.0.0.1; real_ip_header CF-Connecting-IP;
     cfm_flow front $mode;
@@ -212,7 +212,7 @@ $main::LOC =~ s/location = .status/location = \/many { cfm_flow off; access_by_l
 
 === TEST 10: where it goes
 --- http_config eval: $main::HTTP
---- config eval: $main::LOC . 'location /old { set $cfm_origin_ka_conf ""; return 200 "x"; }' =~ s/return 200 "x";/content_by_lua_block { ngx.say("x") }/r
+--- config eval: $main::LOC . 'location /old { set $cfm_origin_conf ""; set $cfm_origin_ka_conf "1"; return 200 "x"; }' =~ s/return 200 "x";/content_by_lua_block { ngx.say("x") }/r
 --- user_files eval
 [["t.bin", $main::BIN]]
 --- request eval

@@ -1209,6 +1209,7 @@ http {
         location /turn { if (-f $R/origin2/turned) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /late { if (-f $R/origin2/late) { add_header Set-Cookie "PHPSESSID=1; path=/"; } return 200 "\$request_id\n"; }
         location /told { return 200 "\$request_id [\$http_cookie]\n"; }
+        location /who { return 200 "\$server_port:\$connection:\$connection_requests \$host\n"; }
         location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
         # answers a WebSocket handshake it can read, then says one thing through the tunnel
@@ -1255,6 +1256,10 @@ EOF
                 -H 'Connection: Upgrade' -H "Upgrade: $2" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "${@:3}" "$u://example.com:$1/ws" \
                 | tr -d '\r' | grep -iE '^HTTP/|^upgrade:|^through|^no hand' | tr '\n' '|' || true; }
         ws_got="$(ws_ask 9080 websocket) $(ws_ask 9043 websocket)"; ws_in=(-H 'Cookie: wordpress_logged_in_x=1'); ws_h2c="$(ws_ask 9080 h2c "${ws_in[@]}") $(ws_ask 9043 h2c "${ws_in[@]}")"
+        # two sites, each asked twice, on both ports: the site's connection and its how-manieth request
+        or_ask() { local u h; u="$([ "$1" = 9043 ] && echo https || echo http)"; for h in example.com other.example example.com other.example; do
+            curl -sk --max-time 8 --interface 127.0.0.77 --resolve "$h:$1:127.0.0.1" -H 'CF-Connecting-IP: 203.0.113.90' -H 'Accept-Encoding: gzip' "${ws_in[@]}" "$u://$h:$1/who" || true; done; }
+        or_80="$(or_ask 9080)"; or_443="$(or_ask 9043)"
         sc_b="$(sc_get /page)"; sc_put 2 1758585600002; sleep 1.5; sc_c="$(sc_get /page)"
         # a lifetime of 7 s, which no location of the configuration has; /shop/ purged alone; and a page
         # that begins to set a cookie: its old copy goes
@@ -1305,7 +1310,7 @@ EOF
         "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     else
         sed 's/^/        /' "$R/origin2/start.log"
-        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; ws_got=""; ws_h2c=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
+        sc_lua="no origin"; sc_a=""; sc_ad=""; sc_own=""; sc_priv=""; sc_line=""; sc_in=""; sc_auth=""; sc_css=""; ws_got=""; ws_h2c=""; or_80=""; or_443=""; sc_b=x; sc_c=x; sc_st=""; sc_mark=0; sc_told=""; sc_one=""; sc_life=""; sc_turned=""; sc_old=""; sc_late=""; sc_trial=""; sc_tried=""; sc_viewed=""
     fi
     echo "  $(grep -o '"cache[a-z_]*":{.*' <<<"$sc_st" | head -c 600)"
     check "site cache: nothing comes from a copy with SITE_CACHE = 0 ($sc_lua)" test "$sc_lua" = site
@@ -1326,6 +1331,12 @@ EOF
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
+    # (the sites of an address belong to different people: no connection serves two requests)
+    for p in 80 443; do
+        [ "$p" = 80 ] && said="$or_80" || said="$or_443"
+        check "each request to a site has a connection of its own, on port $p ($(tr '\n' ' ' <<<"$said"))" \
+            bash -c '[ "$(grep -cE "^$2:[0-9]+:1 (example.com|other.example)$" <<<"$1")" = 4 ] && [ "$(cut -d: -f2 <<<"$1" | sort -u | wc -l)" = 4 ]' _ "$said" "$p"
+    done
     if grep -q 'cfm_ws_upgrade' "$R/conf/nginx.conf"; then
         ws_one='HTTP/1.1 101 Switching Protocols|Upgrade: websocket|through the tunnel|'
         check "a WebSocket goes through, on 80 and 443 (${ws_got})" test "$ws_got" = "$ws_one $ws_one"
