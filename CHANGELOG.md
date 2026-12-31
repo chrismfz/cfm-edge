@@ -18,7 +18,7 @@ Fixed / Hardened / Security / Removed**.
 
 ### Added
 - **A GET or HEAD without a body can be cfm-edge's from the first step to the last** (NATIVE-FLOW.md, step 5.4), on a host with `on` in `/etc/cfm-edge/cfm-middle.conf`: the clearance, the
-  WAF, an armed deny, the daemon's decision and its rules, without the Lua. 10 to 14 % less CPU for a page, a third to a half less for one that is refused. No host has it unless it is put there; what stays
+  WAF, an armed deny, the daemon's decision and its rules, without the Lua. 12 to 16 % less CPU for a page, over 40 % less for one that is refused. No host has it unless it is put there; what stays
   `cfm.lua`'s is counted by its reason. `cfm_node <file>;` reads the node's switches. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **`cfm_middle $mode;`: at the end of a request, where cfm-edge would have sent it next to where CFM's `cfm.lua` did** (NATIVE-FLOW.md, step 5.3). It changes nothing. **The next CFM's
   config has it and needs this cfm-edge**: upgrade it first.

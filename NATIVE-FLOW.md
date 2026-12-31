@@ -249,7 +249,8 @@ before that is clean on all nodes.
 | f | **The proof**: `tests/cfm-conf.sh` asks everything of "the daemon asked" of a fourth host that has it on, and its answers, its questions and a cleared client's cookie are those of `cfm.lua` alone; `MIDDLE=on make bench-flow` |
 
 **Left to `cfm.lua`, whole**, each counted by its reason (`left_…` in the status): a body, a form that comes back (`cfm_rt`), a hit of the WAF, a site with pages in the Site Cache, a host of
-cPanel's own services, a WAF test address, a client whose clearance was taken back, a cleared one while there may be a deny that is not known here; and all while a list, a switch, the token, the
+cPanel's own services, a WAF test address, a client whose clearance was taken back, a cleared one while there may be a deny that is not known here or only logged, more header lines than the WAF reads, `FP_POLICY = 0`, and a question for which this worker has no
+connection left; and all while a list, a switch, the token, the
 WAF's settings or excludes are not there. Next, by what is counted most: the pages of the Site Cache (`cfm_cache_uncacheable`, the mark that a page cannot be kept, is still in the Lua's memory).
 
 **A fault in the flow itself lets the request pass, with an alarm** (decided 2026-12-31): counted, and a warning of `edge_health`. It is what `cfm.lua` does; else one fault of ours
