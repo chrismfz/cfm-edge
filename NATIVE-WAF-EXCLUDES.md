@@ -150,7 +150,7 @@ a request the same with 2,000 of them as with 9 (under 0.2 µs). Only patterns a
 | after | The bridge's question goes | No |
 
 **From X1 to X2** once every node reports the file loaded, each of the fleet's entries has been met by a real request, or by a test one where its site is quiet, and
-the two agreed: a matter of what was seen, not of days. The deploy of X2 waits for the file before it reloads the edge.
+the two agreed: a matter of what was seen, not of days. CFM's package waits for the file (20 seconds at most) before it reloads the edge.
 
 **The way back** from X2 is the previous CFM package. The list itself does not change, so nothing is lost in either direction.
 

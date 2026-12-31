@@ -569,7 +569,7 @@ if [ -n "${WX:-}" ]; then
             local ip="$1" u c; shift
             for u in "$@"; do
                 c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --interface 127.0.0.77 -H "CF-Connecting-IP: $ip" "${wx_hosts[@]}" "http://$u" || true)"
-                case "$c" in 403) printf 'refused ' ;; 5??) printf 'on ' ;; *) printf '%s ' "$c" ;; esac
+                case "$c" in 403) printf 'refused ' ;; 502) printf 'on ' ;; *) printf '%s ' "$c" ;; esac
             done
         }
         wx_is() { local got; got="$(wx_ask "${@:3}")"; check "WAF excludes: $1 ($got)" test "$got" = "$2 "; }
@@ -594,9 +594,12 @@ if [ -n "${WX:-}" ]; then
         wx_is "none at all: every rule runs" "refused refused" $ip "$e/off/.env" "owner.$e/.env"
         check "WAF excludes: and that is counted ($(wx_n none)) and said" \
             bash -c "[ '$(wx_n none)' = 2 ] && grep -q 'kind=waf_excludes_unknown ' '$R'/logs/error.log"
-        wx_put 4 "$wx_rows"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
-        wx_got=""; for _ in $(seq 40); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; sleep 0.05; done
-        check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(refused )*(on )+$' <<<"$wx_got"
+        # The list is back, and the workers have it. New ones have it from their first request on: not one is refused.
+        wx_put 4 "$wx_rows"; sleep 2.5
+        wx_is "back" "on" $ip "$e/off/.env"
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
+        wx_got=""; for _ in $(seq 60); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; done
+        check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(on ){60}$' <<<"$wx_got"
     # CFM's Lua decides, by a list it asks the daemon for. A stand-in for that answers here: the same list by its
     # number as in cfm-edge's file, less one entry, so that one difference is there to find.
     elif [ -e "$wx_sock" ]; then bad "WAF excludes: $wx_sock is there: a live node?"; else

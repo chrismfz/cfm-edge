@@ -13,7 +13,7 @@ Fixed / Hardened / Security / Removed**.
 
 ### Added
 - **`cfm_waf_excludes <file>;`: cfm-edge reads what CFM excludes from its WAF** (NATIVE-WAF-EXCLUDES.md) and answers for a request's host, path and client
-  (`cfm_waf_excluded_v1`). Off without the directive. **The next CFM's config has it and needs this cfm-edge**; its Lua still decides, and compares.
+  (`cfm_waf_excluded_v1`). Off without the directive. **CFM's config has it and needs this cfm-edge.** Since CFM's release of 2026-12-31 this is what decides; the one before compared it with its Lua.
 - **`cfm_flow static @writes;`: a request for a static file is decided by cfm-edge itself** (NATIVE-FLOW.md, step 1): the edge ban of a client behind a
   trusted proxy, what is no plain read, and whether the file may come from the Site Cache. CFM's Lua did it. **The next CFM needs this cfm-edge**: upgrade it first.
 - `make bench-flow`: what a request costs the whole edge with CFM's real configuration, now and before a change; `tools/edge-cost.sh`: the same of a node.
