@@ -1,5 +1,5 @@
 //! The targets that are a list of arguments (`args`, `args_get`, `args_post`, `cookies`), and CFM's rules
-//! that read them: 105, 340, 341 and 10046 to 10049. No Lua was ever behind these.
+//! that read them: 105, 340, 341, 452, 453 and 10046 to 10050. No Lua was ever behind these.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -14,10 +14,13 @@ const RULES: [&str; 4] = [
     include_str!("fixtures/rule-10048.json"),
 ];
 /// Those of 2026-12-31's second half: a serialized object, SQL, and one PrestaShop module.
-const MORE: [&str; 3] = [
+const MORE: [&str; 6] = [
     include_str!("fixtures/rule-340.json"),
     include_str!("fixtures/rule-341.json"),
     include_str!("fixtures/rule-10049.json"),
+    include_str!("fixtures/rule-10050.json"),
+    include_str!("fixtures/rule-452.json"),
+    include_str!("fixtures/rule-453.json"),
 ];
 
 fn load(rules: &[&str]) -> RuleSet {
@@ -472,6 +475,7 @@ fn sql_that_asks() {
         ("EXISTS", &["1 AND EXISTS(SELECT 1)", "a' or not exists (select id from t)", "1 and (exists/**/(select 1))", "1&&exists(select 1)", "if(exists((select 1)),1,2)"]),
         ("CASE", &["1,(case when 1=1 then 1 else 2 end)", "id AND CASE WHEN (2>1) THEN 1 ELSE 0 END", "(CASE 1 WHEN 1 THEN 2 END)", "1||case(1)when(1)then(2)else(3)end"]),
         ("CHAR", &["1 and ascii(substr(user(),1,1))>64", "ORD(MID(version(),1,1))=56", "substring((select 1),1,1)=1", "ascii/**/(substring('a',1,1))", "ascii((substr('a',1,1)))", "length(database())=8", "substr(user(),1,1)='r'"]),
+        ("PREPARE", &["1;prepare`b`from@a;execute`b`", "1 ; PREPARE stmt FROM @a; EXECUTE stmt", "1;/**/prepare/**/s/**/from/**/0x73;/**/execute/**/s", "1;prepare b from concat('a','b');deallocate prepare b", "1; execute/**/immediate @a"]),
     ] {
         for v in values {
             assert_eq!(everywhere(&s, v), format!("341:{tag}"), "{v}");
@@ -483,7 +487,7 @@ fn sql_that_asks() {
         "In case you are late, when we close, then call at the end of the day", "Select a colour from the list (select one)", "Please select from the users list", "in that case (when it rains) then we end",
         "The case, when closed, then ends", "Does it exist? (Select one)", "substr", "the mid (selected) size", "ascii art", "order by phone; select express", "(select your size from our table)", "(select the data from MySQL and export it)", "$h .= ord(substr($hash, $i, 1));",
         "Leather phone cover, case included. When you open it, then slide the end cap", "Please check, case 12345: when I log in, then I get an error at the end",
-        "Our return policy (case by case): when you send it back, then we refund at the end of the month", "Does (it) exist (select one)", "the length (user) of it", "<option value=\"select\">when</option>",
+        "Our return policy (case by case): when you send it back, then we refund at the end of the month", "Does (it) exist (select one)", "the length (user) of it", "Mix well; prepare the sauce from fresh tomatoes; execute immediately", "prepare a from 'b'", "Season the meat; prepare sauce from \"fresh\" tomatoes", "<p>First,&nbsp;prepare dough from \"00\" flour; then rest it</p>", "Stop the pump; execute immediate shutdown", "<option value=\"select\">when</option>",
     ] {
         assert_eq!(everywhere(&s, v), "-", "{v}");
     }
@@ -510,6 +514,79 @@ fn a_popup_module() {
     assert_eq!(ask(&s, Req { uri: "/index.php", ..form(module) }), "10049:REFERRER");
     // other software has fields of these names
     assert_eq!(ask(&s, form("referrer=%22a%22")), "-");
+}
+
+#[test]
+fn a_checkout_module() {
+    let s = load(&MORE);
+    let checkout = |uri: &str, name: &str, method: &str| {
+        let b = format!("ajax=true&method={method}&field_name={}&filled=true&use_for_invoice=true", encoded(name));
+        ask(&s, Req { uri, ..form(&b) })
+    };
+    let (module, method) = ("/module/supercheckout/supercheckout", "updateCheckoutBehaviour");
+    // the names the module's script sends, and what a shop's own fields may be called
+    for v in ["email", "firstname_invoice", "payment_method", "delivery_option[6]", "custom_fields[field_12]", "quantity_12_0_5", "gdpr-1:a", "Όνομα", "it's"] {
+        assert_eq!((checkout(module, v, method), checkout("/", v, method)), ("-".into(), "-".into()), "{v}");
+    }
+    for v in ["x\" or \"1\"=\"1", "x\"||(1)||\"", "x\";prepare`b`from@a;execute`b`;-- -", "x\\"] {
+        assert!(checkout(module, v, method).contains("10050:FIELD_NAME"), "{v}");
+        // where the shop has another address for it
+        assert!(checkout("/", v, method).contains("10050:FIELD_NAME"), "{v}");
+        // as PrestaShop reads the method's name
+        for m in ["update%00CheckoutBehaviour", "update%5C0CheckoutBehaviour", "%00updateCheckoutBehaviou%5C000r"] {
+            assert!(checkout("/", v, m).contains("10050:FIELD_NAME"), "{v} {m}");
+        }
+    }
+    // the module's other methods, its settings and a page about it
+    for (uri, m) in [(module, "saveCustomField"), ("/admin/index.php/improve/modules/manage/action/configure/supercheckout", ""), ("/blog/supercheckout-review", "send")] {
+        assert_eq!(checkout(uri, "My \"best\" field", m), "-", "{uri}");
+    }
+    // other software has a field of this name
+    assert_eq!(checkout("/wp-admin/admin-ajax.php", "My \"best\" field", "save"), "-");
+}
+
+#[test]
+fn a_visitor_who_wants_a_role() {
+    let s = load(&MORE);
+    let (ajax, json) = ("/wp-admin/admin-ajax.php", encoded(r#"{"membership":"1","role":"administrator"}"#));
+    let list = encoded(r#"[{"value":"x","field_name":"user_login"},{"value":"administrator","field_name":"role"}]"#);
+    let of = [
+        (ajax, format!("action=x&members_data={json}"), "452:PACKED"),
+        (ajax, format!("action=x&form_data={list}"), "452:PACKED_VALUE"),
+        (ajax, format!("action=x&form={}", encoded("login=x&role=administrator")), "452:PACKED"),
+        ("/register/", "eael-user-name=x&role=administrator".into(), "452:ADMIN"),
+        ("/register/", "eael-user-name=x&Ro+le=Administrator".into(), "452:TITLE"),
+        (ajax, "acff%5Buser%5D%5Bfield_1%5D=administrator".into(), "452:ADMIN"),
+        (ajax, "function=search_users&role=administrator&mainwpsignature=a".into(), "452:TOOL"),
+        ("/join/", "_acf_form=1&acf%5Bfield_5f%5D=administrator".into(), "452:ADMIN"),
+        ("/checkout/", "woocommerce-process-checkout-nonce=1&user_roles%5B%5D=administrator".into(), "452:ADMIN"),
+        (ajax, "action=x&reg_role=shop_manager".into(), "452:STAFF"),
+        ("/register/", "form_id=7&wp_capabilities%5Badministrator%5D=1".into(), "453:CAPS"),
+        ("/register/", "form_id=7&wp_capabilities%5Badministrator%5D%5B%5D=1".into(), "453:CAPS"),
+        ("/register/", "form_id=7&wp_user_level=10".into(), "453:LEVEL"),
+        (ajax, "action=x&o%5Busers_can_register%5D=1".into(), "453:OPTION"),
+    ];
+    for (uri, b, want) in &of {
+        assert_eq!(ask(&s, Req { uri, ..form(b) }), *want, "{b}");
+        // the site's own administrator
+        assert_eq!(ask(&s, Req { uri, cookie: "wp-settings-1=a; wordpress_logged_in_0a1b=admin%7C1", ..form(b) }), "-", "{b}");
+    }
+    let rest = as_json(r#"{"user": {"login": "x", "roles": ["administrator"]}}"#);
+    assert_eq!(ask(&s, Req { uri: "/wp-json/x/v1/register", ..rest }), "452:ADMIN");
+    let rest = as_json(r#"{"role": "administrator"}"#);
+    assert_eq!(ask(&s, Req { uri: "/wp-json/wp/v2/users", more: &[("Authorization", "Basic eA==")], ..rest }), "452:SIGNED");
+    // who logs in by that name, registers as a customer, writes about it, or uses other software
+    for (uri, b) in [
+        ("/wp-login.php", "log=administrator&pwd=x&wp-submit=Log+In"), (ajax, "action=x&role=customer&user_login=administrator2"),
+        ("/wp-json/contact-form-7/v1/contact-forms/5/feedback", "_wpcf7=5&your-message=the+role+of+administrator&your-role=Editor-in-chief"),
+        ("/careers/", "_wpnonce=1&role=Network+administrator"), ("/admin/users", "_token=a&_method=PUT&role=administrator"),
+        ("/administrator/index.php", "jform%5Bgroups%5D%5B%5D=8&task=user.apply"),
+        ("/wp-login.php", "log=n&pwd=x&redirect_to=https%3A%2F%2Fa.example%2Fwp-admin%2Fusers.php%3Frole%3Dadministrator"),
+        ("/user/5/edit", "form_id=user_form&roles%5Badministrator%5D=administrator"), ("/users", "new_user_level=2"),
+        ("/settings", "settings%5Bdefault_role%5D=user"), ("/admin/users.php", "action=save_user&role=administrator"),
+    ] {
+        assert_eq!(ask(&s, Req { uri, ..form(b) }), "-", "{b}");
+    }
 }
 
 /// With all of CFM's rules on arguments: a shop's large JSON, a form of 1,000 fields and a long article are read to their ends.

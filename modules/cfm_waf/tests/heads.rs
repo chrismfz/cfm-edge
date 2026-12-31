@@ -773,7 +773,7 @@ fn what_runs_on_a_visitors_request() {
     let files: Vec<String> = files.filter_map(|n| of(&n)).chain(RULES.iter().map(|r| r.1.to_string())).collect();
     let files: Vec<String> = files.into_iter().filter(|r| r.contains(r#""phase": "request""#)).collect();
     let s = RuleSet::load(format!(r#"{{"version": 1, "rules": [{}]}}"#, files.join(",")).as_bytes());
-    assert_eq!(s.request.len(), 127, "{}", s.summary());
+    assert_eq!(s.request.len(), 130, "{}", s.summary());
     let uas = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
@@ -811,11 +811,11 @@ fn what_runs_on_a_visitors_request() {
     }
     // a word of a list that stands in one by chance (`/wp-includes/`) is no harm; those on a
     // request as a whole need a word of their own
-    // (88 of these before engine 23, 100 with its first rules, 120 with 340, 341 and 10049, 140 with 449 and 451: the
-    // lists of words share 128 groups, and each new list leaves the others fewer. 340 and 449 are asked about any
+    // (Of these 88 before engine 23 and 144 with the rules on arguments, whose lists of words left the texts' 128 groups
+    // no room to be split; 44 since the texts have 256. 340 and 449 are asked about any
     // real set of cookies: known, measured in BENCHMARKS.md, and not counted here)
     run.retain(|r| ![340, 449].contains(&r.0));
-    assert!(run.len() <= 7 * uas.len() * paths.len() / 2, "{run:#?}");
+    assert!(run.len() <= 3 * uas.len() * paths.len() / 2, "{run:#?}");
     assert!(run.iter().all(|r| r.0 != 451), "{run:#?}");
     assert!(run.iter().all(|r| !WHOLE.contains(&&r.0.to_string()[..])), "{run:#?}");
 }
@@ -827,13 +827,13 @@ const BODY: [&str; 25] = [
 ];
 
 /// Those on a request as a whole (tests/requests.rs, which has the requests that cost them most).
-const WHOLE: [&str; 64] = [
+const WHOLE: [&str; 67] = [
     "329", "333", "338", "440", "530", "10004", "10005", "10006", "10007", "10008", "10009", "10010", "10011", "10013", "10017", "10018",
     "10019", "10020", "10025", "10026", "10029", "10030", "10034", "10036", "10037", "10042", "10043",
     "10001", "10002", "10003", "10014", "10016", "10021", "10022", "10024", "10027", "10028", "10031", "10033", "10038", "10039", "10040",
     "10041", "10044", "10045",
     "337", "418", "419", "420", "501", "502", "510", "511", "512", "531",
-    "105", "340", "448", "449", "451", "10046", "10047", "10048", "10049",
+    "105", "340", "448", "449", "451", "452", "453", "10046", "10047", "10048", "10049", "10050",
 ];
 
 /// Every rule on a request answers the longest one CFM's edge takes (eight lines of 64 KB:
@@ -869,7 +869,7 @@ fn the_budget() {
             let (there, back) = (&there, &rules);
             t.spawn(move || {
                 let (s, back) = (on(there), on(back));
-                assert_eq!(s.request.len(), 127, "{}", s.summary());
+                assert_eq!(s.request.len(), 130, "{}", s.summary());
                 let all = WORDS.iter().skip(n).step_by(4).map(|w| dearest(w, &s, &back));
                 all.fold(Worst::default(), Worst::max)
             })
@@ -898,7 +898,7 @@ impl Worst {
 ///
 /// The rules on arguments have a budget of their own, and may say no more when that is spent: it is no other's.
 fn dearest(w: &str, s: &RuleSet, back: &RuleSet) -> Worst {
-    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 340, 341, 451, 10046, 10047, 10048, 10049].contains(id));
+    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 340, 341, 451, 452, 453, 10046, 10047, 10048, 10049, 10050].contains(id));
     // the least that answers everything, to 64 K, were no rule left out for what it needs
     let price = |q: &Asked, least: usize| {
         let all = |b: usize| [s, back].iter().all(|s| all_said(&s.ask_within(q, b)) && all_said(&s.ask_each(q, b)));

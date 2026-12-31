@@ -124,6 +124,9 @@ enum Kind {
     Multipart,
     Proxy,
     NotPosted,
+    /// `data` and `more`: the groups, in a text
+    TextWords,
+    /// the same in any other value, `data` alone
     Words,
     BlankOr,
     Long,
@@ -147,14 +150,22 @@ struct Step {
     at: u8,
     /// strings, a header or methods, a bit each; or a count
     data: u128,
+    /// the texts' groups from the 129th on
+    more: u128,
 }
 
 /// The sources that are no header: eight, and the texts from [`TEXT`] on.
 const FIXED: usize = TEXT + TEXTS;
 const TEXT: usize = 8;
 const NAMES: usize = 64;
-/// The strings' groups, a bit each.
+/// The strings' groups, a bit each: of the request's own values, and of the texts, which
+/// most rules' lists are for. Where the lists come near to the groups they are not split
+/// any more, and rules run that have nothing in the request (`tests/heads.rs`,
+/// `what_runs_on_a_visitors_request`).
 const GROUPS: usize = 128;
+const TEXT_GROUPS: usize = 2 * GROUPS;
+/// A bit for each group; the request's own values have the first half.
+type Groups = [u128; TEXT_GROUPS / GROUPS];
 /// What stands behind a value's last byte.
 const END: usize = 256;
 
@@ -166,7 +177,8 @@ pub(crate) struct Gates {
     methods: Vec<Vec<u8>>,
     /// of the request's own values, and of the texts made of them: a value is walked
     /// with one of the two, and each has all its groups for its own strings
-    words: [Box<Words>; 2],
+    own: Box<Words<1>>,
+    text: Box<Words<2>>,
 }
 
 /// The headers the rules name.
@@ -221,54 +233,57 @@ impl Names {
 /// Which groups may have a string in a value: of each string four bytes in a row (or all
 /// it has) are looked for, `[n]` which groups have that byte as their n-th.
 #[repr(align(64))]
-struct Words([[u128; 4]; END + 1]);
+struct Words<const N: usize>([[[u128; N]; 4]; END + 1]);
 
 /// The groups whose first one, two and three bytes were the last ones read, and those
 /// that had all four.
-type Held = [u128; 4];
+type Held<const N: usize> = [[u128; N]; 4];
 
-impl Words {
-    fn new() -> Box<Words> {
-        Box::new(Words([[0; 4]; END + 1]))
+impl<const N: usize> Words<N> {
+    fn new() -> Box<Self> {
+        Box::new(Words([[[0; N]; 4]; END + 1]))
     }
 
-    fn look(&self, v: &[u8], held: &mut Held) {
+    fn look(&self, v: &[u8], held: &mut Held<N>) {
         let [mut one, mut two, mut three, mut hit] = *held;
         for &c in v {
             let of = &self.0[usize::from(c)];
-            hit |= three & of[3];
-            three = two & of[2];
-            two = one & of[1];
-            one = of[0];
+            for i in 0..N {
+                hit[i] |= three[i] & of[3][i];
+                three[i] = two[i] & of[2][i];
+                two[i] = one[i] & of[1][i];
+                one[i] = of[0][i];
+            }
         }
         *held = [one, two, three, hit];
     }
 
-    fn within(&self, v: &[u8]) -> u128 {
-        let mut held = Held::default();
+    fn within(&self, v: &[u8]) -> [u128; N] {
+        let mut held = [[0; N]; 4];
         self.look(v, &mut held);
         self.end(held)
     }
 
     /// Behind the last byte: the strings of less than four.
-    fn end(&self, [one, two, three, hit]: Held) -> u128 {
-        let end = &self.0[END];
-        hit | three & end[3] | two & end[2] & end[3] | one & end[1] & end[2] & end[3]
+    fn end(&self, [one, two, three, hit]: Held<N>) -> [u128; N] {
+        let [_, b, c, d] = &self.0[END];
+        std::array::from_fn(|i| hit[i] | three[i] & d[i] | two[i] & c[i] & d[i] | one[i] & b[i] & c[i] & d[i])
     }
 
     /// `at`: the string's bytes to look for, four at most. A space is a `+` too: one
     /// text has it for the other.
     fn put(&mut self, group: usize, at: &[u8]) {
+        let (i, bit) = (group / GROUPS, 1 << (group % GROUPS));
         for n in 0..4 {
             match at.get(n) {
                 Some(&c) => {
-                    self.0[usize::from(c.to_ascii_lowercase())][n] |= 1 << group;
-                    self.0[usize::from(c.to_ascii_uppercase())][n] |= 1 << group;
+                    self.0[usize::from(c.to_ascii_lowercase())][n][i] |= bit;
+                    self.0[usize::from(c.to_ascii_uppercase())][n][i] |= bit;
                     if c == b' ' {
-                        self.0[usize::from(b'+')][n] |= 1 << group;
+                        self.0[usize::from(b'+')][n][i] |= bit;
                     }
                 }
-                None => self.0.iter_mut().for_each(|of| of[n] |= 1 << group),
+                None => self.0.iter_mut().for_each(|of| of[n][i] |= bit),
             }
         }
     }
@@ -322,9 +337,9 @@ impl Usual {
 
     /// In how many of its values one of these, looked for as one group, seems to stand.
     fn mistaken(at: &[&[u8]]) -> usize {
-        let mut words = Words::new();
+        let mut words = Words::<1>::new();
         at.iter().for_each(|s| words.put(0, s));
-        USUAL.split('|').filter(|v| words.within(v.as_bytes()) != 0).count()
+        USUAL.split('|').filter(|v| words.within(v.as_bytes()) != [0]).count()
     }
 }
 
@@ -335,13 +350,15 @@ impl Gates {
             from: vec![0],
             names: Names::default(),
             methods: Vec::new(),
-            words: [Words::new(), Words::new()],
+            own: Words::new(),
+            text: Words::new(),
         };
         let lists = [false, true].map(|text| Lists::new(rules, text));
-        for (words, lists) in g.words.iter_mut().zip(&lists) {
-            for (group, at) in lists.put.iter().enumerate() {
-                at.iter().for_each(|s| words.put(group, s));
-            }
+        for (group, at) in lists[0].put.iter().enumerate() {
+            at.iter().for_each(|s| g.own.put(group, s));
+        }
+        for (group, at) in lists[1].put.iter().enumerate() {
+            at.iter().for_each(|s| g.text.put(group, s));
         }
         for r in rules {
             r.all.iter().for_each(|n| g.step(n, &lists));
@@ -350,6 +367,7 @@ impl Gates {
                     kind: Kind::Leg,
                     at: i as u8,
                     data: 0,
+                    more: 0,
                 });
                 l.iter().for_each(|n| g.step(n, &lists));
             }
@@ -365,7 +383,7 @@ impl Gates {
             let first = self.steps.len();
             for (i, needs) in all.iter().enumerate() {
                 let kind = if i == 0 { Kind::Any } else { Kind::Or };
-                self.steps.push(Step { kind, at: 0, data: 0 });
+                self.steps.push(Step { kind, at: 0, data: 0, more: 0 });
                 let from = self.steps.len();
                 needs.iter().for_each(|n| self.step(n, lists));
                 if self.steps.len() == from {
@@ -381,25 +399,28 @@ impl Gates {
             return;
         }
         let mut bit = |n: &[u8]| Some(1u64 << self.names.add(n)?);
-        let mut push = |kind, at: usize, data: u128| {
+        let mut put = |kind, at: usize, [data, more]: Groups| {
             self.steps.push(Step {
                 kind,
                 at: at as u8,
                 data,
+                more,
             })
         };
+        let mut push = |kind, at, data| put(kind, at, [data, 0]);
         match n {
             // no string is looked for across the two values of such a text
             Need::Words(Src::Text(t), l) if t.joined() && l.iter().any(|s| s.contains(&b'&')) => {}
             Need::Words(src, l) => {
                 if let (Some(at), Some(groups)) = (self.names.src(src), lists[usize::from(src.text())].of(l)) {
-                    push(Kind::Words, at, groups);
+                    let kind = if src.text() { Kind::TextWords } else { Kind::Words };
+                    put(kind, at, groups);
                 }
             }
             Need::BlankOr(name, l) => {
                 if let (Some(b), Some(at), Some(groups)) = (bit(name), self.names.add(name), lists[0].of(l)) {
                     self.names.blank |= b;
-                    push(Kind::BlankOr, at + FIXED, groups);
+                    put(Kind::BlankOr, at + FIXED, groups);
                 }
             }
             Need::Long(src, n) => {
@@ -462,6 +483,7 @@ impl Gates {
             method: 0,
             first: [0; NAMES],
             words: [const { Cell::new(None) }; FIXED + NAMES],
+            text: [const { Cell::new(None) }; TEXTS],
             near: Cell::new(None),
             control: Cell::new(None),
             multipart: Cell::new(None),
@@ -545,7 +567,7 @@ fn space(c: &u8) -> bool {
 
 /// The rules' lists of strings, each with its groups.
 struct Lists<'a> {
-    all: Vec<(&'a Vec<Vec<u8>>, u128)>,
+    all: Vec<(&'a Vec<Vec<u8>>, Groups)>,
     /// what each group looks for
     put: Vec<Vec<&'a [u8]>>,
 }
@@ -554,11 +576,12 @@ impl<'a> Lists<'a> {
     /// Those looked for in the texts, or those in everything else.
     fn new(rules: &'a [Needs], text: bool) -> Lists<'a> {
         let needs = rules.iter().flat_map(|r| r.all.iter().chain(r.legs.iter().flatten()));
-        let mut all: Vec<(&Vec<Vec<u8>>, u128)> = Vec::new();
+        let room = if text { TEXT_GROUPS } else { GROUPS };
+        let mut all: Vec<(&Vec<Vec<u8>>, Groups)> = Vec::new();
         for n in needs {
             n.lists(text, &mut |l| {
-                if !all.iter().any(|a| a.0 == l) && all.len() < GROUPS {
-                    all.push((l, 0));
+                if !all.iter().any(|a| a.0 == l) && all.len() < room {
+                    all.push((l, Groups::default()));
                 }
             });
         }
@@ -579,13 +602,13 @@ impl<'a> Lists<'a> {
             let ways = [parts(l, &|s| usual.telling(s)), parts(l, &|s| &s[..s.len().min(4)])];
             let wrong = |p: &[Vec<&[u8]>]| p.iter().flat_map(|p| p.chunks(8)).map(Usual::mistaken).sum::<usize>();
             let mut best = ways.into_iter().min_by_key(|p| wrong(p)).unwrap_or_default();
-            if put.len() + best.len() + (all.len() - i - 1) > GROUPS {
+            if put.len() + best.len() + (all.len() - i - 1) > room {
                 best = vec![best.concat()];
             }
             put.extend(best.into_iter().map(|p| (i, Usual::mistaken(&p), p)));
         }
         // what room is left: two of the one that misleads most
-        while put.len() < GROUPS {
+        while put.len() < room {
             let shared = put.iter_mut().filter(|p| p.2.len() > 1);
             let Some(most) = shared.max_by_key(|p| (p.1, p.2.len())) else {
                 break;
@@ -596,13 +619,13 @@ impl<'a> Lists<'a> {
             put.push((i, Usual::mistaken(&half), half));
         }
         for (group, (i, ..)) in put.iter().enumerate() {
-            all[*i].1 |= 1 << group;
+            all[*i].1[group / GROUPS] |= 1 << (group % GROUPS);
         }
         let put = put.into_iter().map(|p| p.2).collect();
         Lists { all, put }
     }
 
-    fn of(&self, l: &Vec<Vec<u8>>) -> Option<u128> {
+    fn of(&self, l: &Vec<Vec<u8>>) -> Option<Groups> {
         self.all.iter().find(|a| a.0 == l).map(|a| a.1)
     }
 }
@@ -622,7 +645,9 @@ pub(crate) struct Seen<'a> {
     method: u64,
     /// the first line of each header the rules name
     first: [u32; NAMES],
+    /// the groups in a value that is no text, and those in each text
     words: [Cell<Option<u128>>; FIXED + NAMES],
+    text: [Cell<Option<Groups>>; TEXTS],
     /// of all headers together, what [`near`] says
     near: Cell<Option<(bool, bool)>>,
     control: Cell<Option<bool>>,
@@ -648,6 +673,10 @@ impl Seen<'_> {
             }),
             Kind::Proxy => no_client(self.q).is_some(),
             Kind::NotPosted => self.q.not_posted().is_some(),
+            Kind::TextWords => {
+                let [a, b] = self.within_text(usize::from(s.at) - TEXT);
+                a & s.data | b & s.more != 0
+            }
             Kind::Words => self.within(usize::from(s.at)) & s.data != 0,
             Kind::BlankOr => {
                 let bit = 1 << (usize::from(s.at) - FIXED);
@@ -736,39 +765,43 @@ impl Seen<'_> {
         all.get()
     }
 
-    /// The groups that may have a string in it.
+    /// The groups that may have a string in a value that is no text.
     fn within(&self, src: usize) -> u128 {
         if let Some(w) = self.words[src].get() {
             return w;
         }
         let all = Cell::new(0);
-        if (TEXT..FIXED).contains(&src) {
-            all.set(self.within_text(Text::ALL[src - TEXT]));
-        } else {
-            self.any(src, |v| {
-                all.set(all.get() | self.gates.words[0].within(v));
-                false
-            });
-        }
+        self.any(src, |v| {
+            all.set(all.get() | self.gates.own.within(v)[0]);
+            false
+        });
         self.words[src].set(Some(all.get()));
         all.get()
     }
 
-    /// The same of a text: of what it is made of, as it was sent, if nothing in that
-    /// is encoded.
-    fn within_text(&self, t: Text) -> u128 {
-        let words = &self.gates.words[1];
-        let of = |t: Text| self.within(TEXT + t as usize);
-        match t.look(self.q, self.texts) {
+    /// The same of a text, by its number: of what it is made of, as it was sent, if
+    /// nothing in that is encoded.
+    fn within_text(&self, t: usize) -> Groups {
+        if let Some(w) = self.text[t].get() {
+            return w;
+        }
+        let words = &self.gates.text;
+        let of = |t: Text| self.within_text(t as usize);
+        let all = match Text::ALL[t].look(self.q, self.texts) {
             Look::In(t) => of(t),
-            Look::Both(a, b) => of(a) | of(b),
+            Look::Both(a, b) => {
+                let (a, b) = (of(a), of(b));
+                std::array::from_fn(|i| a[i] | b[i])
+            }
             Look::Nowhere => words.within(b""),
             Look::Of(all) => {
-                let mut held = Held::default();
+                let mut held = [[0; TEXT_GROUPS / GROUPS]; 4];
                 all.iter().for_each(|v| words.look(v, &mut held));
                 words.end(held)
             }
-        }
+        };
+        self.text[t].set(Some(all));
+        all
     }
 }
 
@@ -875,6 +908,24 @@ mod tests {
             [false, false, false, false, false, true, true, true]);
         let shell = one(vec![Need::Braces]);
         assert_eq!(["() {", "a%28%29%20{", "(){", "%28"].map(|v| ask(&shell, "/", &[("x", v)])), [true, true, false, false]);
+    }
+
+    /// The groups of a text from the 129th on are looked for as the first are.
+    #[test]
+    fn many_lists_on_a_text() {
+        let rule = |i: usize| Needs {
+            all: vec![Need::Words(Src::Text(Text::Query), l(&[&format!("w{i:03}w")]))],
+            legs: vec![vec![]],
+        };
+        let g = Gates::new(&(0..TEXT_GROUPS + 20).map(rule).collect::<Vec<_>>());
+        for at in [0, 1, GROUPS - 1, GROUPS, GROUPS + 1, TEXT_GROUPS - 1] {
+            let query = format!("a=w{at:03}w");
+            let q = Asked { uri: Some(b"/"), query: Some(query.as_bytes()), ..Asked::default() };
+            let on: Vec<usize> = (0..TEXT_GROUPS + 20).filter(|i| g.legs(*i, &g.look(&q, &Texts::default())) != 0).collect();
+            // four bytes of a string are looked for (`w000`), and those without room run
+            assert!(on.contains(&at) && on.iter().all(|i| *i >= TEXT_GROUPS || i / 10 == at / 10 || i % 100 == at % 100), "{at}: {on:?}");
+            assert_eq!(on.iter().filter(|i| **i >= TEXT_GROUPS).count(), 20, "{at}: {on:?}");
+        }
     }
 
     /// More lists than there is room for (and headers and methods before them): the rules run.
