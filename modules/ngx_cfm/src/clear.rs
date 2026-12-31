@@ -21,9 +21,14 @@
 
 use core::ffi::c_int;
 use core::ptr;
+use std::fmt::Write;
 
 use cfm_clear::Bound;
 use cfm_waf::sha256::digest;
+use ngx::ffi::{ngx_http_request_t, ngx_time};
+
+use crate::flow::{self, var};
+use crate::shared::str_of;
 
 unsafe extern "C" {
     /// OpenSSL's; 1 when all `n` bytes are random.
@@ -117,5 +122,58 @@ pub unsafe extern "C" fn cfm_clear_mint_v1(
             t.len() as c_int
         }
         _ => -1,
+    }
+}
+
+/// Seconds between two signs of life of a cleared client.
+const THERE_SECS: u32 = 120;
+
+/// A text of JSON.
+fn json(b: &[u8]) -> String {
+    let mut o = String::from("\"");
+    for c in String::from_utf8_lossy(b).chars() {
+        match c {
+            '"' | '\\' => o.extend(['\\', c]),
+            c if c < ' ' => _ = write!(o, "\\u{:04x}", c as u32),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// A cleared client's request passes (get.rs): its cookie is made anew, for as long again, and the daemon hears now and then that it is there.
+/// Without a new one it keeps the one it has.
+///
+/// # Safety
+/// `r` is live, its headers not sent.
+pub unsafe fn refresh(r: *mut ngx_http_request_t) {
+    // SAFETY: as above; the request's own strings, used only in this call
+    unsafe {
+        let Some(node) = crate::node::held().and_then(|n| n.whole()) else { return };
+        let (ip, host, now) = (str_of(&(*(*r).connection).addr_text), var(r, "host"), ngx_time() as i64);
+        let mut token = None;
+        if node.refresh {
+            crate::ask::with_token(|secret| {
+                let mut raw = [0u8; 16];
+                if RAND_bytes(raw.as_mut_ptr(), raw.len() as c_int) != 1 {
+                    ERR_clear_error();
+                    return;
+                }
+                let b = Bound { ip, host, scope: b"web", secret };
+                token = cfm_clear::mint(&b, now + i64::from(node.life), &cfm_clear::base64(&raw), &digest);
+            });
+        }
+        let had = var(r, "cookie_cfm_clearance");
+        let more = format!("; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}", node.life, if var(r, "scheme") == b"https" { "; Secure" } else { "" });
+        let line = [b"cfm_clearance=", token.as_deref().unwrap_or(had), more.as_bytes()].concat();
+        flow::header(r, "Set-Cookie", &line, "set-cookie");
+        let host = cfm_clear::normalize_host(host);
+        let who = format!("{}|{}", String::from_utf8_lossy(ip), String::from_utf8_lossy(&host));
+        if flow::first_in(&who, now as u64, THERE_SECS) {
+            let body = format!(r#"{{"ip":{},"host":{},"scope":"web","ttl_sec":{}}}"#, json(ip), json(&host), node.life);
+            let to = b"/nginx/ok/touch";
+            crate::ask::cfm_ask_tell_v1(to.as_ptr(), to.len(), body.as_ptr(), body.len());
+        }
     }
 }

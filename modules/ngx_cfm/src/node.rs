@@ -67,6 +67,11 @@ pub fn status(o: &mut String) {
     }
 }
 
+/// What the file has; None: there is none.
+pub fn held() -> Option<&'static Node> {
+    worker()?.held()
+}
+
 fn worker() -> Option<&'static Watch<Node>> {
     // SAFETY: as in tables.rs
     unsafe { ptr::addr_of!(WORKER).read().as_ref() }

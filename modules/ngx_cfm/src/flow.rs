@@ -51,8 +51,9 @@ use crate::{LocConf, Module};
 /// A ban is said in the log once in so many seconds.
 const LOG_SECS: u32 = 60;
 const SAID: usize = 1024;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5734; // "CFMFLOW4"
-const ZONE: usize = 192 * 1024;
+const THERE: usize = 4096;
+const MAGIC: u64 = 0x4346_4d46_4c4f_5735; // "CFMFLOW5"
+const ZONE: usize = 512 * 1024;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
 const UA_LIMIT: u32 = 20;
@@ -63,11 +64,12 @@ const UA_WINDOW_MS: u32 = 2000;
 enum FrontConf {
     Unset,
     Off,
-    On { mode: ngx_int_t, vars: [ngx_int_t; 5] },
+    On { mode: ngx_int_t, vars: Vars },
 }
+pub type Vars = [ngx_int_t; 5];
 const FLOW: usize = 0;
-const UPSTREAM: usize = 1;
-const PASS: usize = 2;
+pub const UPSTREAM: usize = 1;
+pub const PASS: usize = 2;
 const LUA_MS: usize = 3;
 const MICRO_WHY: usize = 4;
 
@@ -136,6 +138,9 @@ struct Counts {
     middle: [AtomicU64; MIDDLE.len()],
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
+    get: [AtomicU64; GET.len()],
+    /// the cleared clients that last told the daemon that they are there
+    there: [[AtomicU64; WAYS]; THERE],
     /// the bans last said in the log
     said: [[AtomicU64; WAYS]; SAID],
 }
@@ -158,6 +163,25 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
             n.middle_at.store(now() as u64, Relaxed);
         }
     }
+}
+
+/// The whole way (`get.rs`): to the site, to the challenge, refused; to `cfm.lua` with a hit of the WAF; failed.
+const GET: [&str; 5] = ["get_site", "get_challenge", "get_refused", "get_hit", "get_failed"];
+pub const GET_SITE: usize = 0;
+pub const GET_CHALLENGE: usize = 1;
+pub const GET_REFUSED: usize = 2;
+pub const GET_HIT: usize = 3;
+pub const GET_FAILED: usize = 4;
+
+pub fn get(what: usize) {
+    if let Some(n) = counts() {
+        n.get[what].fetch_add(1, Relaxed);
+    }
+}
+
+/// Has this client told the daemon that it is there, in the last `secs`? If not, it has now.
+pub fn first_in(who: &str, now: u64, secs: u32) -> bool {
+    counts().is_some_and(|n| said::say(&n.there, who, now, secs))
 }
 
 static COUNTS: AtomicPtr<Counts> = AtomicPtr::new(ptr::null_mut());
@@ -313,6 +337,9 @@ pub fn status(o: &mut String) {
             for (name, a) in all {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
             }
+            for (name, a) in GET.iter().zip(&c.get) {
+                let _ = write!(o, r#","{name}":{}"#, n(a));
+            }
             if crate::middle::on() {
                 let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));
                 for (name, a) in MIDDLE.iter().zip(&c.middle) {
@@ -335,6 +362,9 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: nginx calls it with a live request in its access phase
     unsafe {
         let Some(c) = Module::location_conf(&*r).map(|c| c.flow) else { return Status::NGX_DECLINED.into() };
+        if let Some(rc) = crate::get::again(r) {
+            return rc;
+        }
         if let (false, FrontConf::On { mode, vars }) = (c.on, c.front) {
             return first_steps(r, mode, &vars);
         }
@@ -377,7 +407,7 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
 ///
 /// # Safety
 /// `r` is live, in this module's access handler.
-unsafe fn end_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
+pub unsafe fn end_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: as above
     unsafe {
         let Some(core) = NgxHttpCoreModule::main_conf(&*r) else { return Status::NGX_DECLINED.into() };
@@ -391,7 +421,7 @@ unsafe fn end_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
 ///
 /// # Safety
 /// As [`end_phase`]'s.
-unsafe fn refuse(r: *mut ngx_http_request_t, status: u32, headers: &[(&'static str, &'static str, &[u8])]) -> ngx_int_t {
+pub unsafe fn refuse(r: *mut ngx_http_request_t, status: u32, headers: &[(&'static str, &'static str, &[u8])]) -> ngx_int_t {
     // SAFETY: as above
     unsafe {
         (*r).headers_out.cache_control = header(r, "Cache-Control", b"private, no-store", "cache-control");
@@ -406,7 +436,7 @@ unsafe fn refuse(r: *mut ngx_http_request_t, status: u32, headers: &[(&'static s
 ///
 /// # Safety
 /// As [`end_phase`]'s; the indexes are the configuration's.
-unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &[ngx_int_t; 5]) -> ngx_int_t {
+unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &Vars) -> ngx_int_t {
     let declined: ngx_int_t = Status::NGX_DECLINED.into();
     // SAFETY: as above; what is set is static, or in the request's pool
     unsafe {
@@ -459,19 +489,20 @@ unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &[ngx_i
         let ip = || safe(str_of(&(*(*r).connection).addr_text));
         match what {
             Front::Leave => declined,
-            Front::On { .. } => {
+            Front::On { held, .. } => {
                 set(r, vars[FLOW], what.word().as_bytes());
+                if !held && crate::middle::whole(r) {
+                    if let Some(rc) = crate::get::begin(r, vars, what.word().contains("challenge")) {
+                        return rc;
+                    }
+                }
                 crate::middle::begin(r, what.word().contains("challenge"));
                 declined
             }
             Front::Pass(by) => {
-                let Some(to) = origin(r) else { return declined };
-                let now = &*ngx_cached_time;
-                let ms = (now.sec as i64 - (*r).start_sec as i64) * 1000 + now.msec as i64 - (*r).start_msec as i64;
-                let Some(ms) = keep(r, &[format!("{}.0", ms.max(0)).as_bytes()]) else { return declined };
-                set(r, vars[LUA_MS], ms);
-                set(r, vars[UPSTREAM], b"cfm_apache");
-                set(r, vars[PASS], to);
+                if !to_site(r, vars) {
+                    return declined;
+                }
                 let (said, why): (&[u8], &[u8]) = match by {
                     Pass::Alone => (b"self_ip", b"self-ip"),
                     Pass::WellKnown => (b"well-known", b""),
@@ -506,6 +537,24 @@ unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &[ngx_i
                 refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", b"fp_deny")])
             }
         }
+    }
+}
+
+/// To the site, and how long that took. False: no memory, and nothing is set.
+///
+/// # Safety
+/// `r` is live; the indexes are the configuration's.
+pub unsafe fn to_site(r: *mut ngx_http_request_t, vars: &Vars) -> bool {
+    // SAFETY: as above; what is set is static, or in the request's pool
+    unsafe {
+        let Some(to) = origin(r) else { return false };
+        let now = &*ngx_cached_time;
+        let ms = (now.sec as i64 - (*r).start_sec as i64) * 1000 + now.msec as i64 - (*r).start_msec as i64;
+        let Some(ms) = keep(r, &[format!("{}.0", ms.max(0)).as_bytes()]) else { return false };
+        set(r, vars[LUA_MS], ms);
+        set(r, vars[UPSTREAM], b"cfm_apache");
+        set(r, vars[PASS], to);
+        true
     }
 }
 
@@ -817,7 +866,7 @@ pub unsafe fn set(r: *mut ngx_http_request_t, index: ngx_int_t, to: &[u8]) {
 ///
 /// # Safety
 /// `r` is live, its headers not sent.
-unsafe fn header(r: *mut ngx_http_request_t, name: &'static str, value: &[u8], lower: &'static str) -> *mut ngx_table_elt_t {
+pub unsafe fn header(r: *mut ngx_http_request_t, name: &'static str, value: &[u8], lower: &'static str) -> *mut ngx_table_elt_t {
     let s = |t: &'static str| ngx_str_t { len: t.len(), data: t.as_ptr() as *mut u8 };
     // SAFETY: as above; nginx reads the texts, which are static or the request's
     unsafe {
