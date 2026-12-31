@@ -1810,6 +1810,12 @@ request, and those on a body where all of it is there, as if a POST had sent it 
 use. CFM's Lua reads the bodies of all methods since; `cfm_waf_decide_v1` keeps that of a method other than POST, PUT and PATCH from every other
 rule (`Asked::apart`), which never had one there. So **an engine before 23 must not be given such a body**: its rules would act on it. CFM's package asks for the engine.
 
+### Engine 24
+
+**A rule can do another thing on a site** (`NATIVE-WAF-EXCLUDES.md`, "Another mode"): `cfm_waf_decide_v1` reads above the 16 bits of a rule's number in `skip` what the rule
+does there, and says of its hits what they would have done without that (`was`). No rule needs this engine, and an older one is never handed such a number: it leaves the entry out
+of the file.
+
 **What it may cost.** The conditions on arguments have a budget of their own (`args::BUDGET`, 2 M), for all rules of a request together: a body or cookies made to cost them the most leave
 every other rule its answer. Where it is spent, the rules that still had to ask say nothing (`nr=`), which rule 614 makes a hit of once one of them acts. The other rules' went from 20 to 21 M
 (`tests/heads.rs`, `the_budget`: the dearest request made against them needs 16.9 M).

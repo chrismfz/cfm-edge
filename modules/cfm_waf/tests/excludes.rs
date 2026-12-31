@@ -3,6 +3,7 @@
 //! `CFM_EXCLUDES_OUT=<dir> go test ./internal/webdetector -run TestEdgeExcludesFixture`.
 
 use cfm_waf::excludes::{Client, Excludes, Said, lower, plain};
+use cfm_waf::judge::Mode;
 use cfm_waf::sha256;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/excludes/");
@@ -57,13 +58,13 @@ fn escape(s: &str) -> String {
 }
 
 fn runs(rules: &[u32]) -> Said {
-    Said::Runs { critical: false, rules: rules.to_vec() }
+    Said::Runs { critical: false, rules: rules.iter().map(|id| (*id, Mode::Disabled)).collect() }
 }
 
 /// The daemon's file and its answers. Returns how many.
 fn as_the_daemon(policy: &str, asks: &str) -> usize {
     let x = Excludes::open(&read(policy)).unwrap_or_else(|e| panic!("{policy}: {e}"));
-    assert_eq!(x.counts()[3], 0, "{policy}: entries left out");
+    assert_eq!(x.counts()[4], 0, "{policy}: entries left out");
     let asks = read(asks);
     let mut n = 0;
     for line in asks.split(|c| *c == b'\n').filter(|l| !l.is_empty()) {
@@ -73,7 +74,7 @@ fn as_the_daemon(policy: &str, asks: &str) -> usize {
         let said = match x.ask(&unescape(f[0]), &unescape(f[1]), true, 1_798_000_000, &mut Who(cc, asn, 0)) {
             Said::All => "all".to_string(),
             Said::Runs { critical, rules } => {
-                let l: Vec<String> = rules.iter().map(u32::to_string).collect();
+                let l: Vec<String> = rules.iter().map(|(id, m)| if *m == Mode::Disabled { id.to_string() } else { format!("{id}={}", m.name()) }).collect();
                 l.join(",") + if critical { "+critical" } else { "" }
             }
         };
@@ -168,6 +169,13 @@ fn in_doubt_the_rule_runs() {
         "e path rules 0 1 0 0 0 /x\nr x\n",
         "e path all 0 1 0 0 0 /x\nr 402\n",
         "e path most 0 0 0 0 0 /x\n",
+        "e path disabled 0 1 0 0 0 /x\nr 402\n",
+        "e path block 0 0 0 0 0 /x\n",                    // every rule a block
+        "e path challenge_v2 0 0 0 0 0 /x\n",
+        "e path logonly 0 0 0 1 0 /x\nc GR\n",            // all of them, for some clients
+        "e path logonly 0 1 0 0 0 /x\n",
+        "e path rules 0 1 0 0 0 /x\nr 0\n",
+        "e path logonly 0 1 0 0 0 /x\nr 65536\n",
         "e port all 0 0 0 0 0 443\n",
         "e path all 0 0 0 0 0 x\n",
         "e path all 0 0 0 0 0 /x%2\n",
@@ -178,7 +186,7 @@ fn in_doubt_the_rule_runs() {
     ] {
         for rows in [format!("{bad}{good}end 2\n"), format!("{good}{bad}end 2\n")] {
             let x = of(&rows);
-            assert_eq!(x.counts(), [0, 0, 1, 1], "{rows}");
+            assert_eq!(x.counts(), [0, 0, 1, 0, 1], "{rows}");
             assert_eq!(x.ask(b"a.gr", b"/x", true, 0, &mut Who(Some(*b"GR"), Some(6799), 0)), runs(&[]), "{rows}");
             assert_eq!(x.ask(b"a.gr", b"/good", true, 0, &mut nobody()), runs(&[404]), "{rows}");
         }
@@ -204,7 +212,7 @@ fn a_file_that_is_not_whole() {
         assert!(Excludes::open(&file(bad)).is_err(), "{bad:?}");
     }
     let none = of("end 0\n");
-    assert_eq!((none.seq(), none.written(), none.counts()), (3, 5, [0; 4]));
+    assert_eq!((none.seq(), none.written(), none.counts()), (3, 5, [0; 5]));
     assert_eq!(none.ask(b"a.gr", b"/", true, 0, &mut nobody()), runs(&[]));
 }
 
@@ -219,9 +227,46 @@ fn until_and_who() {
     assert_eq!((x.ask(b"b.gr", b"/api/x", true, 0, &mut who), who.2), (runs(&[201]), 2));
     // the whole WAF before the rest, and critical next to rules
     let x = of("e host rules 0 2 0 0 0 a.gr\nr 402\nr 201\ne host critical 0 0 0 0 0 a.gr\ne path all 0 0 0 0 0 /off\ne path rules 0 1 0 0 0 /\nr 402\nend 4\n");
-    assert_eq!(x.ask(b"www.a.gr", b"/", true, 0, &mut nobody()), Said::Runs { critical: true, rules: vec![201, 402] });
+    assert_eq!(x.ask(b"www.a.gr", b"/", true, 0, &mut nobody()), Said::Runs { critical: true, rules: vec![(201, Mode::Disabled), (402, Mode::Disabled)] });
     assert_eq!(x.ask(b"a.gr", b"/off", true, 0, &mut nobody()), Said::All);
     assert_eq!((x.ask(b"", b"/off", true, 0, &mut nobody()), x.ask(b"a.gr", b"", true, 0, &mut nobody())), (runs(&[]), runs(&[])));
+}
+
+/// A rule that does another thing for a site: what counts where two entries take one request.
+#[test]
+fn another_mode() {
+    let x = of(concat!(
+        "e host block 0 2 0 0 0 a.gr\nr 402\nr 333\n",
+        "e path logonly 0 1 1 0 0 /import/\nr 333\ns a.gr\n",
+        "e host challenge_v2 0 1 0 0 0 a.gr\nr 333\n",
+        "e path challenge_click 0 1 1 0 0 /import/\nr 701\ns a.gr\n",
+        "e host rules 0 1 0 0 0 a.gr\nr 701\n",
+        "e path logonly 0 0 1 0 0 /quiet\ns a.gr\n",
+        "e path block 0 1 1 0 0 /quiet/not\nr 402\ns a.gr\n",
+        "e host logonly 0 0 0 0 0 b.gr\n",
+        "e host rules 0 1 0 0 0 b.gr\nr 501\n",
+        "e host critical 0 0 0 0 0 b.gr\n",
+        "e host logonly 0 1 0 1 0 c.gr\nr 402\nc GR\n",
+        "end 11\n"
+    ));
+    assert_eq!(x.counts(), [0, 1, 2, 8, 0]);
+    let ask = |host: &str, path: &str| match x.ask(host.as_bytes(), path.as_bytes(), true, 0, &mut Who(Some(*b"GR"), None, 0)) {
+        Said::All => panic!("{host} {path}"),
+        Said::Runs { critical, rules } => (critical, rules.iter().map(|(id, m)| format!("{id}={}", m.name())).collect::<Vec<_>>().join(" ")),
+    };
+    let no = |s: &str| (false, s.to_string());
+    // two on the host: the one that does less
+    assert_eq!(ask("www.a.gr", "/"), no("333=challenge_v2 402=block 701=disabled"));
+    // the one on the path before both, also where it does more
+    assert_eq!(ask("a.gr", "/import/x"), no("333=logonly 402=block 701=challenge_click"));
+    // all of them on a path: before what the host has, but not before the path's own
+    assert_eq!(ask("a.gr", "/quiet"), no("0=logonly"));
+    assert_eq!(ask("a.gr", "/quiet/not"), no("0=logonly 402=block"));
+    // all of them on a host: a rule that is named keeps what it is named with
+    assert_eq!(ask("b.gr", "/"), (true, "0=logonly 501=disabled".into()));
+    assert_eq!(ask("c.gr", "/"), no("402=logonly"));
+    let path = x.ask(b"a.gr", b"/import/x", false, 0, &mut nobody());
+    assert_eq!(path, x.ask(b"a.gr", b"/", true, 0, &mut nobody()), "a path that was not sent as it is");
 }
 
 #[test]

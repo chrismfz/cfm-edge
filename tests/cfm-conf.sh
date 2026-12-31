@@ -565,6 +565,13 @@ if [ -n "${WX:-}" ]; then
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload
     wx_got=""; for _ in $(seq 60); do wx_got="$wx_got$(wx_ask $ip "$e/off/.env")"; done
     check "WAF excludes: a new worker has the list from its first request on" grep -qE '^(on ){60}$' <<<"$wx_got"
+    # A rule that does another thing on a site (engine 24): only logged where it refuses, refused where it challenges.
+    wx_put 5 "$(printf "e path logonly 0 1 1 0 0 /watched/\nr 104\ns example.com\ne path logonly 0 0 0 0 0 /quiet/\ne path block 0 1 0 0 0 /harder/\nr 302\nend 3")"; sleep 2.5
+    wx_js="a?q=%3Cscript%3Ealert(1)%3C/script%3E"
+    wx_is "a rule that only logs for one site" "on refused refused" $ip "$e/watched/.env" "sub.$e/watched/.env" "$e/watched/a?q=1%20union%20select%201,2"
+    wx_is "all rules only log on a path" "on on" $ip "$e/quiet/.env" "$e/quiet/a?q=1%20union%20select%201,2"
+    wx_got="$(wx_ask $ip "$e/x/$wx_js" "$e/harder/$wx_js")"
+    check "WAF excludes: a rule that refuses on a path where it challenges elsewhere ($wx_got)" test "$wx_got" = "on refused "
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
 fi
 
