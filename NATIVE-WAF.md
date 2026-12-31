@@ -1803,7 +1803,7 @@ field of one plugin is data now, and ships with CFM alone:
 - **`cookies`**: each cookie, by its name; `cookie` stays the header as it was sent.
 - What a rule can match at all (`src/gate.rs`) goes by the key alone where it has one, else by the words of its operators.
 
-CFM's rules 105, 10046, 10047 and 10048 use them.
+CFM's rules 105, 340, 341 and 10046 to 10049 use them.
 
 **Rule 448: a body that no POST sent.** Most rules on a body are for a POST's. The check `other_method` hits where another method has one, and CFM's judge then asks the rules on a
 request, and those on a body where all of it is there, as if a POST had sent it (`Asked::as_post`, `Host::as_post`), and records which would have hit: at `logonly`, and for no other

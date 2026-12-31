@@ -753,3 +753,21 @@ to +11 % on six small POSTs that this one has between -7 and +5 %: noise.
 
 A site with a mode asks the judge twice, first as if it had none. That costs only a request that hits a rule: the judge alone, with 159 hits on one request, which no
 request has, took 2.3 ms instead of 11 µs.
+
+## 2026-12-31, evening: three rules more on engine 23
+
+`make bench-waf` on a cloud machine with 4 CPUs, one worker, the same cfm-edge both times: CFM's 150 rules (340, 341 and 10049 are new) and the 147 before
+them. The CPU of the whole check:
+
+| Request | 150 rules | 147 rules |
+|---|---:|---:|
+| GET | 16 µs | 15 µs |
+| GET, 8 KB query | 569 µs | 548 µs |
+| form, 2 KB | 149 µs | 127 µs |
+| form, 1000 fields | 922 µs | 636 µs |
+| form, 36 KB | 2.06 ms | 1.62 ms |
+| JSON, 38 KB | 1.13 ms | 590 µs |
+| post with HTML, 30 KB | 508 µs | 352 µs |
+
+The microsecond on a page view is other rules that are asked more often: the lists of words share 128 groups, of which the texts' lists fill nearly all
+(`tests/heads.rs`, `what_runs_on_a_visitors_request`). The next rules on texts want more groups first.
