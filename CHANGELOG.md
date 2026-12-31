@@ -8,12 +8,18 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
+### Changed
+- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
+
 ### Added
 - **Native WAF engine 23: a rule can name a field** (NATIVE-WAF.md, "Engine 23"): `args`, `args_get`, `args_post` and `cookies` give a request's arguments one by one, as PHP
   decodes them, a JSON body's too. So a rule for a plugin's hole ships with CFM alone. And rule 448 says which rules a body would have met that no POST sent, for the log: it
   changes no verdict. **The next CFM needs this cfm-edge**: upgrade it first.
+- **`cfm_flow front $mode;`: cfm-edge can take the first steps of a request itself** (NATIVE-FLOW.md, step 2): the bypass list with a site's lockdown, edge
+  bans, whom CFM leaves alone, `/.well-known/`, user-agent rules, a fingerprint's policy. By host: `on`, or `compare`, where CFM's Lua decides and a difference is
+  counted. Off without the directive. **The next CFM's config has it (`compare`) and needs this cfm-edge**: upgrade it first.
 - **`cfm_waf_excludes <file>;`: cfm-edge reads what CFM excludes from its WAF** (NATIVE-WAF-EXCLUDES.md) and answers for a request's host, path and client
-  (`cfm_waf_excluded_v1`). Off without the directive. **The next CFM's config has it and needs this cfm-edge**; its Lua still decides, and compares.
+  (`cfm_waf_excluded_v1`). Off without the directive. **CFM's config has it and needs this cfm-edge.** Since CFM's release of 2026-12-31 this is what decides; the one before compared it with its Lua.
 - **`cfm_flow static @writes;`: a request for a static file is decided by cfm-edge itself** (NATIVE-FLOW.md, step 1): the edge ban of a client behind a
   trusted proxy, what is no plain read, and whether the file may come from the Site Cache. CFM's Lua did it. **The next CFM needs this cfm-edge**: upgrade it first.
 - `make bench-flow`: what a request costs the whole edge with CFM's real configuration, now and before a change; `tools/edge-cost.sh`: the same of a node.

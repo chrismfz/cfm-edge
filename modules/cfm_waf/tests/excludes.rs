@@ -262,3 +262,35 @@ fn many_and_long() {
     println!("a hostile pattern: {:?}", t.elapsed());
     assert!(t.elapsed().as_secs() < 2);
 }
+
+/// The daemon writes the same list again every minute: only its time is new. Anything else is a file to open.
+#[test]
+fn renewed() {
+    let of = |seq: u64, written: i64, rows: &str| {
+        let sum = sha256::hex(&sha256::digest(format!("{seq} {written}\n{rows}").as_bytes()));
+        format!("CFMEXCL1 {seq} {written} {sum}\n{rows}").into_bytes()
+    };
+    let rows = "e host all 0 0 0 0 0 a.gr\nend 1\n";
+    let mut x = Excludes::open(&of(3, 5, rows)).unwrap();
+    assert!(x.renew(&of(3, 65, rows)));
+    assert_eq!((x.seq(), x.written()), (3, 65));
+    let cut = &of(3, 125, rows)[..60];
+    let mut damaged = of(3, 125, rows);
+    *damaged.last_mut().unwrap() = b' ';
+    let other = "e host all 0 0 0 0 0 b.gr\nend 1\n";
+    for file in [of(4, 125, rows), of(3, 125, other), of(3, 125, "end 0\n"), damaged, cut.to_vec(), Vec::new()] {
+        assert!(!x.renew(&file), "{}", String::from_utf8_lossy(&file));
+    }
+    assert_eq!((x.seq(), x.written()), (3, 65));
+    assert_eq!(x.ask(b"a.gr", b"/", 0, &mut nobody()), Said::All);
+
+    // a long list, in the time that a worker has for it
+    let long: String = (0..2000).map(|i| format!("e path rules 0 1 1 0 0 /p{i}\nr 402\ns {}s{i}.gr\n", "a".repeat(400))).collect::<String>() + "end 2000\n";
+    let (a, b) = (of(1, 5, &long), of(1, 65, &long));
+    let t = std::time::Instant::now();
+    let mut x = Excludes::open(&a).unwrap();
+    let opened = t.elapsed();
+    let t = std::time::Instant::now();
+    assert!(x.renew(&b));
+    println!("{} bytes: opened in {opened:?}, renewed in {:?}", a.len(), t.elapsed());
+}

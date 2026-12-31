@@ -302,6 +302,11 @@ pub fn asset_version(host: &[u8], path: &[u8]) -> Option<u64> {
     cfm_cache::asset(p, host).then(|| p.version_of(path))
 }
 
+/// Whether this site's pages have a policy.
+pub fn pages(host: &[u8]) -> bool {
+    worker().and_then(Watch::held).and_then(|p| p.of(host)).is_some_and(|p| p.page.is_some())
+}
+
 /// The request's place in nginx's cache, if its answer is being fetched for it.
 ///
 /// # Safety

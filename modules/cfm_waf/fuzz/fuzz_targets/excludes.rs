@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
     let at = data.iter().position(|b| *b == 0).unwrap_or(0);
     let (asked, rows) = (&data[..at], data.get(at + 1..).unwrap_or_default());
     let sum = sha256::hex(&sha256::digest(&[b"3 5\n", rows].concat()));
-    let Ok(x) = Excludes::open(&[format!("CFMEXCL1 3 5 {sum}\n").as_bytes(), rows].concat()) else { return };
+    let Ok(mut x) = Excludes::open(&[format!("CFMEXCL1 3 5 {sum}\n").as_bytes(), rows].concat()) else { return };
     let begun = rows.split(|b| *b == b'\n').filter(|l| l.starts_with(b"e ")).count();
     assert_eq!(x.counts().iter().sum::<usize>(), begun);
     let cut = asked.iter().position(|b| *b == b'/').unwrap_or(asked.len());
@@ -29,7 +29,9 @@ fuzz_target!(|data: &[u8]| {
     if let Said::Runs { rules, .. } = x.ask(host, path, 1_800_000_000, &mut Who) {
         assert!(rules.windows(2).all(|w| w[0] < w[1]));
     }
-    // (the case of a host does not count)
+    // (the case of a host does not count, and the same list written again changes nothing)
     let said = x.ask(host, b"/", 1_800_000_000, &mut Who);
+    let sum = sha256::hex(&sha256::digest(&[b"3 6\n", rows].concat()));
+    assert!(x.renew(&[format!("CFMEXCL1 3 6 {sum}\n").as_bytes(), rows].concat()));
     assert_eq!(said, x.ask(&host.to_ascii_uppercase(), b"/", 1_800_000_000, &mut Who));
 });

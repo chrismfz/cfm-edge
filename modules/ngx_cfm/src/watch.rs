@@ -119,6 +119,10 @@ pub trait Held: Sized {
     /// The one before stays too, for what began under it.
     const KEEPS: bool = false;
     fn open(file: Vec<u8>) -> Result<Self, String>;
+    /// Is `file` what this holds, written again? Then it is not opened, and only its time is new.
+    fn renew(&mut self, _file: &[u8]) -> bool {
+        false
+    }
     /// the content number
     fn seq(&self) -> u64;
     /// when the daemon wrote it
@@ -140,6 +144,15 @@ pub struct Watch<T> {
     /// which of them it is from
     from: usize,
     loaded_at: i64,
+}
+
+/// A look at a file.
+enum Looked<T> {
+    /// nothing to take: as before, not there, or refused
+    Same,
+    /// what it had, written again
+    Renewed,
+    New(T),
 }
 
 struct Source {
@@ -170,8 +183,8 @@ impl Source {
         }
     }
 
-    /// What the file holds, if it is another one than last time and a good one.
-    fn look<T: Held>(&mut self, log: *mut ngx_log_t, owner: u32, max: usize) -> Option<T> {
+    /// What the file holds, if it is another one than last time and a good one. `had`: what was taken from it before.
+    fn look<T: Held>(&mut self, log: *mut ngx_log_t, owner: u32, max: usize, had: Option<&mut T>) -> Looked<T> {
         // lstat: a link is another file, and is refused at the open
         let id = match std::fs::symlink_metadata(&self.path) {
             Ok(m) => file_id(&m),
@@ -184,7 +197,7 @@ impl Source {
                 } else {
                     self.say(log, &e.to_string());
                 }
-                return None;
+                return Looked::Same;
             }
         };
         if id == self.tried {
@@ -192,15 +205,22 @@ impl Source {
                 let still = self.trouble.clone();
                 self.say(log, &still);
             }
-            return None;
+            return Looked::Same;
         }
         let read = open_dir(&self.path, owner)
             .and_then(|(d, name)| read_at(owner, &d, &name, Some(id), max as u64));
+        if let (Ok(file), Some(had)) = (&read, had)
+            && had.renew(file)
+        {
+            self.tried = id;
+            self.trouble.clear();
+            return Looked::Renewed;
+        }
         match read.map(T::open) {
             Ok(Ok(t)) => {
                 self.tried = id;
                 self.trouble.clear();
-                return Some(t);
+                return Looked::New(t);
             }
             Ok(Err(why)) => {
                 self.tried = id;
@@ -214,7 +234,7 @@ impl Source {
             // replaced meanwhile: read at the next tick
             Err(ReadErr::Moved | ReadErr::Absent) => (),
         }
-        None
+        Looked::Same
     }
 
     /// Trouble with the file: when it is new, then hourly. Every worker meets it; the first
@@ -292,7 +312,15 @@ impl<T: Held> Watch<T> {
     fn look(&mut self, log: *mut ngx_log_t) {
         for i in 0..self.files.len() {
             let f = &mut self.files[i];
-            let Some(t) = f.look::<T>(log, self.owner, self.max) else { continue };
+            let had = if i == self.from { self.held.as_mut() } else { None };
+            let t = match f.look::<T>(log, self.owner, self.max, had) {
+                Looked::Same => continue,
+                Looked::Renewed => {
+                    self.loaded_at = unix_secs();
+                    continue;
+                }
+                Looked::New(t) => t,
+            };
             // (its own file always goes on, even if the clock went back)
             // At a tie the first file: the daemon goes back to it.
             if i != self.from && self.held.as_ref().is_some_and(|had| t.written() < had.written() + i as i64) {
