@@ -9,7 +9,8 @@
 //!                               subdomains; 4: ... its web disk */
 //!     cfm_waf_str_t line;    /* the hits on the body, as $cfm_waf_hits or cfm_waf_body_v1 says
 //!                               them; NULL: none */
-//!     const uint32_t *skip;  /* the rules that the vhost excludes */
+//!     const uint32_t *skip;  /* what the site sets for itself, as cfm_waf_excluded_v1 has it: a rule's number,
+//!                               and above its 16 bits what the rule does there (engine 24), 0: it does not count */
 //!     size_t skips;
 //!     cfm_waf_str_t count_as; /* whom a login is counted to: the client's address, or its network; empty:
 //!                               nobody, and nobody is over a limit */
@@ -17,9 +18,11 @@
 //!     uint32_t after_challenge, after_high_risk; /* what becomes of a challenge of a client who has solved
 //!                               one, of any and of a high-risk family: 1 logonly, 5 block */
 //! } cfm_waf_decide_t;
-//! typedef struct { uint32_t id, action, ttl, reserved; cfm_waf_str_t reason; } cfm_waf_ruling_t;
+//! typedef struct { uint32_t id, action, ttl, was; cfm_waf_str_t reason; } cfm_waf_ruling_t;
 //!                            /* action: 1 logonly, 2 challenge, 3 challenge_v2,
-//!                               4 challenge_click, 5 block */
+//!                               4 challenge_click, 5 block; was (engine 24): 0, or the site set the action, and
+//!                               without that it would have been: one more than an action, 1: it would have said
+//!                               nothing. A block that was none refuses there, and is no reason for a ban. */
 //! typedef struct { uint32_t id, reserved; cfm_waf_str_t text; } cfm_waf_note_t;
 //! typedef struct {
 //!     uint32_t size;         /* sizeof of this struct */
@@ -62,12 +65,11 @@
 
 use core::ffi::{c_int, c_void};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cfm_waf::judge::{After, Case, Cleared, Host, Line, Mode, Names, Node, Verdict};
+use cfm_waf::judge::{After, Case, Cleared, Host, Line, Mode, Names, Node, Site, Verdict};
 use cfm_waf::{Answer, Asked, Hit, RuleSet, files};
 use ngx::ffi::ngx_http_request_t;
 
@@ -89,7 +91,7 @@ pub struct Ruling {
     id: u32,
     action: u32,
     ttl: u32,
-    reserved: u32,
+    was: u32,
     reason: Str,
 }
 
@@ -117,7 +119,7 @@ impl Held {
             id: x.id,
             action: x.action as u32,
             ttl: x.ttl,
-            reserved: 0,
+            was: x.was.map_or(0, |m| m as u32 + 1),
             reason: Str::of(&x.reason),
         }));
         self.notes.clear();
@@ -156,11 +158,11 @@ fn listed(skip: *const u32, n: usize) -> bool {
 
 /// # Safety
 /// `skip` points to `n` of them, or `n` is 0.
-unsafe fn ids(skip: *const u32, n: usize) -> HashSet<u32> {
+unsafe fn site(skip: *const u32, n: usize) -> Site {
     match n {
-        0 => HashSet::new(),
+        0 => Site::default(),
         // SAFETY: as above
-        n => unsafe { core::slice::from_raw_parts(skip, n) }.iter().copied().collect(),
+        n => Site::read(unsafe { core::slice::from_raw_parts(skip, n) }),
     }
 }
 
@@ -340,7 +342,7 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
                     request_nr: &a.unread,
                     body: &line.hits,
                     body_nr: &line.nr,
-                    skip: &ids(how.skip, how.skips),
+                    site: &site(how.skip, how.skips),
                     critical_only: how.flags & CRITICAL_ONLY != 0,
                     node: &node,
                 };
@@ -384,7 +386,7 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
             if FELL.fetch_add(1, Ordering::Relaxed) < FELL_SAID {
                 panicked(r, "the request's verdict");
             }
-            let (verdict, cleared) = set.judge.nothing_said(&node, &ids(how.skip, how.skips), After { challenge, high_risk });
+            let (verdict, cleared) = set.judge.nothing_said(&node, &site(how.skip, how.skips), After { challenge, high_risk });
             Said { verdict, cleared, silent: Vec::new(), uncounted: 0, failed: true }
         });
         HELD.with_borrow_mut(|h| {

@@ -36,7 +36,8 @@
 #   25    its second look, the rules that could not say, and calls it does not know;
 #   26    cfm_waf_node_v1: a node's own modes, times and limits, on a kept connection;
 #   27    engine 23: the arguments one by one (rules 105, 10046 to 10048), and rule 448: the body of a
-#         DELETE, a GET or a PUT as if a POST had sent it, which no other rule reads, on a kept connection.
+#         DELETE, a GET or a PUT as if a POST had sent it, which no other rule reads, on a kept connection;
+#   28    engine 24: what a rule does on a site that sets it, and what it would have done, on a kept connection.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
@@ -103,7 +104,7 @@ our $HttpConfig = <<'_EOC_';
             } cfm_waf_answer_t;
             int cfm_waf_request_v1(void *r, const cfm_waf_request_t *q, cfm_waf_answer_t *out);
             int cfm_waf_loaded_v1(const unsigned char *set, size_t len, unsigned int id);
-            typedef struct { uint32_t id, action, ttl, reserved; cfm_waf_str_t reason; } cfm_waf_ruling_t;
+            typedef struct { uint32_t id, action, ttl, was; cfm_waf_str_t reason; } cfm_waf_ruling_t;
             typedef struct { uint32_t id, reserved; cfm_waf_str_t text; } cfm_waf_note_t;
             typedef struct { uint32_t size, flags; cfm_waf_str_t line; const uint32_t *skip; size_t skips; cfm_waf_str_t count_as; size_t wide;
                              uint32_t after_challenge, after_high_risk; } cfm_waf_decide_t;
@@ -142,7 +143,7 @@ our $HttpConfig = <<'_EOC_';
                 if v.uncounted + v.failed > 0 then s[3] = "uncounted=" .. v.uncounted .. " failed=" .. v.failed end
                 for i = 0, v.hits - 1 do
                     local h = v.hit[i]
-                    s[#s + 1] = h.id .. "/" .. h.action .. "/" .. h.ttl .. "/" .. ffi.string(h.reason.data, h.reason.len)
+                    s[#s + 1] = h.id .. "/" .. h.action .. "/" .. h.ttl .. "/" .. ffi.string(h.reason.data, h.reason.len) .. (h.was > 0 and "/was=" .. h.was or "")
                 end
                 for i = 0, v.notes - 1 do s[#s + 1] = "note:" .. v.note[i].id .. "=" .. ffi.string(v.note[i].text.data, v.note[i].text.len) end
                 for i = 0, v.silents - 1 do s[#s + 1] = "nr:" .. v.silent[i] end
@@ -937,5 +938,50 @@ DELETE 0 head=0 cleared=0/0/0
 DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:303 note:448=method=DELETE as_post=303:T303 len=32768
 DELETE 0 head=1 cleared=1/1/0 448/1/600/WAF_BODY_METHOD:DELETE:404 note:448=method=DELETE as_post=404:T404 len=7
 POST 0 head=1 cleared=5/1/0 404/5/10/WAF_PHP_WEBSHELL_BODY:T404
+--- no_error_log
+[error]
+
+
+
+=== TEST 28: a site's own mode for a rule, or for all of them, on a kept connection
+--- http_config eval: $::On
+--- user_files eval: ::rules(@::JUDGED, ::judged(322, ::on_line("wget"), "challenge_v2", "WAF_RCE", '{"pos": 36}'))
+--- config
+    location = /ask { content_by_lua_block {
+        local a = ngx.req.get_uri_args()
+        local skip = {}
+        for id, mode in a.set:gmatch("(%d+)=(%d+)") do skip[#skip + 1] = id + mode * 65536 end
+        local q = this()
+        q.raw_uri, q.query, q.client, q.peer = ngx.var.request_uri, ngx.var.args, "203.0.113.9", "192.0.2.1"
+        local said = decide(q, { skip = skip })
+        ngx.header["Content-Length"] = #said
+        ngx.print(said)
+    } }
+    location = /t { content_by_lua_block {
+        local s = assert(ngx.socket.tcp())
+        assert(s:connect("127.0.0.1", ngx.var.server_port))
+        for _, target in ipairs {
+            "a=env&set=104=1", "a=env&set=104=3", "a=env&set=104=0", "a=script&set=302=5", "a=script+env&set=302=5", "a=script+env&set=0=1",
+            "a=wget&set=322=1", "a=wget&set=322=4", "a=wget&set=0=1,322=5", "a=wget&set=0=5,322=9,301=1", "a=env&set=302=1",
+        } do
+            assert(s:send("GET /ask?" .. target .. " HTTP/1.1\r\nHost: a.test\r\n\r\n"))
+            local head = assert(s:receiveuntil("\r\n\r\n"))()
+            ngx.say(target, " ", assert(s:receive(tonumber(head:lower():match("content%-length: (%d+)")))))
+        end
+    } }
+--- request
+GET /t
+--- response_body
+a=env&set=104=1 0 head=1 cleared=1/1/0 104/1/600/WAF_SECRET_FILE:T104/was=6
+a=env&set=104=3 0 head=1 cleared=1/1/1 104/3/600/WAF_SECRET_FILE:T104/was=6
+a=env&set=104=0 0 head=0 cleared=0/0/0
+a=script&set=302=5 0 head=1 cleared=5/1/0 302/5/10/WAF_XSS:T302/was=4
+a=script+env&set=302=5 0 head=1 cleared=5/1/0 104/5/10/WAF_SECRET_FILE:T104 302/5/10/WAF_XSS:T302/was=4
+a=script+env&set=0=1 0 head=1 cleared=1/1/0 104/1/600/WAF_SECRET_FILE:T104/was=6 302/1/600/WAF_XSS:T302/was=4
+a=wget&set=322=1 0 head=1 cleared=1/1/0 322/1/600/WAF_RCE:T322/was=4
+a=wget&set=322=4 0 head=1 cleared=1/1/1 322/4/600/WAF_RCE:T322/was=4
+a=wget&set=0=1,322=5 0 head=1 cleared=5/1/0 322/5/10/WAF_RCE:T322/was=4
+a=wget&set=0=5,322=9,301=1 0 head=1 cleared=5/1/1 322/3/600/WAF_RCE:T322
+a=env&set=302=1 0 head=1 cleared=5/1/0 104/5/10/WAF_SECRET_FILE:T104
 --- no_error_log
 [error]

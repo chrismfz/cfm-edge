@@ -1,5 +1,5 @@
 //! The targets that are a list of arguments (`args`, `args_get`, `args_post`, `cookies`), and CFM's rules
-//! that read them: 105, 10046, 10047 and 10048. No Lua was ever behind these.
+//! that read them: 105, 340, 341 and 10046 to 10049. No Lua was ever behind these.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -12,6 +12,12 @@ const RULES: [&str; 4] = [
     include_str!("fixtures/rule-10046.json"),
     include_str!("fixtures/rule-10047.json"),
     include_str!("fixtures/rule-10048.json"),
+];
+/// Those of 2026-12-31's second half: a serialized object, SQL, and one PrestaShop module.
+const MORE: [&str; 3] = [
+    include_str!("fixtures/rule-340.json"),
+    include_str!("fixtures/rule-341.json"),
+    include_str!("fixtures/rule-10049.json"),
 ];
 
 fn load(rules: &[&str]) -> RuleSet {
@@ -410,5 +416,113 @@ fn what_nobody_wrote() {
     // patterns whose first letters tell nothing
     for (key, hit) in [("^a\\\\[?b", "ab"), ("^a|b$", "b"), ("^a\\\\[|c", "c"), ("^a$", "a"), ("^a\\\\[b", "a[b]"), ("^(?:a|b)\\\\[c", "b[c]")] {
         assert_eq!(ask(&one(&format!(r#"{{"t": "args", "key": "re:{key}"}}"#), "", x), form(&format!("{hit}=bad"))), "1:T", "{key}");
+    }
+}
+
+fn encoded(v: &str) -> String {
+    v.bytes().map(|b| format!("%{b:02x}")).collect()
+}
+
+/// The answer to a value in a form, in a JSON body with its quotes as `\\"` and as `\\u0022`, and in a part.
+fn everywhere(s: &RuleSet, v: &str) -> String {
+    let json = v.replace('\\', "\\\\");
+    let part = format!("--B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n{v}\r\n--B--\r\n");
+    let all = [
+        ask(s, form(&format!("a=1&f={}", encoded(v)))),
+        ask(s, as_json(&format!(r#"{{"a": [{{"f": "{}"}}]}}"#, json.replace('"', "\\\"")))),
+        ask(s, as_json(&format!(r#"{{"f": "{}"}}"#, json.replace('"', "\\u0022")))),
+        ask(s, Req { ct: "multipart/form-data; boundary=B", ..form(&part) }),
+    ];
+    assert!(all.iter().all(|a| *a == all[0]), "{v}: {all:?}");
+    all[0].clone()
+}
+
+#[test]
+fn a_php_object_in_a_field() {
+    let s = load(&MORE);
+    for v in [r#"O:8:"stdClass":0:{}"#, r#"a:1:{i:0;O:4:"Evil":1:{s:1:"a";i:1;}}"#, r#"O:+8:"stdClass":0:{}"#, r#"C:11:"ArrayObject":21:{x:i:0;a:0:{};m:a:0:{}}"#, r#"o:3:"a_b":0:{}"#] {
+        assert_eq!(everywhere(&s, v), "340:BODY", "{v}");
+        let get = Req { method: "GET", uri: "/", ..Req::default() };
+        assert_eq!(ask(&s, Req { cookie: &format!("a=1; b={}", encoded(v)), ..get }), "340:COOKIE", "{v}");
+    }
+    let b64 = |v: &str| base64(v.as_bytes());
+    let get = Req { method: "GET", uri: "/", ..Req::default() };
+    for v in [r#"O:8:"stdClass":0:{}"#, r#"O:14:"Some\\Long\\Name":0:{}"#, r#"C:11:"ArrayObject":0:{}"#] {
+        assert_eq!(ask(&s, Req { cookie: &format!("b={}", b64(v)), ..get }), "340:COOKIE_B64", "{v}");
+    }
+    // inside JSON that is a field itself, and behind the blanks that WordPress takes off
+    for v in [r#"{"x":"O:8:\"stdClass\":0:{}"}"#, " O:8:\"stdClass\":0:{}"] {
+        assert_eq!((everywhere(&s, v), ask(&s, Req { cookie: &format!("b={}", encoded(v)), ..get })), ("340:BODY".into(), "340:COOKIE".into()), "{v}");
+    }
+    for v in ["Tzo5k3Jd8sKq02LmPzXw", "Qzo0AbCdEfGhIjKlMnOp"] {
+        assert_eq!(ask(&s, Req { cookie: &format!("b={v}"), ..get }), "-", "{v}");
+    }
+    // text, numbers, arrays without an object, times, and what looks like base64
+    for v in [r#"a:2:{i:0;s:1:"a";i:1;b:1;}"#, "O:8", "CO:2:\"x\"", "photo:12:\"x\"", "ratio:16:9", r#"{"o":8,"c":"x"}"#, "C:\\x", "12:30:\"at noon\"", "PO: 12: \"abc\"", "Tzori", "s:8:\"O:1:x\";"] {
+        assert_eq!(everywhere(&s, v), "-", "{v}");
+        assert_eq!(ask(&s, Req { cookie: &format!("b={}", encoded(v)), ..get }), "-", "{v}");
+    }
+}
+
+#[test]
+fn sql_that_asks() {
+    let s = load(&MORE);
+    for (tag, values) in [
+        ("TABLE", &["1 and (select user_pass from wp_users limit 1)='x'", "(SELECT GROUP_CONCAT(passwd) FROM ps_employee)", "1/**/or/**/(select/**/count(*)/**/from/**/information_schema.tables)>0", "(select option_value from `db`.`x_options` where 1)", "(select/***/a/***/from/***/oc_user)", "1 or (select a from #__users)=1"][..]),
+        ("EXISTS", &["1 AND EXISTS(SELECT 1)", "a' or not exists (select id from t)", "1 and (exists/**/(select 1))", "1&&exists(select 1)", "if(exists((select 1)),1,2)"]),
+        ("CASE", &["1,(case when 1=1 then 1 else 2 end)", "id AND CASE WHEN (2>1) THEN 1 ELSE 0 END", "(CASE 1 WHEN 1 THEN 2 END)", "1||case(1)when(1)then(2)else(3)end"]),
+        ("CHAR", &["1 and ascii(substr(user(),1,1))>64", "ORD(MID(version(),1,1))=56", "substring((select 1),1,1)=1", "ascii/**/(substring('a',1,1))", "ascii((substr('a',1,1)))", "length(database())=8", "substr(user(),1,1)='r'"]),
+    ] {
+        for v in values {
+            assert_eq!(everywhere(&s, v), format!("341:{tag}"), "{v}");
+            let q = format!("id={}", encoded(v));
+            assert_eq!(ask(&s, Req { method: "GET", uri: "/", query: &q, ..Req::default() }), format!("341:{tag}"), "{v}");
+        }
+    }
+    for v in [
+        "In case you are late, when we close, then call at the end of the day", "Select a colour from the list (select one)", "Please select from the users list", "in that case (when it rains) then we end",
+        "The case, when closed, then ends", "Does it exist? (Select one)", "substr", "the mid (selected) size", "ascii art", "order by phone; select express", "(select your size from our table)", "(select the data from MySQL and export it)", "$h .= ord(substr($hash, $i, 1));",
+        "Leather phone cover, case included. When you open it, then slide the end cap", "Please check, case 12345: when I log in, then I get an error at the end",
+        "Our return policy (case by case): when you send it back, then we refund at the end of the month", "Does (it) exist (select one)", "the length (user) of it", "<option value=\"select\">when</option>",
+    ] {
+        assert_eq!(everywhere(&s, v), "-", "{v}");
+    }
+}
+
+#[test]
+fn a_popup_module() {
+    let s = load(&MORE);
+    let popup = |b: &str| ask(&s, Req { uri: "/en/module/advancedpopupcreator/popup", ..form(b) });
+    // as the module's script sends them
+    let own = "getPopup=1&availablePopups=1%2C2%2C13&event=1&fromController=product&id_product=5&referrer=https%253A%252F%252Fa.gr%252F%253Fq%253D%252522x%252522&responsiveWidth=1200";
+    assert_eq!((popup(own), popup("availablePopups=3"), popup("availablePopups=&fromController=module-a_b-c&referrer=")), ("-".into(), "-".into(), "-".into()));
+    for v in ["1) and 1=1", "1' or '1", "1)/**/and/**/1", "(1)", "x", "1%00"] {
+        let b = format!("getPopup=1&availablePopups={}", if v.contains('%') { v.into() } else { encoded(v) });
+        assert_eq!(popup(&b), "10049:POPUPS", "{v}");
+        // where the shop has other addresses, or the module is named in the query or the body
+        assert_eq!(ask(&s, Req { uri: "/el/popups", ..form(&b) }), "10049:POPUPS", "{v}");
+        assert_eq!(ask(&s, Req { method: "GET", uri: "/index.php", query: &b, ..Req::default() }), "10049:POPUPS", "{v}");
+    }
+    for q in ["%22+or+1", "%2522+or+1"] {
+        assert_eq!(popup(&format!("getPopup=1&availablePopups=1&referrer={q}")), "10049:REFERRER", "{q}");
+    }
+    let module = "fc=module&module=AdvancedPopupCreator&controller=popup&referrer=a%22";
+    assert_eq!(ask(&s, Req { uri: "/index.php", ..form(module) }), "10049:REFERRER");
+    // other software has fields of these names
+    assert_eq!(ask(&s, form("referrer=%22a%22")), "-");
+}
+
+/// With all of CFM's rules on arguments: a shop's large JSON, a form of 1,000 fields and a long article are read to their ends.
+#[test]
+fn what_people_send_is_read() {
+    let s = load(&[&RULES[..], &MORE[..]].concat());
+    let items: Vec<String> = (0..430).map(|i| format!(r#"{{"id": {i}, "name": "Select when {i}", "price": "1.00", "meta": {{"a": [1, 2]}}}}"#)).collect();
+    let fields: Vec<String> = (0..1000).map(|i| format!("field[{i}][when]=select+{i}")).collect();
+    let text = "In that case, when you select one (select two) from the list of users, then ask: ascii or not? ".repeat(330);
+    for r in [as_json(&format!(r#"{{"create": [{}]}}"#, items.join(","))), form(&fields.join("&")), form(&format!("content={}", text.replace(' ', "+")))] {
+        assert!(r.body.len() > 20_000, "{}", r.body.len());
+        let started = std::time::Instant::now();
+        assert_eq!(ask(&s, r), "-");
+        eprintln!("{} bytes, twice: {:?}", r.body.len(), started.elapsed());
     }
 }

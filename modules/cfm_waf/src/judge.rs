@@ -13,7 +13,7 @@ use crate::rules::{escape, first_header, ENGINE};
 use crate::tf::lua_space;
 use crate::Hit;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -220,6 +220,79 @@ pub trait Host {
     fn wordpress_media(&mut self) -> bool;
 }
 
+/// What a site sets for itself: the rules it excludes, and those that do another thing there than elsewhere
+/// (NATIVE-WAF-EXCLUDES.md, "Another mode").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    /// `Disabled`: the rule is excluded
+    rules: HashMap<u32, Mode>,
+    /// the most that a rule not named does
+    most: Option<Mode>,
+}
+
+impl Site {
+    /// As CFM's Lua hands it over from `cfm_waf_excluded_v1`: a rule's number, and above its 16 bits what the rule
+    /// does there, 0: nothing. The number 0 is for every rule not named, and only to log. What is neither changes
+    /// nothing: the rule does what it does elsewhere.
+    pub fn read(list: &[u32]) -> Site {
+        let mut s = Site::default();
+        for v in list {
+            match (v & 0xffff, Mode::ALL.get((v >> 16) as usize).map(|(_, m)| *m)) {
+                (0, Some(Mode::Logonly)) => s.most = Some(Mode::Logonly),
+                (0, _) | (_, None) => {}
+                (id, Some(mode)) => {
+                    s.rules.insert(id, mode);
+                }
+            }
+        }
+        s
+    }
+
+    /// A rule and what it does, as [`Site::read`] takes it.
+    pub fn entry(id: u32, mode: Mode) -> u32 {
+        id & 0xffff | (mode as u32) << 16
+    }
+
+    fn excludes(&self, id: u32) -> bool {
+        self.rules.get(&id) == Some(&Mode::Disabled)
+    }
+
+    /// What the site has the rule do, by its number. 333 is 329 with a login's cookie, and 613 stands down where 604 is
+    /// off: what is set for the first is the most for the second too, or who is let go by the one would meet the other.
+    fn named(&self, id: u32) -> Option<Mode> {
+        let first = match id {
+            333 => 329,
+            613 => 604,
+            _ => id,
+        };
+        self.rules.get(&id).or_else(|| self.rules.get(&first)).copied().filter(|m| *m != Mode::Disabled)
+    }
+
+    /// The most that the rule does here, where the site says so.
+    fn most(&self, id: u32) -> Option<Mode> {
+        self.named(id).or(self.most.filter(|_| !self.rules.contains_key(&id)))
+    }
+
+    /// The rule's mode here; `own`: as it is elsewhere on this node. What is off there, no site switches on.
+    fn mode(&self, id: u32, own: Mode) -> Mode {
+        match self.rules.get(&id) {
+            _ if own == Mode::Disabled => own,
+            Some(Mode::Disabled) => own,
+            Some(m) => *m,
+            None => self.most(id).map_or(own, |m| own.min(m)),
+        }
+    }
+
+    /// Without what is only another mode; `None`: there is none.
+    fn elsewhere(&self) -> Option<Site> {
+        let off = |m: &Mode| *m == Mode::Disabled;
+        if self.most.is_none() && self.rules.values().all(off) {
+            return None;
+        }
+        Some(Site { rules: self.rules.iter().filter(|(_, m)| off(m)).map(|(id, m)| (*id, *m)).collect(), most: None })
+    }
+}
+
 /// The names of the request's host that only the node can tell.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Names {
@@ -238,8 +311,8 @@ pub struct Case<'a> {
     /// of those on a body, near and past; empty without a body
     pub body: &'a [Hit],
     pub body_nr: &'a [u32],
-    /// the rules that the vhost excludes
-    pub skip: &'a HashSet<u32>,
+    /// what the site sets for itself
+    pub site: &'a Site,
     /// the site's owner switched the WAF off: named vulnerabilities and webshells only
     pub critical_only: bool,
     pub node: &'a Node,
@@ -251,6 +324,15 @@ pub struct Recorded {
     pub action: Mode,
     pub ttl: u32,
     pub reason: Vec<u8>,
+    /// Where the site sets what this rule does: what it does without that. `Disabled`: it would say nothing.
+    pub was: Option<Mode>,
+}
+
+impl Recorded {
+    /// It refuses only because the site says so: a refusal there, and no ban on the whole node for it.
+    pub fn raised(&self) -> bool {
+        self.action == Mode::Block && self.was.is_some_and(|w| w != Mode::Block)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -539,18 +621,34 @@ impl Judge {
         self.rules.iter().map(|r| (r.pos, r.id))
     }
 
+    /// Its block bans nobody.
+    pub fn held(&self, id: u32) -> bool {
+        self.rule(id).is_some_and(|r| r.hold)
+    }
+
     fn rule(&self, id: u32) -> Option<&Judged> {
         self.at.get(&id).map(|i| &self.rules[*i])
     }
 
     pub fn judge(&self, case: &Case, host: &mut dyn Host) -> Verdict {
-        let mut run = self.run(case, host);
+        let Some(elsewhere) = case.site.elsewhere() else {
+            return self.verdict(case, None, host);
+        };
+        // first as if the site had set no mode, for what its hits would have done
+        let mut once = Once { host, over: HashMap::new(), wider: None, as_post: None };
+        let was = self.verdict(&Case { site: &elsewhere, ..*case }, None, &mut once);
+        self.verdict(case, Some(&was.hits), &mut once)
+    }
+
+    fn verdict(&self, case: &Case, was: Option<&[Recorded]>, host: &mut dyn Host) -> Verdict {
+        let mut run = self.run(case, was, host);
         run.all();
         run.out
     }
 
-    fn run<'r, 'a>(&'r self, case: &'r Case<'a>, host: &'r mut dyn Host) -> Run<'r, 'a> {
+    fn run<'r, 'a>(&'r self, case: &'r Case<'a>, was: Option<&'r [Recorded]>, host: &'r mut dyn Host) -> Run<'r, 'a> {
         Run {
+            was,
             judge: self,
             case,
             host,
@@ -572,12 +670,32 @@ impl Judge {
         let after = after.safe();
         let head = v.head?;
         let hit = &v.hits[head];
-        let held = |id: u32| self.rule(id).is_some_and(|r| r.hold);
+        let held = |id: u32| self.held(id);
+        if hit.action.challenges() && v.hits.iter().any(|h| h.was.is_some()) {
+            // A challenge that the site asked for is over once it is solved. Another hit is what it is only where it would
+            // head the verdict without the site's modes; or, where one of them lets this client go (the rule does less, or
+            // its challenge refuses elsewhere, solved or not), without the rules that they are for.
+            let solved = |h: &Recorded| if high_risk(&h.reason) { after.high_risk } else { after.challenge };
+            let less = |h: &Recorded| h.was.is_some_and(|w| w > h.action || (w.challenges() && solved(h) == Mode::Block));
+            let lets_go = v.hits.iter().any(less);
+            let mut natural: Option<(usize, Mode)> = None;
+            for (i, h) in v.hits.iter().enumerate().filter(|(_, h)| !lets_go || h.was.is_none()) {
+                let does = h.was.unwrap_or(h.action);
+                let behind = natural.is_some_and(|(b, m)| stands_behind(h.id, does, m, &v.hits[b].reason));
+                if natural.is_none_or(|(_, m)| does > m) && !behind {
+                    natural = Some((i, does));
+                }
+            }
+            let theirs = natural.filter(|(i, m)| m.challenges() && v.hits[*i].was.is_none());
+            let theirs = theirs.map(|(i, _)| i).or((hit.was.is_none()).then_some(head));
+            let (head, action) = theirs.map_or((head, Mode::Logonly), |i| (i, solved(&v.hits[i])));
+            return Some(Cleared { head, action, converted: true });
+        }
         if hit.action == Mode::Block {
             // a block without a ban: a challenge behind it that is a block now, and bans, is what
             // the ban is for
-            let quiet = self.rule(hit.id).is_some() && (held(hit.id) || hit.id == 201);
-            let louder = |h: &Recorded| h.action.challenges() && !held(h.id) && high_risk(&h.reason);
+            let quiet = self.rule(hit.id).is_some() && (held(hit.id) || hit.id == 201 || hit.raised());
+            let louder = |h: &Recorded| h.action.challenges() && h.was.is_none() && !held(h.id) && high_risk(&h.reason);
             let other = v.hits.iter().position(louder).filter(|_| quiet && after.high_risk != Mode::Logonly);
             return Some(Cleared { head: other.unwrap_or(head), action: Mode::Block, converted: false });
         }
@@ -596,14 +714,14 @@ impl Judge {
     pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
         let after = after.safe();
         let mut nobody = Nobody;
-        let mut run = self.run(case, &mut nobody);
-        let (mut most, mut most_cleared) = (Mode::Disabled, Mode::Disabled);
+        let mut run = self.run(case, None, &mut nobody);
+        let (mut most, mut most_cleared, mut would) = (Mode::Disabled, Mode::Disabled, Mode::Disabled);
         let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
         for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
-            let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.skip.contains(&h.id)) else {
+            let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
                 continue;
             };
-            let mode = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
+            let mode = case.site.mode(h.id, case.node.modes.get(&h.id).copied().unwrap_or(rule.mode));
             if mode == Mode::Disabled || (case.critical_only && !KEPT_FAMILIES.contains(&&rule.family[..])) {
                 continue;
             }
@@ -623,14 +741,15 @@ impl Judge {
                 Ok(None) => continue,
                 Err(_) => (h.tag.as_bytes().to_vec(), [rule.family.as_bytes(), b":", h.tag.as_bytes()].concat()),
             };
-            let does = match Run::tag_mode(rule, &word, mode) {
-                // these two block whatever their mode, but where it only logs
-                m if m > Mode::Logonly && (h.id == 607 || (h.id == 201 && (score(&word).is_some_and(|n| n >= 99) || has(&word, "URI_")))) => Mode::Block,
-                m => m,
-            };
+            let set = case.site.most(h.id);
+            let elsewhere = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
+            would = would.max(Run::does(rule, &word, elsewhere));
+            let does = Run::does(rule, &word, mode);
+            let does = set.map_or(does, |m| does.min(m));
             most = most.max(does);
             most_cleared = most_cleared.max(match does {
                 m if !m.challenges() => m,
+                _ if set.is_some() => Mode::Logonly,
                 _ if high_risk(&reason) => after.high_risk,
                 _ => after.challenge,
             });
@@ -639,7 +758,7 @@ impl Judge {
             return Default::default();
         }
         let ttl = if most == Mode::Block { case.node.block_ttl } else { case.node.default_ttl };
-        let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec() };
+        let hit = Recorded { id: UNANSWERED, action: most, ttl, reason: b"WAF_UNREAD:JUDGE".to_vec(), was: Some(would).filter(|w| *w != most) };
         let cleared = Cleared { head: 0, action: most_cleared, converted: most.challenges() };
         (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
     }
@@ -647,14 +766,16 @@ impl Judge {
     /// Where even the rules could not be asked, for something in the request made the engine fall over:
     /// rule 614's hit, by its own mode, unless the vhost excludes it, and logged only for a client who
     /// has solved a challenge, as each of that rule's.
-    pub fn nothing_said(&self, node: &Node, skip: &HashSet<u32>, after: After) -> (Verdict, Option<Cleared>) {
-        let mode = node.modes.get(&UNANSWERED).copied().or(self.rule(UNANSWERED).map(|r| r.mode)).unwrap_or(Mode::ChallengeV2);
-        if mode == Mode::Disabled || skip.contains(&UNANSWERED) {
+    pub fn nothing_said(&self, node: &Node, site: &Site, after: After) -> (Verdict, Option<Cleared>) {
+        let own = node.modes.get(&UNANSWERED).copied().or(self.rule(UNANSWERED).map(|r| r.mode)).unwrap_or(Mode::ChallengeV2);
+        let mode = site.mode(UNANSWERED, own);
+        if mode == Mode::Disabled || site.excludes(UNANSWERED) {
             return Default::default();
         }
         let ttl = if mode == Mode::Block { node.block_ttl } else { node.default_ttl };
-        let hit = Recorded { id: UNANSWERED, action: mode, ttl, reason: b"WAF_UNREAD:ENGINE".to_vec() };
-        let cleared = Cleared { head: 0, action: if mode.challenges() { after.challenge } else { mode }, converted: mode.challenges() };
+        let hit = Recorded { id: UNANSWERED, action: mode, ttl, reason: b"WAF_UNREAD:ENGINE".to_vec(), was: site.most(UNANSWERED).map(|_| own) };
+        let solved = if hit.was.is_some() { Mode::Logonly } else { after.challenge };
+        let cleared = Cleared { head: 0, action: if mode.challenges() { solved } else { mode }, converted: mode.challenges() };
         (Verdict { hits: vec![hit], head: Some(0), evidence: Vec::new() }, Some(cleared))
     }
 
@@ -668,6 +789,37 @@ impl Judge {
         let mut left: Vec<u32> = nr.iter().copied().filter(|id| !ids.contains(id) && self.rule(*id).is_some()).collect();
         left.sort_unstable();
         left
+    }
+}
+
+/// Asks each question once, for two verdicts on one request.
+struct Once<'h> {
+    host: &'h mut dyn Host,
+    over: HashMap<(u32, String), bool>,
+    wider: Option<Vec<Hit>>,
+    as_post: Option<(Vec<Hit>, Vec<Hit>)>,
+}
+
+impl Host for Once<'_> {
+    fn over(&mut self, id: u32, kind: &str) -> bool {
+        let host = &mut *self.host;
+        *self.over.entry((id, kind.into())).or_insert_with(|| host.over(id, kind))
+    }
+
+    fn wider(&mut self) -> Vec<Hit> {
+        self.wider.get_or_insert_with(|| self.host.wider()).clone()
+    }
+
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        self.as_post.get_or_insert_with(|| self.host.as_post()).clone()
+    }
+
+    fn file_name(&mut self, id: u32, at: usize) -> Option<Vec<u8>> {
+        self.host.file_name(id, at)
+    }
+
+    fn wordpress_media(&mut self) -> bool {
+        self.host.wordpress_media()
     }
 }
 
@@ -694,6 +846,12 @@ impl Host for Nobody {
     fn wordpress_media(&mut self) -> bool {
         false
     }
+}
+
+/// 614 stands for a rule that could not say; where a client who solved a challenge is still refused by the headline there
+/// is, that is what it is told.
+fn stands_behind(id: u32, mode: Mode, head: Mode, reason: &[u8]) -> bool {
+    id == UNANSWERED && mode < Mode::Block && head.challenges() && high_risk(reason)
 }
 
 /// Of 201's word.
@@ -776,6 +934,8 @@ fn judged(r: &[(String, Value)], problems: &mut Vec<String>) -> Option<Judged> {
 struct Run<'r, 'a> {
     judge: &'r Judge,
     case: &'r Case<'a>,
+    /// the hits of the same request without the site's own modes, where it has some
+    was: Option<&'r [Recorded]>,
     host: &'r mut dyn Host,
     out: Verdict,
     top: Mode,
@@ -853,6 +1013,11 @@ impl Run<'_, '_> {
     // ── What the rules ask of the hits ─────────────────────────────────────
 
     fn mode(&self, id: u32) -> Mode {
+        self.case.site.mode(id, self.own(id))
+    }
+
+    /// As it is elsewhere on this node.
+    fn own(&self, id: u32) -> Mode {
         let own = self.case.node.modes.get(&id).copied();
         own.or(self.judge.rule(id).map(|r| r.mode)).unwrap_or_default()
     }
@@ -862,7 +1027,7 @@ impl Run<'_, '_> {
     }
 
     fn skipped(&self, id: u32) -> bool {
-        self.case.skip.contains(&id)
+        self.case.site.excludes(id)
     }
 
     fn request(&self, id: u32) -> Option<&Hit> {
@@ -1155,18 +1320,29 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The most that a hit with this word does in a mode of its rule.
+    fn does(rule: &Judged, word: &[u8], mode: Mode) -> Mode {
+        match Self::tag_mode(rule, word, mode) {
+            // these two block whatever their mode, but where it only logs
+            m if m > Mode::Logonly && (rule.id == 607 || (rule.id == 201 && (score(word).is_some_and(|n| n >= 99) || has(word, "URI_")))) => Mode::Block,
+            m => m,
+        }
+    }
+
     /// Does it end the check?
     fn record(&mut self, id: u32, mode: Mode, ttl: u32, word: &[u8], reason: Vec<u8>) -> bool {
         let (mut mode, mut ttl) = (mode, ttl);
         if let Some(rule) = self.judge.rule(id) {
-            let own = Self::tag_mode(rule, word, mode);
+            // a site's own mode is the most the rule does there, whatever a tag of it would
+            let own = Self::tag_mode(rule, word, mode).min(self.case.site.most(id).unwrap_or(Mode::Block));
             if own != mode {
                 if own == Mode::Block || mode == Mode::Block {
                     ttl = self.ttl(own);
                 }
                 mode = own;
             }
-            if mode == Mode::Block && rule.hold && !self.late {
+            let hold = rule.hold;
+            if mode == Mode::Block && !self.late && (hold || self.before(id, &reason).is_some_and(|m| m != Mode::Block)) {
                 self.waiting.held.push(Held { id, mode, ttl, word: word.into(), reason });
                 return false;
             }
@@ -1174,16 +1350,35 @@ impl Run<'_, '_> {
         if mode == Mode::Disabled || self.skipped(id) || (self.case.critical_only && !among(&KEPT_FAMILIES, &reason)) {
             return false;
         }
+        let was = self.before(id, &reason);
         let before = self.out.headline();
-        // it stands for a rule that could not say; where a client who solved a challenge is
-        // still refused, that is what it is told
-        let stays = id == UNANSWERED && mode < Mode::Block && before.is_some_and(|b| b.action.challenges() && high_risk(&b.reason));
-        self.out.hits.push(Recorded { id, action: mode, ttl, reason });
-        if mode > self.top && !stays {
+        let stays = before.is_some_and(|b| stands_behind(id, mode, b.action, &b.reason));
+        // of those that only log, the one that would have done the most
+        let more = mode == Mode::Logonly && self.top == mode && was > before.and_then(|b| b.was).or(Some(Mode::Logonly));
+        self.out.hits.push(Recorded { id, action: mode, ttl, reason, was });
+        if (mode > self.top || more) && !stays {
             self.top = mode;
             self.out.head = Some(self.out.hits.len() - 1);
         }
         mode == Mode::Block
+    }
+
+    /// What this hit does without the site's own modes; `None`: it sets none for the rule. Where another rule's block
+    /// then stood before it, that is what the rule does when it alone hits: whoever meets both must not get by the ban.
+    fn before(&mut self, id: u32, reason: &[u8]) -> Option<Mode> {
+        self.case.site.most(id)?;
+        let find = |hits: &[Recorded]| {
+            let mut its = hits.iter().filter(|h| h.id == id);
+            let first = its.clone().next();
+            its.find(|h| h.reason == reason).or(first).map(|h| h.action)
+        };
+        if let Some(m) = find(self.was?) {
+            return Some(m);
+        }
+        let only = |hits: &[Hit]| -> Vec<Hit> { hits.iter().filter(|h| h.id == id).cloned().collect() };
+        let site = self.case.site.elsewhere().unwrap_or_default();
+        let case = Case { site: &site, request: &only(self.case.request), body: &only(self.case.body), ..*self.case };
+        Some(find(&self.judge.verdict(&case, None, &mut *self.host).hits).unwrap_or_default())
     }
 
     fn record_held(&mut self, h: Held) -> bool {
@@ -1268,9 +1463,10 @@ impl Run<'_, '_> {
         match id {
             // PATH_CONFUSION and NESTED: what a client may do by mistake
             10011 if tag == "PATH_CONFUSION" || tag == "NESTED" => self.plain(id, Mode::Logonly, word),
-            // the body behind what 10011 reads: nothing where 10011 blocks by itself
+            // the body behind what 10011 reads: nothing where 10011 blocks by itself (nor on a site that lets 10011
+            // do less: that it is not told of here as a block by another name)
             10042 => {
-                if self.request(10011).is_some_and(|h| self.word(h).is_some()) && self.mode(10011) == Mode::Block {
+                if self.request(10011).is_some_and(|h| self.word(h).is_some()) && self.own(10011) == Mode::Block {
                     return false;
                 }
                 let mode = if word == b"OVERSIZE" { mode } else { Mode::Logonly };
@@ -1338,7 +1534,8 @@ impl Run<'_, '_> {
                 let sure = tag.starts_with("PAST_") && tag.ends_with("_FILE") && !tag.contains("_SG_");
                 self.plain(id, if sure { mode } else { Mode::Logonly }, word)
             }
-            531 if self.spoke(530) && !self.skipped(530) => false,
+            // (where the site has 530 only log, 531 says what it says)
+            531 if self.spoke(530) && !self.skipped(530) && self.case.site.most(530) != Some(Mode::Logonly) => false,
             605 if tag == "CRLF_PATH" => false,
             613 if self.off(604) || self.skipped(604) => false,
             _ => self.plain(id, mode, word),
@@ -1403,7 +1600,7 @@ impl Run<'_, '_> {
         }
         let peer = q.peer.unwrap_or_default();
         let direct = peer.is_empty() || q.client.unwrap_or_default() == peer;
-        let mode = if direct { mode.min(self.case.node.login_direct) } else { mode };
+        let mode = if direct && self.case.site.named(501).is_none() { mode.min(self.case.node.login_direct) } else { mode };
         if mode == Mode::Disabled || self.case.critical_only || !self.over(501, tag) {
             return false;
         }
@@ -1564,7 +1761,8 @@ impl Run<'_, '_> {
         let Some(rule) = self.judge.rule(id) else {
             return false;
         };
-        let mode = self.mode(id);
+        // a site where everything only logs is to hear of what would have acted
+        let mode = if self.case.site.named(id).is_some() { self.mode(id) } else { self.own(id) };
         mode > Mode::Logonly || (mode == rule.mode && mode != Mode::Disabled && rule.modes.iter().any(|(_, m)| *m != Mode::Logonly))
     }
 
@@ -1596,7 +1794,8 @@ impl Run<'_, '_> {
         let mut body = None;
         if let Some(h) = self.near(ID).filter(|_| self.has_body()) {
             let key = h.key.clone().unwrap_or_default();
-            if h.tag == "BODY" && (self.skipped(420) || self.off(420)) {
+            let let_go = self.skipped(420) || self.off(420) || self.case.site.named(420) == Some(Mode::Logonly);
+            if h.tag == "BODY" && let_go {
                 // a body in pieces that contradict each other is what 420 refuses, and its
                 // site let that go
                 let rules: Vec<u8> = part(h).bytes().map(|c| if c == b'.' { b',' } else { c }).collect();

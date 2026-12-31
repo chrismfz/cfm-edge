@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! CFMEXCL1 <content number> <written, Unix seconds> <SHA-256>
-//! e <host|path> <all|critical|rules> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value>
+//! e <host|path> <all|critical|rules|a mode> <until, Unix seconds, or 0> <how many r> <s> <c> <n> <the value>
 //! r <a rule's number, for the entry above>
 //! s <a host it is for, or a pattern>
 //! c <a country it is for>
@@ -12,10 +12,14 @@
 //! end <how many entries>
 //! ```
 //!
+//! `rules`: its rules do not count. A mode (`logonly`, `challenge_v2`, `block`, ...): they do that instead of what
+//! they do elsewhere; `logonly` without a rule is for all of them.
+//!
 //! The checksum is over `<content number> <written>\n` and the rest of the file. In a value and a host every
 //! byte is `%XX` but `A-Z a-z 0-9 . _ ~ / - * ?`. **In doubt the rule runs**: an entry with a line this build
 //! does not know, or one it cannot read, is left out, for that line may be a limit.
 
+use crate::judge::Mode;
 use crate::sha256;
 use std::collections::{HashMap, HashSet};
 
@@ -24,7 +28,8 @@ use std::collections::{HashMap, HashSet};
 enum What {
     All,
     Critical,
-    Rules(Vec<u32>),
+    /// None named: all of them, and only to log.
+    Rules(Mode, Vec<u32>),
 }
 
 /// A value or a host of a scope, in lower case.
@@ -61,8 +66,9 @@ pub trait Client {
 pub enum Said {
     /// the whole WAF
     All,
-    /// It runs, without these rules (sorted), and with `critical` only the kept families count.
-    Runs { critical: bool, rules: Vec<u32> },
+    /// It runs; with `critical` only the kept families count. `rules`, sorted: what a rule does here, `Disabled`: it
+    /// does not count; the number 0 is for those not named.
+    Runs { critical: bool, rules: Vec<(u32, Mode)> },
 }
 
 #[derive(Debug, Default)]
@@ -264,8 +270,9 @@ fn entry(line: &[u8]) -> Option<(Entry, [u64; 4])> {
     let what = match what {
         b"all" => What::All,
         b"critical" => What::Critical,
-        b"rules" => What::Rules(Vec::new()),
-        _ => return None,
+        b"rules" => What::Rules(Mode::Disabled, Vec::new()),
+        b"disabled" => return None,
+        m => What::Rules(Mode::of(core::str::from_utf8(m).ok()?)?, Vec::new()),
     };
     let value = text(value)?;
     if !host && value[0] != b'/' {
@@ -290,7 +297,7 @@ impl Entry {
     fn line(&mut self, kind: u8, v: &[u8]) -> bool {
         match kind {
             b'r' => match (&mut self.what, number(v).and_then(|n| u32::try_from(n).ok())) {
-                (What::Rules(l), Some(n)) => l.push(n),
+                (What::Rules(_, l), Some(n)) if n > 0 && n <= 0xffff => l.push(n),
                 _ => return false,
             },
             b's' => {
@@ -317,10 +324,10 @@ impl Entry {
         true
     }
 
-    /// What it switches off is said, and only named rules for some clients.
+    /// What it is for is said, and only named rules for some clients.
     fn whole(&self) -> bool {
         match &self.what {
-            What::Rules(l) => !l.is_empty(),
+            What::Rules(m, l) if *m != Mode::Logonly || !l.is_empty() => !l.is_empty(),
             _ => self.countries.is_empty() && self.networks.is_empty(),
         }
     }
@@ -406,6 +413,9 @@ impl Excludes {
 
     /// What is excluded for a request to `host` and `path` (`$host`, `$uri`) at `now`. `plain`: the path is as it was
     /// sent ([`plain`]), for the site gets it as sent; else no entry on a path counts.
+    ///
+    /// Where two say another thing of a rule, the one on a path counts, and of two on a path (or two on a host) the one
+    /// that does less. One for all rules says nothing of a rule that is named, unless it alone is on a path.
     pub fn ask(&self, host: &[u8], path: &[u8], plain: bool, now: i64, who: &mut dyn Client) -> Said {
         let nothing = Said::Runs { critical: false, rules: Vec::new() };
         if self.entries.is_empty() || host.is_empty() || path.is_empty() {
@@ -419,7 +429,8 @@ impl Excludes {
         let site = host.strip_prefix(b"www.").and_then(|h| self.sites.get(h));
         let by_site = self.sites.get(&host[..]).into_iter().chain(site);
         let by_path = first(&path).and_then(|f| self.paths.get(f));
-        let (mut critical, mut rules) = (false, Vec::new());
+        // by rule: is it a path's, and what the rule does
+        let (mut critical, mut rules) = (false, HashMap::<u32, (bool, Mode)>::new());
         for &at in by_host.chain(by_site).chain(by_path).chain([&self.rest]).flatten() {
             let e = &self.entries[at as usize];
             if !(e.host || plain) || !e.takes(&host, &path, now, who) {
@@ -428,11 +439,23 @@ impl Excludes {
             match &e.what {
                 What::All => return Said::All,
                 What::Critical => critical = true,
-                What::Rules(l) => rules.extend_from_slice(l),
+                What::Rules(m, l) => {
+                    for id in if l.is_empty() { &[0][..] } else { l } {
+                        let had = rules.entry(*id).or_insert((!e.host, *m));
+                        *had = match (!e.host, had.0) {
+                            (true, false) => (true, *m),
+                            (false, true) => *had,
+                            (on_path, _) => (on_path, had.1.min(*m)),
+                        };
+                    }
+                }
             }
         }
+        if rules.get(&0).is_some_and(|all| all.0) {
+            rules.retain(|id, r| *id == 0 || r.0);
+        }
+        let mut rules: Vec<(u32, Mode)> = rules.into_iter().map(|(id, r)| (id, r.1)).collect();
         rules.sort_unstable();
-        rules.dedup();
         Said::Runs { critical, rules }
     }
 
@@ -445,9 +468,16 @@ impl Excludes {
         self.written
     }
 
-    /// Entries for the whole WAF, for all but the kept families, for rules, and those left out.
-    pub fn counts(&self) -> [usize; 4] {
+    /// Entries for the whole WAF, for all but the kept families, for rules that do not count, for those that do another
+    /// thing, and those left out.
+    pub fn counts(&self) -> [usize; 5] {
         let n = |f: fn(&What) -> bool| self.entries.iter().filter(|e| f(&e.what)).count();
-        [n(|w| *w == What::All), n(|w| *w == What::Critical), n(|w| matches!(w, What::Rules(_))), self.left]
+        [
+            n(|w| *w == What::All),
+            n(|w| *w == What::Critical),
+            n(|w| matches!(w, What::Rules(Mode::Disabled, _))),
+            n(|w| matches!(w, What::Rules(m, _) if *m != Mode::Disabled)),
+            self.left,
+        ]
     }
 }
