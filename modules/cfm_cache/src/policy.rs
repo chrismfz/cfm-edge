@@ -92,7 +92,7 @@ const HOST_MAX: usize = 255;
 const NAME_MAX: usize = 256;
 
 /// A host in CFM's one form: lower case, without its last dot and its port.
-pub(crate) fn normal_host(h: &[u8]) -> Vec<u8> {
+pub fn normal_host(h: &[u8]) -> Vec<u8> {
     let h = h.strip_suffix(b".").unwrap_or(h);
     let end = if h.first() == Some(&b'[') { h.iter().position(|&c| c == b']').map(|i| i + 1) } else { h.iter().position(|&c| c == b':') };
     h[..end.unwrap_or(h.len())].to_ascii_lowercase()

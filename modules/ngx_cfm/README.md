@@ -495,6 +495,11 @@ ban, `@writes` for what is no plain read, `$cfm_cache_skip` and `$cfm_cache_gen`
 request. It needs `$cfm_upstream`, `$cfm_cache_skip` and `$cfm_cache_gen` in the configuration, and is nothing without `cfm_tables` and
 `cfm_cache_policy`: nobody is refused then, and nothing cached. `NATIVE-FLOW.md`, "Step 1".
 
+`cfm_flow front $mode;` (server, location; inherited, but not through a location with `static`) takes the first steps of CFM's `cfm.lua` where the
+variable is `on`, and only says what it would do where it is `compare`; with any other value, and in a location with `cfm_flow off;`, nothing. It needs
+`$cfm_flow`, `$cfm_upstream`, `$cfm_pass`, `$cfm_lua_ms` and `$cfm_micro_why` in the configuration. Give every location that has an access block of its own
+`cfm_flow off;`. `NATIVE-FLOW.md`, "Step 2".
+
 ## The clearance cookie (`cfm_clear`)
 
 `cfm_clear_check_v1` says whether a `cfm_clearance` token is valid for a client, a host and

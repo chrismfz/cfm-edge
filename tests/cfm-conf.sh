@@ -816,7 +816,7 @@ if [ -n "${TAB:-}" ]; then
             fl_got="$fl_got $(fl_get 203.0.113.10 "$u") $(fl_get 2001:db8::77 "$u") $(fl_get 203.0.113.11 "$u") $(fl_get 203.0.113.11 "$u" -d a=1)"
         done
         check "static files: a banned client gets cfm-edge's refusal, another the file, a POST goes through cfm.lua ($fl_got)" test "$fl_got" = " 4 4 0 1 4 4 0 1"
-        fl_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' | grep -oE '"[a-z_]+":(true|false|[0-9]+)' | sort | tr -d '"\n' || true)"
+        fl_st="$(curl -s -m 5 -H "X-CFM-Token: $tab_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' | grep -oE '"(failed|refused|static|would_refuse|writes)":(true|false|[0-9]+)' | sort | tr -d '"\n' || true)"
         check "static files: counted ($fl_st)" test "$fl_st" = failed:0refused:4static:truewould_refuse:0writes:2
     fi
     # the addresses, which cfm-edge alone answers for (in a CFM from before that, cfm_selfip.lua does); and a rule
@@ -839,6 +839,77 @@ if [ -n "${TAB:-}" ]; then
     "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     check "edge tables: no file, nobody refused" test "$(tab_get https 203.0.113.10 9043)" = "$tab_https"
     rm -f "$R/lib/lua/cfm_bridge_token.lua"
+fi
+
+# The first steps of a request (cfm_flow front, NATIVE-FLOW.md step 2), through CFM's real configuration, by three hosts that differ in
+# one thing: cfm.lua alone, cfm.lua compared with cfm-edge, cfm-edge itself. All three answer the same, and the comparison finds no
+# difference. The site is not there, so who passes gets a 502, by cfm.lua or not.
+if grep -qE '^[[:space:]]*cfm_flow[[:space:]]+front[[:space:]]+\$cfm_front;' "$R/conf/nginx.conf"; then
+    fr_tok="first-steps-check-of-this-run-only-0123456789"
+    printf 'return "%s"\n' "$fr_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
+    printf '%s\n' "off.example.com off;" "on.example.com on;" "locked.example.com on;" >"$R/conf/cfm-flow.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    fr_st() { curl -s -m 5 -H "X-CFM-Token: $fr_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true; }
+    fr_n() { grep -oE "\"$2\":[0-9]+" <<<"$1" | cut -d: -f2 || true; }
+    for _ in $(seq 30); do [ -n "$(fr_st)" ] && break; sleep 0.5; done
+    # crawlers and CDNs of CFM's own list, whatever is in it today
+    fr_crawler="$(grep -m1 -oE '^[0-9.]+(/[0-9]+)? 1;' "$R/conf/challenge_waf_bypass.conf" | sed 's#[/ ].*##')"
+    fr_cdn="$(grep -m1 -oE '^[0-9.]+(/[0-9]+)? 2;' "$R/conf/challenge_waf_bypass.conf" | sed 's#[/ ].*##')"
+    fr_all=0; fr_bad=0
+    # fr_ask HOST PORT-AND-SCHEME CLIENT PATH [curl's]: the status and the headers a step of these sets
+    fr_ask() {
+        curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" "${@:5}" "$2/$4" \
+            | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-(action|bypass|edge-ban|ua-emergency):|cache-control:)' | sed 's/^HTTP.*\([0-9][0-9][0-9]\).*/\1/' | sort | paste -sd'|' || true
+    }
+    while read -r fr_who fr_path fr_more; do
+        for u in http 9080 https 9043; do
+            case $u in http | https) fr_s=$u; continue ;; esac
+            fr_off="$(eval "fr_ask off.example.com $fr_s://off.example.com:$u '$fr_who' '$fr_path' $fr_more")"
+            fr_cmp="$(eval "fr_ask cmp.example.com $fr_s://cmp.example.com:$u '$fr_who' '$fr_path' $fr_more")"
+            fr_on="$(eval "fr_ask on.example.com $fr_s://on.example.com:$u '$fr_who' '$fr_path' $fr_more")"
+            fr_all=$((fr_all + 1))
+            # (a user agent that is blocked gets no answer at all)
+            if [ "$fr_off" != "$fr_cmp" ] || [ "$fr_off" != "$fr_on" ] || { [ -z "$fr_off" ] && ! grep -qi badbot <<<"$fr_more"; }; then
+                fr_bad=$((fr_bad + 1)); echo "        $fr_who /$fr_path $fr_more ($u): Lua [$fr_off] compared [$fr_cmp] cfm-edge [$fr_on]"
+            fi
+        done
+    done <<EOF
+203.0.113.10 p
+203.0.113.10 .well-known/acme-challenge/x -A badbot
+203.0.113.10 p -d a=1
+10.9.9.9 p
+10.9.9.9 p -d a=1
+10.9.9.9 p?cfm_nc=1
+192.168.7.7 p
+203.0.113.11 p
+203.0.113.11 wp-login.php -d log=a
+203.0.113.11 .well-known/acme-challenge/x
+203.0.113.11 .well-known/x.php
+203.0.113.11 .well-known/x?a=1
+203.0.113.11 .well-known/x -d a=1
+203.0.113.11 .well-known/caldav -X PROPFIND
+203.0.113.11 .well-known/%78
+203.0.113.11 .well-known/x -H 'Upgrade: websocket'
+203.0.113.11 p -A 'badbot/1.0'
+203.0.113.11 p -A 'Mozilla/5.0 (compatible; BadBot/2; +http://x)'
+203.0.113.11 p -A 'slowbot/1.0'
+203.0.113.11 p -H 'User-Agent:'
+203.0.113.11 p?cfm_nc=1
+$fr_crawler p
+$fr_crawler p -A badbot
+$fr_cdn p
+$fr_cdn .well-known/x.php
+EOF
+    check "first steps: cfm.lua, cfm.lua compared, and cfm-edge itself answer alike ($fr_all requests, $fr_bad differ)" test "$fr_bad" = 0 -a "$fr_all" = 50 -a -n "$fr_crawler" -a -n "$fr_cdn"
+    fr_held="$(fr_ask locked.example.com http://locked.example.com:9080 "$fr_crawler" p)"
+    fr_now="$(fr_st)"
+    echo "  ${fr_now:-no flow}"
+    check "first steps: the comparison finds no difference" test "$(fr_n "$fr_now" differ)" = 0 -a "$(fr_n "$fr_now" same)" -ge 48
+    check "first steps: cfm-edge ended those that end there, and none failed" \
+        test "$(fr_n "$fr_now" front_failed)" = 0 -a "$(fr_n "$fr_now" none)" = 0 -a "$(fr_n "$fr_now" bans)" = 6 -a "$(fr_n "$fr_now" passed)" -ge 16 -a "$(fr_n "$fr_now" went_on)" -ge 15 -a "$(fr_n "$fr_now" ua)" = 4
+    check "first steps: a crawler of a site under lockdown is not let through ($fr_held)" test "$(fr_ask locked.example.com http://locked.example.com:9080 203.0.113.11 p)" = "$fr_held"
+    rm -f "$R/conf/cfm-flow.conf" "$R/lib/lua/cfm_bridge_token.lua" "$R/lib/edge-tables.bin"
 fi
 
 # The Site Cache with cfm-edge's own rules deciding, through CFM's real configuration: the

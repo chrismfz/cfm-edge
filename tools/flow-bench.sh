@@ -10,6 +10,7 @@
 # once, so what is measured is the edge's. The time is the CPU of its worker, from /proc.
 #
 # ONLY='static;page'  only the requests with one of these in their name
+# FRONT=compare|off    who takes the first steps in the first checkout (cfm_flow front; default: on, cfm-edge itself)
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -78,6 +79,7 @@ edge() {
     echo "cfm_waf_rules $r/conf/cfm-waf.rules;" >"$r/conf/cfm-waf.conf"
     echo 'cfm_body on;' >"$r/conf/cfm-body.conf"
     : >"$r/conf/cfm-panel-listeners.conf"
+    [ "$1" != now ] || echo "\"~.\" ${FRONT:-on};" >"$r/conf/cfm-flow.conf"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
     echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"

@@ -9,6 +9,7 @@
 //! An answer is [`Answer::NotReported`] when the file does not have the list, which is never
 //! "not listed".
 
+pub mod front;
 pub mod said;
 pub mod keys;
 pub mod uploads;
@@ -427,6 +428,11 @@ impl Tables {
             3 => Some(Policy::Deny),
             _ => None,
         }))
+    }
+
+    /// Whether the operator armed any fingerprint's policy. False also where that is not reported.
+    pub fn any_policy(&self) -> bool {
+        self.mode(FP).is_some() && !self.sec[FP][0].is_empty()
     }
 
     /// Whether there is any user-agent rule. None: not reported.

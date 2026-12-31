@@ -660,6 +660,23 @@ runs the same rules on both sides, so its +5 % is taken for the measurement's ow
 **Whether they agree:** 31,799 requests against the Lua's own verdict (`BASE_JUDGE=lua`), 134 of the 142 rules hit: no difference. BlazeHTTP's and
 GoTestWAF's labelled requests (34,697): no answer changed.
 
+## 2026-12-31: a request's first steps, by cfm-edge itself (`cfm_flow front`, NATIVE-FLOW.md step 2)
+
+`make bench-flow`, 4 cores, one worker; "before" is CFM's main of the day on the same cfm-edge. CPU a request, first quartile of 24 batches of 60:
+
+| Request | Lua | cfm-edge (`on`) | change | `compare`, against its own run's Lua |
+|---|---:|---:|---:|---:|
+| page, a banned client | 111 µs | 72 µs | -35 % | +19 % |
+| `/.well-known/` file | 122 µs | 88 µs | -28 % | +2 % |
+| page, a crawler of the bypass list, TLS | 1,172 µs | 1,110 µs | -5 % | +2 % |
+| page, refused by the daemon | 464 µs | 439 µs | -5 % | +3 % |
+| page, the daemon's answer kept, TLS | 1,401 µs | 1,365 µs | -3 % | +1 % |
+| page, the daemon asked, TLS | 1,475 µs | 1,481 µs | 0 % | 0 % |
+| form, 2 KB, TLS | 1,628 µs | 1,650 µs | +1 % (noise) | - |
+| static file | 141 µs | 139 µs | -2 % (its way did not change) | - |
+
+Nothing costs more with `on`, beyond the noise. `compare` runs both sides, and a refused client shows it most.
+
 ## 2026-12-31: what is excluded from the WAF, without the Lua
 
 **What:** the whole edge with a CFM whose Lua no longer keeps and matches the list of WAF excludes (`NATIVE-WAF-EXCLUDES.md`, step X2), against the CFM before it, which did and compared cfm-edge's
