@@ -12,6 +12,8 @@ Fixed / Hardened / Security / Removed**.
 - `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
 ### Added
+- **`cfm_http3 <file>;` and `cfm_alt_svc on;`: cfm-edge offers HTTP/3 itself**, for the sites on the daemon's list (NATIVE-FLOW.md, step 6). Off without the directives. **The next CFM's config has
+  them and needs this cfm-edge**: upgrade it first.
 - **`cfm_flow front $mode;`: cfm-edge can take the first steps of a request itself** (NATIVE-FLOW.md, step 2): the bypass list with a site's lockdown, edge
   bans, whom CFM leaves alone, `/.well-known/`, user-agent rules, a fingerprint's policy. By host: `on`, or `compare`, where CFM's Lua decides and a difference is
   counted. Off without the directive. **The next CFM's config has it (`compare`) and needs this cfm-edge**: upgrade it first.
