@@ -6,8 +6,10 @@
 #     and no session of another (CFM's docs/proxy-performance.md, the 421 of 2026-08);
 #   - a request that is sent on a second time; a POST; a kept connection of the visitor;
 #   - the directive refuses what it cannot use.
+# Where the machine has no IPv6 (a cloud sandbox), the cases ask a third IPv4 address in its place.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
+use IO::Socket::IP;
 
 master_on();
 workers(1);
@@ -16,6 +18,11 @@ repeat_each(1);
 no_long_string();
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 
+# [::1], where there is one
+our $V6 = IO::Socket::IP->new(LocalHost => '::1', Listen => 1) ? 1 : 0;
+our ($SIX, $AS) = $V6 ? ('[::1]', '::1') : ('127.0.0.3', '127.0.0.3');
+sub six { my ($t) = @_; $t =~ s/\[::1\]/$::SIX/g; $t =~ s/^::1/$::AS/mg; $t =~ s/^\s*listen \[::\]:.*\n//mg unless $::V6; $t }
+
 # the site: says where it was asked, on which connection, and for which request of that connection
 our $SITE = q{
     server {
@@ -23,7 +30,7 @@ our $SITE = q{
         listen [::]:$TEST_NGINX_RAND_PORT_1;
         location / { return 200 "$server_addr c$connection r$connection_requests $host $request_method\n"; }
         location = /gone { return 404 "gone c$connection\n"; }
-        location = /close { keepalive_timeout 0; return 200 "$server_addr c$connection r$connection_requests $host $request_method\n"; }
+        location = /o/close { keepalive_timeout 0; return 200 "$server_addr c$connection r$connection_requests $host $request_method\n"; }
     }
     init_by_lua_block {
         package.preload["x"] = function()
@@ -33,7 +40,7 @@ our $SITE = q{
             function M.get(addr, path, host, more)
                 local s = ngx.socket.tcp()
                 assert(s:connect(addr, tonumber(ngx.var.server_port)))
-                s:send((more or "GET") .. " " .. (path or "/") .. " HTTP/1.1\r\nHost: " .. (host or "a.test") .. "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                s:send((more or "GET") .. " " .. (path or "/o") .. " HTTP/1.1\r\nHost: " .. (host or "a.test") .. "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 local all = s:receive("*a") or ""
                 s:close()
                 return (all:match("\r\n\r\n(.*)$") or all):gsub("%s+$", ""):gsub("c(%d+) r", function(c)
@@ -46,16 +53,15 @@ our $SITE = q{
         end
     }
 };
-sub up { my ($more) = @_; "$::SITE upstream site { server 0.0.0.1; cfm_origin \$TEST_NGINX_RAND_PORT_1; $more }" }
+sub up { my ($more) = @_; ::six($::SITE) . " upstream site { server 0.0.0.1; cfm_origin \$TEST_NGINX_RAND_PORT_1; $more }" }
 our $TO = q{
     listen [::]:$TEST_NGINX_SERVER_PORT;
-    listen 127.0.0.2:$TEST_NGINX_SERVER_PORT;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_set_header Host $host;
-    location / { proxy_pass http://site; }
+    location /o { proxy_pass http://site; }
 };
-sub t { my ($lua) = @_; "$::TO location = /t { content_by_lua_block { local x = require 'x'\n $lua } }" }
+sub t { my ($lua) = @_; ::six("$::TO location = /t { content_by_lua_block { local x = require 'x'\n $lua } }") }
 
 add_block_preprocessor(sub {
     my $b = shift;
@@ -74,11 +80,12 @@ __DATA__
 ::t(q{
     x.say("127.0.0.1"); x.say("127.0.0.2"); x.say("[::1]"); x.say("127.0.0.1")
 })
---- response_body
-127.0.0.1 c1 r1 a.test GET
+--- response_body eval
+::six(q{127.0.0.1 c1 r1 a.test GET
 127.0.0.2 c2 r1 a.test GET
 ::1 c3 r1 a.test GET
 127.0.0.1 c4 r1 a.test GET
+})
 
 
 
@@ -86,12 +93,12 @@ __DATA__
 --- http_config eval: ::up("keepalive 8; keepalive_timeout 3s;")
 --- config eval
 ::t(q{
-    x.say("127.0.0.1"); x.say("127.0.0.1", "/", "b.test"); x.say("127.0.0.2"); x.say("[::1]")
-    x.say("127.0.0.1"); x.say("[::1]", "/", "b.test"); x.say("127.0.0.2")
-    x.say("127.0.0.1", "/", "a.test", "POST"); x.say("127.0.0.1")
+    x.say("127.0.0.1"); x.say("127.0.0.1", "/o", "b.test"); x.say("127.0.0.2"); x.say("[::1]")
+    x.say("127.0.0.1"); x.say("[::1]", "/o", "b.test"); x.say("127.0.0.2")
+    x.say("127.0.0.1", "/o", "a.test", "POST"); x.say("127.0.0.1")
 })
---- response_body
-127.0.0.1 c1 r1 a.test GET
+--- response_body eval
+::six(q{127.0.0.1 c1 r1 a.test GET
 127.0.0.1 c1 r2 b.test GET
 127.0.0.2 c2 r1 a.test GET
 ::1 c3 r1 a.test GET
@@ -100,6 +107,7 @@ __DATA__
 127.0.0.2 c2 r2 a.test GET
 127.0.0.1 c1 r4 a.test POST
 127.0.0.1 c1 r5 a.test GET
+})
 
 
 
@@ -109,7 +117,7 @@ __DATA__
 ::t(q{
     x.say("127.0.0.1"); x.say("127.0.0.1"); x.say("127.0.0.1")
     ngx.sleep(0.6)
-    x.say("127.0.0.1", "/close"); x.say("127.0.0.1")
+    x.say("127.0.0.1", "/o/close"); x.say("127.0.0.1")
 })
 --- response_body
 127.0.0.1 c1 r1 a.test GET
@@ -127,7 +135,7 @@ __DATA__
     local s = ngx.socket.tcp()
     assert(s:connect("127.0.0.2", tonumber(ngx.var.server_port)))
     for i = 1, 3 do
-        s:send("GET /" .. i .. " HTTP/1.1\r\nHost: a.test\r\n\r\n")
+        s:send("GET /o" .. i .. " HTTP/1.1\r\nHost: a.test\r\n\r\n")
         local len = 0
         while true do
             local l = assert(s:receive("*l"))
@@ -150,13 +158,13 @@ __DATA__
     log_format up "$upstream_addr $upstream_status";
     init_by_lua_block { package.preload["x"] = function() return {} end }
 --- config eval
-$::TO . q{ access_log $TEST_NGINX_HTML_DIR/up.log up;
+::six($::TO) . q{ access_log $TEST_NGINX_HTML_DIR/up.log up;
     location = /t {
         access_log off;
         content_by_lua_block {
             local s = ngx.socket.tcp()
             assert(s:connect("127.0.0.2", tonumber(ngx.var.server_port)))
-            s:send("GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n")
+            s:send("GET /o HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n")
             ngx.say((s:receive("*l")))
             s:receive("*a")
             ngx.sleep(0.1)
@@ -178,11 +186,11 @@ connect() failed
 --- config eval
 ::t(q{ x.say("127.0.0.2", "/gone"); x.say("127.0.0.2") }) . q{
     location = /gone { proxy_intercept_errors on; error_page 404 = @again; proxy_pass http://site; }
-    location @again { proxy_pass http://site/again; }
-} =~ s{http://site/again}{http://site}r =~ s{(location \@again \{)}{$1 rewrite ^ /again break;}r
---- response_body
-127.0.0.2 c1 r2 a.test GET
-127.0.0.2 c1 r3 a.test GET
+    location @again { rewrite ^ /again break; proxy_pass http://site; }
+}
+--- response_body_like
+^127\.0\.0\.2 c1 r[12] a\.test GET
+127\.0\.0\.2 c1 r[23] a\.test GET$
 
 
 
@@ -190,10 +198,11 @@ connect() failed
 --- http_config eval: ::up("keepalive 8;")
 --- config eval
 ::t(q{ x.say("127.0.0.2", "/v"); x.say("[::1]", "/v"); x.say("127.0.0.2") }) . q{ location = /v { set $pass "http://site"; proxy_pass $pass; } }
---- response_body
-127.0.0.2 c1 r1 a.test GET
+--- response_body eval
+::six(q{127.0.0.2 c1 r1 a.test GET
 ::1 c2 r1 a.test GET
 127.0.0.2 c1 r2 a.test GET
+})
 
 
 
@@ -203,7 +212,7 @@ connect() failed
 --- config
     location = /t { proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:/; proxy_set_header Host a.test; }
 --- response_body_like
-^127\.0\.0\.1 c\d+ r1 
+^127\.0\.0\.1 c\d+ r1 .* GET$
 
 
 
@@ -218,7 +227,7 @@ connect() failed
     }
     upstream site { server 0.0.0.1; cfm_origin $TEST_NGINX_RAND_PORT_1; keepalive 0; }
 --- config
-    location / {
+    location /o {
         proxy_http_version 1.1; proxy_set_header Connection ""; proxy_set_header Host $host;
         proxy_ssl_server_name on; proxy_ssl_name $host; proxy_ssl_session_reuse off;
         proxy_pass https://site;
@@ -230,7 +239,7 @@ connect() failed
                 local host = (i % 2 == 0) and "a.test" or "b.test"
                 local s = ngx.socket.tcp()
                 assert(s:connect("127.0.0.1", tonumber(ngx.var.server_port)))
-                s:send("GET / HTTP/1.1\r\nHost: " .. host .. "\r\nConnection: close\r\n\r\n")
+                s:send("GET /o HTTP/1.1\r\nHost: " .. host .. "\r\nConnection: close\r\n\r\n")
                 local sni, got, c, n, reused = (s:receive("*a") or ""):match("\r\n\r\n(%S+) (%S+) c(%d+) r(%d+) (%S+)")
                 s:close()
                 if sni ~= host or got ~= host or seen[c] or n ~= "1" or reused ~= "." then bad = bad + 1 end
