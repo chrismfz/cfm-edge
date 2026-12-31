@@ -1056,7 +1056,7 @@ EOF
         check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"
         [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.all")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.all" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
         ak_f="$(curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' || true)"
-        check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"get_[a-z]+":[0-9]+' <<<"$ak_f" | paste -sd' '))" \
+        check "a GET by cfm-edge from the first step to the last: they were cfm-edge's ($(grep -oE '"(get|left)_[a-z_]+":[1-9][0-9]*' <<<"$ak_f" | tr -d '"' | paste -sd' '))" \
             test "$(ak_n "$ak_f" get_site)" -ge 20 -a "$(ak_n "$ak_f" get_challenge)" -ge 2 -a "$(ak_n "$ak_f" get_refused)" -ge 4 -a "$(ak_n "$ak_f" get_failed)" = 0
     fi
     # (a CFM from before 5.2 tells it all by its Lua)

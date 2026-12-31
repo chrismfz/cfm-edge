@@ -20,7 +20,7 @@ use std::cell::Cell;
 use cfm_tables::{address, always_alone, never_alone};
 use ngx::ffi::{ngx_http_request_t, ngx_pool_cleanup_add};
 
-use crate::flow::var;
+use crate::flow::{Left, var};
 use crate::shared::str_of;
 use crate::waf_excludes;
 use crate::waf_judge::{Decide, Decision, cfm_waf_decide_v1};
@@ -91,41 +91,41 @@ fn panel(host: &[u8]) -> bool {
     [&b"cpanel"[..], b"whm", b"webmail", b"webdisk", b"mail"].iter().any(|p| first.eq_ignore_ascii_case(p))
 }
 
-/// None: it is `cfm.lua`'s to ask.
+/// An error: it is `cfm.lua`'s to ask, for that reason.
 ///
 /// # Safety
 /// `r` is live, in its worker's thread, and has no body.
-pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Option<Said> {
+pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Result<Said, Left> {
     LAST.set((0, 0));
-    let told = TOLD.get()?;
+    let told = TOLD.get().ok_or(Left::WafSettings)?;
     // SAFETY: as above; what is pointed to lives through the call
     unsafe {
         let (host, uri) = (var(r, "host"), str_of(&(*r).uri));
         if panel(host) {
-            return None;
+            return Err(Left::Panel);
         }
         if !told.enabled {
-            return Some(Said::Off);
+            return Ok(Said::Off);
         }
         let ours = var(r, "cfm_geo_native") == b"on";
         let mut skip = Vec::new();
         let critical = match waf_excludes::said(r, host, uri, ours) {
-            Some(cfm_waf::excludes::Said::All) => return Some(Said::Excluded),
+            Some(cfm_waf::excludes::Said::All) => return Ok(Said::Excluded),
             Some(cfm_waf::excludes::Said::Runs { critical, rules }) => {
                 skip.extend(rules.into_iter().map(|(id, mode)| cfm_waf::judge::Site::entry(id, mode)));
                 critical
             }
             // not known (counted there): the Lua says so, and has every rule run
-            None => return None,
+            None => return Err(Left::Excludes),
         };
         let addr = str_of(&(*(*r).connection).addr_text);
-        let ip = address(addr)?;
-        let t = crate::tables::tables()?;
-        if always_alone(ip) || !never_alone(ip) && t.alone(ip)? {
-            return Some(Said::Off);
+        let ip = address(addr).ok_or(Left::Lists)?;
+        let t = crate::tables::tables().ok_or(Left::Lists)?;
+        if always_alone(ip) || !never_alone(ip) && t.alone(ip).ok_or(Left::Lists)? {
+            return Ok(Said::Off);
         }
         if told.refuse && crate::waf::headers(r).len() > told.max_headers as usize {
-            return None;
+            return Err(Left::Verdict);
         }
         let key = cfm_tables::client(ip, Some(t));
         // as the Lua: no length was given, and the location does not hold a body back to measure it
@@ -138,14 +138,14 @@ pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Option<
             host,
             var(r, "http_cookie"),
             (told.max_headers, no_length, BODY_CUT),
-            (addr, var(r, "realip_remote_addr"), t.proxy(ip)?),
+            (addr, var(r, "realip_remote_addr"), t.proxy(ip).ok_or(Left::Lists)?),
         );
         let how = Decide::of(critical, &skip, key.as_deref().map_or(addr, str::as_bytes), BODY_CUT, (LOGONLY, BLOCK));
         if cfm_waf_decide_v1(r.cast(), &input, &how, ptr::from_mut(out)) != 0 {
-            return Some(Said::None);
+            return Ok(Said::None);
         }
         if out.quiet() {
-            return Some(Said::Clean);
+            return Ok(Said::Clean);
         }
         // (without it the Lua asks anew: a login that counts twice, no more)
         let end = ngx_pool_cleanup_add((*r).pool, 0);
@@ -153,6 +153,6 @@ pub unsafe fn verdict(r: *mut ngx_http_request_t, out: &mut Decision) -> Option<
             (*end).handler = Some(ended);
             LAST.set(name(r));
         }
-        Some(Said::Hit)
+        Ok(Said::Hit)
     }
 }

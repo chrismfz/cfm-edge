@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5736; // "CFMFLOW6"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5737; // "CFMFLOW7"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -144,6 +144,7 @@ struct Counts {
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
     get: [AtomicU64; GET.len()],
+    left_for: [AtomicU64; LEFT.len()],
     seen_at: AtomicU64,
     seen: [Place; SEEN],
     /// the cleared clients that last told the daemon that they are there
@@ -172,13 +173,12 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
     }
 }
 
-/// The whole way (`get.rs`): to the site, to the challenge, refused; to `cfm.lua` with a hit of the WAF; failed.
-const GET: [&str; 5] = ["get_site", "get_challenge", "get_refused", "get_hit", "get_failed"];
+/// The whole way (`get.rs`): to the site, to the challenge, refused; failed.
+const GET: [&str; 4] = ["get_site", "get_challenge", "get_refused", "get_failed"];
 pub const GET_SITE: usize = 0;
 pub const GET_CHALLENGE: usize = 1;
 pub const GET_REFUSED: usize = 2;
-pub const GET_HIT: usize = 3;
-pub const GET_FAILED: usize = 4;
+pub const GET_FAILED: usize = 3;
 
 pub fn get(what: usize) {
     if let Some(n) = counts() {
@@ -217,6 +217,43 @@ pub unsafe extern "C" fn cfm_waf_seen_v1(host: *const u8, len: usize) -> c_int {
         unsafe { core::slice::from_raw_parts(host, len) }
     };
     catch_unwind(|| seen(host)).unwrap_or(false).into()
+}
+
+/// Why a request that could have been cfm-edge's to its end is `cfm.lua`'s, in the order of [`LEFT`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Left {
+    /// no GET or HEAD, or one with a body
+    Body,
+    /// a form that comes back from a challenge
+    Form,
+    /// its site has pages in the Site Cache
+    Pages,
+    /// a host of cPanel's own services
+    Panel,
+    /// a WAF test address
+    Test,
+    /// its clearance was taken back
+    Revoked,
+    /// cleared, and there may be a deny that is not known here
+    Deny,
+    /// the WAF has a hit
+    Hit,
+    /// not there: the node's switches, the edge's lists, the daemon's token, what the node sets for its WAF, what is excluded from it, its verdict
+    Switches,
+    Lists,
+    Token,
+    WafSettings,
+    Excludes,
+    Verdict,
+    NoMemory,
+}
+const LEFT: [&str; 15] =
+    ["body", "form", "pages", "panel", "test", "revoked", "deny", "hit", "switches", "lists", "token", "waf_settings", "excludes", "verdict", "no_memory"];
+
+pub fn left(why: Left) {
+    if let Some(n) = counts() {
+        n.left_for[why as usize].fetch_add(1, Relaxed);
+    }
 }
 
 /// Has this client told the daemon that it is there, in the last `secs`? If not, it has now.
@@ -379,6 +416,9 @@ pub fn status(o: &mut String) {
             }
             for (name, a) in GET.iter().zip(&c.get) {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
+            }
+            for (name, a) in LEFT.iter().zip(&c.left_for) {
+                let _ = write!(o, r#","left_{name}":{}"#, n(a));
             }
             if crate::middle::on() {
                 let _ = write!(o, r#","middle":true,"middle_at":{}"#, n(&c.middle_at));

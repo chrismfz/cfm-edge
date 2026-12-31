@@ -81,7 +81,12 @@ our $SERVER = q{
         local ffi = require "ffi"
         local b = ffi.new("unsigned char[8192]")
         local s = require("cjson").decode(ffi.string(b, ffi.C.cfm_native_status_v1(b, 8192))).flow
-        ngx.say(("%d %d %d %d %d asked=%d"):format(s.get_site, s.get_challenge, s.get_refused, s.get_hit, s.get_failed, ngx.shared.seen:get("n") or 0))
+        ngx.say(("%d %d %d %d %d asked=%d"):format(s.get_site, s.get_challenge, s.get_refused, s.left_hit, s.get_failed, ngx.shared.seen:get("n") or 0))
+        if ngx.var.arg_why then
+            local l = {}
+            for k, v in pairs(s) do if k:find("^left_") and v > 0 then l[#l + 1] = k:sub(6) .. "=" .. v end end
+            table.sort(l) ngx.say(table.concat(l, " "))
+        end
     } }
     location = /stats { cfm_flow off; access_by_lua_block { return } content_by_lua_block { ngx.sleep(0.05) ngx.say((ngx.shared.seen:get("stats"):gsub('"hour_unix":%d+', "H"))) } }
     location = /touch { cfm_flow off; access_by_lua_block { return } content_by_lua_block { ngx.sleep(0.05) ngx.say(ngx.shared.seen:get("touch")) } }
@@ -157,14 +162,14 @@ $main::SERVER . q{
 --- config eval: $main::SERVER
 --- user_files eval: [@main::FILES]
 --- request eval
-["POST /\nx=1", "GET /?cfm_rt=1", "GET /", "GET /", "GET /", "GET /", "GET /", "GET /\nabc", "GET /status"]
+["POST /\nx=1", "GET /?cfm_rt=1", "GET /", "GET /", "GET /", "GET /", "GET /", "GET /\nabc", "GET /status?why=1"]
 --- more_headers eval
 [(main::who("a.example")) x 2, main::who("pages.example"), main::who("webmail.a.example"), "CF-Connecting-IP: 203.0.113.77\nHost: a.example", main::who("a.example") . "\nX-Mode: compare",
  main::who("a.example") . "\nX-Mode: off", main::who("a.example"), ""]
 --- response_headers eval
 [("X-Lua: ran\n!X-CFM-Action") x 8, "!X-None"]
 --- response_body eval
-[("page\n") x 8, "0 0 0 0 0 asked=0\n"]
+[("page\n") x 8, "0 0 0 0 0 asked=0\nbody=2 form=1 pages=1 panel=1 test=1\n"]
 
 
 

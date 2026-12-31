@@ -26,7 +26,7 @@ use ngx::ffi::{
 };
 use ngx::ngx_log_error;
 
-use crate::flow::{self, var};
+use crate::flow::{self, Left, var};
 use crate::shared::{safe, str_of};
 use crate::verdict::{Said, verdict};
 use crate::waf_judge::Decision;
@@ -98,7 +98,11 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool) 
     // SAFETY: as above
     unsafe {
         let known = match catch_unwind(AssertUnwindSafe(|| facts(r, floor))) {
-            Ok(k) => k?,
+            Ok(Ok(k)) => k,
+            Ok(Err(why)) => {
+                flow::left(why);
+                return None;
+            }
             Err(_) => {
                 flow::get(flow::GET_FAILED);
                 return None;
@@ -106,6 +110,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool) 
         };
         let c = ngx_pool_cleanup_add((*r).pool, size_of::<State>());
         if c.is_null() {
+            flow::left(Left::NoMemory);
             return None;
         }
         let s = (*c).data as *mut State;
@@ -146,23 +151,28 @@ unsafe fn guarded(r: *mut ngx_http_request_t, f: impl FnOnce() -> ngx_int_t) -> 
 ///
 /// # Safety
 /// As [`begin`]'s.
-unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Option<Known> {
+unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> {
     // SAFETY: as above; the request's own strings, used only in this call
     unsafe {
         let method = str_of(&(*r).method_name);
         let length = var(r, "http_content_length");
         if !matches!(method, b"GET" | b"HEAD") || !matches!(length, b"" | b"0") || !var(r, "http_transfer_encoding").is_empty() {
-            return None;
+            return Err(Left::Body);
         }
-        if !var(r, "arg_cfm_rt").is_empty() || crate::cache::pages(str_of(&(*r).headers_in.server)) {
-            return None;
+        if !var(r, "arg_cfm_rt").is_empty() {
+            return Err(Left::Form);
         }
-        let (node, addr) = (crate::node::held()?, str_of(&(*(*r).connection).addr_text));
-        let (switches, ip) = (node.whole()?, address(addr)?);
+        if crate::cache::pages(str_of(&(*r).headers_in.server)) {
+            return Err(Left::Pages);
+        }
+        let (node, addr) = (crate::node::held().ok_or(Left::Switches)?, str_of(&(*(*r).connection).addr_text));
+        let switches = node.whole().ok_or(Left::Switches)?;
+        // (a socket's client has none)
+        let ip = address(addr).ok_or(Left::Lists)?;
         if node.tests(ip) {
-            return None;
+            return Err(Left::Test);
         }
-        let (t, now) = (crate::tables::tables()?, ngx_time() as i64);
+        let (t, now) = (crate::tables::tables().ok_or(Left::Lists)?, ngx_time() as i64);
         let mut known = Known { policies: switches.policies, floor, forced: var(r, "cfm_force_challenge") == b"1", ..Known::default() };
         let mut asked = false;
         crate::ask::with_token(|secret| {
@@ -170,8 +180,11 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Option<Known> {
             let b = Bound { ip: addr, host: var(r, "host"), scope: b"web", secret };
             known.cleared = cfm_clear::check(var(r, "cookie_cfm_clearance"), &b, now, &digest) == Verdict::Ok;
         });
-        if !asked || known.cleared && !matches!(t.revoked(ip, now), Answer::No | Answer::Yes { mode: Mode::Log, .. }) {
-            return None;
+        if !asked {
+            return Err(Left::Token);
+        }
+        if known.cleared && !matches!(t.revoked(ip, now), Answer::No | Answer::Yes { mode: Mode::Log, .. }) {
+            return Err(Left::Revoked);
         }
         if switches.policies {
             let ours = var(r, "cfm_geo_native") == b"on";
@@ -181,7 +194,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Option<Known> {
                 Answer::Yes { mode: Mode::Enforce, .. } => true,
                 Answer::No | Answer::Yes { .. } => false,
                 // the daemon knows: it is asked about one that is not cleared anyway
-                _ if known.cleared => return None,
+                _ if known.cleared => return Err(Left::Deny),
                 _ => false,
             });
         }
@@ -193,15 +206,12 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Option<Known> {
                 flow::seen(var(r, "host"));
                 Waf::Clean
             }
-            Said::Hit => {
-                flow::get(flow::GET_HIT);
-                return None;
-            }
-            Said::None => return None,
+            Said::Hit => return Err(Left::Hit),
+            Said::None => return Err(Left::Verdict),
         });
         // nothing to scan, and nothing to keep
         (known.infected, known.kept) = (Some(false), Some(false));
-        Some(known)
+        Ok(known)
     }
 }
 
