@@ -218,6 +218,17 @@ request went; `tests/middle.rs` has this one do the same: 3,000 of them in the t
 the breaker does not hear of it. `told` and `untold` in the status, a line a minute in the log, and a warning of `edge_health` where it is more than a few. **Accepted**: a block that is told
 can reach the daemon after the challenge of the same client's next request, which waits, and end that challenge early. Requests side by side could always do that. The WAF's counters are sent by a timer already, for nobody waits there.
 
+**5.3, how.** `cfm.lua` has some twenty ends, and most of them (`ngx.exit`, `ngx.exec`, `ngx.redirect`) do not come back, so nothing can be asked after them. What stays is the request:
+
+- **cfm-edge finds out for itself what needs no waiting**, before `cfm.lua` runs (in the handler of `cfm_flow front`): is the cookie good, was it taken back, does the location want a
+  challenge, is there an armed deny.
+- **`cfm.lua` leaves what only it learnt** in a variable, `$cfm_middle`, as it learns it: the WAF's verdict, the daemon's decision, a scan, a form that was kept, a throttle. A variable is
+  still there after `ngx.exec`.
+- **At the end of the request** (the log phase, where `cfm_log` is) `middle::next` gets both, and its end is held against what the request says: `X-CFM-Action` and `$cfm_upstream`.
+  `same`, `differ`, and `short` where it asked for something that `cfm.lua` never learnt: an order of questions that is not the same. A line a second names the two ends, no more.
+
+By host, as the others; nothing changes for the visitor.
+
 **A fault in the flow itself lets the request pass, with an alarm** (decided 2026-12-31): counted, and a warning of `edge_health`. It is what `cfm.lua` does; else one fault of ours
 would take all sites of a node down.
 
