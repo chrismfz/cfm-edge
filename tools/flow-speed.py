@@ -49,6 +49,8 @@ CASES = {
     "static file, from the cache": (True, "GET", CSS, "cached.example.gr", {}, None, 200),
     "static file, a banned client": (False, "GET", CSS, HOST, {"CF-Connecting-IP": BANNED}, None, 403),
     "POST to a static file's name": (False, "POST", CSS, HOST, FORM, b"a=1&b=2", 200),
+    "page, a crawler of the bypass list": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": "66.249.64.7"}, None, 200),
+    "/.well-known/ file": (False, "GET", "/.well-known/acme-challenge/Xy_9-AbC", HOST, {}, None, 200),
     "page, the daemon asked": (True, "GET", "/shop/?n=%d", HOST, {}, None, 200),
     "page, the daemon's answer kept": (True, "GET", "/shop/shoes/", HOST, {}, None, 200),
     "page, a banned client": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": BANNED}, None, 403),

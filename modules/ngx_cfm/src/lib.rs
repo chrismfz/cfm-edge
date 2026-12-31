@@ -96,7 +96,7 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE2, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE12, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
@@ -135,7 +135,7 @@ pub struct LocConf {
     max_uploads: ngx_int_t,
     /// `cfm_clear_guard on|off`, default off (guard.rs).
     guard: guard::Conf,
-    /// `cfm_flow`, of this very location: never inherited (flow.rs)
+    /// `cfm_flow` (flow.rs)
     flow: flow::Conf,
 }
 
@@ -215,6 +215,7 @@ impl Merge for LocConf {
             ANY_ON.store(true, Ordering::Relaxed);
         }
         self.guard.merge(&prev.guard);
+        self.flow.merge(&prev.flow);
         Ok(())
     }
 }
@@ -480,7 +481,7 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 17] = [
     },
     ngx_command_t {
         name: ngx_string!("cfm_flow"),
-        type_: (NGX_HTTP_LOC_CONF | NGX_CONF_TAKE2) as ngx_uint_t,
+        type_: (NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE12) as ngx_uint_t,
         set: Some(flow::directive),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
         offset: 0,
@@ -677,7 +678,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     cache::start(mcf.is_some_and(|m| m.cache_keep == 1), mcf.is_some_and(|m| m.cache_hide == 1));
     let zone = mcf.map_or(ptr::null_mut(), |m| m.flow);
     // SAFETY: init_process, before any request: this process' own cycle and its zone
-    unsafe { flow::init_worker(cycle, zone, !zone.is_null()) };
+    unsafe { flow::init_worker(cycle, zone, mcf.map_or((false, false), |m| (m.flow_static, m.flow_front))) };
     if let Some(m) = mcf.filter(|_| worker) {
         // SAFETY: a worker with its live cycle
         unsafe { log::init_worker(cycle, &m.log) };
