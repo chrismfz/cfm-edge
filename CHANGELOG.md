@@ -9,6 +9,9 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **`cfm_flow front $mode;`: cfm-edge can take the first steps of a request itself** (NATIVE-FLOW.md, step 2): the bypass list with a site's lockdown, edge
+  bans, whom CFM leaves alone, `/.well-known/`, user-agent rules, a fingerprint's policy. By host: `on`, or `compare`, where CFM's Lua decides and a difference is
+  counted. Off without the directive. **The next CFM's config has it (`compare`) and needs this cfm-edge**: upgrade it first.
 - **`cfm_waf_excludes <file>;`: cfm-edge reads what CFM excludes from its WAF** (NATIVE-WAF-EXCLUDES.md) and answers for a request's host, path and client
   (`cfm_waf_excluded_v1`). Off without the directive. **The next CFM's config has it and needs this cfm-edge**; its Lua still decides, and compares.
 - **`cfm_flow static @writes;`: a request for a static file is decided by cfm-edge itself** (NATIVE-FLOW.md, step 1): the edge ban of a client behind a

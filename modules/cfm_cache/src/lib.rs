@@ -11,7 +11,7 @@
 mod policy;
 mod write;
 
-pub use policy::{Policies, Policy};
+pub use policy::{normal_host, Policies, Policy};
 pub use write::{Done, Wrote, wrote};
 
 /// Why not, as one token for a log: `auth:PHPSESSID`.

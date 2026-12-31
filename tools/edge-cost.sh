@@ -4,7 +4,7 @@
 # same hour of the day: a quiet node pays more a request than a busy one.
 set -euo pipefail
 SECS="${1:-45}"; LOG="${LOG:-/var/log/cfm-edge/access.log}"
-master="$(cat /run/cfm-edge.pid 2>/dev/null || pgrep -o -x cfm-edge)"
+master="$(systemctl show cfm-edge -p MainPID --value)"   # (the oldest may be one that drains after a hot upgrade)
 cpu() {   # ns of every process of the edge; one that ends or starts meanwhile spoils the run
     local p; for p in "$master" $(pgrep -P "$master"); do echo "$p $(cut -d' ' -f1 "/proc/$p/schedstat")"; done
 }

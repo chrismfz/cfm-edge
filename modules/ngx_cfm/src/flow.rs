@@ -1,5 +1,17 @@
-//! `cfm_flow static @writes;`: a request's way through the edge, natively (NATIVE-FLOW.md). So far the location of CFM's
-//! configuration for static files, which its `cfm.lua` never saw. In this order:
+//! `cfm_flow`: a request's way through the edge, natively (NATIVE-FLOW.md).
+//!
+//! `cfm_flow front $mode;` (server and location, inherited; `off` in a location that `cfm.lua` does not run for): the first steps of
+//! `cfm.lua`, in the order `cfm_tables::front` has. `$mode` is a variable, so that a `map` can say it by host:
+//!
+//! - `on`: a request that ends here (refused, or to the site unchecked) meets no Lua. Any other goes on to `cfm.lua`, and `$cfm_flow`
+//!   says what it need not ask again: `on:` or `held:` (a crawler whose site is under lockdown), then the fingerprint's challenge.
+//! - `compare`: nothing changes, and `$cfm_flow` is `=` and the verdict's word. The Lua says by [`cfm_flow_compared_v1`] whether its own is
+//!   the same.
+//! - anything else: nothing is done, and `$cfm_flow` stays empty. So it does for what is left to the Lua whole: a URL with the challenge
+//!   page's `cfm_nc`, which has to be taken out first, a crawler that may get a page from the cache, and a panic here.
+//!
+//! `cfm_flow static @writes;` (a location, not inherited, nor does one inside it have the front) is for the static files of CFM's
+//! configuration, which its `cfm.lua` never saw. In this order:
 //!
 //! - **A banned client that comes through a trusted proxy is refused** (403): nft, which drops the others, sees only the
 //!   proxy's address. The ban is the daemon's (`cfm_tables`); where it is only to be logged, the request goes on.
@@ -14,35 +26,56 @@
 //!
 //! The counts of all workers are in shared memory, in the status as `flow`.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::Relaxed};
 
 use cfm_tables::said::{self, WAYS};
-use cfm_tables::{Answer, Mode, address, client};
+use cfm_tables::front::{self, Edge, Listed, Pass, Refuse, Verdict as Front};
+use cfm_tables::{Answer, Mode, Policy, UaAction, address, always_alone, client, keys, never_alone};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_HTTP_FORBIDDEN, NGX_HTTP_GET, NGX_HTTP_HEAD, NGX_HTTP_OPTIONS, NGX_LOG_ERR, NGX_LOG_WARN, ngx_array_push, ngx_command_t,
-    ngx_conf_t, ngx_cycle_t, ngx_http_arg, ngx_http_finalize_request, ngx_http_get_variable, ngx_http_get_variable_index, ngx_http_handler_pt,
-    ngx_http_named_location, ngx_http_phases_NGX_HTTP_ACCESS_PHASE, ngx_http_request_t, ngx_int_t, ngx_hash_key, ngx_list_push, ngx_pnalloc,
+    NGX_HTTP_CLOSE, NGX_HTTP_FORBIDDEN, NGX_HTTP_GET, NGX_HTTP_HEAD, NGX_HTTP_OPTIONS, NGX_HTTP_SRV_CONF, NGX_HTTP_TOO_MANY_REQUESTS, NGX_LOG_ERR,
+    NGX_LOG_WARN, ngx_array_push, ngx_cached_time, ngx_command_t,
+    ngx_conf_t, ngx_cycle_t, ngx_http_arg, ngx_http_finalize_request, ngx_http_get_indexed_variable, ngx_http_get_variable, ngx_http_get_variable_index, ngx_http_handler_pt,
+    ngx_http_named_location, ngx_http_phases_NGX_HTTP_ACCESS_PHASE, ngx_http_request_t, ngx_http_variable_value_t, ngx_int_t, ngx_hash_key, ngx_list_push, ngx_pnalloc,
     ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_str_t, ngx_table_elt_t, ngx_time, ngx_uint_t,
 };
 use ngx::http::{HttpModuleLocationConf, HttpModuleMainConf, NgxHttpCoreModule};
 use ngx::{ngx_log_error, ngx_string};
 
-use crate::shared::str_of;
+use crate::shared::{safe, sha256, str_of};
 use crate::{LocConf, Module};
 
 /// A ban is said in the log once in so many seconds.
 const LOG_SECS: u32 = 60;
 const SAID: usize = 1024;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5731; // "CFMFLOW1"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5732; // "CFMFLOW2"
 const ZONE: usize = 192 * 1024;
+
+/// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
+const UA_LIMIT: u32 = 20;
+const UA_WINDOW_MS: u32 = 2000;
+
+/// `cfm_flow front`'s variables: the mode, and what it sets, in the order of [`FRONT_VARS`].
+#[derive(Clone, Copy, PartialEq)]
+enum FrontConf {
+    Unset,
+    Off,
+    On { mode: ngx_int_t, vars: [ngx_int_t; 5] },
+}
+const FLOW: usize = 0;
+const UPSTREAM: usize = 1;
+const PASS: usize = 2;
+const LUA_MS: usize = 3;
+const MICRO_WHY: usize = 4;
 
 /// A location's.
 #[derive(Clone, Copy)]
 pub struct Conf {
+    front: FrontConf,
+    /// `static`
     on: bool,
     /// where a request goes that is not a read
     writes: ngx_str_t,
@@ -52,7 +85,16 @@ pub struct Conf {
 
 impl Default for Conf {
     fn default() -> Self {
-        Conf { on: false, writes: ngx_str_t { len: 0, data: ptr::null_mut() }, vars: [-1; 3] }
+        Conf { front: FrontConf::Unset, on: false, writes: ngx_str_t { len: 0, data: ptr::null_mut() }, vars: [-1; 3] }
+    }
+}
+
+impl Conf {
+    /// The front is inherited, but not through a location with `static`.
+    pub fn merge(&mut self, prev: &Conf) {
+        if self.front == FrontConf::Unset && !self.on {
+            self.front = prev.front;
+        }
     }
 }
 
@@ -60,6 +102,8 @@ impl Default for Conf {
 pub static ANY: AtomicBool = AtomicBool::new(false);
 /// Whether this process' configuration does.
 static ON: AtomicBool = AtomicBool::new(false);
+/// Whether it has the front.
+static FRONT: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
 struct Counts {
@@ -70,6 +114,24 @@ struct Counts {
     writes: AtomicU64,
     /// a panic: the Lua had the request
     failed: AtomicU64,
+    /// the front, on: to the site unchecked; on to the Lua's later steps; refused by a user agent's rule, by a fingerprint's
+    passed: AtomicU64,
+    went_on: AtomicU64,
+    /// refused by a ban, or would be
+    bans: AtomicU64,
+    would_ban: AtomicU64,
+    ua: AtomicU64,
+    fp: AtomicU64,
+    /// it was asked about something it was not told, and let the request go on; when last
+    none: AtomicU64,
+    none_at: AtomicU64,
+    /// a panic, on or compared: the Lua had the request
+    front_failed: AtomicU64,
+    /// left to the Lua whole, on or compared
+    left: AtomicU64,
+    /// the front, compared: what the Lua said of it
+    same: AtomicU64,
+    differ: AtomicU64,
     /// the bans last said in the log
     said: [[AtomicU64; WAYS]; SAID],
 }
@@ -81,38 +143,58 @@ fn counts() -> Option<&'static Counts> {
     unsafe { COUNTS.load(Relaxed).as_ref() }
 }
 
-/// `cfm_flow static @writes;`
+/// `cfm_flow static @writes;`, `cfm_flow front $mode;`, `cfm_flow off;`
 ///
 /// # Safety
 /// nginx calls it with the configuration being parsed and this module's location conf.
 pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t, conf: *mut c_void) -> *mut c_char {
-    // SAFETY: as above; NGX_CONF_TAKE2: two arguments
+    const TAKES: &core::ffi::CStr = c"takes \"static\" and a named location, \"front\" and a variable, or \"off\"";
+    let no = |why: &'static core::ffi::CStr| why.as_ptr() as *mut c_char;
+    // SAFETY: as above; NGX_CONF_TAKE12: one or two arguments
     unsafe {
         let c = &mut (*(conf as *mut LocConf)).flow;
-        if c.on {
-            return c"is duplicate".as_ptr() as *mut c_char;
+        if c.on || c.front != FrontConf::Unset {
+            return no(c"is duplicate");
         }
-        let args = (*(*cf).args).elts as *const ngx_str_t;
-        let (what, writes) = (*args.add(1), *args.add(2));
-        if str_of(&what) != b"static" || writes.len < 2 || !str_of(&writes).starts_with(b"@") {
-            return c"takes \"static\" and a named location".as_ptr() as *mut c_char;
-        }
-        // (one that the configuration does not have fails it)
-        let names = [&mut ngx_string!("cfm_upstream"), &mut ngx_string!("cfm_cache_skip"), &mut ngx_string!("cfm_cache_gen")];
-        for (i, name) in c.vars.iter_mut().zip(names) {
-            *i = ngx_http_get_variable_index(cf, name);
-            if *i < 0 {
-                return c"no room for its variables".as_ptr() as *mut c_char;
+        let args = core::slice::from_raw_parts((*(*cf).args).elts as *const ngx_str_t, (*(*cf).args).nelts);
+        let index = |name: &'static str| ngx_http_get_variable_index(cf, &mut ngx_str_t { len: name.len(), data: name.as_ptr() as *mut u8 });
+        let front = match (str_of(&args[1]), args.get(2)) {
+            (b"off", None) => {
+                c.front = FrontConf::Off;
+                return ptr::null_mut();
             }
-        }
+            // (one that the configuration does not have fails it)
+            (b"static", Some(w)) if w.len > 1 && str_of(w).starts_with(b"@") && (*cf).cmd_type as u32 & NGX_HTTP_SRV_CONF == 0 => {
+                c.vars = ["cfm_upstream", "cfm_cache_skip", "cfm_cache_gen"].map(index);
+                if c.vars.iter().any(|i| *i < 0) {
+                    return no(c"no room for its variables");
+                }
+                (c.on, c.writes) = (true, *w);
+                false
+            }
+            (b"front", Some(v)) if v.len > 1 && str_of(v).starts_with(b"$") => {
+                let mode = ngx_http_get_variable_index(cf, &mut ngx_str_t { len: v.len - 1, data: v.data.add(1) });
+                let vars = ["cfm_flow", "cfm_upstream", "cfm_pass", "cfm_lua_ms", "cfm_micro_why"].map(index);
+                if mode < 0 || vars.iter().any(|i| *i < 0) {
+                    return no(c"no room for its variables");
+                }
+                c.front = FrontConf::On { mode, vars };
+                true
+            }
+            _ => return no(TAKES),
+        };
         let zone = ngx_shared_memory_add(cf, &mut ngx_string!("cfm_flow"), ZONE, &raw mut crate::ngx_http_cfm_module as *mut c_void);
         if zone.is_null() {
-            return c"has no memory".as_ptr() as *mut c_char;
+            return no(c"has no memory");
         }
         (*zone).init = Some(init_zone);
-        let Some(main) = Module::main_conf_mut(&*cf) else { return c"has no http block".as_ptr() as *mut c_char };
+        let Some(main) = Module::main_conf_mut(&*cf) else { return no(c"has no http block") };
         main.flow = zone;
-        (c.on, c.writes) = (true, writes);
+        if front {
+            main.flow_front = true;
+        } else {
+            main.flow_static = true;
+        }
         ANY.store(true, Relaxed);
     }
     ptr::null_mut()
@@ -162,12 +244,13 @@ fn ours(h: ngx_http_handler_pt) -> bool {
 ///
 /// # Safety
 /// The worker's own cycle, before it has a request; `zone` is null or that cycle's.
-pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, zone: *mut ngx_shm_zone_t, on: bool) {
+pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, zone: *mut ngx_shm_zone_t, (on, front): (bool, bool)) {
     ON.store(on, Relaxed);
+    FRONT.store(front, Relaxed);
     // SAFETY: as above. The engine's handlers end with an empty checker, all there is of the last entry
     unsafe {
         COUNTS.store(if zone.is_null() { ptr::null_mut() } else { (*zone).data as *mut Counts }, Relaxed);
-        let Some(core) = NgxHttpCoreModule::main_conf(&*cycle).filter(|_| on) else { return };
+        let Some(core) = NgxHttpCoreModule::main_conf(&*cycle).filter(|_| on || front) else { return };
         let all = core.phase_engine.handlers;
         let mut i = 0;
         while !all.is_null() && (*all.add(i)).checker.is_some() {
@@ -196,6 +279,17 @@ pub fn status(o: &mut String) {
             n(&c.writes),
             n(&c.failed)
         );
+        if FRONT.load(Relaxed) {
+            let all = [
+                ("passed", &c.passed), ("went_on", &c.went_on), ("bans", &c.bans), ("would_ban", &c.would_ban), ("ua", &c.ua), ("fp", &c.fp),
+                ("none", &c.none), ("none_at", &c.none_at), ("front_failed", &c.front_failed), ("left", &c.left), ("same", &c.same),
+                ("differ", &c.differ),
+            ];
+            o.push_str(r#","front":true"#);
+            for (name, a) in all {
+                let _ = write!(o, r#","{name}":{}"#, n(a));
+            }
+        }
     }
     o.push('}');
 }
@@ -210,7 +304,13 @@ enum Verdict {
 unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: nginx calls it with a live request in its access phase
     unsafe {
-        let Some(c) = Module::location_conf(&*r).map(|c| c.flow).filter(|c| c.on) else { return Status::NGX_DECLINED.into() };
+        let Some(c) = Module::location_conf(&*r).map(|c| c.flow) else { return Status::NGX_DECLINED.into() };
+        if let (false, FrontConf::On { mode, vars }) = (c.on, c.front) {
+            return first_steps(r, mode, &vars);
+        }
+        if !c.on {
+            return Status::NGX_DECLINED.into();
+        }
         let Ok(what) = catch_unwind(AssertUnwindSafe(|| static_file(r))) else {
             if let Some(n) = counts() {
                 n.failed.fetch_add(1, Relaxed);
@@ -221,12 +321,7 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
         match what {
             Verdict::Refuse => {
                 set(r, c.vars[0], b"cfm_block");
-                // a refusal of this client only: no cache in between may keep it for others
-                let h = header(r, "Cache-Control", "private, no-store", "cache-control");
-                (*r).headers_out.cache_control = h;
-                header(r, "X-CFM-Action", "block", "x-cfm-action");
-                header(r, "X-CFM-Edge-Ban", "1", "x-cfm-edge-ban");
-                NGX_HTTP_FORBIDDEN as ngx_int_t
+                refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", b"block"), ("X-CFM-Edge-Ban", "x-cfm-edge-ban", b"1")])
             }
             Verdict::Writes => {
                 let mut to = c.writes;
@@ -237,21 +332,312 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
             }
             Verdict::Serve(version) => {
                 if let Some(v) = version {
-                    let text = v.to_string();
-                    let to = ngx_pnalloc((*r).pool, text.len()) as *mut u8;
-                    if !to.is_null() {
-                        ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
-                        set(r, c.vars[2], core::slice::from_raw_parts(to, text.len()));
+                    if let Some(v) = keep(r, &[v.to_string().as_bytes()]) {
+                        set(r, c.vars[2], v);
                         set(r, c.vars[1], b"0");
                     }
                 }
-                // the phase is over: past the Lua's handler, which is behind this one (nginx adds one)
-                let Some(core) = NgxHttpCoreModule::main_conf(&*r) else { return Status::NGX_DECLINED.into() };
-                let here = &*core.phase_engine.handlers.add((*r).phase_handler as usize);
-                (*r).phase_handler = here.next as ngx_int_t - 1;
-                Status::NGX_OK.into()
+                end_phase(r)
             }
         }
+    }
+}
+
+/// The access phase is over: past the Lua's handler, which is behind this one (nginx adds one).
+///
+/// # Safety
+/// `r` is live, in this module's access handler.
+unsafe fn end_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
+    // SAFETY: as above
+    unsafe {
+        let Some(core) = NgxHttpCoreModule::main_conf(&*r) else { return Status::NGX_DECLINED.into() };
+        let here = &*core.phase_engine.handlers.add((*r).phase_handler as usize);
+        (*r).phase_handler = here.next as ngx_int_t - 1;
+    }
+    Status::NGX_OK.into()
+}
+
+/// A refusal of this client only: no cache in between may keep it for others.
+///
+/// # Safety
+/// As [`end_phase`]'s.
+unsafe fn refuse(r: *mut ngx_http_request_t, status: u32, headers: &[(&'static str, &'static str, &[u8])]) -> ngx_int_t {
+    // SAFETY: as above
+    unsafe {
+        (*r).headers_out.cache_control = header(r, "Cache-Control", b"private, no-store", "cache-control");
+        for (name, lower, value) in headers {
+            header(r, name, value, lower);
+        }
+    }
+    status as ngx_int_t
+}
+
+/// `cfm_flow front`: what [`front::front`] says, and its doing.
+///
+/// # Safety
+/// As [`end_phase`]'s; the indexes are the configuration's.
+unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &[ngx_int_t; 5]) -> ngx_int_t {
+    let declined: ngx_int_t = Status::NGX_DECLINED.into();
+    // SAFETY: as above; what is set is static, or in the request's pool
+    unsafe {
+        // (this may be its second way through: a location's named one)
+        set(r, vars[FLOW], b"");
+        let compare = match text(ngx_http_get_indexed_variable(r, mode as ngx_uint_t)) {
+            b"on" => false,
+            b"compare" => true,
+            _ => return declined,
+        };
+        let mut live = Live { r, compare, retry: 0, ua: Vec::new(), id: 0 };
+        let Ok(what) = catch_unwind(AssertUnwindSafe(|| {
+            let mut nc = ngx_str_t { len: 0, data: ptr::null_mut() };
+            // the challenge page's way past a CDN: the Lua takes it out of the query before anything else
+            if ngx_http_arg(r, c"cfm_nc".as_ptr() as *mut u8, 6, &mut nc) == Status::NGX_OK.into() {
+                return Front::Leave;
+            }
+            front::front(&mut live)
+        })) else {
+            if let Some(n) = counts() {
+                n.front_failed.fetch_add(1, Relaxed);
+            }
+            ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "ngx_cfm: cfm_flow failed on a request, which goes to cfm.lua");
+            return declined;
+        };
+        if let Some(n) = counts() {
+            let of = match what {
+                Front::Leave => Some(&n.left),
+                _ if compare => None,
+                Front::Pass(_) => Some(&n.passed),
+                Front::On { .. } => Some(&n.went_on),
+                Front::Refuse(Refuse::Ua | Refuse::Throttled) => Some(&n.ua),
+                Front::Refuse(Refuse::Fingerprint) => Some(&n.fp),
+                Front::Refuse(Refuse::Banned) => None, // counted with its line
+            };
+            if let Some(of) = of {
+                of.fetch_add(1, Relaxed);
+            }
+        }
+        if what == Front::Leave {
+            return declined;
+        }
+        if compare {
+            if let Some(word) = keep(r, &[b"=", what.word().as_bytes()]) {
+                set(r, vars[FLOW], word);
+            }
+            return declined;
+        }
+        let log = (*(*r).connection).log;
+        let ip = || safe(str_of(&(*(*r).connection).addr_text));
+        match what {
+            Front::Leave => declined,
+            Front::On { .. } => {
+                set(r, vars[FLOW], what.word().as_bytes());
+                declined
+            }
+            Front::Pass(by) => {
+                let Some(to) = origin(r) else { return declined };
+                let now = &*ngx_cached_time;
+                let ms = (now.sec as i64 - (*r).start_sec as i64) * 1000 + now.msec as i64 - (*r).start_msec as i64;
+                let Some(ms) = keep(r, &[format!("{}.0", ms.max(0)).as_bytes()]) else { return declined };
+                set(r, vars[LUA_MS], ms);
+                set(r, vars[UPSTREAM], b"cfm_apache");
+                set(r, vars[PASS], to);
+                let (said, why): (&[u8], &[u8]) = match by {
+                    Pass::Alone => (b"self_ip", b"self-ip"),
+                    Pass::WellKnown => (b"well-known", b""),
+                    Pass::Cdn => (b"", b"cdn"),
+                    Pass::Own | Pass::Crawler => (b"", b""),
+                };
+                if !said.is_empty() {
+                    header(r, "X-CFM-Bypass", said, "x-cfm-bypass");
+                }
+                // why its page did not come from the cache, for the log, where it could have
+                if !why.is_empty() && crate::cache::pages(str_of(&(*r).headers_in.server)) {
+                    set(r, vars[MICRO_WHY], why);
+                }
+                end_phase(r)
+            }
+            Front::Refuse(Refuse::Banned) => {
+                set(r, vars[UPSTREAM], b"cfm_block");
+                refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", b"block"), ("X-CFM-Edge-Ban", "x-cfm-edge-ban", b"1")])
+            }
+            Front::Refuse(Refuse::Ua) => {
+                ngx_log_error!(NGX_LOG_WARN, log, "[cfm] ua_emerg=block ua={} ip={} host={}", safe(&live.ua), ip(), safe(var(r, "host")));
+                NGX_HTTP_CLOSE as ngx_int_t
+            }
+            Front::Refuse(Refuse::Throttled) => {
+                ngx_log_error!(NGX_LOG_WARN, log, "[cfm] ua_emerg=throttle ua={} retry={} ip={}", safe(&live.ua), live.retry, ip());
+                let retry = live.retry.to_string();
+                refuse(r, NGX_HTTP_TOO_MANY_REQUESTS, &[("X-CFM-UA-Emergency", "x-cfm-ua-emergency", b"throttle"), ("Retry-After", "retry-after", retry.as_bytes())])
+            }
+            Front::Refuse(Refuse::Fingerprint) => {
+                ngx_log_error!(NGX_LOG_WARN, log, "[cfm] fp_deny ip={} host={} fpid={:08x}", ip(), safe(var(r, "host")), live.id);
+                set(r, vars[UPSTREAM], b"cfm_block");
+                refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", b"fp_deny")])
+            }
+        }
+    }
+}
+
+/// Where a request that passes goes (`$cfm_pass`), as `cfm.lua`'s `origin_pass_for`: the configuration's own upstreams, but for a
+/// WebSocket's connection, which nothing may share. None: no memory.
+///
+/// # Safety
+/// `r` is live.
+unsafe fn origin<'a>(r: *mut ngx_http_request_t) -> Option<&'a [u8]> {
+    // SAFETY: as above
+    unsafe {
+        let tls = var(r, "scheme") == b"https";
+        if var(r, "cfm_origin_ka_conf") == b"1" && var(r, "cfm_ws_upgrade") != b"websocket" {
+            return Some(if tls { b"https://cfm_origin_https" } else { b"http://cfm_origin_http" });
+        }
+        let to = match var(r, "server_addr") {
+            b"" => b"127.0.0.1",
+            a => a,
+        };
+        let (open, close): (&[u8], &[u8]) = if to.contains(&b':') { (b"[", b"]") } else { (b"", b"") };
+        let (scheme, port): (&[u8], &[u8]) = if tls { (b"https://", b":443") } else { (b"http://", b":80") };
+        keep(r, &[scheme, open, to, close, port])
+    }
+}
+
+/// A request, answering [`front::front`].
+struct Live {
+    r: *mut ngx_http_request_t,
+    /// nothing is counted or logged: the Lua does the same after this
+    compare: bool,
+    retry: c_int,
+    /// the user agent in the form its rule has, and the fingerprint's id, for the log
+    ua: Vec<u8>,
+    id: u32,
+}
+
+impl Live {
+    fn var(&self, name: &'static str) -> &[u8] {
+        // SAFETY: the live request this was made for, in its worker's thread
+        unsafe { var(self.r, name) }
+    }
+
+    /// Nothing is known of what was asked: counted, and it is a no.
+    fn none(&self) -> bool {
+        if let Some(n) = counts().filter(|_| !self.compare) {
+            n.none.fetch_add(1, Relaxed);
+            n.none_at.store(now() as u64, Relaxed);
+        }
+        false
+    }
+
+    fn addr(&self) -> &[u8] {
+        // SAFETY: as above
+        unsafe { str_of(&(*(*self.r).connection).addr_text) }
+    }
+}
+
+/// Who asks about a ban, and so what counts it. One that is only compared is neither counted nor logged.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Static,
+    Front,
+    Compared,
+}
+
+fn now() -> i64 {
+    // (nginx's cached time)
+    ngx_time() as i64
+}
+
+impl Edge for Live {
+    fn listed(&mut self) -> Listed {
+        match self.var("cfm_bypass_ip") {
+            b"1" => Listed::Crawler,
+            b"2" => Listed::Cdn,
+            _ => Listed::No,
+        }
+    }
+
+    fn locked_down(&mut self) -> bool {
+        let host = cfm_cache::normal_host(self.var("host"));
+        crate::tables::tables().is_some_and(|t| matches!(t.locked_down(&host, now()), Answer::Yes { mode: Mode::Enforce, .. }))
+    }
+
+    fn pages(&mut self) -> bool {
+        // SAFETY: as in `var`
+        crate::cache::pages(unsafe { str_of(&(*self.r).headers_in.server) })
+    }
+
+    fn banned(&mut self) -> bool {
+        // SAFETY: as in `var`
+        match unsafe { banned(self.r, if self.compare { By::Compared } else { By::Front }) } {
+            Some(yes) => yes,
+            None => self.none(),
+        }
+    }
+
+    fn alone(&mut self) -> bool {
+        let Some(ip) = address(self.addr()) else { return false };
+        always_alone(ip) || !never_alone(ip) && crate::tables::tables().and_then(|t| t.alone(ip)) == Some(true)
+    }
+
+    fn own(&mut self) -> bool {
+        let to = self.var("server_addr");
+        let from = if self.var("http_cf_connecting_ip").is_empty() { self.var("realip_remote_addr") } else { self.addr() };
+        !to.is_empty() && from == to
+    }
+
+    fn well_known(&mut self) -> bool {
+        // SAFETY: as in `var`: the request's own strings
+        let (method, path, args, target) =
+            unsafe { (str_of(&(*self.r).method_name), str_of(&(*self.r).uri), str_of(&(*self.r).args), str_of(&(*self.r).unparsed_uri)) };
+        front::well_known(method, path, args, target)
+            && !self.var("http_upgrade").windows(9).any(|w| w.eq_ignore_ascii_case(b"websocket"))
+    }
+
+    fn ua(&mut self) -> Option<UaAction> {
+        let any = crate::tables::tables().and_then(|t| t.any_ua());
+        if any.is_none() {
+            self.none();
+        }
+        let t = crate::tables::tables().filter(|_| any == Some(true))?;
+        // SAFETY: as in `var`; a request without the header has no rule
+        let v = unsafe { find(self.r, "http_user_agent") };
+        if v.is_null() || unsafe { (*v).not_found() } != 0 {
+            return None;
+        }
+        self.ua = keys::user_agent(self.var("http_user_agent"));
+        t.ua_rule(&self.ua, now()).flatten()
+    }
+
+    fn throttled(&mut self) -> bool {
+        if self.compare {
+            return true; // the Lua says so where the rule is, and counts after that
+        }
+        if self.ua == b"-" {
+            return false; // none at all: no one to count
+        }
+        let what = [b"ua_emerg|", &self.ua[..]].concat();
+        // SAFETY: the bytes of `what`, in the worker's own thread
+        self.retry = unsafe { crate::waf_rate::cfm_throttle_v1(what.as_ptr(), what.len(), ptr::null(), 0, UA_LIMIT, UA_WINDOW_MS) };
+        if self.retry < 0 {
+            return self.none();
+        }
+        self.retry > 0
+    }
+
+    fn policy(&mut self) -> Option<Policy> {
+        let t = crate::tables::tables().filter(|t| t.any_policy())?;
+        // through a trusted proxy the handshake is the proxy's
+        if self.var("realip_remote_addr") != self.addr() {
+            return None;
+        }
+        self.id = keys::fingerprint(self.var("cfm_tls_tuple"), sha256)?;
+        t.policy(self.id, now()).flatten()
+    }
+}
+
+/// `int cfm_flow_compared_v1(int same);`: the Lua's word on a request whose `$cfm_flow` began with `=`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cfm_flow_compared_v1(same: c_int) {
+    if let Some(n) = counts() {
+        (if same != 0 { &n.same } else { &n.differ }).fetch_add(1, Relaxed);
     }
 }
 
@@ -260,7 +646,7 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
 unsafe fn static_file(r: *mut ngx_http_request_t) -> Verdict {
     // SAFETY: as above; the request's own strings, used only in this call
     unsafe {
-        if banned(r) {
+        if banned(r, By::Static) == Some(true) {
             return Verdict::Refuse;
         }
         let mut rt = ngx_str_t { len: 0, data: ptr::null_mut() };
@@ -275,36 +661,42 @@ unsafe fn static_file(r: *mut ngx_http_request_t) -> Verdict {
     }
 }
 
-/// Is this a banned client behind a trusted proxy, and to be refused? Without the daemon's list nobody is.
+/// Is this a banned client behind a trusted proxy, and to be refused? None: the daemon's list is not there.
 ///
 /// # Safety
 /// As [`static_file`]'s.
-unsafe fn banned(r: *mut ngx_http_request_t) -> bool {
-    // SAFETY: as above; nginx only reads the name
+unsafe fn banned(r: *mut ngx_http_request_t, asks: By) -> Option<bool> {
+    // SAFETY: as above
     let (addr, from, now, log) = unsafe {
-        let name = b"realip_remote_addr";
-        let data = name.as_ptr() as *mut u8;
-        let v = ngx_http_get_variable(r, &mut ngx_str_t { len: name.len(), data }, ngx_hash_key(data, name.len()));
-        let from: &[u8] = if v.is_null() || (*v).not_found() != 0 || (*v).data.is_null() {
-            &[]
-        } else {
-            core::slice::from_raw_parts((*v).data, (*v).len() as usize)
-        };
         let c = (*r).connection;
-        (str_of(&(*c).addr_text), from, ngx_time() as i64, (*c).log)
+        (str_of(&(*c).addr_text), var(r, "realip_remote_addr"), now(), (*c).log)
     };
     if from.is_empty() || from == addr {
-        return false;
+        return Some(false);
     }
-    let (Some(t), Some(ip)) = (crate::tables::tables(), address(addr)) else { return false };
-    let Answer::Yes { mode, wide } = t.banned(ip, now) else { return false };
+    let Some(ip) = address(addr) else { return Some(false) };
+    let t = crate::tables::tables()?;
+    let (mode, wide) = match t.banned(ip, now) {
+        Answer::Yes { mode, wide } => (mode, wide),
+        Answer::NotReported => return None,
+        _ => return Some(false),
+    };
     let refuse = mode == Mode::Enforce;
+    if asks == By::Compared {
+        return Some(refuse);
+    }
     let shown = String::from_utf8_lossy(addr);
     let by = wide.then(|| client(ip, None)).flatten();
     let who = by.as_deref().unwrap_or(&shown);
     let n = counts();
     if let Some(n) = n {
-        (if refuse { &n.refused } else { &n.would_refuse }).fetch_add(1, Relaxed);
+        let of = match (asks == By::Static, refuse) {
+            (true, true) => &n.refused,
+            (true, false) => &n.would_refuse,
+            (false, true) => &n.bans,
+            (false, false) => &n.would_ban,
+        };
+        of.fetch_add(1, Relaxed);
     }
     if n.is_none_or(|n| said::say(&n.said, who, now as u64, LOG_SECS)) {
         ngx_log_error!(
@@ -317,7 +709,52 @@ unsafe fn banned(r: *mut ngx_http_request_t) -> bool {
             LOG_SECS
         );
     }
-    refuse
+    Some(refuse)
+}
+
+/// # Safety
+/// `v` is null or a live request's.
+unsafe fn text<'a>(v: *const ngx_http_variable_value_t) -> &'a [u8] {
+    // SAFETY: as above
+    unsafe {
+        if v.is_null() || (*v).not_found() != 0 || (*v).data.is_null() { &[] } else { core::slice::from_raw_parts((*v).data, (*v).len() as usize) }
+    }
+}
+
+/// A variable by its name.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+unsafe fn find(r: *mut ngx_http_request_t, name: &'static str) -> *mut ngx_http_variable_value_t {
+    let data = name.as_ptr() as *mut u8;
+    // SAFETY: as above; nginx only reads the name
+    unsafe { ngx_http_get_variable(r, &mut ngx_str_t { len: name.len(), data }, ngx_hash_key(data, name.len())) }
+}
+
+/// Its value; empty where there is none.
+///
+/// # Safety
+/// As [`find`]'s; used only while the request lives.
+unsafe fn var<'a>(r: *mut ngx_http_request_t, name: &'static str) -> &'a [u8] {
+    // SAFETY: as above
+    unsafe { text(find(r, name)) }
+}
+
+/// A text that lives as long as the request. None: no memory.
+///
+/// # Safety
+/// `r` is live.
+unsafe fn keep<'a>(r: *mut ngx_http_request_t, parts: &[&[u8]]) -> Option<&'a [u8]> {
+    let all = parts.concat();
+    // SAFETY: as above; room for all of it
+    unsafe {
+        let to = ngx_pnalloc((*r).pool, all.len().max(1)) as *mut u8;
+        if to.is_null() {
+            return None;
+        }
+        ptr::copy_nonoverlapping(all.as_ptr(), to, all.len());
+        Some(core::slice::from_raw_parts(to, all.len()))
+    }
 }
 
 /// A variable of the configuration, as its `set` would.
@@ -340,13 +777,15 @@ unsafe fn set(r: *mut ngx_http_request_t, index: ngx_int_t, to: &[u8]) {
 ///
 /// # Safety
 /// `r` is live, its headers not sent.
-unsafe fn header(r: *mut ngx_http_request_t, name: &'static str, value: &'static str, lower: &'static str) -> *mut ngx_table_elt_t {
+unsafe fn header(r: *mut ngx_http_request_t, name: &'static str, value: &[u8], lower: &'static str) -> *mut ngx_table_elt_t {
     let s = |t: &'static str| ngx_str_t { len: t.len(), data: t.as_ptr() as *mut u8 };
-    // SAFETY: as above; nginx reads the texts, which are static
+    // SAFETY: as above; nginx reads the texts, which are static or the request's
     unsafe {
+        let Some(value) = keep(r, &[value]) else { return ptr::null_mut() };
+        let value = ngx_str_t { len: value.len(), data: value.as_ptr() as *mut u8 };
         let h = ngx_list_push(&mut (*r).headers_out.headers) as *mut ngx_table_elt_t;
         if !h.is_null() {
-            h.write(ngx_table_elt_t { hash: 1 as ngx_uint_t, key: s(name), value: s(value), lowcase_key: lower.as_ptr() as *mut u8, next: ptr::null_mut() });
+            h.write(ngx_table_elt_t { hash: 1 as ngx_uint_t, key: s(name), value, lowcase_key: lower.as_ptr() as *mut u8, next: ptr::null_mut() });
         }
         h
     }

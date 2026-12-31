@@ -59,10 +59,10 @@ steps, end the requests that end there, and leave the others to `cfm.lua`, which
 The other way, a complete native flow behind a switch, would be 3,400 lines that run for the first time on one day.
 
 - The native handler says in a variable (`$cfm_flow`) what it did. `cfm.lua` returns at once for a request that is done, and skips the steps that were taken.
-- **`cfm_flow off | compare | on;`**, by location. `compare`: the native side works out its verdict and changes nothing; the Lua decides, and a difference is
+- **Off, `compare` or `on`**, by a variable of the configuration. `compare`: the native side works out its verdict and changes nothing; the Lua decides, and a difference is
   counted and logged by step, without anything the client sent.
 - **By site first**: `on` can be limited to some hosts, so a step decides on one of the operator's own domains before it does for a node.
-- The steps themselves are a crate without nginx (`modules/cfm_flow`): facts in, verdict out, as `cfm_log` and `judge.rs`. It can be compared with the real `cfm.lua` on made-up
+- The steps themselves are Rust without nginx (the first ones `modules/cfm_tables/src/front.rs`): facts in, verdict out, as `cfm_log` and `judge.rs`. It can be compared with the real `cfm.lua` on made-up
   requests, by the hundred thousand.
 
 **The daemon still decides what it decides today.** The question, its address and its answer stay as they are, so either side can be the older one.
@@ -81,7 +81,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | | What | Requests that no Lua decides about then | Needs |
 |---|---|---|---|
 | 1 | **Static files, and what does not run.** The Lua of the static location; the dead bypass of `cfm.lua` goes. *Built: "Step 1" below* | 48 % | - |
-| 2 | **The first steps**: the bypass list with a site's lockdown, banned clients, the node's own addresses, `/.well-known/`, user agents under an emergency rule, a fingerprint's deny | a few % more, and all that is refused there | - |
+| 2 | **The first steps**: the bypass list with a site's lockdown, banned clients, the node's own addresses, `/.well-known/`, user agents under an emergency rule, a fingerprint's deny. *Built, compared by default: "Step 2" below* | a few % more, and all that is refused there | - |
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
@@ -111,6 +111,34 @@ A handler of the access phase, in this order: a banned client behind a trusted p
 - `SITE_CACHE = 0` is in the policy file for static files: CFM's daemon writes that none may be cached.
 - The header filter and the log phase still have their Lua, a few lines each: step 6.
 
+## Step 2: the first steps
+
+```nginx
+map $host $cfm_front { hostnames; default compare; include /etc/cfm-edge/cfm-flow.con[f]; }   # "example.com on;"
+server {
+    set $cfm_flow "";
+    cfm_flow front $cfm_front;                       # server and location, inherited
+    access_by_lua_file /var/lib/cfm/lua/cfm.lua;
+    location = /__cfm_challenge { cfm_flow off; access_by_lua_block { return; } … }
+}
+```
+
+The order is `modules/cfm_tables/src/front.rs`, without nginx, with a test over every combination of answers: the bypass list (a crawler's site under lockdown
+holds it), a banned client behind a trusted proxy, whom CFM leaves alone and the node itself, a plain fetch under `/.well-known/`, a user agent's rule, a
+fingerprint's policy.
+
+- **`on`**: who is refused, or passes to the site unchecked, meets no Lua. For anyone else `$cfm_flow` tells `cfm.lua` that these steps are done (`on:`,
+  `held:` for a crawler whose site is under lockdown, then the challenge a fingerprint's policy asks for), and it starts after them.
+- **`compare`**: `cfm.lua` takes the steps and decides. `$cfm_flow` is `=` and the native word, `cfm.lua` says at the step that ends or decides the request
+  whether its own is the same (`cfm_flow_compared_v1`), and the status counts `same` and `differ`. CFM's `edge_health` `native-flow` warns of one.
+- **Left to `cfm.lua` whole**, compared or not: a URL with `cfm_nc` (it has to leave the query first), a crawler of a site with the page cache (step 5
+  has that), and a request on which the native side panicked (`front_failed`).
+- **Private networks are no exemption any more** (decided 2026-12-31; none had come in 8 days on 8 nodes). One that has to pass goes into `IGNORE_NETS`.
+- **A location where `cfm.lua` does not run needs `cfm_flow off;`**: the module cannot see that. CFM's `cfm_flow_front_test.lua` holds its configuration to it.
+- **A request that passes goes to the configuration's upstreams** where it has them. `ORIGIN_KEEPALIVE = 0` is theirs to follow (CFM's `cfm_origin_ka.lua`).
+- **What it was asked and could not say** (no list from the daemon, no counter for a rule that throttles) lets the request go on, and is counted (`none`).
+- `tests/cfm-conf.sh` ("first steps") asks CFM's real configuration the same 25 questions on both listeners by the three modes, and wants one answer.
+
 ## It must not get slower
 
 Measured for each step, before it decides anywhere, and written into `BENCHMARKS.md`:
@@ -138,6 +166,5 @@ While a step is at `compare` both sides run, so a request costs more then. That 
 
 ## To be decided by the operator
 
-1. **Neighbours in a private network.** A client that connects from 10/8, 172.16/12 or 192.168/16 passes without WAF and challenge
-   (CFM's `docs/ROADMAP.md`, open since 2026-11-19). Move it as it is, or narrow it to a list before step 2?
+1. **[decided] 2026-12-31: neighbours in a private network** (10/8, 172.16/12, 192.168/16) no longer pass without WAF and challenge. `IGNORE_NETS` is the list.
 2. **After step 5, an error in the flow itself:** let the request through, as today, or refuse it?
