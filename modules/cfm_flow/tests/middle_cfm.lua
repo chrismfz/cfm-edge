@@ -68,7 +68,7 @@ P["cfm_decision"] = {
 }
 local waf = { enabled = function() return f.waf ~= "off" end, should_push = function() return true end, auth_window_sec = function() return 20 end,
   hits_auth_burst = function() return f.burst and { reason = "WAF_AUTH", waf_rule_id = 501 } or nil end,
-  cart_crawl_redirect = function() return f.crawl end, query_without_field = function() return "" end, native_replay = none }
+  cart_crawl_redirect = function() return f.crawl end, site_own = function() return f.own end, query_without_field = function() return "" end, native_replay = none }
 function waf.check()
   ask("W")
   if f.waf == "clean" then return false end
@@ -99,7 +99,7 @@ local chunk = assert((loadstring or load)(src, "=cfm.lua"))
 os.getenv = function(k) if k == "CFM_FAIL_OPEN" and f.closed then return "0" end end
 
 local FIELDS = { "panel", "clear", "back", "forced", "floor", "policies", "waf", "conv", "identity", "burst", "crawl", "spared", "infected", "denied", "ip", "vhost", "rule",
-  "policy", "fresh", "kept", "wait", "closed" }
+  "policy", "fresh", "kept", "wait", "closed", "own" }
 local function one(t) return t[math.random(#t)] end
 local function yes(p) return math.random() < p end
 local seen, n = {}, 0
@@ -108,9 +108,9 @@ while n < N do
   f = { panel = yes(0.02), clear = one { "n", "n", "y", "r" }, back = yes(0.3), forced = yes(0.1), floor = yes(0.15), policies = yes(0.85),
     waf = one { "off", "excluded", "headers", "clean", "clean", "clean", "waf_no_verdict", "waf_error", "logonly", "logonly", "logonly", "logonly", "block", "challenge" },
     infected = yes(0.1), denied = one { "n", "n", "n", "n", "e", "d" }, ip = one { "a", "a", "a", "c", "b" }, vhost = one { "a", "a", "a", "c", "b" }, rule = one { "a", "a", "t", "c", "b" },
-    policy = yes(0.5), fresh = yes(0.5), kept = yes(0.5), wait = yes(0.5), spared = yes(0.5), closed = yes(0.1), conv = false, identity = false, burst = false, crawl = false }
+    policy = yes(0.5), fresh = yes(0.5), kept = yes(0.5), wait = yes(0.5), spared = yes(0.5), closed = yes(0.1), own = false, conv = false, identity = false, burst = false, crawl = false }
   hit = f.waf == "logonly" or f.waf == "block" or f.waf == "challenge"
-  if hit then f.identity, f.burst, f.crawl = yes(0.3), yes(0.3), yes(0.2) end
+  if hit then f.identity, f.burst, f.crawl = yes(0.3), yes(0.3), yes(0.2) f.own = f.waf == "block" and yes(0.3) end
   -- (a client that is cleared meets no challenge: cfm-edge says what becomes of it)
   if f.clear == "y" and hit then f.conv = f.waf ~= "challenge" and yes(0.5) if f.waf == "challenge" then f.waf = "logonly" f.conv = true end end
   -- the daemon's own word on a deny is asked only for a client that is cleared; for another it is in its decision

@@ -51,6 +51,8 @@ pub struct Hit {
     pub burst: bool,
     /// a crawler that puts things in a cart (530), and it came by itself: the page without that
     pub crawl: bool,
+    /// it refuses on this site alone, for the operator said so: like a rule's block it counts for no ban
+    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -206,7 +208,8 @@ fn end(k: &Known) -> Result<End, Ask> {
             match h.act {
                 WafAct::Block => {
                     let action = if h.converted { "block_pc" } else { "block" };
-                    return Ok(End { push, observe: true, ..refused(action, "cfm_block") });
+                    let up = if h.own { "cfm_block_rule" } else { "cfm_block" };
+                    return Ok(End { push, observe: !h.own, ..refused(action, up) });
                 }
                 WafAct::Challenge if again => {
                     return Ok(End { observe: true, name: Name::Back, ..refused("block_replayed", "cfm_block") });

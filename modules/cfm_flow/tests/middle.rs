@@ -6,7 +6,7 @@ use cfm_flow::middle::{Act, Ask, Decision, End, Hit, Known, Name, Next, Waf, Waf
 /// Our line for what is so.
 fn ours(so: &str) -> String {
     let f: Vec<&str> = so.split(' ').collect();
-    let [panel, clear, back, forced, floor, policies, waf, conv, identity, burst, crawl, spared, infected, denied, ip, vhost, rule, policy, fresh, kept, wait, closed] = f[..] else {
+    let [panel, clear, back, forced, floor, policies, waf, conv, identity, burst, crawl, spared, infected, denied, ip, vhost, rule, policy, fresh, kept, wait, closed, own] = f[..] else {
         panic!("{so}")
     };
     let yes = |s: &str| s == "1";
@@ -16,7 +16,7 @@ fn ours(so: &str) -> String {
         "c" => Act::Challenge,
         _ => Act::Block,
     };
-    let hit = |act| Waf::Hit(Hit { act, converted: yes(conv), identity: yes(identity), burst: yes(burst), crawl: yes(crawl) });
+    let hit = |act| Waf::Hit(Hit { act, converted: yes(conv), identity: yes(identity), burst: yes(burst), crawl: yes(crawl), own: yes(own) });
     let waf = match waf {
         "off" => Waf::Off,
         "excluded" => Waf::Excluded,
