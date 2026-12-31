@@ -6,6 +6,7 @@ use crate::client::without_port;
 use crate::fields::{php_name, From};
 use crate::heads::List;
 use crate::req::{has, Req};
+use crate::request::Asked;
 use crate::tf::lua_space;
 
 /// `url_host`: an absolute URL's host in lowercase.
@@ -88,4 +89,13 @@ pub fn cart_crawl(r: &Req, lists: &[List], field: &str) -> Option<Said> {
     }
     let number = u32::from(app || named(&lists[2]));
     Some(Said { number, ..Said::tag("NO_REFERER") })
+}
+
+/// Rule 448: a body that no POST sent, by its method; how long it is as its number. What is in it is for the
+/// judge's second look ([`crate::judge::Host::as_post`]).
+pub fn other_method(q: &Asked) -> Option<Said> {
+    const KNOWN: [&str; 6] = ["PUT", "PATCH", "DELETE", "GET", "HEAD", "OPTIONS"];
+    let body = q.not_posted()?;
+    let known = KNOWN.iter().find(|m| q.method.eq_ignore_ascii_case(m.as_bytes()));
+    Some(Said { number: u32::try_from(body.len()).unwrap_or(u32::MAX), ..Said::tag(known.unwrap_or(&"OTHER")) })
 }

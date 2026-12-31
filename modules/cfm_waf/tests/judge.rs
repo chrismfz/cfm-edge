@@ -242,6 +242,8 @@ struct Asks {
     nr: Vec<u32>,
     body_nr: Vec<u32>,
     wide: Vec<One>,
+    /// what the rules say of the body of another method, as if a POST had sent it
+    posted: Vec<One>,
     skip: Vec<u32>,
     critical: bool,
     modes: Vec<(u32, &'static str)>,
@@ -402,6 +404,12 @@ impl Host for Answers<'_> {
         self.of.wide.iter().map(Asks::found).collect()
     }
 
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        self.asked.push("as_post".into());
+        let of = |body: bool| self.of.posted.iter().filter(|h| h.body == body).map(Asks::found).collect();
+        (of(false), of(true))
+    }
+
     // the name tells where it was asked for
     fn file_name(&mut self, _: u32, at: usize) -> Option<Vec<u8>> {
         let at = if at > 0 { at.to_string() } else { String::new() };
@@ -472,8 +480,8 @@ fn ask(cfm: &str, node: &str, pages: &[Page], cases: &[Asks]) -> Vec<String> {
 /// The rules that are judged otherwise since CFM's Lua went, each with a test of its own.
 const OTHERWISE: &[u32] = &[];
 
-/// Does the Lua know every rule of this case?
-fn comparable(cfm: &str) -> impl Fn(&Asks) -> bool + use<> {
+/// The rules that the Lua knows, and judges as they are judged still.
+fn known(cfm: &str) -> HashSet<u32> {
     let record = format!("{cfm}/edge-native/0021-waf-verdict/original/cfm_waf.lua");
     let lua = std::fs::read_to_string(record).or_else(|_| std::fs::read_to_string(format!("{cfm}/configs/lua/cfm_waf.lua")));
     let lua = lua.expect("CFM's check(), in its record or where it ran");
@@ -481,10 +489,27 @@ fn comparable(cfm: &str) -> impl Fn(&Asks) -> bool + use<> {
     let ids = lua.lines().filter_map(|l| l.trim_start().strip_prefix("rule_")?.split_once('=')?.1.trim().split(',').next()?.parse().ok());
     let known: HashSet<u32> = ids.filter(|id| !OTHERWISE.contains(id)).collect();
     assert!(known.len() > 130, "RULE_IDS of CFM's cfm_waf.lua: {}", known.len());
+    known
+}
+
+/// Does the Lua know every rule of this case?
+fn comparable(cfm: &str) -> impl Fn(&Asks) -> bool + use<> {
+    let known = known(cfm);
     move |c| {
         let hits = c.hits.iter().chain(&c.wide).map(|h| h.id);
         hits.chain(c.nr.iter().chain(&c.body_nr).copied()).all(|id| known.contains(&id))
     }
+}
+
+/// [`every`], without the rules that came since the Lua went: for cases made of many of them, few of which
+/// could be compared otherwise.
+fn every_known() -> Vec<One> {
+    let mut all = every();
+    if let Some(cfm) = cfm() {
+        let known = known(&cfm);
+        all.retain(|h| known.contains(&h.id));
+    }
+    all
 }
 
 /// The cases the two differ on, in batches: a million lines are not kept at once.
@@ -688,7 +713,7 @@ fn number(name: &str, of: usize) -> usize {
 }
 
 fn at_random(seed: u64, n: usize, most: usize) -> impl Iterator<Item = Asks> {
-    let all: &'static [One] = every().leak();
+    let all: &'static [One] = every_known().leak();
     let near: &'static [&One] = all.iter().filter(|h| NEAR.contains(&h.id)).collect::<Vec<_>>().leak();
     let mut g = Gen(seed);
     (0..n).map(move |_| any(&mut g, all, near, most))
@@ -706,7 +731,7 @@ fn a_few_at_random() {
 /// Another node: every setting its own.
 #[test]
 fn a_node_of_its_own() {
-    let all = every();
+    let all = every_known();
     let cases = (0..PAGES.len()).flat_map(|page| {
         all.iter().flat_map(move |h| {
             let base = Asks { page, hits: vec![h.clone()], over: true, name: Some("a.php"), ..Asks::default() };
@@ -723,7 +748,7 @@ fn a_node_of_its_own() {
 /// says next to a hit of each that a client who solved a challenge is refused for.
 #[test]
 fn what_could_not_be_said() {
-    let all = every();
+    let all = every_known();
     let ids: BTreeSet<u32> = all.iter().map(|h| h.id).collect();
     let mut cases = Vec::new();
     for id in ids {
@@ -1087,6 +1112,60 @@ fn tags(v: &Value, to: &mut Vec<String>) {
         }
         Value::Arr(l) => l.iter().for_each(|v| tags(v, to)),
         _ => {}
+    }
+}
+
+/// Rule 448: what the others would say of a body that no POST sent goes into one line for the log, and
+/// changes nothing else.
+#[test]
+fn a_body_of_another_method() {
+    let rule = |id: u32, mode: &str, family: &str| {
+        let phase = if id == 404 { "body" } else { "request" };
+        format!(r#"{{"id": {id}, "mode": "{mode}", "phase": "{phase}", "tags": ["{family}"], "cfm": {{"pos": {id}}}}}"#)
+    };
+    let file = [
+        rule(104, "block", "WAF_SECRET_FILE"), rule(302, "challenge_v2", "WAF_XSS"), rule(301, "block", "WAF_SQLI"), rule(404, "block", "WAF_PHP_WEBSHELL_BODY"),
+        rule(448, "logonly", "WAF_BODY_METHOD"), rule(501, "challenge_v2", "WAF_AUTH_BURST"), rule(601, "disabled", "WAF_X"), rule(614, "challenge_v2", "WAF_UNREAD"),
+    ];
+    let judge = Judge::read(&json::parse(format!("[{}]", file.join(",")).as_bytes(), json::Limits::default()).unwrap());
+    let one = |id: u32, tag: &'static str, body: bool| One { id, tag, value: b"", number: 7, body, key: None, past: false };
+    let ask = |c: Asks| {
+        let hits: Vec<Hit> = c.hits.iter().map(Asks::found).collect();
+        let node = Node { modes: c.modes.iter().map(|(id, m)| (*id, Mode::of(m).unwrap())).collect(), ..Node::default() };
+        let case = Case {
+            asked: &Asked { method: b"DELETE", other_body: Some(b"1234567"), ..Asked::default() },
+            names: Names::default(),
+            request: &hits,
+            request_nr: &[],
+            body: &[],
+            body_nr: &[],
+            skip: &c.skip.iter().copied().collect(),
+            critical_only: c.critical,
+            node: &node,
+        };
+        let mut host = Answers { of: &c, longer: false, asked: Vec::new() };
+        let v = judge.judge(&case, &mut host);
+        let hits: Vec<String> = v.hits.iter().map(|h| format!("{}/{}/{}", h.id, h.action.name(), String::from_utf8_lossy(&h.reason))).collect();
+        let notes: Vec<String> = v.evidence.iter().map(|(id, n)| format!("{id}:{}", String::from_utf8_lossy(n))).collect();
+        (hits.join(" "), notes.join(" "), host.asked.contains(&"as_post".to_string()))
+    };
+    let it = one(448, "DELETE", false);
+    let posted = vec![one(404, "PHP", true), one(301, "UNION", false), one(501, "WP", false), one(614, "BUDGET", false), one(448, "OTHER", false), one(601, "X", false)];
+    let base = Asks { hits: vec![it.clone()], posted, ..Asks::default() };
+    let said = |hits: &str, notes: &str| (hits.to_string(), notes.to_string(), true);
+    assert_eq!(ask(base.clone()), said("448/logonly/WAF_BODY_METHOD:DELETE:301,404", "448:method=DELETE as_post=301:UNION,404:PHP len=7"));
+    // nothing that has been said, nor what is excluded
+    let with = |id| Asks { hits: vec![one(id, "X", false), it.clone()], critical: false, ..base.clone() };
+    assert_eq!(ask(with(302)).0, "302/challenge_v2/WAF_XSS:X 448/logonly/WAF_BODY_METHOD:DELETE:301,404");
+    assert_eq!(ask(Asks { posted: vec![one(302, "X", false)], ..with(302) }), said("302/challenge_v2/WAF_XSS:X", ""));
+    assert_eq!(ask(Asks { skip: vec![404], ..base.clone() }).0, "448/logonly/WAF_BODY_METHOD:DELETE:301");
+    assert_eq!(ask(Asks { posted: Vec::new(), ..base.clone() }), said("", ""));
+    // it is not even asked where that could change nothing
+    let quiet = |hits: &str| (hits.to_string(), String::new(), false);
+    assert_eq!(ask(with(104)), quiet("104/block/WAF_SECRET_FILE:X"));
+    assert_eq!(ask(Asks { hits: vec![one(302, "X", false)], ..base.clone() }), quiet("302/challenge_v2/WAF_XSS:X"));
+    for c in [Asks { critical: true, ..base.clone() }, Asks { skip: vec![448], ..base.clone() }, Asks { modes: vec![(448, "disabled")], ..base.clone() }] {
+        assert_eq!(ask(c), quiet(""));
     }
 }
 

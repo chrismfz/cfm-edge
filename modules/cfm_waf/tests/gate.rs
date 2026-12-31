@@ -65,12 +65,12 @@ const NEAR: [&str; 86] = [
     "2>&1", "2>+/dev/null", "=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ", "\"O3dnZXQgLU8gYS5waHAgaHR0cDovL2EuZ3IveA==\"",
     "%%%%%%%%%%%%%%%%%%%%%%%%=eyJhIjoiUEQ5d2FIQWdaWFpoYkNna1gxQlBVMVJiTVYwcE93PT0ifQ",
 ];
-const OF_ALL: [&str; 33] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
+const OF_ALL: [&str; 34] = ["bad_ua_score", "shellshock_header", "smuggling_lengths", "header_flood", "oversized_auth",
     "lookup_header_strong", "lookup_header_weak", "crlf",
     "php_object", "php_object_login", "plugin_dropper", "litespeed_cookie", "revslider", "w3tc_comment", "post_smtp",
     "fusion_builder", "kirki_password", "gf_uploader", "batch_route", "batch_oversize", "gravity_smtp", "pys_cookie", "pys_session",
     "pagename_traversal", "reset_preview", "reset_preview_login", "translation_ids", "fabrik_eval", "drupal_render", "rocket_beacon",
-    "joomla_public", "b64_nested", "yootheme_customizer",
+    "joomla_public", "b64_nested", "yootheme_customizer", "other_method",
 ];
 
 fn quoted(s: &str) -> String {
@@ -127,6 +127,51 @@ impl Made {
             _ => format!(r#"{{"t": "header", "key": "{}"}}"#, self.name()),
         }
     }
+    /// A condition on the arguments, or on the cookies.
+    fn args(&mut self) -> String {
+        const KEYS: [&str; 9] = ["a", "a-b", "ab", "a[b]", "exec", "re:^a", r"re:^(?:cmd|exec)\\[[^\\]]*\\]$", "re:b", "0[a]"];
+        let t = self.one(&["args", "args", "args_get", "args_post", "cookies"]);
+        let mut whr = format!(r#""t": "{t}""#);
+        for k in ["key", "not"] {
+            if self.below(if k == "key" { 2 } else { 6 }) == 0 {
+                whr += &format!(r#", "{k}": ["{}", "{}"]"#, self.one(&KEYS), self.one(&KEYS));
+            }
+        }
+        if self.below(5) == 0 {
+            whr += r#", "part": "name""#;
+        }
+        let tf = ["", r#""tf": ["lowercase"], "#, r#""tf": ["cut_query"], "#, r#""tf": ["lua_normalize"], "#][self.below(4)];
+        let not = if self.below(6) == 0 { r#", "negate": true"# } else { "" };
+        let op = match self.below(8) {
+            n @ 0..=4 => format!(r#""op": "{}", "v": {}"#, ["pm", "pm_all", "prefix", "eq", "suffix"][n], self.strings()),
+            5 | 6 => format!(r#""op": "rx", "v": {}"#, quoted(self.one(&RX))),
+            _ => format!(r#""op": "check", "v": "{}""#, self.one(&["ip_host", "string_tautology", "lfi_abs", "union_operand"])),
+        };
+        format!(r#""where": [{{{whr}}}], {tf}"match": [{{{op}{not}}}]"#)
+    }
+    /// A body or a cookie in which the strings at hand are the values.
+    fn sent(&mut self, cookie: bool) -> Vec<u8> {
+        const KEYS: [&str; 10] = ["a", "a-b", "ab", "a[b]", "exec", "cmd[x]", "%61", "a%5Bb%5d", "x", " a"];
+        let json = !cookie && self.below(2) == 0;
+        let mut out = if json { b"{".to_vec() } else { Vec::new() };
+        for _ in 0..1 + self.below(3) {
+            let (k, v) = (self.one(&KEYS), self.value());
+            let how = self.below(3);
+            let one = |c: &u8| match (json, how) {
+                (true, 0) => format!("\\u{c:04x}").into_bytes(),
+                (true, _) if b"\"\\".contains(c) => vec![b'\\', *c],
+                (true, 1) if *c == b'/' => b"\\/".to_vec(),
+                (false, 0) => format!("%{c:02x}").into_bytes(),
+                (false, 1) if *c == b' ' && !cookie => b"+".to_vec(),
+                (false, 1) if b"&;=%+ \0".contains(c) => format!("%{c:02X}").into_bytes(),
+                _ => vec![*c],
+            };
+            let v: Vec<u8> = v.iter().flat_map(one).collect();
+            let around: [&[u8]; 3] = if json { [b"\"", b"\": \"", b"\","] } else { [b"", b"=", if cookie { b"; " } else { b"&" }] };
+            out.extend([around[0], k.as_bytes(), around[1], &v, around[2]].concat());
+        }
+        out
+    }
     /// A condition on a text, or on the query or the body as it was sent.
     fn text(&mut self) -> String {
         let not = if self.below(6) == 0 { r#", "negate": true"# } else { "" };
@@ -181,7 +226,7 @@ impl Made {
     }
     fn cond(&mut self, tags: bool) -> String {
         if self.below(4) == 0 {
-            return self.text();
+            return if self.below(3) == 0 { self.args() } else { self.text() };
         }
         if self.below(8) == 0 {
             let not = if self.below(5) == 0 { r#", "negate": true"# } else { "" };
@@ -280,9 +325,15 @@ fn random(many: bool, files: usize) {
         rules += s.request.len();
         for _ in 0..40 {
             let heads: Vec<(String, Vec<u8>)> = (0..m.below(8)).map(|_| (m.name(), m.value())).collect();
+            let mut heads = heads;
+            let mut v: Vec<Option<Vec<u8>>> = (0..6).map(|_| (m.below(6) != 0).then(|| m.value())).collect();
+            if m.below(3) == 0 {
+                (v[4], v[5]) = (Some(m.sent(true)), Some(m.sent(false)));
+                let ct = ["application/json", "application/x-www-form-urlencoded", "text/plain"][m.below(3)];
+                heads.insert(0, ("Content-Type".into(), ct.into()));
+            }
             let headers: Vec<(&[u8], &[u8])> = heads.iter().map(|(k, v)| (k.as_bytes(), &v[..])).collect();
-            let v: Vec<Option<Vec<u8>>> = (0..6).map(|_| (m.below(6) != 0).then(|| m.value())).collect();
-            let method = if many { format!("M{}", m.below(120)) } else { m.one(&["GET", "post", "POST", "", "get"]).into() };
+            let method = if many { format!("M{}", m.below(120)) } else { m.one(&["GET", "post", "POST", "", "get", "PUT"]).into() };
             let q = Asked {
                 method: method.as_bytes(),
                 uri: v[0].as_deref(),

@@ -78,6 +78,10 @@
 //!
 //! What it returns is as above, but for -3 and, since engine 22, -4, which it never says.
 //!
+//! Since engine 23 the caller gives the body of any request it read, whatever its method. That of a method other
+//! than POST, PUT and PATCH goes to no rule but 448, which asks the others about it as if it were a POST's and
+//! says which would have hit, for the log.
+//!
 //! What a node sets for itself (engine 22), a worker is told before its first request; it stays until the
 //! worker ends:
 //!
@@ -101,6 +105,7 @@ use cfm_waf::{Answer, Asked, Hit, RuleSet, files};
 use ngx::ffi::ngx_http_request_t;
 
 use crate::waf::WORKER_SET;
+use crate::waf_body::read_as_post;
 use crate::waf_rate::cfm_waf_rate_v1;
 use crate::waf_request::{BAD_CALL, In, NO_RULES, Str, asked, faults, file_name, panicked, with_answers};
 
@@ -248,6 +253,11 @@ impl Host for Caller<'_, '_> {
         self.wider.to_vec()
     }
 
+    // the CFM that asks this way gives no body of such a method
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        Default::default()
+    }
+
     fn file_name(&mut self, id: u32, at: usize) -> Option<Vec<u8>> {
         file_name(self.q, id, at)
     }
@@ -364,14 +374,16 @@ const FELL_SAID: u32 = 3;
 
 /// The questions on the way, answered here.
 struct Engine<'a, 'q> {
-    set: &'a RuleSet,
+    /// a live request
+    r: *mut ngx_http_request_t,
+    set: &'static RuleSet,
     q: &'a Asked<'q>,
     node: &'a Node,
     count_as: &'a [u8],
     wide: usize,
     uncounted: u32,
-    /// the second look, for the lines of what panicked in it
-    second: Option<Answer>,
+    /// the second looks, for the lines of what panicked in them
+    second: Vec<Answer>,
 }
 
 impl Host for Engine<'_, '_> {
@@ -396,8 +408,31 @@ impl Host for Engine<'_, '_> {
         }
         let a = self.set.ask(&Asked { body_budget: self.wide, ..*self.q });
         let hits = a.hits.clone();
-        self.second = Some(a);
+        self.second.push(a);
         hits
+    }
+
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        let Some(q) = self.q.as_post() else {
+            return Default::default();
+        };
+        let a = self.set.ask(&q);
+        let hits = a.hits.clone();
+        self.second.push(a);
+        // The rules on a body need the whole of it: CFM keeps the first of a longer one. It is only for
+        // the log, so what panics here costs the verdict nothing.
+        let (body, most) = (q.body.unwrap_or_default(), if q.body_read == 0 { 32_768 } else { q.body_read });
+        if body.len() >= most {
+            return (hits, Vec::new());
+        }
+        // SAFETY: a live request, in its worker's own thread
+        let line = catch_unwind(AssertUnwindSafe(|| unsafe { read_as_post(self.r, self.set, body) }));
+        let of_body = line.unwrap_or_else(|_| {
+            // SAFETY: as above
+            unsafe { panicked(self.r, "a body that no POST sent") };
+            None
+        });
+        (hits, of_body.and_then(|l| Line::read(&l, &self.set.set_id())).unwrap_or_default().hits)
     }
 
     fn file_name(&mut self, id: u32, at: usize) -> Option<Vec<u8>> {
@@ -453,6 +488,10 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         let node = NODE.with_borrow(Rc::clone);
         let said = catch_unwind(AssertUnwindSafe(|| {
             asked(r, input, |q| {
+                // the body of a DELETE or a GET is rule 448's alone
+                let q = &q.apart();
+                let nothing = Line::default();
+                let line = if q.other_body.is_some_and(|b| !b.is_empty()) { &nothing } else { &line };
                 let a = set.ask(q);
                 faults(r, &a);
                 let case = Case {
@@ -467,11 +506,9 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
                     node: &node,
                 };
                 let count_as = how.count_as.get().unwrap_or_default();
-                let mut host = Engine { set, q, node: &node, count_as, wide: how.wide, uncounted: 0, second: None };
+                let mut host = Engine { r, set, q, node: &node, count_as, wide: how.wide, uncounted: 0, second: Vec::new() };
                 let judged = catch_unwind(AssertUnwindSafe(|| set.judge.judge(&case, &mut host)));
-                if let Some(a) = &host.second {
-                    faults(r, a);
-                }
+                host.second.iter().for_each(|a| faults(r, a));
                 let after = After { challenge, high_risk };
                 let failed = judged.is_err();
                 let (verdict, cleared) = match judged {

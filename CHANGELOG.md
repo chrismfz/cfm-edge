@@ -9,6 +9,9 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Added
+- **Native WAF engine 23: a rule can name a field** (NATIVE-WAF.md, "Engine 23"): `args`, `args_get`, `args_post` and `cookies` give a request's arguments one by one, as PHP
+  decodes them, a JSON body's too. So a rule for a plugin's hole ships with CFM alone. And rule 448 says which rules a body would have met that no POST sent, for the log: it
+  changes no verdict. **The next CFM needs this cfm-edge**: upgrade it first.
 - **`cfm_waf_excludes <file>;`: cfm-edge reads what CFM excludes from its WAF** (NATIVE-WAF-EXCLUDES.md) and answers for a request's host, path and client
   (`cfm_waf_excluded_v1`). Off without the directive. **The next CFM's config has it and needs this cfm-edge**; its Lua still decides, and compares.
 - **`cfm_flow static @writes;`: a request for a static file is decided by cfm-edge itself** (NATIVE-FLOW.md, step 1): the edge ban of a client behind a

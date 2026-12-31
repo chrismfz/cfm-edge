@@ -117,10 +117,17 @@
 //! Since engine 19: `facts_past` says `EARLY_…_FILE` too, `php_object_login` lets WP All Import's
 //! upload go, and the caller can ask of a hit's file ([`crate::files`]).
 //!
+//! Since engine 23, of `phase: request`:
+//! - the targets `args`, `args_get`, `args_post` and `cookies`: the request's arguments one by one
+//!   ([`crate::args`]), with `key` and `not` (names, or a pattern behind `re:`) and `part`. The operators
+//!   must all hold on one of them; without one nothing matches, a negated operator included;
+//! - the check `other_method`, and rule 448's second look at a body that no POST sent
+//!   ([`crate::judge`]).
+//!
 //! Which rules on a request are asked at all: [`crate::gate`].
 //!
 //! Reserved (known, not implemented: the rule is not loaded): the targets
-//! `args args_get args_post json xml`, `not`, the transforms
+//! `json xml`, the transforms
 //! `json_unescape`, the operators `sqli xss`, `phase:
 //! headers|response`, `when.class` / `when.class_not`, `rate`,
 //! `client`, a non-null `budget`, a non-zero `weight`.
@@ -131,6 +138,7 @@ use std::collections::HashMap;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 
+use crate::args::{self, Args, Key, Of};
 use crate::checks::{self, Check, Gate, Place, Reads, Said};
 use crate::form;
 use crate::gate::{self, Gates, Need, Src};
@@ -149,7 +157,7 @@ use crate::whole::{self, Search, Wanted, Whole};
 
 /// This engine's version: what `cfm_waf_v1()` answers and what a rule's
 /// `engine_min` is compared with.
-pub const ENGINE: i64 = 22;
+pub const ENGINE: i64 = 23;
 /// The file `version` this engine reads.
 pub const FILE_VERSION: i64 = 1;
 /// The default window (CFM's `waf_body_max_len`, 32 KB) when the file says none.
@@ -191,6 +199,10 @@ pub const MAX_CAPTURE: u64 = 1 << 20;
 /// bytes the rules read, once.
 pub const BUDGET: usize = 4 << 20;
 const STEP: usize = 16;
+/// What a look at one argument costs that a target does not name.
+const LOOK: usize = 4;
+/// And its name, put together, beside its bytes.
+const ONE_NAME: usize = 40;
 /// How many values made by transforms a request's rules share: each is looked for
 /// among them when the file loads, and has its place in every request.
 const MAX_MADE: usize = 256;
@@ -365,6 +377,8 @@ pub(crate) enum Target {
     Request,
     /// The path and the query, the query or the body, decoded ([`crate::texts`]).
     Text(Text),
+    /// A list of values: the arguments, or the cookies, one by one ([`crate::args`]).
+    Args(Args),
 }
 
 impl Target {
@@ -389,6 +403,7 @@ impl Target {
             Target::Body => "body",
             Target::Request => "request",
             Target::Text(t) => t.name(),
+            Target::Args(a) => a.name(),
         }
     }
 
@@ -397,7 +412,7 @@ impl Target {
         use Target::*;
         match self {
             Header(_) => true,
-            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Body | Request | Text(_) => request,
+            Uri | RawUri | Query | Host | Cookie | Method | ContentType | Body | Request | Text(_) | Args(_) => request,
             _ => !request,
         }
     }
@@ -524,6 +539,9 @@ impl Cond {
         let [target] = &self.targets[..] else {
             return Vec::new();
         };
+        if let Target::Args(a) = target {
+            return self.needs_of_args(a);
+        }
         let src = match target {
             Target::Uri => Some(Src::Uri),
             Target::RawUri => Some(Src::RawUri),
@@ -609,6 +627,78 @@ impl Cond {
     }
 }
 
+impl Cond {
+    /// No shorter value can match.
+    fn least(&self) -> usize {
+        if !self.tf.iter().all(|t| matches!(t, Tf::Php | Tf::Lowercase | Tf::CutQuery | Tf::Basename)) {
+            return 0;
+        }
+        let of = |o: &Op| match &o.kind {
+            _ if o.negate => 0,
+            OpKind::Pm(_) => o.strings.iter().map(Vec::len).min().unwrap_or(0),
+            OpKind::Rx(r) => r.strings.iter().map(Vec::len).min().unwrap_or(0),
+            _ => 0,
+        };
+        self.ops.iter().map(of).max().unwrap_or(0)
+    }
+
+    /// The same of a list of arguments: a name it asks for and what the value must hold stand somewhere
+    /// in the request, in some encoding that the texts undo; where they have not all of it, it is asked.
+    fn needs_of_args(&self, a: &Args) -> Vec<Need> {
+        let cookies = a.of == Of::Cookies;
+        // where nothing is sent there is nothing in it
+        let sent = match a.of {
+            Of::All => None,
+            Of::Get => Some(Src::Query),
+            Of::Post => Some(Src::Body),
+            Of::Cookies => Some(Src::Cookie),
+        };
+        let mut out: Vec<Need> = sent.map(|s| Need::Long(s, 1)).into_iter().collect();
+        let mut words = |l: Option<Vec<Vec<u8>>>, name: bool| {
+            let Some(l) = l.filter(|l| !l.is_empty()) else {
+                return;
+            };
+            if cookies {
+                let or = args::encoded(&l);
+                out.push(Need::Words(Src::Cookie, [l, or].concat()));
+                return;
+            }
+            let mut any = vec![vec![Need::NotWhole]];
+            // a part's name may be written with a `\\` in it
+            any.extend(name.then(|| vec![Need::Multipart]));
+            any.push(vec![Need::Words(Src::Text(Text::All), l)]);
+            out.push(Need::Any(any));
+        };
+        // each has to have something to look for, or nothing is known
+        let each = |l: &[Vec<u8>], of: fn(&[u8]) -> Option<Vec<u8>>| l.iter().map(|s| of(s)).collect::<Option<Vec<_>>>();
+        let names: Option<Vec<Vec<Vec<u8>>>> = a.key.iter().map(|k| match k {
+            Key::Is(n) => Some(vec![args::telling_name(n)?]),
+            Key::Like(_, _, r) if r.strings.is_empty() => None,
+            Key::Like(_, _, r) => each(&r.strings, args::telling_name),
+        }).collect();
+        words(names.map(|n| n.concat()), true);
+        // a name tells enough
+        if !a.key.is_empty() {
+            return out;
+        }
+        let cut = |t: &Tf| matches!(t, Tf::Php | Tf::Lowercase | Tf::CutQuery | Tf::Basename | Tf::TrimTilde);
+        if !self.tf.iter().all(cut) {
+            return out;
+        }
+        let of = if a.names { args::telling_name } else { args::telling };
+        for o in self.ops.iter().filter(|o| !o.negate) {
+            match &o.kind {
+                OpKind::Pm(_) => words(each(&o.strings, of), a.names),
+                OpKind::PmAll(..) => o.strings.iter().for_each(|s| words(of(s).map(|s| vec![s]), a.names)),
+                OpKind::Rx(r) => words(each(&r.strings, of), a.names),
+                OpKind::Eq(l) | OpKind::Prefix(l) | OpKind::Suffix(l) => words(each(l, of), a.names),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
 /// A gate of a whole request's, as one need.
 fn either(g: &Gate) -> Option<Need> {
     let mut all = ways(g);
@@ -638,6 +728,7 @@ fn ways(g: &Gate) -> Vec<Vec<Need>> {
         Gate::Pair(n) => vec![vec![Need::Pair(n)]],
         Gate::Multipart => vec![vec![Need::Multipart]],
         Gate::Proxy => vec![vec![Need::Proxy]],
+        Gate::NotPosted => vec![vec![Need::NotPosted]],
         Gate::Methods(l) => vec![vec![Need::Method(strings(l))]],
         Gate::Field(l, value) => {
             let mut all = vec![vec![Need::NotWhole]];
@@ -909,13 +1000,33 @@ fn strings(v: &Value, what: &str, max: usize, max_len: usize) -> R<Vec<Vec<u8>>>
     Ok(out)
 }
 
-const RESERVED_TARGETS: &[&str] = &[
-    "args",
-    "args_get",
-    "args_post",
-    "json",
-    "xml",
-];
+const RESERVED_TARGETS: &[&str] = &["json", "xml"];
+/// The targets that are lists of arguments.
+const ARGS: [(&str, Of); 4] = [("args", Of::All), ("args_get", Of::Get), ("args_post", Of::Post), ("cookies", Of::Cookies)];
+/// How many names a target may give, and how many it may leave out.
+const MAX_KEYS: usize = 64;
+
+/// The names of `key` or `not`: strings, a pattern behind `re:`.
+fn keys(v: &Value, what: &str, env: &Env) -> R<Vec<Key>> {
+    let one = |s: &Vec<u8>| match s.strip_prefix(b"re:") {
+        None => Ok(Key::Is(s.clone())),
+        Some(p) => {
+            let p = String::from_utf8_lossy(p).into_owned();
+            let r = regex(&Value::Str(p.clone()), env).map_err(|e| format!("{what}: {e}"))?;
+            Ok(Key::like(p, r))
+        }
+    };
+    needles(v, what, MAX_KEYS, MAX_NEEDLE, env)?.iter().map(one).collect()
+}
+
+/// A target that is a list of arguments.
+fn arguments(m: &[(&str, &Value)], of: Of, names: bool, env: &Env) -> R<Target> {
+    if let Some(k) = ["class", "class_not", "ct", "ext"].iter().find(|k| get(m, k).is_some()) {
+        return Err(format!("where.{k}: only for a file"));
+    }
+    let list = |k: &str| get(m, k).map_or(Ok(Vec::new()), |v| keys(v, &format!("where.{k}"), env));
+    Ok(Target::Args(Args { of, names, key: list("key")?, not: list("not")? }))
+}
 const RESERVED_TF: &[&str] = &["json_unescape"];
 const RESERVED_OPS: &[&str] = &["sqli", "xss"];
 
@@ -947,11 +1058,14 @@ fn target(v: &Value, env: &Env) -> R<Target> {
         None => false,
         Some(p) => match string(p, "where.part")? {
             "value" => false,
-            "name" if t == "field" => true,
+            "name" if t == "field" || ARGS.iter().any(|a| a.0 == t) => true,
             "name" => return Err(format!("where.part name: not for {t}")),
             other => return Err(format!("where.part: unknown {other}")),
         },
     };
+    if let Some((_, of)) = ARGS.iter().find(|a| a.0 == t) {
+        return arguments(&m, *of, name, env);
+    }
     if get(&m, "not").is_some() {
         return Err("where.not: not in this engine".into());
     }
@@ -2052,7 +2166,7 @@ impl RuleSet {
                 }
                 for t in &c.targets {
                     // made of several lines, or no value at all
-                    if matches!(t, Target::ContentType | Target::Request | Target::Text(_)) {
+                    if matches!(t, Target::ContentType | Target::Request | Target::Text(_) | Target::Args(_)) {
                         c.made.push(None);
                         continue;
                     }
@@ -2525,6 +2639,27 @@ struct View<'a> {
     cut: bool,
 }
 
+/// While it lives, a run spends what its conditions on arguments have; then what it had again, also behind a panic.
+struct OfArgs<'x, 'r, 'a>(&'x Run<'r, 'a>, usize, usize, bool);
+
+impl<'x, 'r, 'a> OfArgs<'x, 'r, 'a> {
+    fn new(run: &'x Run<'r, 'a>) -> OfArgs<'x, 'r, 'a> {
+        let (left, rx) = run.of_args.get();
+        OfArgs(run, run.left.replace(left), run.rx.replace(rx), run.spent.replace(false))
+    }
+}
+
+impl Drop for OfArgs<'_, '_, '_> {
+    fn drop(&mut self) {
+        let run = self.0;
+        let left = if run.spent.get() { 0 } else { run.left.get() };
+        run.of_args.set((left, run.rx.get()));
+        run.left.set(self.1);
+        run.rx.set(self.2);
+        run.spent.set(self.3);
+    }
+}
+
 /// One request against the rules.
 pub(crate) struct Run<'r, 'a> {
     req: &'r Request<'a>,
@@ -2545,6 +2680,8 @@ pub(crate) struct Run<'r, 'a> {
     /// own, so that an input chosen against one leaves the other rules theirs.
     rx: Cell<usize>,
     spent: Cell<bool>,
+    /// What is left to the conditions on arguments ([`args::BUDGET`]), and to their patterns.
+    of_args: Cell<(usize, usize)>,
     /// The rule asked now lacks bytes that cfm-edge did not keep or read, whoever sent them.
     ours: Cell<bool>,
     /// [`Cond::made`]'s, and whether each is still the value's own bytes but for
@@ -2568,6 +2705,7 @@ impl<'r, 'a> Run<'r, 'a> {
             left: Cell::new(budget),
             rx: Cell::new(budget),
             spent: Cell::new(false),
+            of_args: Cell::new((budget.min(args::BUDGET), budget.min(args::BUDGET))),
             ours: Cell::new(false),
             made: Vec::new(),
             texts: None,
@@ -2800,6 +2938,7 @@ impl<'r, 'a> Run<'r, 'a> {
                 },
                 Target::Request => self.request(c),
                 Target::Text(x) => self.text(c, t, *x),
+                Target::Args(a) => self.args(c, t, a),
                 Target::Uri | Target::RawUri | Target::Query | Target::Host | Target::Cookie | Target::Body => {
                     let v = self.asked.and_then(|q| match t {
                         Target::Uri => q.uri,
@@ -2840,6 +2979,83 @@ impl<'r, 'a> Run<'r, 'a> {
             offset: m.offset,
             number: m.number,
         })
+    }
+
+    /// The condition on each argument that the target names. Without one it matches nothing, a negated
+    /// operator included.
+    fn args(&self, c: &Cond, t: &Target, a: &Args) -> Ans<Match> {
+        let (Some(q), Some(texts)) = (self.asked, self.texts) else {
+            return Ans::Unread;
+        };
+        let _own = OfArgs::new(self);
+        let cookies = a.of == Of::Cookies;
+        if !self.pay(STEP + texts.args_work(q, cookies)) {
+            return Ans::Unread;
+        }
+        let list = if cookies { texts.cookies(q) } else { texts.args(q) };
+        let least = if a.names { 0 } else { c.least() };
+        for x in list.all.iter().filter(|x| a.from(x)) {
+            if !self.pay(LOOK) {
+                return Ans::Unread;
+            }
+            if x.value.len() < least {
+                continue;
+            }
+            let len = list.name_len(x);
+            // a name is put together only where nothing cheaper settles it
+            let mut name = None;
+            if !a.key.iter().chain(&a.not).all(|k| k.cannot_be(list, x)) {
+                if !self.pay(ONE_NAME + len * (1 + (a.key.len() + a.not.len()) / 8)) {
+                    return Ans::Unread;
+                }
+                name = Some(list.name(x));
+            }
+            let is = |keys: &[Key]| name.as_ref().map_or(Some(false), |n| self.named_so(keys, n));
+            let (Some(named), Some(left_out)) = (is(&a.key), is(&a.not)) else {
+                return Ans::Unread;
+            };
+            if left_out || !(named || a.key.is_empty()) {
+                continue;
+            }
+            let name = || name.clone().unwrap_or_else(|| list.name(x));
+            let bytes = if a.names { name() } else { Cow::Borrowed(&x.value[..]) };
+            if a.names && !self.pay(len) {
+                return Ans::Unread;
+            }
+            match self.test(c, t, View { bytes, at: None, cut: false }, None) {
+                Ans::No => {}
+                Ans::Hit(m) => {
+                    let name = name();
+                    return Ans::Hit(Match { key: Some(name[..name.len().min(MAX_KEY)].to_vec()), ..m });
+                }
+                Ans::Unread => return Ans::Unread,
+            }
+        }
+        Ans::No
+    }
+
+    /// Whether a name is one of these; None: a pattern could not say.
+    fn named_so(&self, keys: &[Key], name: &[u8]) -> Option<bool> {
+        for k in keys {
+            let is = match k {
+                Key::Is(n) => n == name,
+                Key::Like(_, _, r) => {
+                    let share = self.rx.get() / RX_SHARE;
+                    let mut left = share;
+                    let found = r.find(name, false, &mut left);
+                    self.rx.set(self.rx.get() - (share - left));
+                    match found {
+                        Found::At(_) => true,
+                        Found::No => false,
+                        Found::Unread => return None,
+                    }
+                }
+            };
+            if is {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// The checks that read a request as it is.

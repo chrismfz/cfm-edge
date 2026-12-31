@@ -88,6 +88,8 @@ pub(crate) enum Need {
     Multipart,
     /// a client that is a proxy
     Proxy,
+    /// a body, and no POST ([`Asked::not_posted`])
+    NotPosted,
     /// all of one of these
     Any(Vec<Vec<Need>>),
 }
@@ -121,6 +123,7 @@ enum Kind {
     NotWhole,
     Multipart,
     Proxy,
+    NotPosted,
     Words,
     BlankOr,
     Long,
@@ -440,6 +443,7 @@ impl Gates {
             Need::NotWhole => push(Kind::NotWhole, 0, 0),
             Need::Multipart => push(Kind::Multipart, 0, 0),
             Need::Proxy => push(Kind::Proxy, 0, 0),
+            Need::NotPosted => push(Kind::NotPosted, 0, 0),
             Need::Any(_) => {} // above
         }
     }
@@ -643,6 +647,7 @@ impl Seen<'_> {
                 m
             }),
             Kind::Proxy => no_client(self.q).is_some(),
+            Kind::NotPosted => self.q.not_posted().is_some(),
             Kind::Words => self.within(usize::from(s.at)) & s.data != 0,
             Kind::BlankOr => {
                 let bit = 1 << (usize::from(s.at) - FIXED);

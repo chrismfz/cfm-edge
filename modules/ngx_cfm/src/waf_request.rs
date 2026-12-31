@@ -267,6 +267,7 @@ pub(crate) unsafe fn asked<T>(r: *mut ngx_http_request_t, q: *const In, f: impl 
             proxy: who & CLIENT_PROXY != 0,
             facts,
             headers: &hs,
+            ..Asked::default()
         })
     }
 }

@@ -8,11 +8,11 @@
 
 use std::cell::OnceCell;
 
+use crate::args;
 use crate::fields::Posted;
 use crate::magento::Call;
 use crate::req::Named;
 use crate::request::Asked;
-use crate::rules::first_header;
 use crate::tf::{find, json_doc, json_unescape_ascii, lua_normalize, lua_space, remove_sql_comments};
 
 /// How much of the path, and of the query, is read: CFM's `uri_scan_len` as it ships
@@ -66,6 +66,9 @@ pub(crate) struct Texts {
     named: OnceCell<Vec<Named>>,
     call: OnceCell<Option<Call>>,
     session: OnceCell<Option<&'static str>>,
+    /// the arguments one by one
+    args: OnceCell<args::List>,
+    cookies: OnceCell<args::List>,
 }
 
 enum Kept {
@@ -328,7 +331,7 @@ impl Text {
             Text::ArgsAll => Kept::Own(lua_normalize(up_to(query, q.args_read()))),
             Text::Body => Kept::Own(match up_to(q.the_body(), q.body_budget) {
                 // JSON by its type, or by how it opens
-                b if b.contains(&b'\\') && (is_json(q) || json_doc(b)) => lua_normalize(&json_unescape_ascii(b)),
+                b if b.contains(&b'\\') && (args::is_json(q) || json_doc(b)) => lua_normalize(&json_unescape_ascii(b)),
                 b => lua_normalize(b),
             }),
             Text::All => Kept::Own([texts.get(Text::ArgsAll, q), b"&", texts.get(Text::Body, q)].concat()),
@@ -354,11 +357,6 @@ impl Text {
     }
 }
 
-fn is_json(q: &Asked) -> bool {
-    let ct = first_header(q.headers, b"content-type");
-    ct.windows(4).any(|w| w.eq_ignore_ascii_case(b"json"))
-}
-
 impl Texts {
     /// Whether it is there already: then it costs nothing.
     fn made(&self, t: Text) -> bool {
@@ -380,6 +378,24 @@ impl Texts {
     /// How PHP reads the body ([`crate::req`] pays for it once).
     pub(crate) fn posted(&self, q: &Asked) -> &Posted {
         self.posted.get_or_init(|| Posted::of(q))
+    }
+
+    /// Every argument ([`crate::args`]).
+    pub(crate) fn args(&self, q: &Asked) -> &args::List {
+        self.args.get_or_init(|| args::of(q, self.posted(q)))
+    }
+
+    pub(crate) fn cookies(&self, q: &Asked) -> &args::List {
+        self.cookies.get_or_init(|| args::cookies(q.cookie.unwrap_or(b"")))
+    }
+
+    /// What either costs, once.
+    pub(crate) fn args_work(&self, q: &Asked, cookies: bool) -> usize {
+        match cookies {
+            true if self.cookies.get().is_none() => args::cookie_work(q.cookie.unwrap_or(b"")),
+            false if self.args.get().is_none() => args::work(q),
+            _ => 0,
+        }
     }
 
     pub(crate) fn has_posted(&self) -> bool {

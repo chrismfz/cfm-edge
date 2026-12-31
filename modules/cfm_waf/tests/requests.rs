@@ -1761,6 +1761,8 @@ fn long_lines() {
 /// has each of them run, are all answered, with a fifth of the budget left.
 #[test]
 fn the_budget() {
+    // the rules on arguments have their own (tests/heads.rs)
+    let all_said = |a: &cfm_waf::Answer| a.unread.iter().all(|id| [105, 10046, 10047, 10048].contains(id));
     let s = all_rules();
     // what each of them needs to run
     let all = "a=rocket_beacon&trp-edit-translation=1&action=rocket_beacon&action=trp_get_translations_regular&string_ids=&eval=___&sneeit_=&routestring=ajax/render/x&\
@@ -1811,11 +1813,11 @@ fn the_budget() {
                                 let a = s.ask(&q);
                                 let took = from.elapsed().as_micros();
                                 let what = || format!("{w:?} {ct} {method} {path:.30} login {login} json {json} query {}", query.len());
-                                assert!(a.unread.is_empty() && a.faults.is_empty(), "{}: {a:?}", what());
+                                assert!(all_said(&a) && a.faults.is_empty(), "{}: {a:?}", what());
                                 if took > slow.0 {
                                     slow = (took, what());
                                 }
-                                let done = |b: usize| s.ask_within(&q, b << 16).unread.is_empty();
+                                let done = |b: usize| all_said(&s.ask_within(&q, b << 16));
                                 let (mut no, mut yes) = (dear.0, cfm_waf::request::BUDGET >> 16);
                                 if done(no) {
                                     continue;

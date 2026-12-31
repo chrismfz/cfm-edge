@@ -20,13 +20,14 @@ use std::sync::OnceLock;
 
 const IDS: &[u32] = &[
     101, 102, 104, 201, 202, 301, 304, 307, 308, 312, 313, 321, 322, 328, 329, 330, 333, 337, 401, 402, 403, 404, 405, 410, 412, 413, 414, 415,
-    416, 417, 418, 419, 420, 426, 427, 428, 431, 434, 436, 437, 438, 439, 441, 444, 446, 447, 501, 502, 510, 511, 512, 530, 531, 604, 605, 607,
+    416, 417, 418, 419, 420, 426, 427, 428, 431, 434, 436, 437, 438, 439, 441, 444, 446, 447, 448, 501, 502, 510, 511, 512, 530, 531, 604, 605, 607,
     609, 613, 614, 701, 10011, 10018, 10020, 10028, 10032, 10033, 10034, 10036, 10039, 10041, 10042, 10045,
 ];
 const TAGS: &[&str] = &[
     "X", "", "SHELL", "SQL", "XSS", "BODY", "BUDGET", "PATH", "TOOL", "TOKEN", "OVERSIZE", "OVERSIZE_WP_LOGGED_IN", "PATH_CONFUSION", "CRLF_PATH", "OBFUSCATED_ffff",
     "UPLOAD_FNAME_PHP", "UPLOAD_PHP_TAG_CHANCE", "PAST_PHP_FILE", "PAST_PHP_SG_X_FILE", "AUTH_WP_LOGIN_HEAD", "AUTH_WP_XMLRPC_MULTICALL", "GARBLED_STOP_TRUNC",
     "SSRF_FTP", "JNDI:HDR:x", "UA_EMPTY+URI_ENV", "PROXY_HDR_SQLI_", "PROXY_HDR_SQLI_X", "CT_CHARSET_BYPASS", "PAGINATION_HOOK", "FILE_INFO_ELSEWHERE",
+    "DELETE",
 ];
 const MODES: [Mode; 6] = [Mode::Disabled, Mode::Logonly, Mode::Challenge, Mode::ChallengeV2, Mode::ChallengeClick, Mode::Block];
 
@@ -43,6 +44,9 @@ impl Host for Caller {
     }
     fn wider(&mut self) -> Vec<Hit> {
         std::mem::take(&mut self.wide)
+    }
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        self.wide.iter().cloned().partition(|h| h.offset % 2 == 0)
     }
     fn file_name(&mut self, _: u32, at: usize) -> Option<Vec<u8>> {
         [None, Some(b"a.php".to_vec()), Some(vec![0xc3, b'.', 0x80, b'\n']), Some(vec![b'.'; at % 90])][usize::from(self.bits >> 1 & 3)].clone()

@@ -122,6 +122,8 @@ pub(crate) enum Gate {
     Multipart,
     /// a client that is a proxy
     Proxy,
+    /// a body, and no POST
+    NotPosted,
     /// one of these methods, in capitals
     Methods(&'static [&'static str]),
     /// `field_gate_open` of one of these ([`Req::may_have`]); whether it is of a value
@@ -394,6 +396,7 @@ fn of_whole(name: &str) -> Option<Check> {
             &[("crawler", false), ("in_app", false), ("apps", false)],
         ),
         "proxy_no_client" => (|r, _| client::no_client(r.q), Gate::Proxy, &[]),
+        "other_method" => (|r, _| origin::other_method(r.q), Gate::NotPosted, &[]),
         "login_sent" => (
             |r, _| login::login(r),
             All(&[POST, At(Uri, &["login", "phpmyadmin", "/administrator/index.php", "/admin"])]),

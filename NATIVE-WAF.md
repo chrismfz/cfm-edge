@@ -730,8 +730,8 @@ field, a rule that uses it is not loaded:
   against PHP. A JSON body larger than the capture is `nr=`, never
   `malformed`: a block-editor save is often over 32 KB.
 - **`uri`, `query`, `cookie`:** in engine 7, for a rule on a request without its
-  body (`NATIVE-WAF-REQUEST.md`). **`args*`, a cookie by name:** by the
-  native reader (`fields.rs`).
+  body (`NATIVE-WAF-REQUEST.md`). **`args*`, a cookie by name:** in
+  engine 23.
 - **`sqli`, `xss`:** scorers, so named checks of phase 3's rules.
 - **`xml`, `weight`:** no rule asks for them.
 
@@ -1782,6 +1782,36 @@ verdict of engine 20's judge, with what that is for a client who has solved a ch
 number, times, limits, Jetpack's networks (`Node::set` in `src/judge.rs` has the names). `cfm_waf_decide_v1` answers with rule 614's hit
 (`WAF_UNREAD:ENGINE`) where it said -4. And a panic in what the rules on a request share costs that request, never the next: after three the worker
 ran no such rule any more, which was tolerable while the Lua stood behind them. A rule that panics by itself is still given up after three. No rule needs this engine.
+
+### Engine 23
+
+**The arguments one by one, by their names: the targets `args`, `args_get`, `args_post` and `cookies`** (`src/args.rs`), for rules of `phase: request`. A rule about one
+field of one plugin is data now, and ships with CFM alone:
+
+```json
+{"where": [{"t": "args", "key": ["re:^ppom\\[fields\\]\\[[^\\]]*\\]\\[[^\\]]*\\]\\[org\\]$"]}], "match": [{"op": "rx", "v": "[/\\\\]"}]}
+```
+
+- **`key`**: a name, `re:` and a pattern of names, or a list of these (at most 64); none: every argument. **`not`**: the same, of those to leave out.
+  **`part`**: `value` (what the operators read unless it says otherwise) or `name`.
+- **It is a list, as `field` and `file` are**: the operators must all hold on one argument, and where none has the name nothing matches, a negated operator included.
+- **A name is as PHP registers it, with its indexes** (`a[b][0]`; ` a.b` is `a_b`), a value decoded once. `tests/args.rs` holds both to a real PHP.
+- **`args_get`** is the query, **`args_post`** the fields of a POSTed form that are no files, and the values of a JSON body whatever the method: its type says `json`, and they
+  have the names that a form would give them (`{"a": [{"b": 1}]}` is `a[0][b]`). The reader refuses nothing: of a body cut short, or none that PHP would take, it gives what is there. A name
+  has at most 256 bytes and 32 parts; what stands deeper is read under the name of what is around it.
+- **`cookies`**: each cookie, by its name; `cookie` stays the header as it was sent.
+- What a rule can match at all (`src/gate.rs`) goes by the key alone where it has one, else by the words of its operators.
+
+CFM's rules 105, 10046, 10047 and 10048 use them.
+
+**Rule 448: a body that no POST sent.** Most rules on a body are for a POST's. The check `other_method` hits where another method has one, and CFM's judge then asks the rules on a
+request, and those on a body where all of it is there, as if a POST had sent it (`Asked::as_post`, `Host::as_post`), and records which would have hit: at `logonly`, and for no other
+use. CFM's Lua reads the bodies of all methods since; `cfm_waf_decide_v1` keeps that of a method other than POST, PUT and PATCH from every other
+rule (`Asked::apart`), which never had one there. So **an engine before 23 must not be given such a body**: its rules would act on it. CFM's package asks for the engine.
+
+**What it may cost.** The conditions on arguments have a budget of their own (`args::BUDGET`, 2 M), for all rules of a request together: a body or cookies made to cost them the most leave
+every other rule its answer. Where it is spent, the rules that still had to ask say nothing (`nr=`), which rule 614 makes a hit of once one of them acts. The other rules' went from 20 to 21 M
+(`tests/heads.rs`, `the_budget`: the dearest request made against them needs 16.9 M).
 
 ## What other WAFs have, and what we take (2026-12-21)
 

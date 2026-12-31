@@ -211,6 +211,9 @@ pub trait Host {
     fn over(&mut self, id: u32, kind: &str) -> bool;
     /// The hits in more of the body than the rules read, if there is more.
     fn wider(&mut self) -> Vec<Hit>;
+    /// What the rules say of the body of a request that is no POST, as if it were one's: the hits of those on
+    /// a request, and of those on a body ([`Asked::as_post`]).
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>);
     /// The name of the file that a rule's hit is in, at this byte of the body.
     fn file_name(&mut self, id: u32, at: usize) -> Option<Vec<u8>>;
     /// The upload is WordPress's own media library's.
@@ -372,6 +375,8 @@ const HIDES: [u32; 6] = [431, 434, 436, 437, 438, 439];
 /// The rules on a body that an installer's page does not switch off.
 const ON_INSTALLER: [u32; 5] = [405, 412, 416, 437, 438];
 const UNANSWERED: u32 = 614;
+/// Rules that count, whose hit alone says nothing.
+const COUNTS: [u32; 3] = [501, 502, 512];
 /// The rules that also go by what was found past the part that the others read.
 const READ_FURTHER: [u32; 6] = [426, 427, 428, 441, 442, 443];
 
@@ -589,7 +594,6 @@ impl Judge {
     /// not get through by it. It is 614's hit, a rule that bans nobody by itself, and none of the rules that hit
     /// is named: which of them it was is what could not be said.
     pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
-        const COUNTS: [u32; 3] = [501, 502, 512];
         let after = after.safe();
         let mut nobody = Nobody;
         let mut run = self.run(case, &mut nobody);
@@ -677,6 +681,10 @@ impl Host for Nobody {
 
     fn wider(&mut self) -> Vec<Hit> {
         Vec::new()
+    }
+
+    fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
+        Default::default()
     }
 
     fn file_name(&mut self, _: u32, _: usize) -> Option<Vec<u8>> {
@@ -1228,6 +1236,7 @@ impl Run<'_, '_> {
             426 => return self.whole_file(),
             427 | 428 | 441..=443 => return self.whole_body(id),
             444 => return self.hidden(),
+            448 => return self.other_method(),
             614 => return self.unanswered(),
             _ => {}
         }
@@ -1629,6 +1638,34 @@ impl Run<'_, '_> {
             let word = format!("WIDE:{}", join(&ids));
             let reason = [&b"WAF_PADDED:"[..], word.as_bytes()].concat();
             self.record(id, Mode::Logonly, self.case.node.default_ttl, word.as_bytes(), reason);
+        }
+        false
+    }
+
+    /// The body of a request that is no POST, asked about as if it were one's. For the log: which rules it
+    /// would meet. A rule that has said something of the request already is not named again.
+    fn other_method(&mut self) -> bool {
+        const ID: u32 = 448;
+        if self.top == Mode::Block || self.case.critical_only || self.off(ID) || self.skipped(ID) {
+            return false;
+        }
+        let Some((tag, len)) = self.request(ID).map(|h| (h.tag.clone(), h.number)) else {
+            return false;
+        };
+        let (request, body) = self.host.as_post();
+        let mut found: Vec<(u32, String)> = request.iter().filter(|h| self.word(h).is_some()).map(|h| (h.id, h.tag.clone())).collect();
+        found.extend(body.into_iter().map(|h| (h.id, h.tag)));
+        found.sort_unstable();
+        found.dedup_by_key(|f| f.0);
+        found.retain(|(id, _)| {
+            let says = *id != UNANSWERED && *id != ID && !COUNTS.contains(id);
+            says && self.request(*id).is_none() && self.near(*id).is_none() && !self.off(*id) && !self.skipped(*id)
+        });
+        if !found.is_empty() {
+            let tags: Vec<String> = found.iter().take(16).map(|(id, t)| format!("{id}:{t}")).collect();
+            self.log(ID, format!("method={tag} as_post={} len={len}", tags.join(",")));
+            let ids: Vec<u32> = found.iter().take(8).map(|f| f.0).collect();
+            self.plain(ID, self.mode(ID), format!("{tag}:{}", join(&ids)).as_bytes());
         }
         false
     }

@@ -1,0 +1,1 @@
+{"id": 448, "name": "rule_body_other_method", "mode": "logonly", "description": "The body of a request that is no POST, asked about as if it were one's: the tag says the method and the rules it would meet", "rev": 1, "tag": "OTHER", "tags": ["WAF_BODY_METHOD"], "engine_min": 23, "phase": "request", "where": [{"t": "request"}], "match": [{"op": "check", "v": "other_method"}]}

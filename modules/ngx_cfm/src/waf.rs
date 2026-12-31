@@ -176,10 +176,18 @@ impl Capture {
     /// # Safety
     /// `r` is a live main request.
     pub unsafe fn new(set: &'static RuleSet, r: *mut ngx_http_request_t) -> Capture {
-        // SAFETY: the request's method and headers, alive with it
-        let (method, hs, ct) = unsafe {
+        // SAFETY: as above
+        unsafe { Capture::of(set, r, str_of(&(*r).method_name)) }
+    }
+
+    /// The same, as if the request had this method.
+    ///
+    /// # Safety
+    /// `r` is a live main request.
+    pub unsafe fn of(set: &'static RuleSet, r: *mut ngx_http_request_t, method: &[u8]) -> Capture {
+        // SAFETY: the request's headers, alive with it
+        let (hs, ct) = unsafe {
             (
-                str_of(&(*r).method_name),
                 headers(r),
                 crate::content_type((*r).headers_in.content_type).into_owned(),
             )
@@ -257,6 +265,15 @@ impl Capture {
     /// # Safety
     /// `r` is a live main request.
     pub unsafe fn line(&self, set: &RuleSet, r: *mut ngx_http_request_t) -> Vec<u8> {
+        // SAFETY: as above
+        unsafe { self.line_of(set, r, str_of(&(*r).method_name)) }
+    }
+
+    /// The same, as if the request had this method.
+    ///
+    /// # Safety
+    /// `r` is a live main request.
+    pub unsafe fn line_of(&self, set: &RuleSet, r: *mut ngx_http_request_t, method: &[u8]) -> Vec<u8> {
         let parts: Vec<Part> = match &self.read {
             Read::Parts(v, _) => v
                 .iter()
@@ -273,9 +290,8 @@ impl Capture {
             _ => Vec::new(),
         };
         // SAFETY: as above
-        let (method, hs, ct) = unsafe {
+        let (hs, ct) = unsafe {
             (
-                str_of(&(*r).method_name),
                 headers(r),
                 crate::content_type((*r).headers_in.content_type),
             )
