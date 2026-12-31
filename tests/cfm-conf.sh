@@ -986,7 +986,7 @@ EOF
         curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" "${@:5}" "$2/$4" \
             | tr -d '\r' | grep -viE '^(date:|$)' | sed "s/^HTTP.*\([0-9][0-9][0-9]\).*/\1/; s/$1\.example/H.example/g" | sort | paste -sd'|' || true
     }
-    ak_all=0; ak_bad=0
+    ak_all=0; ak_bad=0; ak_lines="$(wc -l <"$R/logs/access.log")"
     while read -r ak_who ak_path ak_more; do
         for u in http 9080 https 9043; do
             case $u in http | https) ak_s=$u; continue ;; esac
@@ -1019,7 +1019,7 @@ EOF
 203.0.113.31 p?cfm_nc=1&z=2
 EOF
     # and the log has the same of each
-    ak_log() { grep -aF " host=$1.example.com " "$R/logs/access.log" | grep -aoE " (method|uri|status|up|pass|mwhy|sch|xfp_out|ucache)=(\"[^\"]*\"|[^ ]*)" | paste -sd' ' | sed 's/  method=/\n method=/g' | LC_ALL=C sort; }
+    ak_log() { tail -n "+$((ak_lines + 1))" "$R/logs/access.log" | grep -aF " host=$1.example.com " | grep -aoE " (method|uri|status|up|pass|mwhy|sch|xfp_out|ucache)=(\"[^\"]*\"|[^ ]*)" | paste -sd' ' | sed 's/  method=/\n method=/g' | LC_ALL=C sort; }
     sleep 0.3; ak_log off >"$R/ak.loff"; ak_log all >"$R/ak.lall"
     check "the daemon asked: the log has the same of them, by cfm.lua and by cfm-edge from the first step to the last ($(wc -l <"$R/ak.loff") lines)" \
         bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 36 ]' _ "$R/ak.loff" "$R/ak.lall"
