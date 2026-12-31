@@ -1018,6 +1018,130 @@ EOF
     fi
 fi
 
+# A POST through a challenge (cfm_post, NATIVE-FLOW.md step 4), through CFM's real configuration, by three hosts: cfm.lua alone, compared
+# with cfm-edge, and cfm-edge itself. The stand-in for the daemon challenges whoever has not solved it (the user agent says so), and an
+# origin writes down what reaches it: the POST as it was sent.
+if grep -qE '^[[:space:]]*cfm_post[[:space:]]' "$R/conf/nginx.conf"; then
+    ps_live=/var/run/cfm/cfm_nginx.sock
+    if [ -e "$ps_live" ]; then bad "a POST through a challenge: $ps_live is there: a live node?"; else
+    ps_tok="the-challenged-post-check-of-this-run-only-0123456789"
+    printf 'return "%s"\n' "$ps_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-post.conf"
+    mkdir -p "$R/psd/logs" "$(dirname "$ps_live")"
+    cat >"$R/psd/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/psd/nginx.pid;
+error_log $R/psd/logs/error.log;
+events {}
+http {
+    log_format o escape=none '\$host|\$request_method \$request_uri|\$content_type|\$content_length|\$request_body';
+    access_log off;
+    client_body_buffer_size 1m;
+    client_max_body_size 8m;
+    map \$arg_ua \$said {
+        default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}';
+        "~unsolved" '{"clrrv":0,"ip_action":"allow","vhost_action":"challenge"}';
+    }
+    server {
+        listen unix:$ps_live;
+        location = /nginx/decision { default_type application/json; return 200 \$said; }
+        location / { return 200 '{}'; }
+    }
+    server {
+        listen 127.0.0.1:80;
+        listen 127.0.0.1:443 ssl;
+        ssl_certificate $R/lib/certs/selfsigned/fullchain.pem;
+        ssl_certificate_key $R/lib/certs/selfsigned/privkey.pem;
+        access_log $R/psd/logs/o.log o;
+        location / { proxy_set_header Content-Type \$content_type; proxy_pass http://127.0.0.1:8398; }
+    }
+    server { listen 127.0.0.1:8398; location / { return 200 "the site\n"; } }
+}
+EOF
+    if "$BIN" -p "$R/psd/" -c "$R/psd/nginx.conf" 2>"$R/psd/start.log"; then
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    ps_st() { curl -s -m 5 -H "X-CFM-Token: $ps_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"post":{[^}]*}' || true; }
+    ps_n() { grep -oE "\"$2\":[0-9]+" <<<"$1" | cut -d: -f2 || true; }
+    sleep 11    # each worker's Lua keeps the token before this one for up to 10 s
+    ps_ask() { # host, scheme://host:port/path, client, user agent, more
+        curl -sk --max-time 8 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" -A "$4" "${@:5}" "$2" || true
+    }
+    head -c 300000 /dev/zero | tr '\0' 'z' >"$R/psd/large"
+    : >"$R/psd/logs/o.log"; ps_bad=0; ps_all=0
+    while IFS='|' read -r ps_path ps_type ps_data; do
+        for u in http:9080 https:9043; do
+            for h in off cmp on; do
+                b="${u%:*}://$h.example.com:${u#*:}"; ps_all=$((ps_all + 1))
+                # 303 to the challenge, which has the address to go on to, and in it the token
+                l="$(ps_ask $h.example.com "$b$ps_path" 203.0.113.61 unsolved -o /dev/null -w '%{http_code} %{redirect_url}' -H "Content-Type: $ps_type" --data-binary "$ps_data")"
+                n="$(sed -n 's/^303 .*[?]next=//p' <<<"$l")"; n="$(printf '%b' "${n//%/\\x}")"
+                t="$(grep -oE 'cfm_rt=[0-9a-z]+$' <<<"$n" | cut -d= -f2 || true)"
+                case "$h:${#t}" in off:32 | cmp:32 | on:38) ;; *) ps_bad=$((ps_bad + 1)); echo "        $h $ps_path: no token: $l" ;; esac
+                # somebody else has it first, and gets the page
+                ps_ask $h.example.com "$b$n" 203.0.113.62 solved -g --path-as-is -o /dev/null
+                got="$(ps_ask $h.example.com "$b$n" 203.0.113.61 solved -g --path-as-is)"
+                [ "$got" = "the site" ] || { ps_bad=$((ps_bad + 1)); echo "        $h $ps_path: [$got]"; }
+                # once
+                ps_ask $h.example.com "$b$n" 203.0.113.61 solved -g --path-as-is -o /dev/null
+            done
+        done
+    done <<EOF
+/contact.php|application/x-www-form-urlencoded|name=a&text=%CE%B1+b
+/contact|application/json|{"a":[1,2],"b":"x y"}
+/f/%CE%B1%CE%B2.php?x=1&y=%20z|text/plain; charset=UTF-8|abc
+/ticket/reply?id=5&id=6|multipart/form-data; boundary=XX|@$R/psd/large
+/save?cfm_nc=7&b=2|application/x-www-form-urlencoded|a=1
+EOF
+    sleep 0.3
+    ps_o() { grep -aE "^$1\.example\.com\|" "$R/psd/logs/o.log" | sed -E "s/^$1\.example/H.example/; s/cfm_rt=[0-9a-z]+/cfm_rt=TOKEN/" | LC_ALL=C sort; }
+    for h in off cmp on; do ps_o $h >"$R/ps.$h"; done
+    ps_posts() { grep -acE '^H\.example\.com\|POST ' "$1" || true; }
+    ps_now="$(ps_st)"; echo "  ${ps_now:-no post}"
+    check "a POST through a challenge: kept, and the site's page after it ($ps_all by three hosts, $ps_bad not)" test "$ps_bad" = 0 -a "$ps_all" = 30
+    check "a POST through a challenge: once each, to its owner ($(ps_posts "$R/ps.off") by cfm.lua, $(ps_posts "$R/ps.on") by cfm-edge)" \
+        test "$(ps_posts "$R/ps.off")" = 10 -a "$(ps_posts "$R/ps.cmp")" = 10 -a "$(ps_posts "$R/ps.on")" = 10
+    # what the site gets from cfm-edge is what was sent (cfm.lua: nginx's own spelling of the path; cfm_nc has left both)
+    ps_sent() { grep -aF -- "$1" "$R/ps.on" | grep -c '^H' || true; }
+    check "a POST through a challenge: byte for byte what was sent" test \
+        "$(ps_sent '|POST /contact.php|application/x-www-form-urlencoded|20|name=a&text=%CE%B1+b')" = 2 -a \
+        "$(ps_sent '|POST /contact|application/json|21|{"a":[1,2],"b":"x y"}')" = 2 -a \
+        "$(ps_sent '|POST /f/%CE%B1%CE%B2.php?x=1&y=%20z|text/plain; charset=UTF-8|3|abc')" = 2 -a \
+        "$(ps_sent '|POST /ticket/reply?id=5&id=6|multipart/form-data; boundary=XX|300000|zzz')" = 2 -a \
+        "$(ps_sent '|POST /save?b=2|application/x-www-form-urlencoded|3|a=1')" = 2
+    cut -c1-160 "$R/ps.on" | grep -a '|POST ' | uniq | sed 's/^/        /'
+    check "a POST through a challenge: the same by all three" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(cat "$1")" = "$(cat "$3")" ]' _ "$R/ps.off" "$R/ps.cmp" "$R/ps.on"
+    [ "$(cat "$R/ps.off")" = "$(cat "$R/ps.on")" ] || LC_ALL=C sort "$R/ps.off" "$R/ps.on" | uniq -u | cut -c1-200 | head -8 | sed 's/^/        /'
+    check "a POST through a challenge: the comparison finds no difference" \
+        test "$(ps_n "$ps_now" same)" = 10 -a "$(ps_n "$ps_now" differ)" = 0 -a "$(ps_n "$ps_now" failed)" = 0 -a "$(ps_n "$ps_now" back)" = 10 -a "$(ps_n "$ps_now" waiting)" = 0
+    # the WAF reads what comes back as if it had been sent just now: what it challenged is refused, for this client has no clearance
+    ps_waf=""
+    for h in off on; do
+        l="$(ps_ask $h.example.com "http://$h.example.com:9080/w.php" 203.0.113.61 solved -o /dev/null -w '%{http_code} %{redirect_url}' --data-binary 'q=<script>alert(1)</script>')"
+        n="$(sed -n 's/^303 .*[?]next=//p' <<<"$l")"
+        ps_waf="$ps_waf ${l%% *}"
+        [ -z "$n" ] || ps_waf="$ps_waf $(ps_ask $h.example.com "http://$h.example.com:9080$(printf '%b' "${n//%/\\x}")" 203.0.113.61 solved -g -o /dev/null -w '%{http_code}')"
+    done
+    check "a POST through a challenge: the WAF reads it again when it comes back ($ps_waf)" test "$ps_waf" = " 303 403 303 403"
+    # a line end in the path stays one in the address, whatever the GET that comes for it looks like
+    ps_cut='/x%20HTTP/1.1%0d%0aHost:%20b%0d%0a%0d%0aGET%20/smuggled%20HTTP/1.1%0d%0aX:%20z'
+    for h in off on; do
+        for g in '/a?cfm_nc=1&' "$ps_cut?cfm_nc=1&" "$ps_cut?" ABSOLUTE; do
+            n="$(ps_ask $h.example.com "http://$h.example.com:9080$ps_cut?cfm_nc=2" 203.0.113.61 unsolved -g --path-as-is -o /dev/null -w '%{redirect_url}' -H 'Content-Type: text/plain' --data-binary cut)"
+            t="$(sed -E 's/.*cfm_rt%3D([0-9a-z]+)$/\1/' <<<"$n")"
+            if [ "$g" = ABSOLUTE ]; then
+                ps_ask $h.example.com "http://$h.example.com:9080/" 203.0.113.61 solved --request-target "http://$h.example.com?cfm_rt=$t" -o /dev/null
+            else ps_ask $h.example.com "http://$h.example.com:9080${g}cfm_rt=$t" 203.0.113.61 solved -g --path-as-is -o /dev/null; fi
+        done
+    done
+    sleep 0.3
+    check "a POST through a challenge: no line end in an address reaches the site as one ($(grep -ac '|cut$' "$R/psd/logs/o.log" || true) came back)" \
+        bash -c 'grep -aq "^on.example.com|POST /x%20HTTP/1.1%0.*|cut$" "$1" && ! grep -aqE "smuggled HTTP|^[a-z.]+\|GET /smuggled" "$1"' _ "$R/psd/logs/o.log"
+    "$BIN" -p "$R/psd/" -c "$R/psd/nginx.conf" -s stop; sleep 0.5
+    else bad "a POST through a challenge: no daemon and origin: $(head -3 "$R/psd/start.log")"; fi
+    rm -f "$ps_live" "$R/conf/cfm-post.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    fi
+fi
+
 # The Site Cache with cfm-edge's own rules deciding, through CFM's real configuration: the
 # Lua has no policy of its own (nor, in a CFM from before S5, a daemon to give it one), so what is stored is
 # cfm-edge's doing. An origin whose every answer is another one shows what came from a copy.

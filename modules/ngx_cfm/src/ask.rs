@@ -213,7 +213,7 @@ fn locked<T>(f: impl FnOnce(&mut Breaker, &mut [Place]) -> T) -> Option<T> {
 }
 
 /// nginx's clock, of all workers alike.
-fn ms() -> u64 {
+pub(crate) fn ms() -> u64 {
     // SAFETY: nginx's cached time, written by this thread
     unsafe { ptr::addr_of!(ngx_current_msec).read() as u64 }
 }
