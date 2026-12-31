@@ -304,6 +304,20 @@ EOF
     elif [ -f "$CFM/configs/lua/cfm_waf_excluded.lua" ]; then
         bad "ngx_cfm: CFM's Lua asks cfm-edge what is excluded, and its config has no cfm_waf_excludes line"
     fi
+    # The sites that offer HTTP/3 (NATIVE-FLOW.md, "Step 6"); a CFM from before it has a Lua for them (cfm_h3_config.lua).
+    H3=""
+    if grep -qE "^[[:space:]]*cfm_http3[[:space:]]+$R/lib/http3\.policy[[:space:]]+spare=$R/spare/http3\.policy([[:space:]]|;)" "$R/conf/nginx.conf"; then
+        H3=1
+        h3_put() {   # <content number> <rows>
+            local about; about="$1 $(date +%s)"
+            printf 'CFMHTTP31 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$2" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$2" >"$R/lib/http3.new"
+            chmod 0644 "$R/lib/http3.new"; mv "$R/lib/http3.new" "$R/lib/http3.policy"
+        }
+        h3_put 1 $'h example.com\nh *.h3.example.com\nend 2'
+        ok "ngx_cfm: the sites with HTTP/3 are in place"
+    elif [ ! -f "$CFM/configs/lua/cfm_h3_config.lua" ]; then
+        bad "ngx_cfm: CFM has no Lua for HTTP/3's header, and its config no cfm_http3 line that this test knows"
+    fi
 fi
 if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -t 2>"$R/t.out"; then ok "-t on the real CFM config"; else
     bad "-t on the real CFM config"; cat "$R/t.out"; exit 1; fi
@@ -546,6 +560,24 @@ if [ -n "${WAF_RULES:-}" ]; then
         fi
         check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
     fi
+fi
+
+if [ -n "${H3:-}" ]; then
+    # Every answer of the HTTPS server says it for a host on the list, whoever gave it; the others none, and none over HTTP.
+    h3_ask() {   # <host> <path> [scheme and port]: an answer, and the headers of its name
+        local at="${3:-https 9043}"
+        curl -sk -o /dev/null -D - --max-time 10 --resolve "$1:${at#* }:127.0.0.1" "${at% *}://$1:${at#* }$2" | tr -d '\r' \
+            | sed -nE '1s/^HTTP.* [1-5][0-9]{2} ?.*/answered/p; s/^[Aa]lt-[Ss]vc:/alt-svc:/p' | tr '\n' '|' || true
+    }
+    h3_says='answered|alt-svc: h3=":443"; ma=300|'
+    for _ in $(seq 40); do [ "$(h3_ask example.com /)" != "$h3_says" ] || break; sleep 0.25; done
+    h3_got=""; for u in / /a.css /__cfm_challenge /__cfm_nothing /cfm-admin; do h3_got="$h3_got$(h3_ask example.com "$u")"; done
+    check "HTTP/3: each answer of a site on the list offers it, once ($h3_got)" test "$h3_got" = "$h3_says$h3_says$h3_says$h3_says$h3_says"
+    check "HTTP/3: and one below a *." test "$(h3_ask a.h3.example.com /)" = "$h3_says"
+    h3_got="$(h3_ask www.example.com /)$(h3_ask h3.example.com /)$(h3_ask example.com / "http 9080")"
+    check "HTTP/3: no other host, and not over HTTP ($h3_got)" test "$h3_got" = "answered|answered|answered|"
+    h3_put 2 "end 0"; sleep 2.5
+    check "HTTP/3: taken back" test "$(h3_ask example.com /)" = "answered|"
 fi
 
 if [ -n "${WX:-}" ]; then
@@ -910,6 +942,120 @@ EOF
         test "$(fr_n "$fr_now" front_failed)" = 0 -a "$(fr_n "$fr_now" none)" = 0 -a "$(fr_n "$fr_now" bans)" = 6 -a "$(fr_n "$fr_now" passed)" -ge 16 -a "$(fr_n "$fr_now" went_on)" -ge 15 -a "$(fr_n "$fr_now" ua)" = 4
     check "first steps: a crawler of a site under lockdown is not let through ($fr_held)" test "$(fr_ask locked.example.com http://locked.example.com:9080 203.0.113.11 p)" = "$fr_held"
     rm -f "$R/conf/cfm-flow.conf" "$R/lib/lua/cfm_bridge_token.lua" "$R/lib/edge-tables.bin"
+fi
+
+# The daemon asked (cfm_ask, NATIVE-FLOW.md step 3), through CFM's real configuration, by three hosts: cfm_decision.lua alone, compared
+# with cfm-edge, and cfm-edge itself. A stand-in for the daemon answers by the path, and writes down what it was asked: the same,
+# byte for byte, but for the host's name.
+if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
+    ak_live=/var/run/cfm/cfm_nginx.sock
+    if [ -e "$ak_live" ]; then bad "the daemon asked: $ak_live is there: a live node?"; else
+    ak_tok="the-daemon-asked-check-of-this-run-only-0123456789"
+    printf 'return "%s"\n' "$ak_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
+    printf '%s\n' "off.example.com off;" "on.example.com on;" >"$R/conf/cfm-ask.conf"
+    mkdir -p "$R/akd/logs" "$(dirname "$ak_live")" "$R/spare"; chmod 0755 "$R/spare"
+    cat >"$R/akd/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/akd/nginx.pid;
+error_log $R/akd/logs/error.log;
+events {}
+http {
+    log_format q '\$request_uri \$http_x_cfm_token';
+    access_log $R/akd/logs/q.log q;
+    map \$arg_uri \$said {
+        default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}';
+        "~^%2Fblock" '{"clrrv":0,"ip_action":"block","vhost_action":"allow"}';
+        "~^%2Fchallenge" '{"clrrv":0,"ip_action":"allow","vhost_action":"challenge"}';
+        "~^%2Frule" '{"clrrv":0,"ip_action":"allow","vhost_action":"allow","rule_action":"block","rule_id":"r1"}';
+        "~^%2Fbroken" '{"ip_action":';
+    }
+    server {
+        listen unix:$ak_live;
+        listen unix:$R/spare/cfm_nginx.sock;
+        location = /nginx/decision { if (\$arg_uri ~ "^%2Ferror") { return 500 "no"; } default_type application/json; return 200 \$said; }
+        location / { access_log off; return 200 '{}'; }
+    }
+}
+EOF
+    "$BIN" -p "$R/akd/" -c "$R/akd/nginx.conf"
+    # A client without an address, on a socket: the only one here that does not come through the trusted proxy and is not left alone
+    # as this machine's. What is asked of it has its handshake.
+    cp "$R/conf/nginx.conf" "$R/ak.conf"
+    sed -i "0,/^        listen 9043 ssl;/s##        listen 9043 ssl;\n        listen unix:$R/spare/direct.sock ssl;#" "$R/conf/nginx.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    ak_st() { curl -s -m 5 -H "X-CFM-Token: $ak_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"ask":{[^}]*}' || true; }
+    ak_n() { grep -oE "\"$2\":[0-9]+" <<<"$1" | cut -d: -f2 || true; }
+    # each worker's Lua keeps the token before this one, or that there was none, for up to 10 s
+    sleep 11
+    ak_before="$(ak_st)"
+    : >"$R/akd/logs/q.log"
+    ak_ask() {
+        curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $3" "${@:5}" "$2/$4" \
+            | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-|cache-control:)' | sed 's/^HTTP.*\([0-9][0-9][0-9]\).*/\1/' | sort | paste -sd'|' || true
+    }
+    ak_all=0; ak_bad=0
+    while read -r ak_who ak_path ak_more; do
+        for u in http 9080 https 9043; do
+            case $u in http | https) ak_s=$u; continue ;; esac
+            ak_got=()
+            for h in off cmp on; do ak_got+=("$(eval "ak_ask $h.example.com $ak_s://$h.example.com:$u '$ak_who' '$ak_path' $ak_more")"); done
+            ak_all=$((ak_all + 1))
+            if [ -z "${ak_got[0]}" ] || [ "${ak_got[0]}" != "${ak_got[1]}" ] || [ "${ak_got[0]}" != "${ak_got[2]}" ]; then
+                ak_bad=$((ak_bad + 1)); echo "        $ak_who /$ak_path $ak_more ($u): Lua [${ak_got[0]}] compared [${ak_got[1]}] cfm-edge [${ak_got[2]}]"
+            fi
+        done
+    done <<'EOF'
+203.0.113.31 p
+203.0.113.31 p
+203.0.113.31 p?a=1&b=%20c&d
+203.0.113.31 a%20b/%CE%B1%CE%B2.php?x='y'
+203.0.113.31 %70lain
+203.0.113.31 robots.txt
+203.0.113.31 x/a.css.php
+203.0.113.31 p -d a=1
+203.0.113.31 p -X PROPFIND
+203.0.113.31 p?ua=1 -A "Mozilla/5.0 (X11; (nested) é) \"q\" 100% +a"
+203.0.113.31 p?ua=2 -H User-Agent:
+203.0.113.31 block
+203.0.113.31 challenge
+203.0.113.31 rule
+203.0.113.31 broken
+203.0.113.31 error
+94.64.9.9 p
+2001:db8:5::1 p
+203.0.113.31 p?cfm_nc=1&z=2
+EOF
+    ak_tls=""
+    for v in --http1.1 --http2 "--tls-max 1.2"; do for h in off cmp on; do
+        # shellcheck disable=SC2086
+        ak_tls="$ak_tls $(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 $v --unix-socket "$R/spare/direct.sock" "https://$h.example.com/direct${v//[^a-z0-9]/}" || true)"
+    done; done
+    # (500: there is no address to go on to; one that is refused before the question would have a 403)
+    check "the daemon asked: clients that come by themselves ($ak_tls)" test "$ak_tls" = " 500 500 500 500 500 500 500 500 500"
+    ak_now="$(ak_st)"
+    echo "  ${ak_now:-no ask}"
+    check "the daemon asked: by cfm.lua, compared, and by cfm-edge the answers do the same ($ak_all requests, $ak_bad differ)" test "$ak_bad" = 0 -a "$ak_all" = 38
+    sleep 0.3
+    # (how long a connection's handshake took is each one's own)
+    ak_q() { grep -F "host=$1.example.com&" "$R/akd/logs/q.log" | sed -E "s/host=$1\.example/host=H.example/; s/&rtt=[0-9]+%2F-%2F-%2F-&/\&rtt=MEASURED\&/" | LC_ALL=C sort; }
+    ak_q off >"$R/ak.off"; ak_q on >"$R/ak.on"
+    check "the daemon asked: the same questions, with the token ($(wc -l <"$R/ak.off") by the Lua, $(wc -l <"$R/ak.on") by cfm-edge)" \
+        bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 30 ] && [ "$(grep -c "&fp=1%7CTLSv1\.[23]%7C.*%7Ct1[23]d.*&rtt=MEASURED&" "$1")" = 3 ] && ! grep -qv " $3$" "$1"' _ "$R/ak.off" "$R/ak.on" "$ak_tok"
+    # (the EL images have no diff)
+    [ "$(cat "$R/ak.off")" = "$(cat "$R/ak.on")" ] || LC_ALL=C sort "$R/ak.off" "$R/ak.on" | uniq -u | head -6 | cut -c1-2000 | sed 's/^/        /'
+    check "the daemon asked: the comparison finds no difference" \
+        test "$(ak_n "$ak_now" differ)" = 0 -a "$(ak_n "$ak_now" failed)" = 0 -a "$(ak_n "$ak_now" same)" -ge "$(($(ak_n "$ak_before" same) + 28))"
+    check "the daemon asked: answers are kept ($(ak_n "$ak_now" copies))" test "$(ak_n "$ak_now" copies)" -ge 2
+    # it goes away: everybody passes, as by the Lua, and nobody waits long
+    "$BIN" -p "$R/akd/" -c "$R/akd/nginx.conf" -s stop; sleep 0.5; rm -f "$ak_live" "$R/spare/cfm_nginx.sock"
+    ak_gone=""; for i in 1 2 3 4 5; do ak_gone="$ak_gone $(ak_ask on.example.com http://on.example.com:9080 203.0.113.32 "gone$i")"; done
+    ak_lua="$(ak_ask off.example.com http://off.example.com:9080 203.0.113.32 gone)"
+    ak_now="$(ak_st)"
+    check "the daemon asked: it is away, and is left alone after three ($ak_gone)" \
+        test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
+    cp "$R/ak.conf" "$R/conf/nginx.conf"
+    rm -f "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
+    fi
 fi
 
 # The Site Cache with cfm-edge's own rules deciding, through CFM's real configuration: the

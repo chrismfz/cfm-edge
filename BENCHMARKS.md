@@ -715,3 +715,18 @@ with the 142 before them. The CPU of the whole check:
 
 What costs is a query or a body longer than its texts are read: there the rules on arguments cannot be left out unasked. Made to cost the most, they add up to 4 ms to a request
 (`args::BUDGET`), and as much again where rule 448 asks twice; a first version without that budget added 11 to 24. Not shown: engine 22 against 23 with the same rules.
+
+## 2026-12-31: asking the daemon, by cfm-edge itself (`cfm_ask`, NATIVE-FLOW.md step 3)
+
+`make bench-flow`, 4 cores, one worker; "before" is CFM's main of the day on the same cfm-edge, whose Lua asks. CPU a request, first quartile of 24
+batches of 60. Two or three runs each where a range is given:
+
+| Request | cfm-edge asks (`on`) | `compare` | with step 2 `on` too |
+|---|---:|---:|---:|
+| page, the daemon asked, TLS (1,550 µs) | 0 % | +4 % | -2 % |
+| page, the daemon's answer kept, TLS (1,430 to 1,520 µs) | +1 to +3 % | -3 % | 0 % |
+| page, refused by the daemon (480 to 550 µs) | -4 % | -1 % | -13 % |
+| form, 2 KB, TLS (1,670 to 1,790 µs) | 0 to +5 % | - | - |
+
+No gain, and no loss beyond the noise, whose size the form shows: +5, +2 and 0 % in three runs of the same. The time until the answer did not change either. What
+a kept answer costs was then cut a little (the parts of the question that are not in its key are no longer read for it), after these runs.

@@ -11,6 +11,7 @@
 #
 # ONLY='static;page'  only the requests with one of these in their name
 # FRONT=compare|off    who takes the first steps in the first checkout (cfm_flow front; default: on, cfm-edge itself)
+# ASK=compare|off      who asks the daemon there (cfm_ask; default: on, cfm-edge itself)
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -80,12 +81,13 @@ edge() {
     echo 'cfm_body on;' >"$r/conf/cfm-body.conf"
     : >"$r/conf/cfm-panel-listeners.conf"
     [ "$1" != now ] || echo "\"~.\" ${FRONT:-on};" >"$r/conf/cfm-flow.conf"
+    [ "$1" != now ] || echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"
     echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
     python3 -I "$HERE/flow-speed.py" files "$cfm/scripts/tests/fixtures/edge_tables.bin" "$r/lib"
     cp "$T/waf-excludes.policy" "$r/lib/"
-    local paths=(-e "s#/var/run/cfm/cfm_nginx.sock#$T/daemon.sock#g" -e "s#/var/lib/cfm/#$r/lib/#g" -e "s#/run/cfm/#$r/run/#g")
+    local paths=(-e "s#/var/run/cfm/cfm_nginx.sock#$T/daemon.sock#g" -e "s#/var/lib/cfm/#$r/lib/#g" -e "s#/run/cfm/cfm_nginx.sock#$T/daemon.sock#g" -e "s#/run/cfm/#$r/run/#g")
     sed -i "${paths[@]}" "$r"/lib/lua/*.lua
     sed "${paths[@]}" -e "s#/etc/cfm-edge/#$r/conf/#g" -e "s#/var/log/cfm-edge/#$r/logs/#g" -e "s#/var/cache/nginx/#$r/cache/#g" \
         -e "s#^user cfm;#user nobody $group; pid $r/pid; $(aff 0100)#" -e 's#^worker_processes .*#worker_processes 1;#' \

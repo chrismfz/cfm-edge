@@ -3,7 +3,7 @@
 //! address of its admin, and CFM looks for the name in the binary to know
 //! that `cfm_geo_table` and its status are there.
 //!
-//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"clear":{"guard":true},"tables":{...},"cache":{...},"waf_excludes":{...},"waf":{"rate_lost":0},"throttle":{...},"log":{...},"uploads":{...},"flow":{...}}`. A part that has no status
+//! `{"v":1,"geo":{...},"fp":{"state":"on","tuple":true},"clear":{"guard":true},"tables":{...},"cache":{...},"waf_excludes":{...},"waf":{"rate_lost":0},"throttle":{...},"log":{...},"uploads":{...},"flow":{...},"ask":{...},"http3":{...}}`. A part that has no status
 //! (`certs`, `body`; `waf` without `cfm_waf_rules`) is not in it: absent is "not reported", never "off". It holds
 //! counts, times, sizes, a path and reasons, nothing of any visitor. It reads
 //! the shared memory without a lock and walks over no table.
@@ -73,6 +73,10 @@ pub unsafe extern "C" fn cfm_native_status_v1(out: *mut u8, cap: usize) -> c_int
     crate::log::uploads_status(&mut o);
     o.push_str(r#","flow":"#);
     crate::flow::status(&mut o);
+    o.push_str(r#","ask":"#);
+    crate::ask::status(&mut o);
+    o.push_str(r#","http3":"#);
+    crate::http3::status(&mut o);
     o.push('}');
     if !out.is_null() && o.len() <= cap {
         // SAFETY: the caller's buffer, large enough

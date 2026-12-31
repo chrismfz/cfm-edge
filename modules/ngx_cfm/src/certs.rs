@@ -179,6 +179,8 @@ pub struct MainConf {
     pub flow_front: bool,
     /// some location has `cfm_flow static`
     pub flow_static: bool,
+    /// `cfm_ask` (ask.rs)
+    pub ask: crate::ask::Conf,
     /// `cfm_log` (log.rs)
     pub log: crate::log::Conf,
     /// `cfm_geo_table` (geo.rs owns it)
@@ -186,6 +188,7 @@ pub struct MainConf {
     pub tables: crate::watch::Conf,
     pub cache: crate::watch::Conf,
     pub waf_excludes: crate::watch::Conf,
+    pub http3: crate::watch::Conf,
     /// `cfm_cache_keep on|off`, unset (off) when absent
     pub cache_keep: ngx::ffi::ngx_flag_t,
     /// `cfm_cache_hide_consent on|off`, unset (off) when absent
@@ -195,6 +198,8 @@ pub struct MainConf {
     /// some location has `cfm_clear_guard on` (guard.rs): set at the end of the
     /// configuration, so a process knows it of the one it runs
     pub guard: bool,
+    /// and `cfm_alt_svc on` (http3.rs), the same way
+    pub alt_svc: bool,
 }
 
 impl Default for MainConf {
@@ -222,15 +227,18 @@ impl Default for MainConf {
             flow_static: false,
             throttle_set: false,
             uploads: crate::uploads::unset(),
+            ask: Default::default(),
             log: Default::default(),
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),
             waf_excludes: Default::default(),
+            http3: Default::default(),
             cache_keep: crate::UNSET,
             cache_hide: crate::UNSET,
             fp: -1,
             guard: false,
+            alt_svc: false,
         }
     }
 }

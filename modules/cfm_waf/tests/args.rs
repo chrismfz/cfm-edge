@@ -321,7 +321,7 @@ fn the_plugins() {
     for v in ["1'", "a) or (1", "a+b", "a%2Cb", "a%2F**%2Fb", "a%60"] {
         assert_eq!(ask(&s, form(&wbw(v))), "10046:F_LIST", "{v}");
     }
-    for v in ["1'", "a) or (1", "a b", "a\\\"b", "a\\u0027b"] {
+    for v in ["1'", "a) or (1", "a b", "a\\\"b", "a\\u0027b", "a\\nb", "\\u0061b"] {
         let q: String = format!(r#"[{{"settings":{{"f_list" : "{v}"}}}}]"#).bytes().map(|b| format!("%{b:02x}")).collect();
         assert_eq!(ask(&s, form(&format!("generalSettings={q}"))), "10046:F_LIST", "{v}");
     }

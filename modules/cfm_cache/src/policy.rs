@@ -88,7 +88,7 @@ pub struct Policies {
     frozen: usize,
 }
 
-const HOST_MAX: usize = 255;
+pub(crate) const HOST_MAX: usize = 255;
 const NAME_MAX: usize = 256;
 
 /// A host in CFM's one form: lower case, without its last dot and its port.
@@ -98,7 +98,7 @@ pub fn normal_host(h: &[u8]) -> Vec<u8> {
     h[..end.unwrap_or(h.len())].to_ascii_lowercase()
 }
 
-fn number(s: &str) -> Option<u64> {
+pub(crate) fn number(s: &str) -> Option<u64> {
     (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse().ok())?
 }
 
@@ -114,23 +114,27 @@ fn hex(sum: &[u8; 32]) -> String {
     sum.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The first line of a file of the daemon's, `<magic> <content number> <written> <SHA-256>`, held to the rest: the two
+/// numbers, and that rest. `what`: what it is not, when it is not one.
+pub(crate) fn file<'a>(b: &'a [u8], magic: &str, what: &str, sha256: impl Fn(&[u8]) -> Option<[u8; 32]>) -> Result<(u64, i64, &'a [u8]), String> {
+    let nl = b.iter().take(256).position(|&c| c == b'\n').ok_or(what)?;
+    let head = core::str::from_utf8(&b[..nl]).ok().and_then(|h| h.strip_prefix(magic)?.strip_prefix(' ')).ok_or(what)?;
+    let (about, sum) = head.rsplit_once(' ').ok_or("a damaged first line")?;
+    let (seq, written) = about.split_once(' ').ok_or("a damaged first line")?;
+    let rest = &b[nl + 1..];
+    let whole = [about.as_bytes(), b"\n", rest].concat();
+    if hex(&sha256(&whole).ok_or("SHA-256 failed")?) != sum {
+        return Err("damaged: the checksum does not match".into());
+    }
+    let written = number(written).and_then(|n| i64::try_from(n).ok()).ok_or("no time")?;
+    Ok((number(seq).ok_or("no content number")?, written, rest))
+}
+
 impl Policies {
     /// Checks a whole file. `sha256` is the caller's.
     pub fn open(b: &[u8], sha256: impl Fn(&[u8]) -> Option<[u8; 32]>) -> Result<Policies, String> {
-        let nl = b.iter().take(256).position(|&c| c == b'\n').ok_or("not a cache policy file")?;
-        let head = core::str::from_utf8(&b[..nl]).ok().and_then(|h| h.strip_prefix("CFMCACHE1 ")).ok_or("not a cache policy file")?;
-        let (about, sum) = head.rsplit_once(' ').ok_or("a damaged first line")?;
-        let (seq, written) = about.split_once(' ').ok_or("a damaged first line")?;
-        let rest = &b[nl + 1..];
-        let whole = [about.as_bytes(), b"\n", rest].concat();
-        if hex(&sha256(&whole).ok_or("SHA-256 failed")?) != sum {
-            return Err("damaged: the checksum does not match".into());
-        }
-        let mut p = Policies {
-            seq: number(seq).ok_or("no content number")?,
-            written: number(written).and_then(|n| i64::try_from(n).ok()).ok_or("no time")?,
-            ..Default::default()
-        };
+        let (seq, written, rest) = file(b, "CFMCACHE1", "not a cache policy file", sha256)?;
+        let mut p = Policies { seq, written, ..Default::default() };
         // the names of cookies are bytes, not all of them UTF-8
         let mut lines = rest.strip_suffix(b"\n").ok_or("cut short")?.split(|&c| c == b'\n').enumerate().peekable();
         let mut ended = false;

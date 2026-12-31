@@ -89,6 +89,13 @@ name = "cfm-clear"
 version = "0.1.0"
 
 [[package]]
+name = "cfm-flow"
+version = "0.1.0"
+dependencies = [
+ "cfm-tables",
+]
+
+[[package]]
 name = "cfm-fp"
 version = "0.1.0"
 
@@ -248,6 +255,7 @@ dependencies = [
  "cfm-cache",
  "cfm-certs",
  "cfm-clear",
+ "cfm-flow",
  "cfm-fp",
  "cfm-geo",
  "cfm-log",

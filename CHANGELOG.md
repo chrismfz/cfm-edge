@@ -8,13 +8,15 @@ Fixed / Hardened / Security / Removed**.
 
 ## [Unreleased]
 
-### Changed
-- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
-
 ### Added
 - **Native WAF engine 23: a rule can name a field** (NATIVE-WAF.md, "Engine 23"): `args`, `args_get`, `args_post` and `cookies` give a request's arguments one by one, as PHP
   decodes them, a JSON body's too. So a rule for a plugin's hole ships with CFM alone. And rule 448 says which rules a body would have met that no POST sent, for the log: it
   changes no verdict. **The next CFM needs this cfm-edge**: upgrade it first.
+- **`cfm_ask <socket> token=<file>;`: cfm-edge can ask CFM's daemon for its decision on a request itself** (NATIVE-FLOW.md, step 3), without ever waiting for it
+  in the way of other requests: it keeps connections and answers, and leaves a daemon alone that does not answer. Off without the directive. **The next CFM's config has it (compared) and
+  needs this cfm-edge**: upgrade it first.
+- **`cfm_http3 <file>;` and `cfm_alt_svc on;`: cfm-edge offers HTTP/3 itself**, for the sites on the daemon's list (NATIVE-FLOW.md, step 6). Off without the directives. **The next CFM's config has
+  them and needs this cfm-edge**: upgrade it first.
 - **`cfm_flow front $mode;`: cfm-edge can take the first steps of a request itself** (NATIVE-FLOW.md, step 2): the bypass list with a site's lockdown, edge
   bans, whom CFM leaves alone, `/.well-known/`, user-agent rules, a fingerprint's policy. By host: `on`, or `compare`, where CFM's Lua decides and a difference is
   counted. Off without the directive. **The next CFM's config has it (`compare`) and needs this cfm-edge**: upgrade it first.
@@ -145,6 +147,9 @@ Fixed / Hardened / Security / Removed**.
   (`edge_health`, `native-fp`); an older one ignores it. A CFM after that uses only
   the edge's (F6). `cfm_fp off;` turns it off too, and there no policy on a
   fingerprint acts any more. `cfm_native_status_v1` says `"tuple":true`.
+
+### Changed
+- `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
 ### Security
 - **No Lua in the edge can read a site's private key from the certificate
