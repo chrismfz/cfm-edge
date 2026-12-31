@@ -61,7 +61,7 @@ our $HTTP = q{
     }
     server { listen unix:$TEST_NGINX_HTML_DIR/d.sock; location / { content_by_lua_block {
         local d, h = ngx.shared.seen, ngx.var.arg_host or ""
-        if ngx.var.uri == "/nginx/waf/stats" then ngx.req.read_body() d:set("stats", ngx.req.get_body_data()) return ngx.exit(200) end
+        if ngx.var.uri == "/nginx/waf/stats" then ngx.req.read_body() d:set("stats", (d:get("stats") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
         d:incr("n", 1, 0)
         if ngx.var.uri == "/nginx/ok/touch" then ngx.req.read_body() d:set("touch", (d:get("touch") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
         if h == "slow.example" then ngx.sleep(0.1) elseif h == "full.example" then ngx.sleep(0.2) end
@@ -230,7 +230,7 @@ $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = decide()/
 --- more_headers eval
 [main::who("a.example"), ""]
 --- response_body eval
-["page\n", qq({"rows":[{H,"host":"","count":1},{H,"host":"a.example","count":1}]}\n)]
+["page\n", qq({"rows":[{H,"host":"","count":1}]}{"rows":[{H,"host":"a.example","count":1}]}\n)]
 --- no_error_log
 [error]
 
