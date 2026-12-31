@@ -427,7 +427,9 @@ fn with_modes_of_its_own<'a>(judge: &Judge, case: &Case, v: &Verdict, excluded: 
             }
             let was = v.hits.iter().filter(|h| h.id == id).map(|h| h.action).max();
             // what it does less hides nothing of the others
-            if mode < Mode::Block && was.is_some_and(|w| mode <= w) {
+            // (531 speaks where 530 only logs, as where it is off: a block of its own ends the list)
+            let ended = id == 530 && new.hits.iter().any(|h| h.id == 531 && h.action == Mode::Block);
+            if mode < Mode::Block && was.is_some_and(|w| mode <= w) && !ended {
                 // (614 speaks for rules that would act: not for one that only logs here)
                 for h in v.hits.iter().filter(|h| h.id != id && h.id != 614) {
                     let still = |n: &&Recorded| n.id == h.id && (n.reason == h.reason || h.id == 448);
@@ -1266,6 +1268,8 @@ fn a_site_of_its_own() {
         rule(329, "block", "WAF_PHP_OBJECT", ""),
         rule(333, "block", "WAF_PHP_OBJECT", r#", "hold": true"#),
         rule(501, "challenge_v2", "WAF_AUTH_BURST", ""),
+        rule(530, "challenge_v2", "WAF_CRAWL", ""),
+        rule(531, "challenge_v2", "WAF_CRAWL", ""),
         rule(604, "challenge_v2", "WAF_HDR", ""),
         rule(612, "logonly", "WAF_FETCH_METADATA", ""),
         rule(613, "block", "WAF_HDR", ""),
@@ -1317,6 +1321,11 @@ fn a_site_of_its_own() {
     // nor does it let 614 go past one of high risk
     let node = |modes: &[(u32, Mode)]| ask(&[(104, "X"), (322, "X"), (614, "BUDGET")], modes).split_once(" | ").unwrap().1.to_string();
     assert_eq!(node(&[(104, ChallengeV2)]), "104, then 322:block");
+    // 530 speaks for 531 too, but not where it only logs
+    let both = [(530, "NO_REFERER"), (531, "NO_REFERER")];
+    assert_eq!(ask(&both, &[]), "530:challenge_v2 | 530, then 530:logonly");
+    assert_eq!(ask(&both, &[(530, Logonly)]), "530:logonly<challenge_v2 531:challenge_v2 | 531, then 531:logonly");
+    assert_eq!(ask(&both, &[(530, Disabled)]), "531:challenge_v2 | 531, then 531:logonly");
     // but what would have headed it without the site's is what it was, as where the site's rule does less
     assert_eq!(ask(&[(612, "X"), (322, "X")], &[(612, ChallengeClick)]), "322:challenge_v2 612:challenge_click<logonly | 612, then 322:block");
     assert_eq!(ask(&[(104, "X"), (322, "X")], &[(104, ChallengeV2)]), "104:challenge_v2<block 322:challenge_v2 | 104, then 322:block");

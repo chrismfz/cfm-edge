@@ -1534,7 +1534,8 @@ impl Run<'_, '_> {
                 let sure = tag.starts_with("PAST_") && tag.ends_with("_FILE") && !tag.contains("_SG_");
                 self.plain(id, if sure { mode } else { Mode::Logonly }, word)
             }
-            531 if self.spoke(530) && !self.skipped(530) => false,
+            // (where the site has 530 only log, 531 says what it says)
+            531 if self.spoke(530) && !self.skipped(530) && self.case.site.most(530) != Some(Mode::Logonly) => false,
             605 if tag == "CRLF_PATH" => false,
             613 if self.off(604) || self.skipped(604) => false,
             _ => self.plain(id, mode, word),
