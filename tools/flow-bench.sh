@@ -35,6 +35,19 @@ pin=(); [ "$(nproc)" -lt 4 ] || pin=(taskset -c 1)
 
 mkdir -p "$T/site/logs" "$T/pem"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=www.example.gr" -keyout "$T/pem/privkey.pem" -out "$T/pem/fullchain.pem" 2>/dev/null
+# What is excluded from the WAF: nine entries, the most that a node has (2026-12), none of them for what is asked. The
+# daemon's file has them for cfm-edge; a CFM from before 2026-12-31 asks the daemon.
+excl="" excl_json=""
+for i in 1 2 3; do
+    excl+="e host all 0 0 0 0 0 off$i.example.gr"$'\n'; excl_json+='{"type":"host","value":"off'$i'.example.gr"},'
+done
+for i in 1 2 3 4 5 6; do
+    excl+="e path rules 0 1 1 0 0 /wp-json/wp/v2/p$i"$'\n'"r 701"$'\n'"s shop$i.example.gr"$'\n'
+    excl_json+='{"type":"path","value":"/wp-json/wp/v2/p'$i'","rule_ids":[701],"scope_hosts":["shop'$i'.example.gr"]},'
+done
+excl+="end 9"; excl_json="${excl_json%,}"
+about="1 $(date +%s)"
+printf 'CFMEXCL1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$excl" | sha256sum | cut -d' ' -f1)" "$excl" >"$T/waf-excludes.policy"
 # The site, and the daemon: it allows everybody but one host.
 cat >"$T/site/n.conf" <<N
 user nobody $group; worker_processes 1; pid $T/site/pid; error_log $T/site/logs/e.log warn; $(aff 1000)
@@ -47,7 +60,7 @@ http {
   server { listen unix:$T/daemon.sock; default_type application/json;
     location = /nginx/decision { return 200 \$said; }
     location = /nginx/ippolicy { return 200 '{"action":"","armed":false,"ttl":30}'; }
-    location = /nginx/waf/excludes { return 200 '{"entries":[]}'; }
+    location = /nginx/waf/excludes { return 200 '{"entries":[$excl_json],"seq":1}'; }
     location / { return 200 '{}'; } }
 }
 N
@@ -69,6 +82,7 @@ edge() {
     echo 'return { clearance_refresh = true, origin_keepalive = true, origin_ka_idle_sec = 3, origin_ka_max_reqs = 1000, cookie_life_sec = 3600,
       post_clearance_cadence = true, fp_policy = true, site_cache = true, micro_cache_enforce = true, waf_judge = "native", waf_test_ips = {} }' >"$r/lib/lua/cfm_bridge_config.lua"
     python3 -I "$HERE/flow-speed.py" files "$cfm/scripts/tests/fixtures/edge_tables.bin" "$r/lib"
+    cp "$T/waf-excludes.policy" "$r/lib/"
     local paths=(-e "s#/var/run/cfm/cfm_nginx.sock#$T/daemon.sock#g" -e "s#/var/lib/cfm/#$r/lib/#g" -e "s#/run/cfm/#$r/run/#g")
     sed -i "${paths[@]}" "$r"/lib/lua/*.lua
     sed "${paths[@]}" -e "s#/etc/cfm-edge/#$r/conf/#g" -e "s#/var/log/cfm-edge/#$r/logs/#g" -e "s#/var/cache/nginx/#$r/cache/#g" \
