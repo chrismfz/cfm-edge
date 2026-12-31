@@ -85,6 +85,7 @@ mod cache;
 mod post;
 mod tables;
 mod watch;
+mod verdict;
 mod waf;
 mod waf_body;
 mod waf_excludes;

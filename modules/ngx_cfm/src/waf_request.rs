@@ -117,6 +117,41 @@ pub struct In {
 }
 
 impl In {
+    /// A request without a body, as [`crate::verdict`] reads it: how many header lines, was a length missing, what of a
+    /// body is read; its client, who connected, is the client a trusted proxy's address.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn without_body(
+        method: &ngx::ffi::ngx_str_t,
+        uri: &[u8],
+        raw_uri: &[u8],
+        query: &[u8],
+        host: &[u8],
+        cookie: &[u8],
+        (max_headers, no_length, body_read): (u32, bool, usize),
+        (client, peer, proxy): (&[u8], &[u8], bool),
+    ) -> In {
+        In {
+            size: size_of::<In>() as u32,
+            max_headers,
+            method: Str { data: method.data, len: method.len },
+            uri: Str::of(uri),
+            raw_uri: Str::of(raw_uri),
+            query: Str::of(query),
+            host: Str::of(host),
+            cookie: Str::of(cookie),
+            body: Str::of(b""),
+            body_budget: 0,
+            body_flags: if no_length { BODY_UNMEASURED } else { 0 },
+            reserved: 0,
+            body_read,
+            client: Str::of(client),
+            peer: Str::of(peer),
+            facts: Str::none(),
+            client_flags: if proxy { CLIENT_PROXY } else { 0 },
+            reserved2: 0,
+        }
+    }
+
     /// The caller's struct has every field that this engine knows.
     ///
     /// # Safety

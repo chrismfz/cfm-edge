@@ -164,6 +164,24 @@ impl Client for Asks {
     }
 }
 
+/// The same for cfm-edge itself; None: not reported.
+///
+/// # Safety
+/// `r` is a live request, in its worker's thread; `ours`: cfm_geo_table decides.
+pub unsafe fn said(r: *mut ngx_http_request_t, host: &[u8], uri: &[u8], ours: bool) -> Option<Said> {
+    let x = worker().and_then(Watch::held)?;
+    let said = catch_unwind(AssertUnwindSafe(|| {
+        let mut who = Asks { r, ours, known: None };
+        // SAFETY: as above
+        let plain = plain(crate::shared::str_of(unsafe { &(*r).unparsed_uri }), uri);
+        x.ask(host, uri, plain, ngx_time() as i64, &mut who)
+    }));
+    match said {
+        Ok(Said::Runs { rules, .. }) if rules.len() > IDS => None,
+        said => said.ok(),
+    }
+}
+
 /// See the module's text.
 ///
 /// # Safety
