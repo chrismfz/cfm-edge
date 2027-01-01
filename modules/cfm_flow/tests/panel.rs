@@ -1,54 +1,73 @@
 //! `panel.rs` next to what CFM's real `cfm_panel.lua` did inside cfm-edge (`panel_cfm.lua` made both files).
 
 use cfm_flow::middle::{Act, Decision};
-use cfm_flow::panel::{self, Ask, Clearance, End, Known, Mode, Next, Path, Policy, Said, Waf, Where, Why, next};
+use cfm_flow::panel::{self, Ask, Asks, Clearance, End, HEADER_LINES, Known, Mode, Next, Path, Policy, Said, Waf, Where, Why, Words, next};
 
 /// Our line for what is so.
 fn ours(so: &str) -> String {
     let f: Vec<&str> = so.split(' ').collect();
-    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _] = f[..] else {
+    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _, port, waf_env, fp_env, dec_env, kept, refresh, mints, touched, logged] = f[..]
+    else {
         panic!("{so}")
     };
     let yes = |s: &str| s == "1";
-    let mode = |s: &str| Mode::of(None, Some(s.as_bytes()));
+    let mode = |env: &str, s: &str| Mode::of((env != "-").then_some(env.as_bytes()), Some(s.as_bytes()));
+    let word = |s: &str| match s {
+        "t" => "throttle",
+        "c" => "challenge",
+        "b" => "block",
+        "o" => "observe",
+        "s" => "shed",
+        _ => "allow",
+    };
     let act = |s: &str| match s {
         "t" => Act::Throttle,
         "c" => Act::Challenge,
         "b" => Act::Block,
         _ => Act::Allow,
     };
-    // more header lines than are read count as a block, where the node says so and no rule already blocks
-    let tier = match (waf, headers) {
-        (_, "block") => Some("block"),
-        ("-" | "raises", _) => None,
-        (w, _) => Some(w),
-    };
     let decision = Decision { ip: act(ip), vhost: act(vhost), rule: act(rule), policy: yes(by_policy), not_revoked: false };
-    let mut k = Known {
-        path: match path {
-            "internal" => Path::Internal,
-            "own" => Path::Own,
-            "exempt" => Path::Exempt,
-            "session" => Path::Session,
-            "door" => Path::Door,
-            _ => Path::Other,
+    let words = Words { ip: word(ip).as_bytes(), vhost: word(vhost).as_bytes(), rule: (rule != "a").then_some(word(rule).as_bytes()), kept: yes(kept) };
+    let scope = format!("panel:{port}");
+    let path = match path {
+        "internal" => Path::Internal,
+        "own" => Path::Own,
+        "exempt" => Path::Exempt,
+        "session" => Path::Session,
+        "door" => Path::Door,
+        _ => Path::Other,
+    };
+    let asks = Asks {
+        scope: scope.as_bytes(),
+        ip: b"192.0.2.1",
+        host: b"a.example",
+        uri: match path {
+            Path::Door => b"/login/",
+            Path::Session => b"/cpsess12/x",
+            _ => b"/x\n\x7f\xc3\xa9",
         },
+        method: b"GET",
+        agent: if yes(browser) { b"Mozilla/5.0" } else { b"curl/8" },
+    };
+    let mut k = Known {
+        path,
         bad_login: yes(bad_login),
-        browser: yes(browser),
-        waf_mode: mode(waf_mode),
-        policy_mode: mode(fp_mode),
-        decision_mode: mode(dec_mode),
-        policies: yes(policies),
+        browser: panel::browser(asks.agent),
+        waf_mode: mode(waf_env, waf_mode),
+        policy_mode: mode(fp_env, fp_mode),
+        decision_mode: mode(dec_env, dec_mode),
+        no_policies: !yes(policies),
         alone: match alone {
             "y" => Some(true),
             "n" => Some(false),
             _ => None,
         },
         test: yes(test),
-        waf_on: yes(waf_on),
+        no_waf: !yes(waf_on),
         ..Default::default()
     };
-    let (mut asked, mut said) = (String::new(), String::new());
+    let mut asked = String::new();
+    let mut log: Vec<Vec<u8>> = vec![];
     let end: End = loop {
         let a = match next(&k) {
             Next::End(e) => break e,
@@ -56,14 +75,15 @@ fn ours(so: &str) -> String {
         };
         asked.push_str(match a {
             Ask::Waf => {
-                k.waf = Some(match tier {
-                    None => Waf::Nothing,
-                    Some("block") => Waf::Block,
-                    Some(_) => Waf::Hit,
-                });
-                if let Some(t) = tier {
-                    let (w, t) = panel::waf_word(k.waf_mode, t);
-                    said += &format!("w:{w}{t};");
+                let (is, hit) = match (waf, headers) {
+                    ("block", _) => (Waf::Block, Some(("block", "WAF_X", Some(402)))),
+                    (_, "block") => (Waf::Headers, Some(("block", HEADER_LINES, None))),
+                    ("-" | "raises", _) => (Waf::Nothing, None),
+                    (tier, _) => (Waf::Hit, Some((tier, "WAF_X", Some(402)))),
+                };
+                k.waf = Some(is);
+                if let (Some((tier, reason, id)), false) = (hit, yes(logged)) {
+                    log.push(panel::waf_line(k.waf_mode, tier, reason.as_bytes(), id, &asks));
                 }
                 "W"
             }
@@ -74,23 +94,28 @@ fn ours(so: &str) -> String {
                     _ => Policy::None,
                 });
                 if k.policy != Some(Policy::None) {
-                    let (w, t) = panel::policy_word(k.policy_mode, fp);
-                    said += &format!("f:{w}{t};");
+                    log.push(panel::policy_line(k.policy_mode, fp, b"f00d", &asks));
                 }
                 "F"
             }
             Ask::Clearance => {
                 k.clearance = Some(match (yes(secret), clear) {
-                    (false, _) | (_, "crypto_unavailable") => Clearance::Cannot,
+                    (false, _) => Clearance::Cannot("missing_clearance_secret"),
+                    (_, "crypto_unavailable") => Clearance::Cannot("crypto_unavailable"),
+                    (_, "module_error") => Clearance::Cannot("module_error"),
                     (_, "ok") => Clearance::Good,
-                    _ => Clearance::None,
+                    (_, "missing") => Clearance::None("missing"),
+                    (_, "bad_sig") => Clearance::None("bad_sig"),
+                    (_, "expired") => Clearance::None("expired"),
+                    (_, "scope_mismatch") => Clearance::None("scope_mismatch"),
+                    _ => Clearance::None("validator_error"),
                 });
                 if yes(secret) { "C" } else { "" }
             }
             Ask::Denied => {
                 k.denied = Some(yes(denied));
                 if yes(denied) {
-                    said += "d:enforce=block;";
+                    log.push(panel::denied_line(&asks));
                 }
                 "N"
             }
@@ -101,9 +126,8 @@ fn ours(so: &str) -> String {
                     e if e.starts_with("http_") => Said::Nonsense,
                     _ => Said::Away,
                 });
-                if let (Some(Said::Decision(d)), Some(w)) = (k.said, panel::decision_word(k.decision_mode, &decision, rule == "o")) {
-                    assert_eq!(d, decision);
-                    said += &format!("d:{w};");
+                if err == "-" {
+                    log.extend(panel::decision_line(k.decision_mode, &words, &asks));
                 }
                 "Q"
             }
@@ -118,22 +142,39 @@ fn ours(so: &str) -> String {
         });
         assert!(asked.len() < 10, "{so}: asks for ever: {asked}");
     };
-    let or = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
-    let (to, kept) = match end.to {
-        Where::Panel => ("panel", "-"),
-        Where::Challenge => ("307", "no-store"),
-        Where::Refused => ("403", r"private,\x20no-store"),
-        Where::Nowhere => ("404", "-"),
+    let or = |s: &str| if s.is_empty() { "-".to_string() } else { plain(s.as_bytes()) };
+    let to = match end.to {
+        Where::Panel => "panel",
+        Where::Challenge => "307",
+        Where::Refused => "403",
+        Where::Nowhere => "404",
     };
-    format!(
-        "{} {} {} {to} {} {} {} {kept}",
+    // (the cookie's text is the caller's own: what the Lua's has to be)
+    let token = if yes(refresh) && yes(mints) { "fresh" } else { "old" };
+    let secure = if port == "2082" { "" } else { "; Secure" };
+    let cookie = if end.refresh { format!("cfm_clearance_p{port}={token}; Path=/; Max-Age=1800; HttpOnly; SameSite=Lax{secure}") } else { String::new() };
+    let mut line = [
         or(&asked),
-        if end.touch { "t" } else { "-" },
-        or(&said),
+        or(if end.touch && !yes(touched) { "t" } else { "" }),
+        to.into(),
         or(end.up),
-        if end.door { "door" } else { "-" },
-        if end.refresh { "fresh" } else { "-" }
-    )
+        or(if end.door { &scope } else { "" }),
+        or(if end.door { k.clearance.unwrap().word() } else { "" }),
+        or(end.action),
+        or(end.to.cache().unwrap_or_default()),
+        or(&cookie),
+    ]
+    .join(" ");
+    for l in log {
+        line += "\t";
+        line += &plain(&l);
+    }
+    line
+}
+
+/// As `panel_cfm.lua` writes what is not plain.
+fn plain(b: &[u8]) -> String {
+    b.iter().map(|&c| if c <= b' ' || c >= 127 || c == b'\\' { format!("\\x{c:02x}") } else { char::from(c).into() }).collect()
 }
 
 fn file(name: &str) -> String {
@@ -225,11 +266,11 @@ fn the_modes() {
 fn without_answers_cpanel_answers() {
     for path in [Path::Own, Path::Exempt, Path::Session, Path::Door, Path::Other] {
         for browser in [false, true] {
-            for clearance in [Clearance::Good, Clearance::None, Clearance::Cannot] {
-                let k = Known { path, browser, clearance: Some(clearance), waf: Some(Waf::Nothing), policy: Some(Policy::None), said: Some(Said::Away), denied: Some(false), policies: true, waf_on: true, ..Known::default() };
+            for clearance in [Clearance::Good, Clearance::None("missing"), Clearance::Cannot("missing_clearance_secret")] {
+                let k = Known { path, browser, clearance: Some(clearance), waf: Some(Waf::Nothing), policy: Some(Policy::None), said: Some(Said::Away), denied: Some(false), ..Known::default() };
                 let Next::End(e) = next(&k) else { panic!("{k:?}") };
                 assert_eq!(e.to, Where::Panel, "{k:?}");
-                assert_eq!(e.why == Why::DaemonAway, path == Path::Door && browser && clearance == Clearance::None, "{k:?}");
+                assert_eq!(e.why == Why::DaemonAway, path == Path::Door && browser && matches!(clearance, Clearance::None(_)), "{k:?}");
             }
         }
     }

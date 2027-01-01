@@ -2,8 +2,13 @@
 //! known goes in, and out comes what has to be asked next, or the end, as in `middle`.
 //!
 //! **Whatever is not known lets the request through to cPanel**, whose own login answers then: a WAF without an answer, a policy that
-//! cannot be looked up, a daemon that is away. So the caller says [`Waf::Nothing`], [`Policy::None`], [`Said::Away`] for what failed, and a
-//! request that it cannot bring to an end goes to [`Where::Panel`].
+//! cannot be looked up, a daemon that is away. So the caller says [`Waf::Nothing`], [`Policy::None`], [`Said::Away`], no `denied` for what
+//! failed or is in doubt, and a request that it cannot bring to an end goes to [`Where::Panel`].
+//!
+//! **The caller's own**, as the Lua does it: the cookie's text (the old one goes out again, with a new life, where none can be made or
+//! `clearance_refresh` is off); that the daemon hears of a cleared client once in 120 s for each address, host and port, and the log of the
+//! same hit and address, and of a daemon that is away, once a minute; that the clearance and the daemon are asked about `panel:<cPanel's port>`,
+//! the configuration's and never a header's; that the engine is told of a body nobody read (`body_unread`).
 //!
 //! `tests/panel_cfm.tsv` (the order) and `tests/panel_text.tsv` (the paths, a login's header, where the challenge leads back to) are what
 //! the real `cfm_panel.lua` did in cfm-edge itself: `tests/panel_cfm.lua` makes them, and `tests/panel-conf.sh` looks that they are still so.
@@ -144,7 +149,8 @@ pub fn login_reads(authorization: &[u8]) -> bool {
     out <= 4096
 }
 
-/// Does it say that it is a browser? Who does not never gets the challenge: a program cannot solve one.
+/// Does it say that it is a browser? Who does not never gets the challenge: a program cannot solve one. `agent` is `$http_user_agent`, with
+/// every line of that header in it: by the first alone one could say that it is a program, and cPanel gets another.
 pub fn browser(agent: &[u8]) -> bool {
     let a = agent.to_ascii_lowercase();
     [&b"mozilla"[..], b"chrome", b"safari", b"firefox", b"edg"].iter().any(|w| has(&a, w))
@@ -222,8 +228,10 @@ fn back(raw: &[u8]) -> Vec<u8> {
     if kept.is_empty() { c[..at].to_vec() } else { [&c[..=at], &kept.join(&b"&"[..])].concat() }
 }
 
-/// Where the challenge is, and where it leads back to: a path, so that the visitor stays on the port. `sent` is the request's own line,
-/// `args` the arguments as nginx has them.
+/// Where the challenge is, and where it leads back to. `sent` is the request's own line, `args` the arguments as nginx has them.
+///
+/// It begins with a `/`, but so does `//evil.example`: what keeps a visitor from being led there is the daemon, which looks at the `next`
+/// of the challenge that was solved (CFM's `isSameOriginPath`). It is good for nothing but that.
 pub fn challenge(sent: &[u8], args: &[u8]) -> Vec<u8> {
     let mut to = args
         .split(|&c| c == b'&')
@@ -257,7 +265,12 @@ pub enum Waf {
     /// one that is only logged here, a challenge among them: it would come again after it is solved
     Hit,
     Block,
+    /// more header lines than are read, where the node refuses that (`max_header_lines_mode`), and no rule that blocks: whatever else the
+    /// WAF says, or if it gives no answer. It is a block like a rule's, by the name [`HEADER_LINES`]
+    Headers,
 }
+
+pub const HEADER_LINES: &str = "WAF_HEADER_LINES";
 
 /// The policy on the connection's fingerprint.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,19 +286,29 @@ pub enum Policy {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clearance {
     Good,
-    /// there is none, or it is not good
-    None,
-    /// none can be told: the daemon's secret is not there. Nobody is sent to a challenge that cannot be passed
-    Cannot,
+    /// there is none, or it is not good: why (`missing`, `bad_sig`, `expired`, `ip_mismatch`, `host_mismatch`, `scope_mismatch`)
+    None(&'static str),
+    /// none can be told (`missing_clearance_secret`). Nobody is sent to a challenge that cannot be passed
+    Cannot(&'static str),
+}
+
+impl Clearance {
+    /// `X-CFM-Panel-Clearance`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Clearance::Good => "clearance_valid",
+            Clearance::None(why) | Clearance::Cannot(why) => why,
+        }
+    }
 }
 
 /// What became of the question to the daemon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Said {
     Decision(Decision),
-    /// an answer that is an error, or none that can be read: the daemon is there
+    /// a whole answer that is an error's (not 200), or a 200 that is no JSON: the daemon is there
     Nonsense,
-    /// no answer came
+    /// everything else: nobody there, too late, cut in the middle or no HTTP, no token to ask with, not asked for it is being left alone
     Away,
 }
 
@@ -299,23 +322,24 @@ pub struct Known {
     pub waf_mode: Mode,
     pub policy_mode: Mode,
     pub decision_mode: Mode,
-    /// client policies are on at all (`FP_POLICY`)
-    pub policies: bool,
+    /// client policies are off (`FP_POLICY = 0`). Where the daemon says nothing they are on
+    pub no_policies: bool,
     /// the node's own address, or one of `IGNORE_NETS`. None: the lists that say so are not there
     pub alone: Option<bool>,
     /// an address that tests the WAF, which no armed deny has
     pub test: bool,
-    /// the node's WAF is on
-    pub waf_on: bool,
+    /// the node's WAF is off
+    pub no_waf: bool,
     pub waf: Option<Waf>,
     pub policy: Option<Policy>,
     pub clearance: Option<Clearance>,
-    /// an armed deny has this client, as far as cfm-edge can tell
+    /// an armed deny has this client. Only for certain, and only where such a list is to act (`EDGE_CLIENT_DENY`): in any doubt `false`, and the
+    /// daemon's decision says it
     pub denied: Option<bool>,
     pub said: Option<Said>,
     /// the challenge's page did not come, these 30 s
     pub page_gone: Option<bool>,
-    /// the daemon is being left alone, for it did not answer
+    /// the daemon is being left alone, for it did not answer (whoever asks it: also what the sites' requests found)
     pub left_alone: Option<bool>,
 }
 
@@ -336,9 +360,21 @@ pub enum Where {
     Panel,
     /// 307, to what [`challenge`] says
     Challenge,
+    /// 403
     Refused,
     /// 404
     Nowhere,
+}
+
+impl Where {
+    /// `Cache-Control`. It is this client's alone, and something may stand in front (Cloudflare takes 2083, 2087 and 2096 too).
+    pub fn cache(self) -> Option<&'static str> {
+        match self {
+            Where::Challenge => Some("no-store"),
+            Where::Refused => Some("private, no-store"),
+            Where::Panel | Where::Nowhere => None,
+        }
+    }
 }
 
 /// What ended it.
@@ -370,8 +406,10 @@ pub struct End {
     pub why: Why,
     /// `$cfm_upstream`; empty: what the listener has
     pub up: &'static str,
-    /// it came as far as the front door: `X-CFM-Panel-Scope` and `X-CFM-Panel-Clearance`
+    /// it came as far as the front door: `X-CFM-Panel-Scope: panel:<port>`, and [`Clearance::word`] as `X-CFM-Panel-Clearance`
     pub door: bool,
+    /// `X-CFM-Action`; empty: none
+    pub action: &'static str,
     /// the cookie is made anew
     pub refresh: bool,
     /// and the daemon hears that the client is there
@@ -392,7 +430,7 @@ pub fn next(k: &Known) -> Next {
 }
 
 fn end(k: &Known) -> Result<End, Ask> {
-    let to = |to, why| End { to, why, up: if to == Where::Panel { "cfm_panel_origin" } else { "" }, door: false, refresh: false, touch: false };
+    let to = |to, why| End { to, why, up: if to == Where::Panel { "cfm_panel_origin" } else { "" }, door: false, action: "", refresh: false, touch: false };
     if k.bad_login {
         return Ok(to(Where::Refused, Why::BadLogin));
     }
@@ -404,10 +442,10 @@ fn end(k: &Known) -> Result<End, Ask> {
     }
 
     let looked_at = k.alone != Some(true);
-    if k.waf_mode != Mode::Off && k.waf_on && looked_at && k.path != Path::Session && k.waf.ok_or(Ask::Waf)? == Waf::Block && k.waf_mode == Mode::Enforce {
+    if k.waf_mode != Mode::Off && !k.no_waf && looked_at && k.path != Path::Session && matches!(k.waf.ok_or(Ask::Waf)?, Waf::Block | Waf::Headers) && k.waf_mode == Mode::Enforce {
         return Ok(to(Where::Refused, Why::Waf));
     }
-    if k.policy_mode != Mode::Off && k.policies && looked_at && k.policy.ok_or(Ask::Policy)? == Policy::Deny && k.policy_mode == Mode::Enforce {
+    if k.policy_mode != Mode::Off && !k.no_policies && looked_at && k.policy.ok_or(Ask::Policy)? == Policy::Deny && k.policy_mode == Mode::Enforce {
         return Ok(to(Where::Refused, Why::Policy));
     }
     if k.path != Path::Door {
@@ -420,7 +458,7 @@ fn end(k: &Known) -> Result<End, Ask> {
     if k.decision_mode != Mode::Off {
         let enforce = k.decision_mode == Mode::Enforce;
         // in any doubt the daemon says it
-        if enforce && k.policies && !k.test && k.alone == Some(false) && k.denied.ok_or(Ask::Denied)? {
+        if enforce && !k.no_policies && !k.test && k.alone == Some(false) && k.denied.ok_or(Ask::Denied)? {
             return Ok(End { up: "cfm_block_policy", ..at_door(Where::Refused, Why::Decision) });
         }
         answered = match k.said.ok_or(Ask::Decision)? {
@@ -437,8 +475,8 @@ fn end(k: &Known) -> Result<End, Ask> {
     if clearance == Clearance::Good {
         return Ok(End { refresh: true, touch: k.decision_mode != Mode::Off, ..at_door(Where::Panel, Why::Cleared) });
     }
-    if clearance == Clearance::Cannot {
-        return Ok(at_door(Where::Panel, Why::NoSecret));
+    if matches!(clearance, Clearance::Cannot(_)) {
+        return Ok(End { action: "bypass_validator_degraded", ..at_door(Where::Panel, Why::NoSecret) });
     }
     if !k.browser {
         return Ok(at_door(Where::Panel, Why::Program));
@@ -452,26 +490,87 @@ fn blocks(d: &Decision) -> bool {
     [d.ip, d.vhost, d.rule].contains(&Act::Block)
 }
 
-// ── what the log calls it (CFM's `waf_fp_hunt` reads these words) ──
+// ── the log's lines, which CFM's `waf_fp_hunt` and its 403 counters read by their words ──
 
-/// Of a hit: `[cfm_panel_waf] enforce=block`, `logonly=would_challenge`, … `tier` is the rule's own word.
-pub fn waf_word(mode: Mode, tier: &str) -> (&'static str, &str) {
-    (if mode == Mode::Enforce && tier == "block" { "enforce=" } else { "logonly=would_" }, tier)
-}
-
-/// Of a fingerprint's policy: `[cfm_panel_fppolicy]`.
-pub fn policy_word(mode: Mode, does: &str) -> (&'static str, &str) {
-    match (mode, does) {
-        (Mode::Enforce, "deny") => ("enforce=", does),
-        (_, "deny") => ("logonly=would_", does),
-        _ => ("observe=", does),
+/// What a client sent, in a line of the log: one line, whatever is in it.
+fn clean(v: &[u8], out: &mut Vec<u8>) {
+    for &c in v {
+        if c < b' ' || c == 127 { out.extend(format!("\\x{c:02X}").bytes()) } else { out.push(c) }
     }
 }
 
-/// Of a decision that is not to let it pass: `[cfm_panel_decision]`. None: nothing to log. (`observed`: a rule that only observes matched.)
-pub fn decision_word(mode: Mode, d: &Decision, observed: bool) -> Option<&'static str> {
-    if [d.ip, d.vhost, d.rule] == [Act::Allow; 3] && !observed {
+fn line(start: &str, fields: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = start.as_bytes().to_vec();
+    for (name, v) in fields {
+        out.extend([b" ", name.as_bytes(), b"="].concat());
+        clean(v, &mut out);
+    }
+    out
+}
+
+/// Who asks for what, as the lines have it. `scope` is `panel:<port>`, `uri` the path as nginx reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct Asks<'a> {
+    pub scope: &'a [u8],
+    pub ip: &'a [u8],
+    pub host: &'a [u8],
+    pub uri: &'a [u8],
+    pub method: &'a [u8],
+    pub agent: &'a [u8],
+}
+
+/// Of a hit. `tier` is the rule's own word for what it does, `id` its number (none for [`HEADER_LINES`]).
+pub fn waf_line(mode: Mode, tier: &str, reason: &[u8], id: Option<u32>, a: &Asks) -> Vec<u8> {
+    let does = if mode == Mode::Enforce && tier == "block" { "enforce=" } else { "logonly=would_" };
+    let id = id.map_or("-".into(), |id| id.to_string());
+    let fields = [("scope", a.scope), ("ip", a.ip), ("host", a.host), ("uri", a.uri), ("method", a.method), ("reason", reason), ("rule_id", id.as_bytes()), ("ua", if a.agent.is_empty() { b"-" } else { a.agent })];
+    line(&format!("[cfm_panel_waf] {does}{tier}"), &fields)
+}
+
+/// Of a fingerprint's policy. `does` is the policy's word, `id` the fingerprint's. At `notice` for a challenge, which is only watched here.
+pub fn policy_line(mode: Mode, does: &str, id: &[u8], a: &Asks) -> Vec<u8> {
+    let fields = [("fpid", id), ("ip", a.ip), ("host", a.host), ("uri", a.uri)];
+    match (mode, does) {
+        (Mode::Enforce, "deny") => line("[cfm_panel_fppolicy] enforce=deny", &fields),
+        (_, "deny") => line("[cfm_panel_fppolicy] logonly=would_deny", &fields),
+        _ => line(&format!("[cfm_panel_fppolicy] observe={does}"), &fields[..3]),
+    }
+}
+
+/// The daemon's own words, as it sent them: what `Act` leaves out is here (a rule that only observes, one that allows, `shed`).
+#[derive(Clone, Copy, Debug)]
+pub struct Words<'a> {
+    pub ip: &'a [u8],
+    pub vhost: &'a [u8],
+    /// None: it named no rule's action
+    pub rule: Option<&'a [u8]>,
+    /// the answer was one that is kept
+    pub kept: bool,
+}
+
+/// Of a decision that is not plainly to let it pass. None: nothing to log.
+pub fn decision_line(mode: Mode, w: &Words, a: &Asks) -> Option<Vec<u8>> {
+    if w.ip == b"allow" && w.vhost == b"allow" && w.rule.is_none() {
         return None;
     }
-    Some(if mode == Mode::Enforce && blocks(d) { "enforce=block" } else { "logonly=would_enforce" })
+    let blocks = mode == Mode::Enforce && [w.ip, w.vhost, w.rule.unwrap_or_default()].contains(&&b"block"[..]);
+    let fields = [
+        ("scope", a.scope),
+        ("ip", a.ip),
+        ("host", a.host),
+        ("uri", a.uri),
+        ("ip_action", w.ip),
+        ("vhost_action", w.vhost),
+        ("rule_action", w.rule.unwrap_or(b"-")),
+        ("cached", if w.kept { b"1" } else { b"0" }),
+    ];
+    Some(line(if blocks { "[cfm_panel_decision] enforce=block" } else { "[cfm_panel_decision] logonly=would_enforce" }, &fields))
+}
+
+/// Of an armed deny that cfm-edge found itself ([`Ask::Denied`]).
+pub fn denied_line(a: &Asks) -> Vec<u8> {
+    let words = Words { ip: b"block", vhost: b"allow", rule: None, kept: false };
+    let mut l = decision_line(Mode::Enforce, &words, a).unwrap_or_default();
+    l.extend(b" policy_deny=edge");
+    l
 }

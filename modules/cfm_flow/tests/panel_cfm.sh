@@ -7,7 +7,7 @@
 set -euo pipefail
 CFM="$(realpath "${1:?usage: $0 <cfm-checkout> <order|text> [how many]}")"; WHAT="${2:?order or text}"; N="${3:-4000}"
 HERE="$(dirname "$(realpath "$0")")"; BIN="${BIN:-/usr/sbin/cfm-edge}"
-D="$(mktemp -d /tmp/panel-cfm.XXXXXX)"; trap 'rm -rf "$D"' EXIT; mkdir "$D/logs"
+D="$(mktemp -d /tmp/panel-cfm.XXXXXX)"; trap 'kill "${pid:-}" 2>/dev/null || true; rm -rf "$D"' EXIT; mkdir "$D/logs"
 cat >"$D/nginx.conf" <<EOF
 daemon off; master_process off; error_log $D/log warn; pid $D/pid; $([ "$(id -u)" != 0 ] || echo "user root;")
 events {}
@@ -25,6 +25,5 @@ EOF
 "$BIN" -p "$D/" -c "$D/nginx.conf" >/dev/null 2>"$D/err" & pid=$!
 for _ in $(seq 1 100); do [ -S "$D/sock" ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
 said="$(curl -s --max-time 100 --unix-socket "$D/sock" http://x/ || true)"
-kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-[ "$said" = "done" ] || { cat "$D/err" "$D/log" >&2; exit 1; }
+[ "$said" = "done" ] || { cat "$D/err" "$D/log" >&2 || true; exit 1; }
 cat "$D/out"

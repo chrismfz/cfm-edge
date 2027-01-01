@@ -1,7 +1,8 @@
 -- What CFM's real cfm_panel.lua does on cPanel's ports, for made-up answers of all that it asks. Runs inside cfm-edge (panel_cfm.sh), so what
 -- it calls of nginx's is nginx's. `order`: panel_cfm.tsv; `text`: panel_text.tsv. tests/panel.rs has cfm-edge's own come to the same.
 --
--- order, a line: what is so (FIELDS' order), a tab, what was asked in which order, what the daemon was told, what the log said, and the end.
+-- order, a line: what is so (FIELDS' order), a tab, what was asked in which order, what the daemon was told, the end, its headers and its
+-- cookie, and then the log's lines. What the Lua hands to those it asks is looked at here (`must`): it ends the run if it is something else.
 -- text, a line: what, its input, a tab, and what the Lua made of it. Bytes that are not plain are \xNN.
 
 local CFM, WHAT, N, out = ...
@@ -18,31 +19,52 @@ local ever = ""
 local var, header = {}, {}
 local function ask(c) if asked:sub(-1) ~= c then asked = asked .. c end if not ever:find(c, 1, true) then ever = ever .. c end end
 
-local SH = { set = function() return true end, delete = none, add = function() return true end,
-  get = function(_, k) if k == "panel_challenge_gone" then ask("G") return f.gone and 1 or nil end end }
+local function must(ok, what, got) if not ok then io.stderr:write("cfm_panel.lua: ", what, ": ", tostring(got), "\n") os.exit(1) end end
+
+-- (what is logged once a minute, and told once in 120 s)
+local SH = { delete = none,
+  set = function(_, k, _, ttl) if k:sub(1, 9) == "ok_touch|" then must(k == "ok_touch|panel|192.0.2.1|a.example|panel:" .. f.port and ttl == 120, "ok/touch is held back by", k .. " " .. tostring(ttl)) end return true end,
+  add = function(_, k, _, ttl)
+    if k:sub(1, 7) == "waf_ll|" then must(k:find("^waf_ll|192%.0%.2%.1|") and ttl == 60, "the log of a hit is held back by", k .. " " .. tostring(ttl)) return not f.logged end
+    if k == "panel_daemon_away" then must(ttl == 60, "the log of a daemon that is away is held back for", ttl) end
+    return true
+  end,
+  get = function(_, k)
+    if k == "panel_challenge_gone" then ask("G") return f.gone and 1 or nil end
+    if k:sub(1, 9) == "ok_touch|" then return f.touched and real.now() - 100 or nil end
+  end }
 local stand_in = {
-  cfm_clearance = { mint = function() return "fresh" end, normalize_host = function(h) return h end, panel_scope = function(_, _, o) return "panel:" .. o:match("(%d+)$") end,
-    validate = function()
+  cfm_clearance = { mint = function(ip, host, scope, secret, ttl)
+      must(ip == "192.0.2.1" and host == "a.example" and scope == "panel:" .. f.port and secret == "t" and ttl == 1800, "a cookie is made for", scope)
+      return f.mints and "fresh" or nil, "not_made"
+    end, normalize_host = function(h) return h end, panel_scope = function(_, _, o) return "panel:" .. o:match("(%d+)$") end,
+    validate = function(token, ip, host, scope, secret)
       ask("C")
+      must(ip == "192.0.2.1" and host == "a.example" and scope == "panel:" .. f.port and secret == "t" and token == (f.clear == "ok" and "old" or nil), "the cookie is looked at for", scope)
       if f.clear == "raises" then error("x") end
       return f.clear == "ok", f.clear
     end },
   cfm_decision = { new = function()
     return { breaker_should_skip = function() ask("B") return f.breaker end,
-      rpc = function(_, what) told = told .. (what == "ok_touch" and "t" or "?") end,
-      get = function()
+      rpc = function(_, what, how, where, body)
+        must(what == "ok_touch" and how == "POST" and where == "/nginx/ok/touch" and body:find('"scope":"panel:' .. f.port .. '"', 1, true) and body:find('"ttl_sec":1800', 1, true), "the daemon is told", body)
+        told = told .. "t"
+      end,
+      get = function(_, ip, host, uri, _, method, scheme, _, country, scope)
         ask("Q")
+        must(ip == "192.0.2.1" and host == "a.example" and uri == var.uri and method == "GET" and scheme == var.scheme and country == "GR" and scope == "panel:" .. f.port, "the daemon is asked for", scope)
         if f.err ~= "-" then return { ip_action = "allow", vhost_action = "allow", err = (f.err:gsub(":_", ": "):gsub("http_500_", "http 500 ")) } end
-        local w = { a = "allow", c = "challenge", b = "block", t = "throttle", o = "observe" }
-        return { ip_action = w[f.ip], vhost_action = w[f.vhost], rule_action = f.rule ~= "a" and w[f.rule] or nil, policy_deny = f.by_policy }
+        local w = { a = "allow", c = "challenge", b = "block", t = "throttle", o = "observe", s = "shed", y = "allow" }
+        return { ip_action = w[f.ip], vhost_action = w[f.vhost], rule_action = f.rule ~= "a" and w[f.rule] or nil, policy_deny = f.by_policy, _cache = f.kept or nil }
       end }
   end },
-  cfm_native = { country = function() return "" end, asn = none },
+  cfm_native = { country = function() return "GR" end, asn = none },
   cfm_tables = { addr = function() if f.alone == "u" then return nil end return f.alone == "y" end, deny = function() ask("N") return f.denied end,
     fp = function() ask("F") if f.fp == "raises" then error("x") end if f.fp ~= "-" then return f.fp, "f00d" end end },
   cfm_ask = { open = function() ask("B") return f.ask_open end },
-  cfm_waf = { enabled = function() return f.waf_on end, check = function()
+  cfm_waf = { enabled = function() return f.waf_on end, check = function(c)
     ask("W")
+    must(c.body == "" and c.body_unread == true and c.self_origin == false and c.ip == "192.0.2.1" and c.uri == var.uri, "the WAF is asked with", tostring(c.body_unread))
     if f.waf == "raises" then error("x") end
     if f.waf == "-" then return false end
     return true, "WAF_X", 1, f.waf, {}, 402
@@ -50,12 +72,12 @@ local stand_in = {
   cfm_waf_util = { waf_request_headers = function() return {}, f.headers ~= "-", f.headers == "block" end },
   cfm_tlsfp = { value = function() return "1|x" end },
   cfm_bridge_cfg = { TOKEN_PATH = "", token = function() if f.secret then return "t" end return nil, "gone" end,
-    get = function() return { fp_policy = f.policies, clearance_refresh = true, waf_test_ips = f.test and { ["192.0.2.1"] = true } or nil,
+    get = function() return { fp_policy = f.policies, clearance_refresh = f.refresh, cookie_life_sec = 1800, waf_test_ips = f.test and { ["192.0.2.1"] = true } or nil,
       panel_waf_mode = f.waf_mode, panel_fp_policy_mode = f.fp_mode, panel_decision_mode = f.dec_mode } end },
 }
 local env = setmetatable({
   require = function(m) return stand_in[m] or real_require(m) end,
-  os = { getenv = function(k) return f.env and f.env[k] or nil end },
+  os = { getenv = function(k) return ({ CFM_PANEL_WAF = f.waf_env, CFM_PANEL_FP_POLICY = f.fp_env, CFM_PANEL_DECISION = f.dec_env })[k] end },
 }, { __index = _G })
 env.ngx = setmetatable({
   var = setmetatable({}, { __index = function(_, k) return var[k] end, __newindex = function(_, k, v) var[k] = v end }),
@@ -65,7 +87,10 @@ env.ngx = setmetatable({
   log = function(l, ...)
     local s = table.concat({ ... })
     local w, m = s:match("^%[cfm_panel_(%a+)%] (%S+)")
-    if w == "waf" and m ~= "header_lines=over_max" or w == "decision" or w == "fppolicy" then said = said .. w:sub(1, 1) .. ":" .. m .. ";" end
+    if w == "waf" and m ~= "header_lines=over_max" or w == "decision" or w == "fppolicy" then
+      must(l == (m:find("^observe=") and real.NOTICE or real.WARN), "the log's level of", s)
+      said = said .. "\t" .. plain(s)
+    end
     if s:find("request_failure", 1, true) then io.stderr:write(s, "\n") os.exit(1) end
   end,
   exit = function(c) to = tostring(c) end,
@@ -78,20 +103,22 @@ local function run(v)
   var = { host = "a.example", scheme = "https", https = "on", remote_addr = "192.0.2.1", cfm_upstream = "-", cfm_panel_origin = "https://127.0.0.1:2083",
     http_user_agent = "Mozilla/5.0", request_uri = v.uri, args = "", request_id = "r" }
   for k, x in pairs(v) do var[k] = x end
+  f.port = var.cfm_panel_origin:match("(%d+)$")
   env.ngx.ctx = {}
   chunk()
-  assert(to ~= "panel" or var.cfm_pass == var.cfm_panel_origin)
+  must(to ~= "panel" or var.cfm_pass == var.cfm_panel_origin, "a request goes to", var.cfm_pass)
 end
 
 local function well()
-  return { waf_mode = "enforce", fp_mode = "enforce", dec_mode = "enforce", policies = true, alone = "n", waf_on = true, waf = "-", headers = "-", fp = "-", clear = "missing", secret = true,
+  return { waf_mode = "enforce", fp_mode = "enforce", dec_mode = "enforce", policies = true, alone = "n", waf_on = true, refresh = true, mints = true, waf = "-", headers = "-", fp = "-", clear = "missing", secret = true,
     denied = false, ip = "a", vhost = "a", rule = "a", err = "-", gone = false, breaker = false, ask_open = false }
 end
 
 if WHAT == "order" then
-  local PATHS = { internal = "/__cfm_verify", own = "/json-api/x", exempt = "/ping", session = "/cpsess12/x", door = "/login/", other = "/x" }
+  local PATHS = { internal = "/__cfm_verify", own = "/json-api/x", exempt = "/ping", session = "/cpsess12/x", door = "/login/", other = "/x\n\127\195\169" }
   local FIELDS = { "path", "bad_login", "browser", "waf_mode", "fp_mode", "dec_mode", "policies", "alone", "test", "waf_on", "waf", "headers", "fp", "clear", "secret", "denied",
-    "ip", "vhost", "rule", "by_policy", "err", "gone", "breaker", "ask_open", "loop" }
+    "ip", "vhost", "rule", "by_policy", "err", "gone", "breaker", "ask_open", "loop", "port", "waf_env", "fp_env", "dec_env", "kept", "refresh", "mints", "touched", "logged" }
+  local ENV = { "-", "-", "-", "-", "-", "-", "0", "1", "2", "LogOnly", "no" }
   local MODES = { "enforce", "enforce", "enforce", "logonly", "off" }
   local seen, n = {}, 0
   while n < N do
@@ -99,22 +126,27 @@ if WHAT == "order" then
       waf_mode = one(MODES), fp_mode = one(MODES), dec_mode = one(MODES), policies = yes(0.85), alone = one { "n", "n", "n", "n", "y", "u" }, test = yes(0.1), waf_on = yes(0.9),
       waf = one { "-", "-", "-", "-", "logonly", "challenge", "challenge_v2", "block", "raises" }, headers = one { "-", "-", "-", "-", "-", "logonly", "block" },
       fp = one { "-", "-", "-", "-", "challenge", "challenge_v2", "deny", "raises" },
-      clear = one { "ok", "ok", "missing", "missing", "missing", "bad_sig", "expired", "scope_mismatch", "raises", "crypto_unavailable" }, secret = yes(0.93), denied = yes(0.1),
-      ip = one { "a", "a", "a", "a", "c", "b" }, vhost = one { "a", "a", "a", "a", "c", "b" }, rule = one { "a", "a", "a", "a", "t", "c", "b", "o" }, by_policy = yes(0.5),
+      clear = one { "ok", "ok", "missing", "missing", "missing", "bad_sig", "expired", "scope_mismatch", "raises", "crypto_unavailable", "module_error" }, secret = yes(0.93), denied = yes(0.1),
+      ip = one { "a", "a", "a", "a", "c", "b" }, vhost = one { "a", "a", "a", "a", "c", "b" }, rule = one { "a", "a", "a", "a", "a", "a", "t", "c", "b", "b", "o", "s", "y" }, by_policy = yes(0.5),
       err = one { "-", "-", "-", "-", "timeout", "connect:_refused", "http_500_body=x", "decode_failed", "bridge_token_missing" },
-      gone = yes(0.15), breaker = yes(0.1), ask_open = yes(0.1), loop = yes(0.2) }
+      gone = yes(0.15), breaker = yes(0.1), ask_open = yes(0.1), loop = yes(0.2), port = one { "2083", "2087", "2096", "2082" },
+      waf_env = one(ENV), fp_env = one(ENV), dec_env = one(ENV), kept = yes(0.3), refresh = yes(0.8), mints = yes(0.9), touched = yes(0.3), logged = yes(0.2) }
     local l = {}
     for i, k in ipairs(FIELDS) do local v = f[k] l[i] = v == true and "1" or v == false and "0" or v end
     l = table.concat(l, " ")
     if not seen[l] then
       seen[l] = true
       n = n + 1
-      run { uri = PATHS[f.path], http_authorization = f.bad_login and "Basic !" or "", http_user_agent = f.browser and "Mozilla/5.0" or "curl/8", cookie_cfm_clearance_p2083 = f.clear == "ok" and "c" or nil,
+      for _, k in ipairs { "waf_env", "fp_env", "dec_env" } do if f[k] == "-" then f[k] = nil end end
+      local plainly = f.port == "2082" -- (one of the three without TLS)
+      run { uri = PATHS[f.path], scheme = plainly and "http" or "https", https = plainly and "" or "on", cfm_panel_origin = (plainly and "http" or "https") .. "://127.0.0.1:" .. f.port, http_authorization = f.bad_login and "Basic !" or "", http_user_agent = f.browser and "Mozilla/5.0" or "curl/8", ["cookie_cfm_clearance_p" .. f.port] = f.clear == "ok" and "old" or nil,
         cookie_cfm_vd_loop = f.loop and "1" or nil }
       local cookie = header["Set-Cookie"]
       if type(cookie) == "table" then cookie = table.concat(cookie, ",") end
-      out:write(l, "\t", asked == "" and "-" or asked, " ", told == "" and "-" or told, " ", said == "" and "-" or said, " ", to, " ", var.cfm_upstream, " ",
-        header["X-CFM-Panel-Scope"] and "door" or "-", " ", cookie and cookie:find("cfm_clearance_p2083=fresh", 1, true) and "fresh" or "-", " ", header["Cache-Control"] and plain(header["Cache-Control"]) or "-", "\n")
+      if cookie and cookie:find("^cfm_vd_loop=") then cookie = nil end -- (panel.rs leaves it out)
+      out:write(l, "\t", asked == "" and "-" or asked, " ", told == "" and "-" or told, " ", to, " ", var.cfm_upstream, " ",
+        header["X-CFM-Panel-Scope"] or "-", " ", header["X-CFM-Panel-Clearance"] or "-", " ", header["X-CFM-Action"] or "-", " ", header["Cache-Control"] and plain(header["Cache-Control"]) or "-", " ",
+        cookie and plain(cookie) or "-", said, "\n")
     end
   end
   assert(#ever == 7, "asked for no more than " .. ever .. ": something that cfm_panel.lua needs is not here")

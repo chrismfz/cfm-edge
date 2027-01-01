@@ -112,11 +112,13 @@ server {
 ```
 
 - **The order is a crate's, without nginx** (`modules/cfm_flow/src/panel.rs`, *built*): what is known goes in, what has to be asked next or the end comes out, as `middle.rs`. It has the paths too, the
-  check of a `Basic` login, who is a browser, and where the challenge leads back to. All of it is compared with the real `cfm_panel.lua`, which runs inside cfm-edge for that (`tests/panel_cfm.lua`), so that what it calls of
-  nginx's is nginx's: 4,000 combinations and 5,353 texts in the repository, 430,000 once, without a difference. `tests/panel-conf.sh` has the Lua do them again at every run: **whoever changes
-  `cfm_panel.lua` or its lists makes the files anew and `panel.rs` with them**, or cfm-edge's CI is red.
-  - Left out, because nobody can see it: the lines `CFM_PANEL decision` (below the log's level), and the cookie `cfm_vd_loop` with what reads it (without the daemon's secret everybody goes to cPanel with it and without it).
-  - `CFM_PANEL_FAIL_OPEN` too: nginx does not hand it on, so the Lua always lets pass what it fails on.
+  check of a `Basic` login, who is a browser, where the challenge leads back to, the headers and the log's lines. All of it is compared with the real `cfm_panel.lua`, which runs inside cfm-edge for that
+  (`tests/panel_cfm.lua`), so that what it calls of nginx's is nginx's; what it is answered (the WAF, the daemon, the lists) is made up, and what it asks them with is looked at. `tests/panel-conf.sh` has the Lua do it again at every
+  run: **whoever changes `cfm_panel.lua` or its lists makes the files anew and `panel.rs` with them**, or cfm-edge's CI is red.
+  - **Left to the caller**, and only the Lua's side of it is held by those files: the cookie's text, what is done or logged only once in a while, with which scope the clearance and the daemon are asked. The head of `panel.rs` lists it.
+  - **Left out**, because nothing goes by it: the lines `CFM_PANEL decision` (below the log's level), the cookie `cfm_vd_loop` with what reads it (without the daemon's secret everybody goes to cPanel with it and without it),
+    `CFM_PANEL_FAIL_OPEN` (nginx does not hand it on, so the Lua always lets pass what it fails on), the 403 for a listener without cpsrvd's address (every one has it), and an answer of the daemon's that is JSON and no object.
+  - **Not there yet:** `[cfm_panel_trace]`, which is to stay only for a cookie that is there and not good (below).
 - **What it asks is there**: the verdict (`verdict.rs`), the cookie and its mint (`cfm_clear` has a scope already), the daemon (`ask.rs`; its question has one too), the
   armed denies, the fingerprint and the node's own addresses (`cfm_tables`). It needs none of what 5.5 to 5.7 add: here a hit of the WAF is only logged or refused, no
   body is read, no form is kept. What it does need is 5.4 deciding on the nodes, and nobody else changing `get.rs`, `ask.rs` and `verdict.rs` meanwhile.
