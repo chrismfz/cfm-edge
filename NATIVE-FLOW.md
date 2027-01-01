@@ -266,8 +266,17 @@ at once: one question with a yes or no, asked of both sides in the same words (`
 All else is nginx's. CFM's configuration keeps no connection for the next request (`keepalive 0`): nginx compares addresses, and the sites of an address belong to different people. CFM's Lua
 (`cfm_origin_ka`) and its three settings are gone (`edge-native/0025-origin-connections` there). It decided at once: there is nothing to choose. An older CFM, whose configuration still has the Lua's upstreams, runs on it; what cfm-edge lets pass itself goes to the address directly then.
 
-Still Lua, for every answer: whether a page that is fetched may be stored and which cookies go from it, and the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that
-may not. The mark is read at step 5's place, so the three move together.
+**What the daemon is told with a solved challenge** (`modules/ngx_cfm/src/stamp.rs`, `modules/cfm_flow/src/stamp.rs`): `$cfm_tls_stamp`, the client's TLS, HTTP/2 and TCP in one text, for
+`proxy_set_header X-CFM-TLS $cfm_tls_stamp;` on `/__cfm_verify`, the panel's ports too. CFM's `cfm_tlsfp.lua` made it. It decided at once: the same fields byte for byte, by random connections through both. So a visitor's way through the challenge's check has no Lua.
+
+What is left of this step is not for any time, as the table above says, but for after step 5, each for its own reason:
+
+| Still Lua | Waits for |
+|---|---|
+| Whether a page that is fetched may be stored, which cookies go from it, the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that may not | the three move together, and the mark is read at step 5's place |
+| `/cfm-admin/purge-ip` | what it takes away is what `cfm.lua` keeps in its shared dict. With step 5 that dict goes, and what is left is cfm-edge's own |
+| `/cfm-admin/native-stats`, `/cfm-admin/lua-stats` | half of each is counted by the Lua itself |
+| `/__ssl_debug`, the health probe of CFM's DNAT failsafe | **on purpose the last.** An edge whose Lua is broken answers the probe with an error, and CFM hands its sites to their own server. Natively it would say "well" while every site is a 500 |
 
 ## It must not get slower
 
