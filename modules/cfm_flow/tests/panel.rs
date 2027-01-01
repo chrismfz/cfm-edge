@@ -3,10 +3,10 @@
 use cfm_flow::middle::{Act, Decision};
 use cfm_flow::panel::{self, Ask, Asks, Clearance, End, HEADER_LINES, Known, Mode, Next, Path, Policy, Said, Waf, Where, Why, Words, next};
 
-/// Our line for what is so.
-fn ours(so: &str) -> String {
+/// Our line for what is so, and how the Lua's own name for that end begins.
+fn ours(so: &str) -> (String, &'static str) {
     let f: Vec<&str> = so.split(' ').collect();
-    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _, port, waf_env, fp_env, dec_env, kept, refresh, mints, touched, logged] = f[..]
+    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _, port, waf_env, fp_env, dec_env, kept, refresh, mints, touched, logged, agent] = f[..]
     else {
         panic!("{so}")
     };
@@ -47,12 +47,17 @@ fn ours(so: &str) -> String {
             _ => b"/x\n\x7f\xc3\xa9",
         },
         method: b"GET",
-        agent: if yes(browser) { b"Mozilla/5.0" } else { b"curl/8" },
+        agent: match agent {
+            "none" => None,
+            "empty" => Some(b""),
+            _ if yes(browser) => Some(b"Mozilla/5.0"),
+            _ => Some(b"curl/8"),
+        },
     };
     let mut k = Known {
         path,
         bad_login: yes(bad_login),
-        browser: panel::browser(asks.agent),
+        browser: panel::browser(asks.agent.unwrap_or_default()),
         waf_mode: mode(waf_env, waf_mode),
         policy_mode: mode(fp_env, fp_mode),
         decision_mode: mode(dec_env, dec_mode),
@@ -169,7 +174,22 @@ fn ours(so: &str) -> String {
         line += "\t";
         line += &plain(&l);
     }
-    line
+    let why = match end.why {
+        Why::BadLogin => "basic_",
+        Why::Internal => "-",
+        Why::Own => "api_sso_passthrough",
+        Why::Exempt => "path_exempt",
+        Why::Waf => "panel_waf_block_",
+        Why::Policy => "panel_fp_deny_",
+        Why::Decision => "panel_decision_block_",
+        Why::Cleared => "challenge_pass_clearance_valid",
+        Why::NoSecret => "validator_degraded_",
+        Why::DaemonAway => "daemon_away_no_challenge",
+        Why::Challenge => "human_entry_challenge_",
+        Why::Program => "non_browser_entry_passthrough_",
+        Why::Rest => "default_passthrough",
+    };
+    (line, why)
 }
 
 /// As `panel_cfm.lua` writes what is not plain.
@@ -188,12 +208,16 @@ fn as_cfm_panel_lua() {
     let (mut n, mut bad) = (0, 0);
     for l in file("panel_cfm.tsv").lines() {
         let (so, theirs) = l.split_once('\t').unwrap();
-        let ours = ours(so);
+        let (end, rest) = theirs.split_once('\t').unwrap();
+        let (why, log) = rest.split_once('\t').map_or((rest, String::new()), |(why, log)| (why, format!("\t{log}")));
+        let (ours, begins) = ours(so);
         n += 1;
-        if ours != theirs {
+        // (a program without the daemon's secret is named after what it is, and goes where everybody goes then)
+        let named = why.starts_with(begins) || (begins == "validator_degraded_" && why.starts_with("non_browser_entry_passthrough_"));
+        if ours != format!("{end}{log}") || !named {
             bad += 1;
             if bad <= 15 {
-                eprintln!("{so}\n    cfm_panel.lua  {theirs}\n    here           {ours}");
+                eprintln!("{so}\n    cfm_panel.lua  {theirs}\n    here           {begins} {ours}");
             }
         }
     }

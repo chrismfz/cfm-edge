@@ -2,8 +2,9 @@
 //! known goes in, and out comes what has to be asked next, or the end, as in `middle`.
 //!
 //! **Whatever is not known lets the request through to cPanel**, whose own login answers then: a WAF without an answer, a policy that
-//! cannot be looked up, a daemon that is away. So the caller says [`Waf::Nothing`], [`Policy::None`], [`Said::Away`], no `denied` for what
-//! failed or is in doubt, and a request that it cannot bring to an end goes to [`Where::Panel`].
+//! cannot be looked up, a daemon that is away. So for what failed or is in doubt the caller says [`Waf::Nothing`], [`Policy::None`],
+//! [`Said::Away`], and `Some(false)` for `denied`, `page_gone` and `left_alone`. Never `None`: that is asked again, for ever. A request that it
+//! cannot bring to an end goes to [`Where::Panel`].
 //!
 //! **The caller's own**, as the Lua does it: the cookie's text (the old one goes out again, with a new life, where none can be made or
 //! `clearance_refresh` is off); that the daemon hears of a cleared client once in 120 s for each address, host and port, and the log of the
@@ -490,7 +491,7 @@ fn blocks(d: &Decision) -> bool {
     [d.ip, d.vhost, d.rule].contains(&Act::Block)
 }
 
-// ── the log's lines, which CFM's `waf_fp_hunt` and its 403 counters read by their words ──
+// ── the log's lines; CFM's `waf_fp_hunt` reads the WAF's and the decision's by their words ──
 
 /// What a client sent, in a line of the log: one line, whatever is in it.
 fn clean(v: &[u8], out: &mut Vec<u8>) {
@@ -516,14 +517,15 @@ pub struct Asks<'a> {
     pub host: &'a [u8],
     pub uri: &'a [u8],
     pub method: &'a [u8],
-    pub agent: &'a [u8],
+    /// None: it sent no such header (an empty one is another thing)
+    pub agent: Option<&'a [u8]>,
 }
 
 /// Of a hit. `tier` is the rule's own word for what it does, `id` its number (none for [`HEADER_LINES`]).
 pub fn waf_line(mode: Mode, tier: &str, reason: &[u8], id: Option<u32>, a: &Asks) -> Vec<u8> {
     let does = if mode == Mode::Enforce && tier == "block" { "enforce=" } else { "logonly=would_" };
     let id = id.map_or("-".into(), |id| id.to_string());
-    let fields = [("scope", a.scope), ("ip", a.ip), ("host", a.host), ("uri", a.uri), ("method", a.method), ("reason", reason), ("rule_id", id.as_bytes()), ("ua", if a.agent.is_empty() { b"-" } else { a.agent })];
+    let fields = [("scope", a.scope), ("ip", a.ip), ("host", a.host), ("uri", a.uri), ("method", a.method), ("reason", reason), ("rule_id", id.as_bytes()), ("ua", a.agent.unwrap_or(b"-"))];
     line(&format!("[cfm_panel_waf] {does}{tier}"), &fields)
 }
 
@@ -537,14 +539,15 @@ pub fn policy_line(mode: Mode, does: &str, id: &[u8], a: &Asks) -> Vec<u8> {
     }
 }
 
-/// The daemon's own words, as it sent them: what `Act` leaves out is here (a rule that only observes, one that allows, `shed`).
+/// The daemon's own words, as it sent them: what `Act` leaves out is here (a rule that only observes, one that allows, `shed`). An action of the
+/// address or the site that it does not name is `allow`.
 #[derive(Clone, Copy, Debug)]
 pub struct Words<'a> {
     pub ip: &'a [u8],
     pub vhost: &'a [u8],
     /// None: it named no rule's action
     pub rule: Option<&'a [u8]>,
-    /// the answer was one that is kept
+    /// it came from a copy and was not asked for just now
     pub kept: bool,
 }
 
