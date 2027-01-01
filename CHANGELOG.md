@@ -25,6 +25,9 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **`cfm_stats;`: what the edge does right now** (NATIVE-STATUS.md), for CFM's page "Live", its API and its MCP: connections, TLS connections that asked nothing (and whose), the load of
+  each worker, the requests being answered. JSON, only for who has the daemon's token; nothing is decided from it. `stub_status` is in the build again, for nginx's own counters.
+  **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **The pages of a site in the Site Cache too go their whole way without the Lua** (NATIVE-FLOW.md, step 5.4), where the host is `on`: a copy, or the site's answer to be stored, by the rules there were. Pages that
   cannot be stored are remembered by cfm-edge, for all workers, in 2 MB of shared memory (`cfm_cache_marked_v1`, for CFM's Lua). `get_page` counts them. It works with the CFM before it too.
 - **A GET or HEAD without a body can be cfm-edge's from the first step to the last** (NATIVE-FLOW.md, step 5.4), on a host with `on` in `/etc/cfm-edge/cfm-middle.conf`: the clearance, the
