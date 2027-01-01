@@ -991,4 +991,4 @@ whose visitor waits for ClamAV (the stand-ins have none; there the wait is ClamA
 both, each side first as often as the other, six runs: the daemon asked +1.0 % (± 0.8), its answer kept -1.2 % (± 0.9), a crawler +0.6 % (± 0.5), from the page cache -0.5 % (± 1.6): the same.
 
 **What the looks and the places after the reviews cost** (`MIDDLE_BEFORE=whole`, the build before them against the one with them, six pairs, each side first as often as the other): a form +0.8 % (± 0.9), a login -0.1 % (± 0.7), 1 MB -3.6 % (± 0.2), a challenged form and back +1.1 % (± 0.6). That an upload saves 7 % in one
-run above and 12 to 17 % in others is the machine's disk and load, not the code.
+run above and 12 to 17 % in others is not the code's doing, as this pair shows; what of the machine it is was not looked into.
