@@ -331,6 +331,10 @@ impl HttpModule for Module {
         if !unsafe { Module::main_conf(&*cf).is_none_or(|m| !m.middle.is() || middle::install(cf)) } {
             return Status::NGX_ERROR.into();
         }
+        // SAFETY: as above
+        if !unsafe { Module::main_conf(&*cf).is_none_or(|m| !m.cache.configured() || cache::install(cf)) } {
+            return Status::NGX_ERROR.into();
+        }
         if !ANY_ON.load(Ordering::Relaxed) && !waf::ANY.load(Ordering::Relaxed) {
             return Status::NGX_OK.into();
         }
@@ -743,7 +747,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         // (without a master, cfm_tables says why not)
         Some(m) if m.cache.configured() && worker => {
             // SAFETY: a worker with its live cycle
-            unsafe { cache::init_worker(cycle, &m.cache) };
+            unsafe { cache::init_worker(cycle, &m.cache, m.cache_marks) };
         }
         _ => {
             ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_cache_policy not started: nothing is said of the Site Cache");
