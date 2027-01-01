@@ -46,6 +46,8 @@ typedef struct {
 
 typedef struct {
     ngx_send_pt                  send;       /* the server's connection's own */
+    off_t                        taken;      /* by the client, when it last was */
+    ngx_msec_t                   at;         /* ... seen to take anything */
     unsigned                     deaf:1;     /* the server takes no more */
 } ngx_http_cfm_tunnel_ctx_t;
 
@@ -133,6 +135,9 @@ static ngx_str_t  ngx_http_cfm_tunnel_ours[] = {
     ngx_string("cf-connecting-ip"),
     ngx_string("connection"),
     ngx_string("keep-alive"),
+    ngx_string("proxy"),
+    ngx_string("proxy-connection"),
+    ngx_string("x-cfm-panel-port"),
     ngx_null_string
 };
 
@@ -167,13 +172,13 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
     r->keepalive = 0;
 
     /*
-     * What came with the headers is the client's first bytes. The pump takes
-     * them out of r->header_in and then uses that buffer for what comes next:
-     * over the request's line and headers, which the log still wants. So it
-     * gets one of its own. The bytes stand at its end, for that is where the
-     * pump takes the buffer to end ("b->end = b->last"): with a buffer that is
-     * as long as they are, one byte that came early has it carry all the rest
-     * byte by byte, and a client that sends much holds up the worker.
+     * What came with the headers is the client's first bytes. Left in
+     * r->header_in the pump would take them from there, and do three things
+     * wrong: use that buffer for what comes next, over the request's line that
+     * the log still wants; take it to end where they end, and then carry all
+     * the rest in pieces as small as they were, which holds up the worker; and
+     * lose what of them the server has not taken when the client closes. So
+     * they go where the pump keeps the client's bytes itself.
      */
 
     n = r->header_in->last - r->header_in->pos;
@@ -183,10 +188,8 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
         return NGX_HTTP_INTERNAL_SERVER_ERROR;
     }
 
-    b->pos = b->end - n;
-    b->last = ngx_cpymem(b->pos, r->header_in->pos, n);
+    b->last = ngx_cpymem(b->last, r->header_in->pos, n);
     r->header_in->pos = r->header_in->last;
-    r->header_in = b;
 
     /*
      * A length, chunks or an "Expect" are the client's to settle with the
@@ -213,6 +216,7 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
     u = r->upstream;
 
     u->conf = &tlcf->upstream;
+    u->from_client = *b;
 #if (NGX_HTTP_SSL)
     u->ssl = (tlcf->upstream.ssl != NULL);
 #endif
@@ -296,10 +300,8 @@ ngx_http_cfm_tunnel_create_request(ngx_http_request_t *r)
         if (pass) {
 
             /*
-             * Without an answer to wait for, whatever comes from the server
-             * begins the pump, a session ticket of TLS 1.3 too, and then what
-             * is left of the request is never sent. So it has to fit into the
-             * socket at once.
+             * It has to fit into the socket at once: process_header() below
+             * says why, and looks whether it did.
              */
 
             if (len > NGX_HTTP_CFM_TUNNEL_REQUEST) {
@@ -387,9 +389,23 @@ ngx_http_cfm_tunnel_process_header(ngx_http_request_t *r)
 {
     ngx_http_upstream_t  *u;
 
-    /* (nothing was read: ignore_input). The status is for the log alone */
-
     u = r->upstream;
+
+    /*
+     * Nothing was read (ignore_input): whatever comes from the server leads
+     * here, a session ticket of TLS 1.3 too, also while a part of the request
+     * is still to be sent. That part never would be, and the client's own
+     * bytes would follow in the middle of the headers: in the place of ours,
+     * which say who it is.
+     */
+
+    if (u->request_body_blocked) {
+        ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                      "[cfm_tunnel] the request did not go out at once");
+        return NGX_ERROR;
+    }
+
+    /* the status is for the log alone */
 
     u->headers_in.status_n = NGX_HTTP_OK;
     ngx_str_set(&u->headers_in.status_line, "200 OK");
@@ -407,7 +423,9 @@ ngx_http_cfm_tunnel_process_header(ngx_http_request_t *r)
  * still has some of that to get and sends something itself: nginx's pump ends
  * at the first send that fails, and what it holds for the client is lost. So
  * none fails here. What the server does not take is nobody's, and the pump
- * goes on to the end of what the server sent.
+ * goes on with what it can still read of the server's. But only while the
+ * client takes it: each byte of the client's sets the pump's timers anew, and
+ * one that only sends would keep a tunnel that leads nowhere.
  */
 
 static ssize_t
@@ -428,6 +446,18 @@ ngx_http_cfm_tunnel_send(ngx_connection_t *c, u_char *buf, size_t size)
         }
 
         ctx->deaf = 1;
+        ctx->taken = r->connection->sent;
+        ctx->at = ngx_current_msec;
+
+        return size;
+    }
+
+    if (ctx->taken != r->connection->sent) {
+        ctx->taken = r->connection->sent;
+        ctx->at = ngx_current_msec;
+
+    } else if (ngx_current_msec - ctx->at > r->upstream->conf->send_timeout) {
+        return NGX_ERROR;
     }
 
     return size;
@@ -439,16 +469,27 @@ ngx_http_cfm_tunnel_send(ngx_connection_t *c, u_char *buf, size_t size)
 static ngx_int_t
 ngx_http_cfm_tunnel_header_filter(ngx_http_request_t *r)
 {
+    ngx_connection_t           *pc;
     ngx_http_cfm_tunnel_ctx_t  *ctx;
 
     if (r == r->main
         && r->upstream
         && r->upstream->process_header == ngx_http_cfm_tunnel_process_header
-        && r->upstream->upgrade)
+        && r->upstream->upgrade
+        && r->upstream->peer.connection)
     {
         ctx = ngx_http_get_module_ctx(r, ngx_http_cfm_tunnel_module);
-        ctx->send = r->upstream->peer.connection->send;
-        r->upstream->peer.connection->send = ngx_http_cfm_tunnel_send;
+        pc = r->upstream->peer.connection;
+
+        ctx->send = pc->send;
+        pc->send = ngx_http_cfm_tunnel_send;
+
+        /*
+         * The client's early bytes: where the server speaks first, the pump
+         * begins with that, and would send them only with the next ones.
+         */
+
+        ngx_post_event(pc->write, &ngx_posted_events);
 
         r->header_sent = 1;
         return NGX_OK;

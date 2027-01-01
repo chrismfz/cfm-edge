@@ -165,11 +165,16 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 6. **Bytes that come with the headers** reach cpsrvd, and are copied out first: nginx's pump uses the buffer that they came in, and writes the next ones over the request's own line. The log then has rsync in the place of the address.
 7. **A length or an `Expect` in the request is not waited for**, as the Lua does not.
 8. **A 502 before the pump closes the connection**, so that no byte of rsync is read as a request.
-9. **What cpsrvd does not take any more ends nothing.** nginx's pump ends at the first send that fails, and what it still holds for the client is lost: up to 64 KB where cpsrvd had closed and a slow client still wrote. The module
-   has no send fail: it lets go of what cpsrvd does not take, and carries on to the end of what cpsrvd sent. (The Lua ends there, and loses it.)
-10. **One early byte slows nothing down.** The pump ends its first buffer where the early bytes end. With a buffer as long as they are it carries all that follows byte by byte, and a worker does nothing else meanwhile.
-11. **The request fits into the socket at once** (64 KB at the most; else 500): with `ignore_input` anything from cpsrvd begins the pump, a TLS session ticket too, and what is not sent by then never is.
+9. **What cpsrvd does not take any more ends nothing, while the client takes what is left.** nginx's pump ends at the first send that fails, and what it holds for the client is lost. The module has no send fail: it lets go of what
+   cpsrvd does not take, and carries on with what it can still read of cpsrvd's. A client that only sends and takes nothing ends the tunnel after the silence there may be. (The Lua ends at once.) One thing stays lost, as without
+   any edge: what is still in cpsrvd's own socket when a byte of the client's comes after cpsrvd closed (some MB, and only with a client that is slow and still writes).
+10. **Early bytes are the pump's from the start** (`u->from_client`, not `r->header_in`). From there nginx's pump ends its first buffer where they end, and carries all that follows in pieces as small: one early byte, and a worker does
+   nothing else meanwhile. And it loses what cpsrvd has not taken of them when the client closes.
+11. **The request goes out at once, or not at all** (64 KB at the most; else 500): with `ignore_input` anything from cpsrvd begins the pump, a TLS session ticket too, and what is not sent by then never is: our headers, and the client's
+   own bytes come in their place. So the module looks whether all of it went.
 12. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
+
+**Left as it is:** a client that closes its sending half ends the transfer, as with the Lua (rsync and dsync do not).
 
 **Open, to decide before a port is switched on:** nothing limits how many tunnels one address holds (the Lua does not either), and a byte either way keeps one alive, where the Lua timed each side by itself. A `limit_conn` for each client in
 that location would do, above what WHM opens side by side: a real transfer shows how many that is.

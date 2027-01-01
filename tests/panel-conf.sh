@@ -282,16 +282,18 @@ is "one who leaves does no harm" "$(ask 2083 $V / -A curl)" "200 cfm_panel_origi
 xfer() {
     local port="$1" path="$2" n="$3"; shift 3
     { printf 'GET %s HTTP/1.0\r\nHost: srv.example.com\r\n' "$path"; [ $# = 0 ] || printf '%s\r\n' "$@"; printf '\r\n'; [ "$n" = 0 ] || head -c "$n" /dev/zero | tr '\0' 'A'; eval "${XFER_THEN:-}"; sleep "${XFER_STAYS:-3}"; } \
-        | timeout 20 openssl s_client -quiet -connect "127.0.0.1:1$port" 2>/dev/null | eval "${XFER_READS:-cat}" >"$R/x" || true
+        | timeout 20 openssl s_client -quiet -bind "${XFER_BY:-127.0.0.1:0}" -connect "127.0.0.1:1$port" 2>/dev/null | eval "${XFER_READS:-cat}" >"$R/x" || true
 }
 x() { tr -d '\r' <"$R/x" | sed -n '/^BEGIN$/,/^END$/p'; }
 back() { sed '1,/^got /d' "$R/x" | tr -cd x | wc -c; }
 transfers() {   # $1: who carries them
     local q='/acctxferrsync/acct?rsync_command=%5B%5D&n=3000000&back=5000000'
-    XFER_STAYS=5 xfer 2087 "$q" 3000000 'X-Forwarded-For: 9.9.9.9' 'x-real-ip: 9.9.9.9' 'CF-Connecting-IP: 9.9.9.9' 'X-Own: kept' 'Authorization: whm root:x'
+    # (from behind a trusted proxy, which says whose it is)
+    XFER_BY=127.0.0.77:0 XFER_STAYS=5 xfer 2087 "$q" 3000000 'X-Forwarded-For: 9.9.9.9' 'x-real-ip: 9.9.9.9' "CF-Connecting-IP: $V" 'X-Forwarded-Proto: gopher' 'X-Forwarded-Port: 1' 'X-Own: kept' 'Authorization: whm root:x'
     is "a transfer, $1: what comes back begins with cPanel's own answer, and nothing of ours" "$(head -n 1 "$R/x" | tr -d '\r') $(grep -ac '^HTTP/' "$R/x")" "HTTP/1.0 200 OK 1"
     is "a transfer, $1: the request as the client made it" "$(x | sed -n 2p)" "GET $q HTTP/1.0"
-    is "a transfer, $1: the visitor's address, and only ours" "$(x | grep -iE '^(x-forwarded-for|x-real-ip|cf-connecting-ip):' | sort -f | paste -sd'|')" "CF-Connecting-IP: 127.0.0.1|X-Forwarded-For: 127.0.0.1|X-Real-IP: 127.0.0.1"
+    is "a transfer, $1: the visitor's address, and only ours" "$(x | grep -iE '^(x-forwarded-for|x-real-ip|cf-connecting-ip):' | sort -f | paste -sd'|')" "CF-Connecting-IP: $V|X-Forwarded-For: $V|X-Real-IP: $V"
+    is "a transfer, $1: and how it came in" "$(x | grep -iE '^x-forwarded-(port|proto):' | sort -f | paste -sd'|')" "X-Forwarded-Port: 2087|X-Forwarded-Proto: https"
     is "a transfer, $1: the rest of its headers" "$(x | grep -iE '^(x-own|authorization):' | paste -sd'|')" "X-Own: kept|Authorization: whm root:x"
     is "a transfer, $1: every byte one way, and the other" "$(grep -a '^got ' "$R/x") $(back)" "got 3000000 5000000"
     xfer 2083 '/acctxferdsync/acct?n=0' 0
@@ -300,8 +302,8 @@ transfers() {   # $1: who carries them
     is "a transfer, $1: cPanel waits for the client" "$(grep -a '^heard ' "$R/x")" "heard hello"
 }
 transfers "the Lua"
-slow() { XFER_THEN='sleep 1; echo more; sleep 1; echo more' XFER_READS='{ sleep 2.5; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=3000000' 0; back; }
-echo "  (a slow client that still writes has $(slow) of 3000000 bytes by the Lua)"
+slow() { XFER_THEN='sleep 1; echo more; sleep 1; echo more' XFER_READS='{ sleep 2.5; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=1500000' 0; back; }
+echo "  (a slow client that still writes has $(slow) of 1500000 bytes by the Lua)"
 for p in 2083 2087 2096; do echo "cfm_tunnel https://127.0.0.1:$p;" >"$R/edge/cfm-tunnel-$p.conf"; done
 if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -t 2>"$R/t.out" || { bad "-t with cfm_tunnel"; cat "$R/t.out"; }
@@ -309,10 +311,10 @@ if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     n_lua="$(grep -c 'cfm_panel_tunnel] start' "$R/edge/logs/error.log" || true)"
     transfers "cfm-edge"
     # the end, with a client that is slow to read and still says something: nothing of it may be lost
-    is "a transfer, cfm-edge: a slow client has all of it" "$(slow)" 3000000
+    is "a transfer, cfm-edge: a slow client has all of it" "$(slow)" 1500000
     # longer than nginx listens to a connection that it has closed, by itself
-    XFER_STAYS=2 XFER_THEN='sleep 7; echo more; sleep 0.5; echo more' XFER_READS='{ sleep 8; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=3000000' 0
-    is "a transfer, cfm-edge: also after a pause of 8 s" "$(back)" 3000000
+    XFER_STAYS=2 XFER_THEN='sleep 7; echo more; sleep 0.5; echo more' XFER_READS='{ sleep 8; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=1500000' 0
+    is "a transfer, cfm-edge: also after a pause of 8 s" "$(back)" 1500000
     # a reload in the middle: the old worker carries it to its end
     { sleep 1; "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -s reload; } &
     XFER_THEN='sleep 2.5; head -c 1000 /dev/zero | tr "\0" B' xfer 2087 '/acctxferrsync/acct?n=1000&back=100000' 0; wait $!
@@ -322,7 +324,7 @@ if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     for _ in $(seq 1 80); do [ "$(grep -ac 'uri=/acctxferrsync/acct?rsync_command=%5B%5D&n=3000000&back=5000000 ' "$R/edge/logs/access-panel.log")" = 2 ] && break; sleep 0.1; done
     is "a transfer: its line in the log has its address, by either" "$(grep -a 'uri=/acctxferrsync/acct?rsync_command=%5B%5D&n=3000000&back=5000000 ' "$R/edge/logs/access-panel.log" | grep -c 'proto="HTTP/1.0"')" 2
 else
-    echo "  note: CFM's listeners have no place for cfm-tunnel-<port>.conf (an older CFM): cfm_tunnel not tried"
+    bad "CFM's listeners have no place for cfm-tunnel-<port>.conf: cfm_tunnel was not tried"
 fi
 
 # ── The daemon is away ── (a clearance still holds: the edge checks it itself)

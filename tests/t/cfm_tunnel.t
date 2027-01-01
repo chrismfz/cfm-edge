@@ -7,7 +7,9 @@
 #   - a length, chunks and an Expect are not waited for, and no body limit is nginx's;
 #   - the end of either side is the end, silence is for as long as it may be, and no server is one 502;
 #   - what the directive refuses.
-# What needs a slow client, a reload or both (the tail of an answer, a stop in the middle) is in tests/panel-conf.sh.
+#   - what nginx still holds for a client when the server's side is gone reaches it, for as long as it takes any of it;
+#   - a request that goes out in pieces is none: the client's own bytes never stand where our headers belong.
+# A pause longer than nginx's own lingering_timeout, a reload in the middle and a client behind a proxy are in tests/panel-conf.sh.
 use Test::Nginx::Socket 'no_plan';
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 use Digest::MD5;
@@ -42,6 +44,7 @@ our $SERVER = q{
             if how == "first" then s:send("HTTP/1.0 200 FIRST\r\n\r\n") s:send("got " .. tostring(s:receive(3))) return end
             if how == "silent" then s:receive(1) return end
             if how == "hears" then local d, e = s:receive(9) ngx.log(ngx.WARN, "the server heard: ", tostring(e), ".") return end
+            if how == "tail" then s:send(("T"):rep(tonumber(ngx.var.arg_n))) return end
             if how == "much" then while s:send(("m"):rep(65536)) do end return end
             if how == "counts" then
                 local n = 0
@@ -66,6 +69,20 @@ our $SERVER = q{
         } }
     }
 };
+our $SHOWS = q{
+    # a server that says what it was sent, whether it makes sense or not
+    server {
+        listen $TEST_NGINX_RAND_PORT_2 ssl;
+        ssl_certificate $TEST_NGINX_TUN_CERT;
+        ssl_certificate_key $TEST_NGINX_TUN_CERT;
+        large_client_header_buffers 4 64k;
+        location / { content_by_lua_block { ngx.log(ngx.WARN, "the server has a whole request, by ", ngx.var.http_x_real_ip or "nobody") ngx.exit(444) } }
+    }
+};
+# a listener that takes little: what the client did not read stays with the pump
+our $NARROW = q{
+    server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 sndbuf=16k; location /p/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1 timeout=1s; } }
+};
 our $TO = q{
     add_header X-Ours never always;
     location /s/ { cfm_tunnel https://127.0.0.1:$TEST_NGINX_RAND_PORT_2; }
@@ -80,11 +97,15 @@ our $TO = q{
     location = /ask { default_type text/plain; content_by_lua_block {
         local a = ngx.req.get_uri_args()
         local s = ngx.socket.tcp() s:settimeouts(1000, 1000, 8000)
-        assert(s:connect("127.0.0.1", tonumber(ngx.var.server_port)))
+        assert(s:connect("127.0.0.1", tonumber(a.to or ngx.var.server_port)))
         local t = ngx.now()
         s:send(a.head .. "\r\n\r\n" .. (a.with or ""))
         if a.drip then for i = 1, 6 do ngx.sleep(0.4) s:send(".") end end
         if a.after then ngx.sleep(0.3) s:send(a.after) end
+        if a.writes then
+            ngx.sleep(0.5)
+            for i = 1, tonumber(a.writes) do if not s:send("w") then break end ngx.sleep(0.25) end
+        end
         if a.takes then ngx.sleep(3) s:close() ngx.say("took nothing") return end
         if a.much then for i = 1, 250 do s:send(("m"):rep(64000)) end ngx.update_time() end
         if a.close then ngx.sleep(0.2) s:close() ngx.sleep(0.3) ngx.say("closed") return end
@@ -102,7 +123,7 @@ __DATA__
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- raw_request eval
-"GET /s/a%20b//c?rsync_command=%5B%5D&x=\"1\" HTTP/1.0\r\nHost: Srv.Example.com:2087\r\nx-forwarded-FOR: 9.9.9.9\r\nX-Forwarded-For: 8.8.8.8\r\nX-Real-IP: 9.9.9.9\r\nX-Forwarded-Host: e\r\nX-Forwarded-Port: 1\r\nX-Forwarded-Proto: g\r\nX-Forwarded-Server: e\r\nCF-Connecting-IP: 9.9.9.9\r\nAuthorization: whm root:x\r\nX-Own: kept\r\nConnection: keep-alive\r\nKeep-Alive: 99\r\nX-Own: twice\r\n\r\n"
+"GET /s/a%20b//c?rsync_command=%5B%5D&x=\"1\" HTTP/1.0\r\nHost: Srv.Example.com:2087\r\nx-forwarded-FOR: 9.9.9.9\r\nX-Forwarded-For: 8.8.8.8\r\nX-Real-IP: 9.9.9.9\r\nProxy: http://e/\r\nProxy-Connection: keep-alive\r\nX-CFM-Panel-Port: 1\r\nX-Forwarded-Host: e\r\nX-Forwarded-Port: 1\r\nX-Forwarded-Proto: g\r\nX-Forwarded-Server: e\r\nCF-Connecting-IP: 9.9.9.9\r\nAuthorization: whm root:x\r\nX-Own: kept\r\nConnection: keep-alive\r\nKeep-Alive: 99\r\nX-Own: twice\r\n\r\n"
 --- response_headers
 X-The: servers
 ! X-Ours
@@ -356,7 +377,67 @@ bytes is too long
 
 
 
-=== TEST 21: only this machine, and a port
+=== TEST 21: what nginx still holds when the server is gone: a client that writes has it all
+--- http_config eval: $::SERVER . $::NARROW
+--- config eval: $::TO
+--- request
+GET /ask?to=$TEST_NGINX_RAND_PORT_4&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHost:%20a
+--- response_body_like eval: qr/\AT{200000}\nerr none/
+--- timeout: 10
+--- error_log
+[cfm_tunnel] done: cPanel's side ended it
+
+
+
+=== TEST 22: but one that only sends, and takes nothing, does not keep the tunnel
+--- http_config eval: $::SERVER . $::NARROW
+--- config eval: $::TO
+--- request
+GET /ask?to=$TEST_NGINX_RAND_PORT_4&writes=16&takes=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
+--- timeout: 12
+--- response_body
+took nothing
+--- error_log eval
+qr/\[cfm_tunnel\] done: .*request: "GET \/p\/\?how=tail/
+
+
+
+=== TEST 23: a request that goes out in pieces, to a server that says something meanwhile (a session ticket), is none
+--- http_config eval: "sendfile_max_chunk 8k;" . $::SHOWS
+--- config
+    large_client_header_buffers 4 64k;
+    location /s/ { cfm_tunnel https://127.0.0.1:$TEST_NGINX_RAND_PORT_2; }
+--- raw_request eval
+"GET /s/ HTTP/1.0\r\nHost: a\r\nX-A: " . ("a" x 20000) . "\r\n\r\n\r\nX-Forwarded-For: 127.0.0.1\r\nX-Real-IP: 127.0.0.1\r\n\r\n"
+--- error_code: 500
+--- error_log
+[cfm_tunnel] the request did not go out at once
+--- no_error_log
+the server has a whole request
+
+
+
+=== TEST 24: twice in a location
+--- http_config eval: $::SERVER
+--- config
+location /p/ { cfm_tunnel https://127.0.0.1:2087; cfm_tunnel https://127.0.0.1:2083; }
+--- must_die
+--- error_log
+"cfm_tunnel" directive is duplicate
+
+
+
+=== TEST 25: a parameter it does not know
+--- http_config eval: $::SERVER
+--- config
+location /p/ { cfm_tunnel https://127.0.0.1:2087 silence=1h; }
+--- must_die
+--- error_log
+"cfm_tunnel" directive has an unknown parameter
+
+
+
+=== TEST 26: only this machine, and a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://10.0.0.1:2087; }
@@ -366,7 +447,7 @@ location /p/ { cfm_tunnel https://10.0.0.1:2087; }
 
 
 
-=== TEST 22: an address without a port
+=== TEST 27: an address without a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1; }
@@ -376,7 +457,7 @@ location /p/ { cfm_tunnel https://127.0.0.1; }
 
 
 
-=== TEST 23: no time at all
+=== TEST 28: no time at all
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
@@ -386,7 +467,7 @@ location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
 
 
 
-=== TEST 24: no scheme
+=== TEST 29: no scheme
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel 127.0.0.1:2087; }
