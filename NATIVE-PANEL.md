@@ -199,6 +199,7 @@ the first transfer of a customer went through.
 | **P0** *built* | **The tests and the alarm.** `tests/panel-conf.sh` (with `cfm-conf`, on every image) serves CFM's real listeners with a stand-in for cpsrvd: every end of the table above, the headers cpsrvd gets, a terminal, a large upload, a client that leaves, the daemon away. The fail-safe's question and the watch over real visitors, both only reporting | both | – |
 | **P1** *built, off* | **The tunnel** (`modules/cfm_tunnel`), by port: `/etc/cfm-edge/cfm-tunnel-<port>.conf`, the Lua's by default | both | P0 |
 | **P2** | **The order, and the comparison.** The Lua decides. At the end of a request cfm-edge says what it would have done; a difference is counted and logged without anything of the client's. cpsrvd's address goes into the configuration | both | 5.4 on all nodes |
+| **P2, too** | CFM's own question to the panel ports (`panel_front_door.go`) has to go on meeting what decides. When step 2 took the node's own requests past the Lua on the web's ports, the DNAT failsafe's probe went deaf to a broken `cfm.lua`, and nobody saw it for a day | CFM | with P2 |
 | **P3** | **On**, by port and node: the three without TLS, then 2096, 2083 and 2087 on one node, then the others | configuration | P2 clean |
 | **P4** | **The Lua goes**, with its record in CFM's `edge-native/`. `cfm dnat cpanel status` and `edge_health` ask cfm-edge what it does, where they look for the Lua's file now | both | P3 on all for a release, a real transfer, the WAF's settings without Lua |
 

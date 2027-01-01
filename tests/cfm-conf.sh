@@ -1869,17 +1869,31 @@ echo "  (expected without a daemon:) $(cat "$R"/logs/*.log 2>/dev/null | grep -c
 
 # A cfm.lua that does not run is a 500 on every site that needs it, and CFM's DNAT failsafe takes the edge out of the way by what /__ssl_debug says. So the
 # probe has to go through cfm.lua, also where cfm-edge takes the first steps itself and the node's own requests need no Lua (every node, since 2026-12-31).
+# One that stops later, on a visitor's request, lets it pass without WAF and challenge: the probe does not hear of that, CFM's edge_health reads it in the log.
 if [ "$NGX_CFM" = 1 ]; then
-    echo '"~." on;' >"$R/conf/cfm-flow.conf"
-    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    well="$(dbg_both)"
+    echo '"~." on;' >"$R/conf/cfm-flow.conf"; echo '"~." on;' >"$R/conf/cfm-middle.conf"
     cp -p "$R/lib/lua/cfm.lua" "$R/cfm.lua.whole"
+    # what the probe says on both ports with the cfm.lua that is there now; $1: what it should say, waited for
+    probe_with() {
+        local got=""
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 0.5
+        for _ in $(seq 1 40); do got="$(dbg_both)"; [ "$got" != "$1" ] || break; sleep 0.25; done
+        echo "$got"
+    }
+    well="$(probe_with "200 200")"
     echo 'error("a broken cfm.lua")' >"$R/lib/lua/cfm.lua"
-    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    broken="$(dbg_both)"
-    cat "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"; rm -f "$R/cfm.lua.whole" "$R/conf/cfm-flow.conf"
-    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    check "the failsafe's probe hears of a cfm.lua that does not run: $broken, and with a whole one $well" test "$broken" = "500 500" -a "$well" != "500 500"
+    broken="$(probe_with "500 500")"
+    check "the failsafe's probe hears of a cfm.lua that does not run: $broken, and with a whole one $well" test "$broken $well" = "500 500 200 200"
+    sed 's/^local function main()$/local function main() error("a fault behind the first steps")/' "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"
+    later="$(probe_with "200 200")"
+    curl -s -o /dev/null --max-time 5 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.9' -H 'Host: later.example.com' -d a=1 http://127.0.0.1:9080/ || true
+    # the same words as in CFM's internal/apiserver/edge_health_lua.go
+    at='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} \[error\] [0-9]+#[0-9]+: (\*[0-9]+ )?'
+    check "one that stops on a visitor's request: not the probe's to hear ($later), the log says it as edge_health reads it" \
+        bash -c 'test "$1" = "200 200" && grep -qE "$2"'"'"'\[lua\] ([^ ]+ ){1,2}\[cfm\] request_failure .* stack=([^ ]*/)?cfm[a-z_]*\.lua:[0-9]+'"'"' "$3"' _ "$later" "$at" "$R/logs/error.log"
+    check "  and one that does not run" grep -qE "${at}(lua entry thread aborted: |failed to (load external Lua file|run access_by_lua))" "$R/logs/error.log"
+    cat "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"; rm -f "$R/cfm.lua.whole" "$R/conf/cfm-flow.conf" "$R/conf/cfm-middle.conf"
+    probe_with "200 200" >/dev/null
 fi
 
 stop_all

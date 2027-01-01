@@ -89,6 +89,17 @@ fn as_the_lua() {
     }
 }
 
+/// The Lua's `#raw > 1024`.
+#[test]
+fn the_longest_h2fp() {
+    for (n, there) in [(1024, true), (1025, false)] {
+        let h2fp = format!("1:{}|2|3|4|5", "9".repeat(n - 10));
+        assert_eq!(h2fp.len(), n);
+        let v = stamp(&Connection { tuple: b"1|TLSv1.3|||||", h2fp: h2fp.as_bytes(), ..Default::default() }).unwrap();
+        assert_eq!(v.len() > 1000, there, "{n}");
+    }
+}
+
 /// CFM's own list of what each field may say, which its daemon's reader goes by too (`internal/tlsfp`; `make test-rust` compares the files).
 #[test]
 fn the_shared_fixtures() {
