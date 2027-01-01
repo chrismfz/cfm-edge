@@ -364,10 +364,11 @@ ua='cfm-panel-front-door/1'
 curl -sk -o /dev/null --max-time 5 -A "$ua" --interface 127.0.0.77 -H "CF-Connecting-IP: 203.0.113.10" https://127.0.0.1:12083/
 curl -sk -o /dev/null --max-time 5 -A "$ua" -d a=1 https://127.0.0.1:12083/
 curl -sk -o /dev/null --max-time 5 -A "$ua" https://127.0.0.1:12083/login/
+curl -sk -o /dev/null --max-time 5 --path-as-is -A "$ua" 'https://127.0.0.1:12083/cpsess1/../'
 curl -s -o /dev/null --max-time 5 -A "$ua" -H "Host: site.example" http://127.0.0.1:9080/
 sleep 0.3
-is "  what only looks like it is: another address, a POST, another page; and a site's" \
-    "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was)) $(($(wc -l <"$R/edge/logs/access.log") - all_was))" "3 4"
+is "  what only looks like it is: another address, a POST, another page, one by dot segments; and a site's" \
+    "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was)) $(($(wc -l <"$R/edge/logs/access.log") - all_was))" "4 5"
 
 # ── The daemon's secret is not there ── (an edge that starts without it)
 quit "$R/edge"; rm -f "$R/lib/lua/cfm_bridge_token.lua"
