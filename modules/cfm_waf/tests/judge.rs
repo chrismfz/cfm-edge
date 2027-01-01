@@ -1497,3 +1497,113 @@ fn when_it_falls_over() {
     assert_eq!(judge.silent(&[302, 104], Some((b"302", 9))), [0; 0], "more than it names: the request's own doing");
     assert_eq!(judge.silent(&[], None), [0; 0]);
 }
+
+/// Some rules do less for some of what they find (418 only logs what it is not sure of). Where a node raised such a
+/// rule, that can be the mode the file has for it again, and then a tag that the file has above it counts: what stands
+/// in for the verdict has to know of it.
+#[test]
+fn a_tag_above_its_rule_is_known_when_it_falls_over() {
+    let read = |id: u32, mode: &str, tags: &[&str], own: &str| {
+        let modes: Vec<String> = tags.iter().map(|t| format!(r#""{t}": "{own}""#)).collect();
+        // 333 does no more than 329
+        let with = if id == 333 { r#", {"id": 329, "mode": "logonly", "tags": ["WAF_X"]}"# } else { "" };
+        let file = format!(r#"[{{"id": {id}, "mode": "{mode}", "tags": ["WAF_X"], "modes": {{{}}}}}{with}]"#, modes.join(","));
+        let judge = Judge::read(&json::parse(file.as_bytes(), json::Limits::default()).unwrap());
+        assert_eq!(judge.problems(), &[] as &[String]);
+        judge
+    };
+    let set = |id: u32, m: Mode| Node { modes: [(id, m)].into(), ..Node::default() };
+    let hits = [Asks::found(&One { id: 418, tag: "X", value: b"", number: 0, body: false, key: None, past: false })];
+    let asked = Asked { method: b"POST", body: Some(b"x"), ..Asked::default() };
+    let both = |node: &Node, site: &[u32]| {
+        let site = Site::read(site);
+        let case = Case {
+            asked: &asked,
+            names: Names::default(),
+            request: &hits,
+            request_nr: &[],
+            body: &[],
+            body_nr: &[],
+            site: &site,
+            critical_only: false,
+            node,
+        };
+        let judge = read(418, "logonly", &["X"], "block");
+        let v = judge.judge(&case, &mut Answers { of: &Asks::default(), longer: false, asked: Vec::new() });
+        never_less_when_it_falls_over(&judge, &case, &v);
+        let (instead, cleared) = judge.strongest(&case, After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        let does = |v: &Verdict| v.headline().map_or("-", |h| h.action.name());
+        (does(&v), does(&instead), cleared.map_or("-", |c| c.action.name()))
+    };
+    assert_eq!(both(&Node::default(), &[]), ("block", "block", "block"));
+    assert_eq!(both(&set(418, Mode::ChallengeV2), &[]), ("block", "block", "block"));
+    assert_eq!(both(&set(418, Mode::Logonly), &[]), ("block", "block", "block"));
+    assert_eq!(both(&set(418, Mode::Disabled), &[]), ("-", "-", "-"));
+    // a site's own mode is the most, for the tag too
+    assert_eq!(both(&set(418, Mode::ChallengeV2), &[Site::entry(418, Mode::Logonly)]), ("logonly", "logonly", "logonly"));
+    assert_eq!(both(&set(418, Mode::ChallengeV2), &[Site::entry(418, Mode::Challenge)]), ("challenge", "challenge", "logonly"));
+
+    // and each rule, whatever the file and the node have for it and for its tag, with a mode of the site's and without
+    let limited = Node { php_multipart: Mode::Logonly, ..Node::default() };
+    let nodes: Vec<Node> = [Node::default(), limited, other().1].iter().flat_map(|of| MODES.map(|m| (of.clone(), Mode::of(m).unwrap()))).map(|(of, m)| Node { modes: [(0, m)].into(), ..of }).collect();
+    let (mut n, mut above) = (0, BTreeSet::new());
+    for h in every() {
+        for page in [0, 2, 3, 18, 44].map(|i| &PAGES[i]) {
+            let body = vec![b'x'; page.body];
+            let headers: Vec<(&[u8], &[u8])> = page.headers.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())).collect();
+            let asked = Asked {
+                method: page.method.as_bytes(),
+                uri: Some(page.uri().as_bytes()),
+                raw_uri: Some(page.raw.as_bytes()),
+                query: Some(page.query().as_bytes()),
+                cookie: Some(page.cookie.as_bytes()),
+                body: Some(&body),
+                client: Some(page.client.as_bytes()),
+                peer: Some(page.peer.as_bytes()),
+                headers: &headers,
+                ..Asked::default()
+            };
+            let hit = [Asks::found(&h)];
+            let (request, of_body): (&[Hit], &[Hit]) = if h.body { (&[], &hit) } else { (&hit, &[]) };
+            let judged = |judge: &Judge, site: &Site, node: &Node| {
+                let case = Case {
+                    asked: &asked,
+                    names: names(page),
+                    request,
+                    request_nr: &[],
+                    body: of_body,
+                    body_nr: &[],
+                    site,
+                    critical_only: false,
+                    node,
+                };
+                let of = Asks { over: true, name: Some("a.php"), ..Asks::default() };
+                let v = judge.judge(&case, &mut Answers { of: &of, longer: false, asked: Vec::new() });
+                never_less_when_it_falls_over(judge, &case, &v);
+                v
+            };
+            // the tag as the judge reads it (416 adds the body's type), and as the rule says it
+            let plain = judged(&read(h.id, "block", &[], "block"), &Site::default(), &Node::default());
+            let word = plain.headline().and_then(|r| r.reason.split(|c| *c == b':').nth(1)).map_or("", |w| std::str::from_utf8(w).unwrap());
+            let keys: BTreeSet<&str> = [h.tag, word].into();
+            let keys: Vec<&str> = keys.into_iter().collect();
+            for (mode, own) in MODES.iter().flat_map(|m| MODES[1..].iter().map(move |o| (m, o))) {
+                let judge = read(h.id, mode, &keys, own);
+                for node in &nodes {
+                    let has = node.modes[&0];
+                    let node = Node { modes: [(h.id, has)].into(), ..node.clone() };
+                    judged(&judge, &Site::read(&[Site::entry(h.id, Mode::ChallengeV2)]), &node);
+                    let v = judged(&judge, &Site::default(), &node);
+                    n += 2;
+                    // more than the node raised it to: only a rule that did less for this does that
+                    if has > Mode::of(mode).unwrap() && v.hits.iter().any(|r| r.id == h.id && r.action > has) {
+                        above.insert(h.id);
+                    }
+                }
+            }
+        }
+    }
+    println!("{n} cases");
+    // `DOES_LESS`, with 201 and 607, which block whatever their mode, and 501, a login, which nothing stands in for
+    assert_eq!(above, BTreeSet::from([201, 333, 416, 418, 438, 501, 510, 605, 607, 10011, 10028, 10036, 10042]));
+}

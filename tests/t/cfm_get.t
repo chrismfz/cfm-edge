@@ -64,7 +64,10 @@ our $HTTP = q{
         if ngx.var.uri == "/nginx/waf/stats" then ngx.req.read_body() d:set("stats", (d:get("stats") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
         d:incr("n", 1, 0)
         if ngx.var.uri == "/nginx/ok/touch" then ngx.req.read_body() d:set("touch", (d:get("touch") or "") .. ngx.req.get_body_data()) return ngx.exit(200) end
-        if h == "slow.example" then ngx.sleep(0.1) elseif h == "full.example" then ngx.sleep(0.2) end
+        if h == "slow.example" then ngx.sleep(0.1) elseif h == "full.example" then
+            -- until one was not asked: with a time of its own, a slow machine would have its answers before there are too many
+            for _ = 1, 400 do if d:get("ran") then break end ngx.sleep(0.01) end
+        end
         local b = ({ ["full.example"] = '{"ip_action":"block","vhost_action":"allow"}', ["block.example"] = '{"ip_action":"block","vhost_action":"allow"}', ["rule.example"] = '{"ip_action":"allow","vhost_action":"allow","rule_action":"block","rule_id":"r_1"}',
             ["chal.example"] = '{"ip_action":"allow","vhost_action":"challenge"}',
             ["thr.example"] = '{"ip_action":"allow","vhost_action":"allow","rule_action":"throttle","rule_id":"r_2","throttle_rate":0.2,"throttle_per":"vhost"}' })[h]
@@ -78,7 +81,7 @@ our $SERVER = q{
     cfm_clear_guard on;
     cfm_flow front $front;
     add_header X-Vars "[$cfm_upstream] $cfm_pass." always;
-    access_by_lua_block { ngx.header["X-Lua"] = "ran" }
+    access_by_lua_block { ngx.header["X-Lua"] = "ran" ngx.shared.seen:set("ran", 1) }
     location / { content_by_lua_block { ngx.say("page") } }
     location /forced { set $cfm_force_challenge 1; content_by_lua_block { ngx.say("page") } }
     location = /status { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
@@ -314,7 +317,7 @@ $main::SERVER . q{
 
 
 === TEST 9: more questions than connections
---- http_config eval: $main::HTTP
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=8s/r
 --- config eval
 $main::SERVER . q{
     location = /go { cfm_flow off; access_by_lua_block { return } content_by_lua_block {

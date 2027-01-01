@@ -16,6 +16,10 @@ Fixed / Hardened / Security / Removed**.
 - `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; for any other, one with a doubled slash
   among them, the rules run.
 
+### Fixed
+- Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
+  less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
+
 ### Added
 - **The pages of a site in the Site Cache too go their whole way without the Lua** (NATIVE-FLOW.md, step 5.4), where the host is `on`: a copy, or the site's answer to be stored, by the rules there were. Pages that
   cannot be stored are remembered by cfm-edge, for all workers, in 2 MB of shared memory (`cfm_cache_marked_v1`, for CFM's Lua). `get_page` counts them. It works with the CFM before it too.
