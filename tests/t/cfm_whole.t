@@ -1477,8 +1477,8 @@ body_read=4 body_kept=2 body_lost=0 left_no_place=1 asked=4
     local up
     for _ = 1, 100 do
         ngx.sleep(0.05)
-        local c = ngx.socket.tcp()
-        if c:connect("unix:" .. P .. "/w/d2.sock") then up = true c:close() break end
+        local there = os.execute("test -S " .. P .. "/w/d2.sock")
+        if there == 0 or there == true then up = true ngx.sleep(0.1) break end
     end
     if not up then local f = io.open(P .. "/w/d2.out") ngx.say("the daemon did not start: ", f and f:read("*a")) end
     local function lit(k, v) return string.char(0, #k) .. k .. string.char(#v) .. v end
