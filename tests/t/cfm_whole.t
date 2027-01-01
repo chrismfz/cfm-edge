@@ -504,6 +504,10 @@ main::go(q{
     -- without a token that is one, with another's, and a GET that is none: as they are
     see("/c?cfm_rt=n0123", {}) see("/c?cfm_rt=n00000" .. ("0"):rep(32), {})
     see(kept("/d", "a=1", "chal.example"), { host = "a.example" })
+    -- a worker that could not do a hit on it leaves it to cfm.lua, as the GET that it still is
+    to = kept("/e", "a=xblock", "a.example") == "none" and kept("/e", "a=1", "chal.example")
+    require("ffi").C.cfm_hit_told_v1(0, 1)
+    see(to, { host = "chal.example", cleared = true })
     ngx.say(counts("body_kept body_back left_form hit_untold get_failed"))
 })
 --- user_files eval: [@main::FILES]
@@ -519,7 +523,8 @@ none
 200 - cfm_apache lua GET
 200 allow cfm_apache native GET
 200 allow cfm_apache native GET
-body_kept=4 body_back=3 left_form=1 hit_untold=0 get_failed=0
+200 - cfm_apache lua GET
+body_kept=5 body_back=3 left_form=2 hit_untold=0 get_failed=0
 --- grep_error_log eval: qr/\[cfm\] (?:post_resume|block)[^,]*/
 --- grep_error_log_out
 [cfm] post_resume_applied ip=203.0.113.9 host=chal.example uri=/a by=cfm-edge

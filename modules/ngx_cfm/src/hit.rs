@@ -61,6 +61,11 @@ pub extern "C" fn cfm_hit_told_v1(push_secs: u32, redirect: c_int) {
     NODE.set((push_secs > 0).then_some(Node { push_secs, redirect: redirect != 0 }));
 }
 
+/// Does this worker know what the node sets, so that a hit can be done here?
+pub fn knows_node() -> bool {
+    NODE.get().is_some()
+}
+
 /// For the log, as the Lua's `log_sanitize`: what would end a line, or act on a terminal, as `\xNN`.
 pub fn plain(s: &[u8]) -> String {
     let mut o = Vec::with_capacity(s.len());

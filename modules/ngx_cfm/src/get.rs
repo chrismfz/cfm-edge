@@ -281,8 +281,8 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, whole: Whole) -> Result
             }
         }
         let back = !var(r, "arg_cfm_rt").is_empty();
-        // (one that `cfm.lua` kept is its own to put back)
-        if back && !(bodies && crate::verdict::knows_bodies() && crate::post::names_one(str_of(&(*r).args))) {
+        // (one that `cfm.lua` kept is its own to put back; and once it is a POST again, nobody else can do what follows from a hit on it)
+        if back && !(bodies && crate::verdict::knows_bodies() && crate::hit::knows_node() && crate::post::names_one(str_of(&(*r).args))) {
             return Err(Left::Form);
         }
         if crate::cache::unknown(r) {

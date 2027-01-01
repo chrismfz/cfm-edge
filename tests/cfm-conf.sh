@@ -1532,7 +1532,8 @@ EOF
         mac="$(printf '1|%s|%s|%s|web|bm9uY2U' "$exp" "$2" "$1" | openssl dgst -sha256 -hmac "$bo_tok" -r | cut -d' ' -f1)"
         printf '{"v":"1","exp":%s,"ip":"%s","host":"%s","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$exp" "$2" "$1" "$mac" | base64 -w0 | tr '+/' '-_' | tr -d =
     }
-    bo_net() { case $1 in off) echo 203.0.113 ;; on) echo 198.51.100 ;; whole) echo 198.18.0 ;; esac; }
+    # (none of them was here before: the daemon hears of a cleared client once in two minutes)
+    bo_net() { case $1 in off) echo 198.18.5 ;; on) echo 198.18.6 ;; whole) echo 198.18.7 ;; esac; }
     # <host> <client> <solved> <where: https:9043 or http:9080> <path> <curl's arguments, for eval>: the answer, in one line
     bo_ask() {
         local h="$1.example.com" ip c arg; ip="$(bo_net "$1").$2"
@@ -1542,7 +1543,7 @@ EOF
             | tr -d '\r' | grep -aviE '^(date:|$|HTTP/[0-9.]+ 100)' | LC_ALL=C sort | paste -sd'|' || true
     }
     # (a token of the Lua's is shorter than one of cfm-edge's, and the length of an address with it is no matter)
-    bo_same() { sed -E "s/$1\.example/H.example/g; s/(203\.0\.113|198\.51\.100|198\.18\.0)\.([0-9]+)/CLIENT.\2/g; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/g; s/cfm_rt(=|%3D)n?[0-9a-f]{32,37}/cfm_rt\1TOKEN/g"; }
+    bo_same() { sed -E "s/$1\.example/H.example/g; s/198\.18\.[567]\.([0-9]+)/CLIENT.\1/g; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/g; s/cfm_rt(=|%3D)n?[0-9a-f]{32,37}/cfm_rt\1TOKEN/g"; }
     B="$R/bod"
     head -c 40000 /dev/zero | tr '\0' 'z' >"$B/z40"; head -c 600000 /dev/zero | tr '\0' 'y' >"$B/y600"; head -c 3000000 /dev/zero | tr '\0' 'x' >"$B/x3m"
     printf '<?php system($_GET[1]); ?>' >"$B/shell.php"; printf 'hello' >"$B/a.txt"; printf 'EICAR' >"$B/virus.txt"; { cat "$B/x3m"; printf EICAR; } >"$B/virus.bin"
