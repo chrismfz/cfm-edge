@@ -250,8 +250,8 @@ a canary**.
 make release      # = make lint package test-all: build on EL8 (its %check
                   #   enforces the ELF + OpenSSL hardening); smoke + cfm-conf
                   #   of the rpm on EL8/9/10 and of its .deb on Debian 12/13 +
-                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), then Test::Nginx
-                  #   on Debian 13, which stamps both
+                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), and Test::Nginx
+                  #   on Debian 13; all passed = both stamped
 ```
 
 - **Publish only what was tested.** `make sync` uploads the rpm and its .deb
@@ -259,6 +259,14 @@ make release      # = make lint package test-all: build on EL8 (its %check
   `dist/deb/.tested`), and never one whose filename the repo already has. Release is the build time (UTC), so a new build is
   always a new, newer package; never reuse `BUILD_STAMP=` for a different
   build. Don't make `FORCE=1` the habit.
+
+- **A build keeps its tools, never its output.** `tools/container-build.sh`
+  takes the BuildRequires and the Rust toolchain from an image of the host
+  (`cfm-edge-builder`, README "The builder image"); what it compiles, it
+  compiles from nothing. Don't keep a cargo `target/` or an `objs/` between
+  builds: `cfm-edge-modules.tar.gz` has mtime 0, and cargo then takes the old
+  code for current without a word (tried, 2027-01-01). Something new that a
+  build needs is a `BuildRequires`, never an addition to the image alone.
 
 - **One package, built on the oldest EL.** The shipped rpm is built on EL8
   (glibc 2.28) and tested unchanged on EL8, EL9 and EL10. Never ship a

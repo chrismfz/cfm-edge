@@ -58,7 +58,8 @@ jobs:
       - name: fetch + verify sources
         run: sudo apt-get install -y -qq gpgv >/dev/null && make sources
       - name: build in AlmaLinux 8
-        run: make package
+        # no builder image: this machine is gone after the run
+        run: make package EDGE_BUILDER=0
       - name: repack it as the .deb
         run: sudo apt-get install -y -qq rpm2cpio cpio >/dev/null && make deb
       - uses: actions/upload-artifact@v4

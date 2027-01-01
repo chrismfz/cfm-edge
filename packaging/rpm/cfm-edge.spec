@@ -73,6 +73,7 @@ Source22:       nginx.conf
 Source23:       cfm-edge-upgrade-restart.sh
 Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
+Source26:       install-rust.sh
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
 # cfm_certs, cfm_clear, cfm_flow, cfm_fp, cfm_geo, cfm_log, cfm_tables, cfm_waf;
@@ -258,9 +259,15 @@ ossl_harden="-fstack-protector-strong -fstack-clash-protection -fcf-protection -
 # (modules/ngx_cfm/config, ngx-rust's auto/rust) and links the staticlib.
 # -static-libgcc: Rust's unwinder would otherwise make the cfm-edge binary
 # itself need libgcc_s.so.1 (only LuaJIT's library and CLI need it today).
-tar -xJf %{SOURCE30}
-./rust-%{rust_version}-x86_64-unknown-linux-gnu/install.sh --prefix="$top/.rust" \
-    --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig >/dev/null
+# rust_prebuilt (the builder image of tools/container-build.sh) is where the same
+# script has put it before: taken only when it came from this very tarball.
+%if 0%{?rust_prebuilt:1}
+[ "$(cat %{rust_prebuilt}/.tarball-sha256)" = "$(sha256sum <%{SOURCE30} | cut -d' ' -f1)" ] \
+    || { echo "%{rust_prebuilt} is not the toolchain of %{SOURCE30}" >&2; exit 1; }
+ln -s %{rust_prebuilt} "$top/.rust"
+%else
+sh %{SOURCE26} %{SOURCE30} "$top/.rust"
+%endif
 export PATH="$top/.rust/bin:$PATH"
 export CARGO_HOME="$top/.cargo-home"
 mkdir -p "$CARGO_HOME"
