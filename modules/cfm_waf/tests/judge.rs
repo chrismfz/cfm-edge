@@ -375,8 +375,10 @@ fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
         let said = instead.headline().map_or(Mode::Disabled, |h| h.action);
         let for_cleared = cleared.map_or(Mode::Disabled, |c| c.action);
         // 614's own hit is of rules that said nothing here
-        let counted = case.request.iter().any(|h| (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0));
-        let mut left = v.hits.iter().filter(|h| ![501, 512, 614].contains(&h.id) && !(h.id == 502 && counted));
+        let only_counted = |h: &&Hit| [501, 512].contains(&h.id) || (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0);
+        let in_body = |id: u32| case.body.iter().any(|h| h.id == id && !h.past);
+        let counted: Vec<u32> = case.request.iter().filter(only_counted).map(|h| h.id).filter(|id| !in_body(*id)).collect();
+        let mut left = v.hits.iter().filter(|h| h.id != 614 && !counted.contains(&h.id));
         assert!(left.clone().all(|h| h.action <= said.max(Mode::Logonly)), "{:?} {v:?} {instead:?}", case.request);
         let of = |h: &Recorded| match h.action {
             Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if h.was.is_some() => Mode::Logonly,
@@ -1474,6 +1476,8 @@ fn when_it_falls_over() {
         assert_eq!(most(one, &[], &[502], false, &node), None);
         assert_eq!(most(one, &[], &[], true, &node), None, "where the owner switched the WAF off");
     }
+    // (on a body it is never counted)
+    assert_eq!(most(&[], &all[4..7], &[], false, &node), soft);
     let off = Node { modes: [(302, Mode::Disabled)].into(), ..Node::default() };
     assert_eq!(most(&all[1..2], &[], &[], false, &off), None);
     // the body's count too, but not what was found past what the rules read

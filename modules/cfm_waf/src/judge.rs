@@ -731,7 +731,7 @@ impl Judge {
     /// For a request that the judge fell over: the most that one of its hits does, by the modes, here and
     /// for a client who has solved a challenge. Never less than the judge would have said (`tests/judge.rs`,
     /// `never_less_when_it_falls_over`): a sender must not get through by it. Left out are a login that is only
-    /// counted ([`only_counts`]), for that hit is every login's, and 614's own. It is 614's hit, a rule that bans nobody by itself, and
+    /// counted ([`only_counts`]), for that hit alone says nothing, and 614's own. It is 614's hit, a rule that bans nobody by itself, and
     /// none of the rules that hit is named: which of them it was is what could not be said.
     /// It asks nobody: where the file has modes by a word that only the caller could make whole ([`Run::words`]), it takes
     /// the most that one of them says, and where a second look at a longer body would do more than log, that it found something.
@@ -755,7 +755,7 @@ impl Judge {
         };
         let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
         for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
-            let Some(rule) = self.rule(h.id).filter(|_| !only_counts(h) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
+            let Some(rule) = self.rule(h.id).filter(|_| (of_body || !only_counts(h)) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
                 continue;
             };
             let elsewhere = run.own(h.id);
@@ -895,7 +895,8 @@ fn stands_behind(id: u32, mode: Mode, head: Mode, reason: &[u8]) -> bool {
     id == UNANSWERED && mode < Mode::Block && head.challenges() && high_risk(reason)
 }
 
-/// A hit that says nothing until the caller has counted it. 502 has others: what no browser sends is challenged at once.
+/// A hit on a request that says nothing until the caller has counted it. 502 has others: what no browser sends is challenged
+/// at once. (A hit on a body is never counted.)
 fn only_counts(h: &Hit) -> bool {
     match h.id {
         502 => h.tag == LOGIN_HEAD && h.number == 0,

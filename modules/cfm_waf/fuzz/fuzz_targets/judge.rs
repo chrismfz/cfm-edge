@@ -181,8 +181,10 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(stands.is_some(), instead.head.is_some());
     // never less than what it stands for, but for what counts and what 614 says
     let least = instead.headline().map_or(Mode::Logonly, |h| h.action.max(Mode::Logonly));
-    let counted = request.iter().any(|h| (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0));
-    assert!(v.hits.iter().all(|h| h.action <= least || [501, 512, 614].contains(&h.id) || (h.id == 502 && counted)), "{v:?} {instead:?}");
+    let only_counted = |h: &&Hit| [501, 512].contains(&h.id) || (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0);
+    let in_body = |id: u32| body.iter().any(|h| h.id == id && !h.past);
+    let counted: Vec<u32> = request.iter().filter(only_counted).map(|h| h.id).filter(|id| !in_body(*id)).collect();
+    assert!(v.hits.iter().all(|h| h.action <= least || h.id == 614 || counted.contains(&h.id)), "{v:?} {instead:?}");
     let silent = judge().silent(case.request_nr, Some((header, uri.len() % 4)));
     assert!(silent.iter().all(|id| case.request_nr.contains(id)));
     let cleared = judge().cleared(&v, after);

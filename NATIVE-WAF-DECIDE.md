@@ -68,7 +68,7 @@ questions are asked through its caller, so that a test can answer them and nothi
    - A judge that panics gives the strongest action of the hits (`Judge::strongest`), as a hit of rule 614 (`WAF_UNREAD:JUDGE`), and for a client who
      has solved a challenge what is left of the strongest: a sender must not get through by it. It reads hit by hit, so one that is what fell over does not take the others with
      it. `tests/judge.rs` asks for each compared case that it is never less than the verdict. Logins that are only counted are left out, for
-     their hit is every login's; 502's for what no browser sends is not. By CFM's defaults nobody is banned for it.
+     their hit alone says nothing; 502's for what no browser sends is not. By CFM's defaults nobody is banned for it.
    - The way back is the switch, for one release. In that release the Lua also decides where the engine gives no verdict at all.
 5. **The Lua is gone**, with its record in CFM's `edge-native/0021-waf-verdict`. What that asked of the engine (22):
    - **A node's own settings** (`cfm_waf_node_v1`): the modes, times and limits of CFM's `cfm_waf_config.lua`, told by each worker before its first
