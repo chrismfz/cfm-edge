@@ -26,6 +26,31 @@ system("openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=t -keyout $E
     or die "openssl";
 END { unlink $ENV{TEST_NGINX_TUN_CERT}, "$ENV{TEST_NGINX_TUN_CERT}.c" if $ENV{TEST_NGINX_TUN_CERT} }
 
+# a server that speaks as soon as it is connected to, and writes down the first line it hears
+use IO::Socket::INET;
+$ENV{TEST_NGINX_TUN_HEARD} = "/tmp/cfm-edge-tunnel-$$.heard";
+my $rude = IO::Socket::INET->new(Listen => 64, LocalAddr => "127.0.0.1", Proto => "tcp") or die "listen: $!";
+$ENV{TEST_NGINX_TUN_RUDE} = $rude->sockport;
+my $owner = $$;
+my $rude_pid = fork() // die "fork: $!";
+if (!$rude_pid) {
+    while (kill 0, $owner) {
+        my ($in, $line) = ("", "");
+        vec($in, fileno($rude), 1) = 1;
+        next if select($in, undef, undef, 0.5) <= 0;
+        my $c = $rude->accept or next;
+        syswrite $c, "HELLO\n";
+        vec(my $of = "", fileno($c), 1) = 1;
+        sysread $c, $line, 4096 if select($of, undef, undef, 1) > 0;
+        open my $f, ">>", $ENV{TEST_NGINX_TUN_HEARD};
+        syswrite $f, "heard: " . ($line =~ /^([^\r\n]*)/)[0] . "\n";
+    }
+    require POSIX;
+    POSIX::_exit(0);
+}
+close $rude;
+END { if ($owner && $$ == $owner) { kill 9, $rude_pid; unlink $ENV{TEST_NGINX_TUN_HEARD} } }
+
 # the server: what it was sent goes back, behind a status line of its own
 our $SERVER = q{
     log_format m '$request|$uri|$status|$http_x_own';
@@ -81,7 +106,13 @@ our $SHOWS = q{
 };
 # a listener that takes little: what the client did not read stays with the pump
 our $NARROW = q{
-    server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 sndbuf=16k; location /p/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1 timeout=1s; } }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 sndbuf=16k;
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_5 ssl sndbuf=16k;
+        ssl_certificate $TEST_NGINX_TUN_CERT;
+        ssl_certificate_key $TEST_NGINX_TUN_CERT;
+        location /p/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1 timeout=1s; }
+    }
 };
 our $TO = q{
     add_header X-Ours never always;
@@ -97,7 +128,8 @@ our $TO = q{
     location = /ask { default_type text/plain; content_by_lua_block {
         local a = ngx.req.get_uri_args()
         local s = ngx.socket.tcp() s:settimeouts(1000, 1000, 8000)
-        assert(s:connect("127.0.0.1", tonumber(a.narrow and $TEST_NGINX_RAND_PORT_4 or ngx.var.server_port)))
+        assert(s:connect("127.0.0.1", tonumber(a.narrow and $TEST_NGINX_RAND_PORT_4 or a.tls and $TEST_NGINX_RAND_PORT_5 or ngx.var.server_port)))
+        if a.tls then assert(s:sslhandshake(false, nil, false)) end
         local t = ngx.now()
         s:send(a.head .. "\r\n\r\n" .. (a.with or ""))
         if a.drip then for i = 1, 6 do ngx.sleep(0.4) s:send(".") end end
@@ -105,6 +137,12 @@ our $TO = q{
         if a.writes then
             ngx.sleep(0.5)
             for i = 1, tonumber(a.writes) do if not s:send("w") then break end ngx.sleep(0.25) end
+            if a.over then -- before the client has been silent itself
+                local f = io.open(ngx.config.prefix() .. "logs/error.log")
+                ngx.say("over while it still wrote: ", tostring(f:read("*a"):find("[cfm_tunnel] done: nothing moved for too long", 1, true) ~= nil))
+                f:close()
+                return
+            end
         end
         if a.takes then ngx.sleep(3) s:close() ngx.say("took nothing") return end
         if a.much then for i = 1, 250 do s:send(("m"):rep(64000)) end ngx.update_time() end
@@ -389,16 +427,14 @@ GET /ask?narrow=1&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHo
 
 
 
-=== TEST 22: but one that only sends, and takes nothing, does not keep the tunnel
+=== TEST 22: but one that only sends, and takes nothing, does not keep the tunnel (over TLS: and no [crit] of its end)
 --- http_config eval: $::SERVER . $::NARROW
 --- config eval: $::TO
 --- request
-GET /ask?narrow=1&writes=16&takes=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?tls=1&writes=14&over=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
 --- timeout: 12
 --- response_body
-took nothing
---- error_log eval
-qr/\[cfm_tunnel\] done: .*request: "GET \/p\/\?how=tail/
+over while it still wrote: true
 
 
 
@@ -409,9 +445,9 @@ qr/\[cfm_tunnel\] done: .*request: "GET \/p\/\?how=tail/
     location /s/ { cfm_tunnel https://127.0.0.1:$TEST_NGINX_RAND_PORT_2; }
 --- raw_request eval
 "GET /s/ HTTP/1.0\r\nHost: a\r\nX-A: " . ("a" x 20000) . "\r\n\r\n\r\nX-Forwarded-For: 127.0.0.1\r\nX-Real-IP: 127.0.0.1\r\n\r\n"
---- error_code: 500
+--- error_code: 502
 --- error_log
-[cfm_tunnel] the request did not go out at once
+[cfm_tunnel] the server was there before the whole request went out
 --- no_error_log
 the server has a whole request
 
@@ -437,7 +473,47 @@ location /p/ { cfm_tunnel https://127.0.0.1:2087 silence=1h; }
 
 
 
-=== TEST 26: only this machine, and a port
+=== TEST 26: a server that speaks as soon as it is connected to, before any of the request went out: none of the client's bytes stand in its place
+--- http_config eval: $::SERVER
+--- config
+    location /rude/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_TUN_RUDE; }
+    # holds the worker, so that the connection and the server's first word are one event
+    location = /busy { content_by_lua_block { local t = os.clock() while os.clock() - t < 0.05 do end ngx.say("ok") } }
+    location = /race { content_by_lua_block {
+        local function open(req) local s = ngx.socket.tcp() s:settimeout(3000) assert(s:connect("127.0.0.1", ngx.var.server_port)) return s end
+        for i = 1, 20 do
+            local a, b = open(), open()
+            ngx.sleep(0.01)
+            a:send("GET /rude/ HTTP/1.0\r\nHost: a\r\n\r\nGET /forged HTTP/1.0\r\nX-Real-IP: 127.0.0.1\r\n\r\n")
+            b:send("GET /busy HTTP/1.0\r\nHost: a\r\n\r\n")
+            b:receive("*a") b:close()
+            ngx.sleep(0.01) a:close()
+        end
+        ngx.sleep(1.2)
+        local f = io.open("$TEST_NGINX_TUN_HEARD") local all = f:read("*a") f:close()
+        ngx.say("heard ", select(2, all:gsub("heard: ", "")), ", forged ", select(2, all:gsub("GET /forged", "")))
+    } }
+--- request
+GET /race
+--- timeout: 15
+--- response_body
+heard 20, forged 0
+--- error_log
+[cfm_tunnel] the server was there before the whole request went out
+
+
+
+=== TEST 27: an "if" in the location
+--- http_config eval: $::SERVER
+--- config
+    location /p/ { if ($arg_x) { set $y 1; } cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
+--- request
+GET /p/?x=1
+--- response_body_like: \AGET /p/\?x=1 HTTP/1\.1\n
+
+
+
+=== TEST 28: only this machine, and a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://10.0.0.1:2087; }
@@ -447,7 +523,7 @@ location /p/ { cfm_tunnel https://10.0.0.1:2087; }
 
 
 
-=== TEST 27: an address without a port
+=== TEST 29: an address without a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1; }
@@ -457,7 +533,7 @@ location /p/ { cfm_tunnel https://127.0.0.1; }
 
 
 
-=== TEST 28: no time at all
+=== TEST 30: no time at all
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
@@ -467,7 +543,7 @@ location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
 
 
 
-=== TEST 29: no scheme
+=== TEST 31: no scheme
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel 127.0.0.1:2087; }

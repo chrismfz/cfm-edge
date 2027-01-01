@@ -171,7 +171,8 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 10. **Early bytes are the pump's from the start** (`u->from_client`, not `r->header_in`). From there nginx's pump ends its first buffer where they end, and carries all that follows in pieces as small: one early byte, and a worker does
    nothing else meanwhile. And it loses what cpsrvd has not taken of them when the client closes.
 11. **The request goes out at once, or not at all** (64 KB at the most; else 500): with `ignore_input` anything from cpsrvd begins the pump, a TLS session ticket too, and what is not sent by then never is: our headers, and the client's
-   own bytes come in their place. So the module looks whether all of it went.
+   own bytes come in their place. So the module looks whether all of it went
+   (`request_body_sent`), and answers 502 otherwise; that is also what a server gets that speaks or closes before it was asked.
 12. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
 
 **Left as it is:** a client that closes its sending half ends the transfer, as with the Lua (rsync and dsync do not).

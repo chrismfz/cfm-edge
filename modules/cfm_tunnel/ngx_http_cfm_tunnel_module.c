@@ -393,16 +393,19 @@ ngx_http_cfm_tunnel_process_header(ngx_http_request_t *r)
 
     /*
      * Nothing was read (ignore_input): whatever comes from the server leads
-     * here, a session ticket of TLS 1.3 too, also while a part of the request
-     * is still to be sent. That part never would be, and the client's own
-     * bytes would follow in the middle of the headers: in the place of ours,
-     * which say who it is.
+     * here. Also while a part of the request is still to be sent (a session
+     * ticket of TLS 1.3), and before any of it was (a server that speaks or
+     * closes as soon as it is connected to). What is missing never would be
+     * sent, and the client's own bytes would stand in its place: in the place
+     * of our headers, which say who it is. nginx sets this one, and nothing
+     * else does, when all of it went out.
      */
 
-    if (u->request_body_blocked) {
+    if (!u->request_body_sent) {
         ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
-                      "[cfm_tunnel] the request did not go out at once");
-        return NGX_ERROR;
+                      "[cfm_tunnel] the server was there before the whole "
+                      "request went out");
+        return NGX_HTTP_UPSTREAM_INVALID_HEADER;
     }
 
     /* the status is for the log alone */
@@ -457,6 +460,7 @@ ngx_http_cfm_tunnel_send(ngx_connection_t *c, u_char *buf, size_t size)
         ctx->at = ngx_current_msec;
 
     } else if (ngx_current_msec - ctx->at > r->upstream->conf->send_timeout) {
+        r->connection->timedout = 1;
         return NGX_ERROR;
     }
 
@@ -572,12 +576,22 @@ ngx_http_cfm_tunnel_create_loc_conf(ngx_conf_t *cf)
 static char *
 ngx_http_cfm_tunnel_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 {
+    ngx_http_cfm_tunnel_loc_conf_t  *prev = parent;
     ngx_http_cfm_tunnel_loc_conf_t  *conf = child;
 
     ngx_http_core_loc_conf_t  *clcf;
 
+    clcf = ngx_http_conf_get_module_loc_conf(cf, ngx_http_core_module);
+
     if (conf->upstream.upstream == NULL) {
-        return NGX_CONF_OK;
+
+        /* an "if" in the location keeps its handler, with a conf of its own */
+
+        if (!clcf->noname || prev->upstream.upstream == NULL) {
+            return NGX_CONF_OK;
+        }
+
+        *conf = *prev;
     }
 
     /*
@@ -588,8 +602,6 @@ ngx_http_cfm_tunnel_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
      * after nginx stopped listening for it, which by default is soon: a client
      * with a slow disk takes its time over the last megabytes.
      */
-
-    clcf = ngx_http_conf_get_module_loc_conf(cf, ngx_http_core_module);
 
     clcf->send_timeout = conf->upstream.send_timeout;
     clcf->lingering_close = NGX_HTTP_LINGERING_ALWAYS;
