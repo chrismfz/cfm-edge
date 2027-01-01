@@ -1407,7 +1407,7 @@ EOF
                     esac
                     printf '%s %s %s [%s] ' "$who" "$where" "$path" "$more"; pg_ask "$at" "203.0.113.$who" "$s" "$path" "${args[@]}"
                     sleep 0.05
-                done <<'LIST' | awk '{ while (match($0, /[0-9a-f]{32}/)) { i = substr($0, RSTART, 32); if (!(i in n)) n[i] = ++k; $0 = substr($0, 1, RSTART - 1) "answer" n[i] substr($0, RSTART + 32) } print }'
+                done <<'LIST' | awk 'BEGIN { for (; j < 32; j++) h = h "[0-9a-f]" } { while (match($0, h)) { i = substr($0, RSTART, 32); if (!(i in n)) n[i] = ++k; $0 = substr($0, 1, RSTART - 1) "answer" n[i] substr($0, RSTART + 32) } print }'
 96 - /page
 96 - /page
 98 - /page
