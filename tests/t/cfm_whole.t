@@ -264,6 +264,7 @@ our $HTTP = q{
         end
         d:incr("n", 1, 0)
         if ngx.var.arg_host == "slowly.example" then ngx.sleep(0.15) elseif ngx.var.arg_host == "crawls.example" then ngx.sleep(1.5) end
+        if ngx.var.arg_host == "held.example" then while not RELEASED do ngx.sleep(0.02) end end
         local b = '{"ip_action":"allow","vhost_action":"allow"}'
         if ngx.var.arg_host == "chal.example" or ngx.var.arg_host == CHALLENGED then b = '{"ip_action":"allow","vhost_action":"challenge"}' end
         if ngx.var.arg_host == "block.example" then b = '{"ip_action":"block","vhost_action":"allow"}' end
@@ -1182,7 +1183,7 @@ GET /go
 
 
 === TEST 25: more questions than connections, and nothing twice
---- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=3s/r
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=10s/r
 --- config eval
 main::go(q{
     policy("scan")
@@ -1190,9 +1191,12 @@ main::go(q{
     -- each is scanned, told of, and waits for the daemon's word; more of them than places
     for i = 1, 700 do
         t[i] = ngx.thread.spawn(function()
-            return (post("/u?a=probe", form("f", "hello", "a.txt"), { type = FORM, host = "crawls.example", ip = "198.18." .. 10 + math.floor(i / 250) .. "." .. i % 250 + 1, more = "X-Upload: none - -\r\nX-Read: 1\r\n" }))
+            return (post("/u?a=probe", form("f", "hello", "a.txt"), { type = FORM, host = "held.example", ip = "198.18." .. 10 + math.floor(i / 250) .. "." .. i % 250 + 1, more = "X-Upload: none - -\r\nX-Read: 1\r\n" }))
         end)
     end
+    -- the daemon says nothing until some had no place
+    for _ = 1, 500 do if counts("left_busy") ~= "left_busy=0" then break end ngx.sleep(0.02) end
+    RELEASED = true
     for i = 1, 700 do
         local _, l = ngx.thread.wait(t[i])
         if l == "200 logonly cfm_apache native" then native = native + 1 elseif l:find("lua", 1, true) then lua = lua + 1 else bad = bad + 1 if bad < 4 then ngx.say(l) end end
@@ -1467,10 +1471,16 @@ body_read=4 body_kept=2 body_lost=0 left_no_place=1 asked=4
     -- a daemon that answers at once, in a process of its own
     local P = ngx.config.prefix() .. "html"
     local f = io.open(P .. "/w/d2.conf", "w")
-    f:write("worker_processes 2; pid " .. P .. "/w/d2.pid; error_log " .. P .. "/w/d2.err; events { worker_connections 4000; } http { access_log off; client_body_temp_path " .. P .. "/w/cb; proxy_temp_path " .. P .. "/w/pb; keepalive_requests 100000; map $arg_host $v { default allow; chal.example challenge; } server { listen unix:" .. P .. "/w/d2.sock backlog=4096; location / { default_type application/json; return 200 '{" .. string.char(92) .. '"ip_action' .. string.char(92) .. '":' .. string.char(92) .. '"allow' .. string.char(92) .. '",' .. string.char(92) .. '"vhost_action' .. string.char(92) .. '":' .. string.char(92) .. '"$v' .. string.char(92) .. "\"}'; } } }")
+    f:write("user nobody nogroup; worker_processes 2; pid " .. P .. "/w/d2.pid; error_log " .. P .. "/w/d2.err; events { worker_connections 4000; } http { access_log off; client_body_temp_path " .. P .. "/w/cb; proxy_temp_path " .. P .. "/w/pb; keepalive_requests 100000; map $arg_host $v { default allow; chal.example challenge; } server { listen unix:" .. P .. "/w/d2.sock backlog=4096; location / { default_type application/json; return 200 '{" .. string.char(92) .. '"ip_action' .. string.char(92) .. '":' .. string.char(92) .. '"allow' .. string.char(92) .. '",' .. string.char(92) .. '"vhost_action' .. string.char(92) .. '":' .. string.char(92) .. '"$v' .. string.char(92) .. "\"}'; } } }")
     f:close()
-    os.execute("/usr/sbin/cfm-edge -e " .. P .. "/w/d2.err -c " .. P .. "/w/d2.conf >/dev/null 2>&1 </dev/null &") ngx.sleep(0.5)
-    os.execute("chmod 666 " .. P .. "/w/d2.sock")
+    os.execute("/usr/sbin/cfm-edge -e " .. P .. "/w/d2.err -c " .. P .. "/w/d2.conf >" .. P .. "/w/d2.out 2>&1 </dev/null &")
+    local up
+    for _ = 1, 100 do
+        ngx.sleep(0.05)
+        local c = ngx.socket.tcp()
+        if c:connect("unix:" .. P .. "/w/d2.sock") then up = true c:close() break end
+    end
+    if not up then local f = io.open(P .. "/w/d2.out") ngx.say("the daemon did not start: ", f and f:read("*a")) end
     local function lit(k, v) return string.char(0, #k) .. k .. string.char(#v) .. v end
     local function fr(t, f, sid, p) return string.char(0, math.floor(#p / 256), #p % 256, t, f, 0, 0, math.floor(sid / 256), sid % 256) .. p end
     local function req(sid, path, host, ip, f, more) return fr(1, f, sid, lit(":method", "GET") .. lit(":path", path) .. lit(":scheme", "http") .. lit(":authority", host) .. lit("cf-connecting-ip", ip) .. (more or "")) end
