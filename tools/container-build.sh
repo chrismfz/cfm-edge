@@ -280,10 +280,12 @@ side=()
 alone=()
 for t in "$@"; do
     case "$t" in
-    cfm-conf) side+=(cfm-conf panel-conf) ;;   # cPanel's ports: a container of its own
-    smoke|panel-conf) side+=("$t") ;;
-    *) alone+=("$t") ;;
+    cfm-conf) more=(cfm-conf panel-conf) ;;   # cPanel's ports: a container of its own
+    smoke|panel-conf) more=("$t") ;;
+    *) alone+=("$t"); continue ;;
     esac
+    # once each: a container goes by its test's name
+    for m in "${more[@]}"; do [[ " ${side[*]-} " == *" $m "* ]] || side+=("$m"); done
 done
 rc=0
 if [ "${#side[@]}" -gt 1 ]; then

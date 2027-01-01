@@ -80,6 +80,8 @@ is "  and leaves neither an image nor an older rpm" "$(images) $(find "$W/repo/d
 run() { "$W/repo/tools/container-build.sh" 8 smoke cfm-conf 2>/dev/null; echo "rc=$?"; }
 is "the three tests run, and are told in order" "$(run | tr '\n' ' ')" \
     "ran bash /src/tests/smoke.sh ran /src/tests/cfm-conf.sh /cfm ran /src/tests/panel-conf.sh /cfm rc=0 "
+is "a test asked for twice runs once" \
+    "$("$W/repo/tools/container-build.sh" 8 cfm-conf panel-conf 2>/dev/null | grep -c panel-conf)" 1
 for t in smoke cfm-conf panel-conf; do
     is "$t fails: so does the run"             "$(FAIL="tests/$t.sh" run | tail -1)" rc=1
 done
