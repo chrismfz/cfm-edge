@@ -31,7 +31,9 @@
 #   29    a challenged form in which ClamAV finds something is not kept;
 #   30    only a GET comes back;
 #   31    one that came back and passes unread is counted and said;
-#   32    a cleared client's forms are no pages.
+#   32    a cleared client's forms are no pages;
+#   33    a place for the daemon's word is held while ClamAV takes its time;
+#   34    without the WAF a body is read after the daemon's word, which is asked for once.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -113,7 +115,7 @@ function send(method, target, body, h)
     local head = method .. " " .. target .. " HTTP/1." .. (h.old and 0 or 1) .. "\r\nHost: " .. host .. "\r\nConnection: close\r\nCF-Connecting-IP: " .. ip .. "\r\n" ..
         (h.cleared and "Cookie: " .. cookie(ip, host) .. "\r\n" or "") .. (h.mode and "X-Mode: " .. h.mode .. "\r\n" or "") ..
         (h.type ~= false and "Content-Type: " .. (h.type or "application/x-www-form-urlencoded") .. "\r\n" or "") ..
-        (h.chunked and "Transfer-Encoding: chunked\r\n" or body and "Content-Length: " .. (h.says or n) .. "\r\n" or "") .. (h.more or "") .. "\r\n"
+        (h.chunked and "Transfer-Encoding: chunked\r\n" or body and h.says ~= false and "Content-Length: " .. (h.says or n) .. "\r\n" or "") .. (h.more or "") .. "\r\n"
     -- a small one comes with the head
     if #parts == 1 and not h.chunked and not h.apart then assert(s:send(head .. parts[1])) else
         assert(s:send(head))
@@ -243,7 +245,7 @@ our $HTTP = q{
                 .. ngx.md5(all):sub(1, 6) .. " " .. tostring(j.already_copied))
             d:incr("scans", 1, 0)
             if all:find("HANG", 1, true) then ngx.sleep(4.5) end
-            if all:find("SLOW", 1, true) then ngx.sleep(0.4) end
+            if all:find("SLOW", 1, true) then ngx.sleep(0.4) if AFTER then AFTER:post(3) end end
             if all:find("ODD", 1, true) then return ngx.exit(500) end
             b = all:find("EICAR", 1, true) and '{"block":true,"verdict":"infected","signature":"Test.Eicar"}' or '{"block":false,"verdict":"clean"}'
             ngx.header["Content-Length"] = #b ngx.print(b)
@@ -252,7 +254,7 @@ our $HTTP = q{
         d:incr("n", 1, 0)
         if ngx.var.arg_host == "slowly.example" then ngx.sleep(0.15) elseif ngx.var.arg_host == "crawls.example" then ngx.sleep(1.5) end
         local b = '{"ip_action":"allow","vhost_action":"allow"}'
-        if ngx.var.arg_host == "chal.example" then b = '{"ip_action":"allow","vhost_action":"challenge"}' end
+        if ngx.var.arg_host == "chal.example" or ngx.var.arg_host == CHALLENGED then b = '{"ip_action":"allow","vhost_action":"challenge"}' end
         if ngx.var.arg_host == "block.example" then b = '{"ip_action":"block","vhost_action":"allow"}' end
         ngx.header["Content-Length"] = #b ngx.print(b)
     } } }
@@ -385,6 +387,8 @@ main::go(q{
     ngx.say((post("/", "a=1", { says = 10 })))
     post("/", "a=1", { says = 10, leave = 0 })
     ngx.say((post("/a.php", "zz\r\n", { more = "Transfer-Encoding: chunked\r\n", says = "0" }):sub(1, 3)))
+    -- (this one nginx reads, and finds it out at once)
+    ngx.say((post("/a.php", "zz\r\n", { more = "Transfer-Encoding: chunked\r\n", says = false }):sub(1, 3)))
     local l, a = post("/", { "a=1", "&b=2" }, { more = "Expect: 100-continue\r\n", wait = 0.05 })
     ngx.say(a:match("^HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200") and "asked for" or a:sub(1, 30), " ", a:match("site<(.-)>"))
     l, a = post("/stream", "a", { type = "image/png", more = "Expect: 100-continue\r\n" })
@@ -398,6 +402,7 @@ GET /go
 413 - cfm_apache native
 413
 - - - native
+400
 400
 asked for POST / application/x-www-form-urlencoded 7 - 7 ed04c9
 asked for
@@ -542,6 +547,10 @@ main::go(q{
     see(to, { cleared = true }) ngx.print(told())
     -- what it refuses it refuses of a cleared one too
     to = kept("/b", "a=xblock", "chal.example") ngx.say(to)
+    -- its upload was handed over when it was challenged first: not again when it meets that again
+    policy("scan")
+    local _, x = post("/u?a=chaltwo", form("f", "hello", "a.txt"), { type = FORM }) local one = notes()
+    see(ngx.unescape_uri((x:match("Location: [^\r]+next=([^\r]+)") or "none")), {}) ngx.say("handed over: ", #one > 9 and "once" or one, ", ", (notes())) told()
     -- without a token that is one, with another's, and a GET that is none: as they are
     see("/c?cfm_rt=n0123", {}) see("/c?cfm_rt=n00000" .. ("0"):rep(32), {})
     see(kept("/d", "a=1", "chal.example"), { host = "a.example" })
@@ -561,16 +570,19 @@ observe {"ip":"203.0.113.9","host":"a.example","uri":"/b","method":"POST","statu
 200 logonly_pc cfm_apache native POST
 ip {"ip":"203.0.113.9","action":"logonly","ttl_sec":600,"reason":"WAF_BCHAL:B425","host":"a.example","uri":"/b","method":"POST","waf_rule_id":425,"content_type":"application/x-www-form-urlencoded"}
 none
+403 block_replayed cfm_block native -
+handed over: once, 0
 200 - cfm_apache lua GET
 200 allow cfm_apache native GET
 200 allow cfm_apache native GET
 200 - cfm_apache lua GET
-body_kept=5 body_back=3 left_form=2 hit_untold=0 get_failed=0
+body_kept=6 body_back=4 left_form=2 hit_untold=0 get_failed=0
 --- grep_error_log eval: qr/\[cfm\] (?:post_resume|block)[^,]*/
 --- grep_error_log_out
 [cfm] post_resume_applied ip=203.0.113.9 host=chal.example uri=/a by=cfm-edge
 [cfm] post_resume_applied ip=203.0.113.9 host=a.example uri=/b by=cfm-edge
 [cfm] post_resume_applied ip=203.0.113.9 host=a.example uri=/b by=cfm-edge
+[cfm] post_resume_applied ip=203.0.113.9 host=a.example uri=/u?a=chaltwo by=cfm-edge
 --- no_error_log
 [error]
 
@@ -1019,11 +1031,14 @@ main::go(q{
     for _, mode in ipairs { "off", "scan", "inline" } do
         policy(mode)
         for _, t in ipairs { FORM, "application/x-www-form-urlencoded", "image/png" } do
-            local l, _, site = post("/small", form("f", ("z"):rep(5000), "a.txt"), { type = t, apart = true })
-            ngx.say(mode, " ", l, " ", (site:gsub(" .* (%d+) %x+$", " %1")))
+            -- all of it is there when nginx throws it away; or it comes later, and there is none
+            for _, wait in ipairs { 0, 0.05 } do
+                local l, _, site = post("/small", form("f", ("z"):rep(5000), "a.txt"), { type = t, apart = wait > 0, wait = wait })
+                ngx.say(mode, " ", l, " ", (site:gsub(" .* (%d+) %x+$", " %1")))
+            end
         end
     end
-    ngx.say((post("/small", ("z"):rep(5000), { host = "chal.example" })))
+    ngx.say((post("/small", ("z"):rep(5000), { host = "chal.example", apart = true, wait = 0.05 })))
     ngx.say((get("/")), " ", counts("get_failed front_failed scan_asked"), " ", (notes()))
 }) . q{
     location /small { client_max_body_size 1k; error_page 413 = @large; proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:; }
@@ -1033,7 +1048,7 @@ main::go(q{
 --- request
 GET /go
 --- response_body eval
-CORE::join("", map { my $m = $_; map { "$m 200 allow cfm_apache native POST 0\n" } 1 .. 3 } qw(off scan inline)) . "200 challenge cfm_challenge native
+CORE::join("", map { my $m = $_; map { "$m 200 allow cfm_apache native POST 0\n" } 1 .. 6 } qw(off scan inline)) . "200 challenge cfm_challenge native
 200 allow cfm_apache native get_failed=0 front_failed=0 scan_asked=0 0
 "
 --- error_log
@@ -1355,5 +1370,72 @@ get_site=64
 --- grep_error_log eval: qr/post_clearance_burst .*? navs=\d+/
 --- grep_error_log_out
 post_clearance_burst ip=203.0.113.9 host=a.example navs=30
+--- no_error_log
+[error]
+
+
+
+=== TEST 33: a place for the daemon's word, though ClamAV took its time
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=3s/r
+--- config eval
+main::go(q{
+    policy("inline")
+    local t, native, other = {}, 0, 0
+    for i = 1, 60 do t[i] = ngx.thread.spawn(function() return (post("/u", form("f", "SLOW", "a.txt"), { type = FORM, ip = "198.18.4." .. i })) end) end
+    ngx.sleep(0.1)
+    -- others have all connections that are free; and as the 60 get theirs back, more come in the same round of nginx's loop
+    AFTER = require("ngx.semaphore").new()
+    local rest = {}
+    for i = 1, 500 do rest[i] = ngx.thread.spawn(function() get("/", { host = "crawls.example", ip = "198.19." .. math.floor(i / 250) .. "." .. i % 250 + 1 }) end) end
+    for i = 501, 680 do
+        rest[i] = ngx.thread.spawn(function()
+            local s = ngx.socket.tcp() s:settimeout(8000) assert(s:connect("127.0.0.1", ngx.var.server_port))
+            AFTER:wait(5)
+            s:send("GET / HTTP/1.1\r\nHost: slowly.example\r\nConnection: close\r\nCF-Connecting-IP: 198.19.9." .. i - 500 .. "\r\n\r\n") s:receive("*a") s:close()
+        end)
+    end
+    for i = 1, 60 do local _, l = ngx.thread.wait(t[i]) if l == "200 allow cfm_apache native" then native = native + 1 else other = other + 1 end end
+    for i = 1, 680 do ngx.thread.wait(rest[i]) end
+    AFTER = nil
+    ngx.say(native, " ", other, " ", counts("unasked"), " ", counts("left_busy") ~= "left_busy=0" and "no room for all" or "room")
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 30
+--- response_body
+60 0 unasked=0 no room for all
+--- no_error_log
+[error]
+
+
+
+=== TEST 34: no WAF, and the body is read when the daemon has said challenge: it is asked once
+--- http_config eval: $main::HTTP
+--- config eval
+main::go(q{
+    CHALLENGED = "own.example"
+    for i = 1, 2 do
+        ngx.say((post("/f", { "a=1", "&b=2" }, { host = "own.example", wait = 0.05 })))
+        -- what nginx puts in a file nobody keeps
+        ngx.say((post("/f", { "a=1", ("z"):rep(70000), ("z"):rep(70000) }, { host = "own.example", wait = 0.05 })))
+    end
+    ngx.say((post("/f", ("z"):rep(600), { host = "own.example", more = "Content-Type: text/plain\r\n" })))
+    ngx.say(counts("body_read body_kept body_lost left_no_place asked"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body
+303 challenge_resume cfm_challenge_resume native
+200 challenge cfm_challenge native
+303 challenge_resume cfm_challenge_resume native
+200 challenge cfm_challenge native
+200 - cfm_apache lua
+body_read=4 body_kept=2 body_lost=0 left_no_place=1 asked=4
+--- grep_error_log eval: qr/\[cfm\] challenge ip[^,]*/
+--- grep_error_log_out
+[cfm] challenge ip=203.0.113.9 host=own.example
+[cfm] challenge ip=203.0.113.9 host=own.example
 --- no_error_log
 [error]
