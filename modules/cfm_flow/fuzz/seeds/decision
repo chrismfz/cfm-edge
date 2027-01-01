@@ -1,0 +1,1 @@
+{"clrrv":0,"ip_action":"allow","vhost_action":"challenge","rule_action":"throttle","throttle_rate":2.5,"throttle_per":"vhost","rule_id":"r_1","x":[1,{"y":null}]}

@@ -1,0 +1,5 @@
+POST
+/a/soap/x
+services=1
+text/xml
+

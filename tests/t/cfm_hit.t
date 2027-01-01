@@ -470,7 +470,7 @@ main::go(q{
     see("/order?a=union", { mode = "on" }) ngx.sleep(1.1)
     see("/less?a=union", { mode = "on" }) ngx.sleep(1.1)
     see("/passes?a=union", { mode = "on" }) ngx.sleep(1.1)
-    -- a body, and a mode that compares nothing
+    -- one with a type is compared too (step 5.6), and this does not tell its own; and a mode that compares nothing
     see("/same?a=union", { mode = "on", more = "Content-Type: a/b\r\n" }) see("/same?a=union", { mode = "off" })
 }) =~ s/access_by_lua_block \{ ngx.header\["X-Lua"\] = decide\(\) \}/access_by_lua_block {
         ngx.header["X-Lua"] = decide()
@@ -502,8 +502,8 @@ hit_same=3 hit_differ=1
 hit_same=3 hit_differ=2
 hit_same=3 hit_differ=3
 hit_same=3 hit_differ=4
-hit_same=3 hit_differ=4
-hit_same=3 hit_differ=4
+hit_same=3 hit_differ=5
+hit_same=3 hit_differ=5
 --- timeout: 15
 --- grep_error_log eval: qr/hit_differ in=\S+ rule=\d+/
 --- grep_error_log_out
@@ -511,6 +511,7 @@ hit_differ in=push.action,push.extra,push.ttl_sec,key,window rule=301
 hit_differ in=order,order rule=301
 hit_differ in=steps rule=301
 hit_differ in=end:block rule=301
+hit_differ in=push.content_type rule=301
 --- no_error_log
 [error]
 

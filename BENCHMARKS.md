@@ -968,3 +968,27 @@ time until the answer, of the second. "The same client": the daemon had heard of
 
 **While hits are compared (`on`) each costs more**: 20 to 80 µs of CPU (+3 and +2 % where it is logged, +27 and +6 % where it is refused, two runs), for both sides are made. The whole fleet had about 12 such hits a second. A page
 without one costs what it did. Not measured: a hit that is challenged (the stand-ins have no challenge page).
+
+## 2027-01-01, later still: requests with a body by cfm-edge from the first step to the last (NATIVE-FLOW.md step 5.6)
+
+**What:** `ONLY='form, 2 KB;login;JSON;upload;form that' MIDDLE=whole MIDDLE_BEFORE=on make bench-flow`: the first has them by cfm-edge, the other is a CFM from before this with `on`, as on the nodes; both on the same cfm-edge, over TLS.
+Two runs; CPU of the worker, and the time until the answer, of the first. New rows: a login (each another client's), a script's JSON, a photo of 1 MB, a form that the WAF refuses.
+
+| Request | Now | Before | Two runs | Answer |
+|---|---:|---:|---:|---:|
+| form, 2 KB | 1349 µs | 1604 µs | -16, -14 % | 2683 µs, was 2936 µs |
+| login | 1236 µs | 1402 µs | -12, -12 % | 2551 µs, was 2695 µs |
+| a script's JSON, 300 bytes | 1290 µs | 1496 µs | -14, -15 % | 2740 µs, was 2892 µs |
+| upload, 1 MB | 9721 µs | 11038 µs | -12, -12 % | 11076 µs, was 12154 µs |
+| a hit in a form that is refused | 211 µs | 486 µs | -57, -43 % | 252 µs, was 643 µs |
+| challenged form, 2 KB | 379 µs | 615 µs | -38, -35 % | 584 µs, was 861 µs |
+| challenged form, 2 KB, and back | 1766 µs | 2274 µs | -22, -19 % | 3448 µs, was 4025 µs |
+
+**While they are compared (`on`)** they cost what they did, within the noise of one run: 0 % (a form), -1 % (a login), +3 % (JSON), +1 % (1 MB), +6 % (one that is refused, whose hit is compared too). A page without a body: -1 and +1 %. Not measured: an upload
+whose visitor waits for ClamAV (the stand-ins have none; there the wait is ClamAV's own).
+
+**Against the release before** (its own package, `on`; three runs, after the places that are held and the form that is kept anew): a form -12, -11, -12 %, a login -14, -13, -13 %, JSON -14, -13, -13 %, 1 MB -7, -8, -6 %, refused -40 to -45 %, a challenged form and back -17 to -20 %. A GET without a body, `on` in
+both, each side first as often as the other, six runs: the daemon asked +1.0 % (± 0.8), its answer kept -1.2 % (± 0.9), a crawler +0.6 % (± 0.5), from the page cache -0.5 % (± 1.6): the same.
+
+**What the looks and the places after the reviews cost** (`MIDDLE_BEFORE=whole`, the build before them against the one with them, six pairs, each side first as often as the other): a form +0.8 % (± 0.9), a login -0.1 % (± 0.7), 1 MB -3.6 % (± 0.2), a challenged form and back +1.1 % (± 0.6). That an upload saves 7 % in one
+run above and 12 to 17 % in others is not the code's doing, as this pair shows; what of the machine it is was not looked into.

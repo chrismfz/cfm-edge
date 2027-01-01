@@ -1,7 +1,7 @@
 //! `cfm_middle $mode;` (http block): at the end of a request, where cfm-edge would have sent it (`cfm_flow::middle`) next to where CFM's `cfm.lua` did
 //! (NATIVE-FLOW.md, step 5.3). It changes nothing for anybody. `$mode` is by host, from a `map`: `compare`; `on`, where a request without a body is cfm-edge's
-//! to its end (get.rs); `all`, where one with a hit of the WAF is too (hit.rs); anything else for no. What `cfm.lua` still does of an `on` or `all` host is compared.
-//! A cfm-edge from before `all` takes it for no: every request is `cfm.lua`'s, and nothing is compared.
+//! to its end (get.rs); `all`, where one with a hit of the WAF is too (hit.rs); `whole`, where those with a body are; anything else for no. What `cfm.lua` still does
+//! of such a host is compared. A cfm-edge from before one of these words takes it for no: every request is `cfm.lua`'s, and nothing is compared.
 //!
 //! `$cfm_middle` is the configuration's (`set $cfm_middle "";`). [`begin`] puts there what needs no waiting to be known, for a request that goes on from
 //! `cfm_flow front`; `cfm.lua` puts what it learns behind it; the log phase reads it. It has no text of the client's, so the log line has it whole.
@@ -107,14 +107,16 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
-/// Which requests of a host are cfm-edge's to their end, where they can be.
-#[derive(Clone, Copy, PartialEq)]
+/// Which requests of a host are cfm-edge's to their end, where they can be: each has all of the one before.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Whole {
     No,
     /// `on`: those without a body that the WAF has nothing against
     Plain,
     /// `all`: a hit of the WAF is done here too
     Hits,
+    /// `whole`: and those with a body
+    Bodies,
 }
 
 /// # Safety
@@ -125,6 +127,7 @@ pub unsafe fn whole(r: *mut ngx_http_request_t) -> Whole {
         match Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is).map(|c| flow::indexed(r, c.mode)) {
             Some(b"on") => Whole::Plain,
             Some(b"all") => Whole::Hits,
+            Some(b"whole") => Whole::Bodies,
             _ => Whole::No,
         }
     }
@@ -151,7 +154,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, floor: bool) {
     // SAFETY: as above
     unsafe {
         let Some(c) = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is) else { return };
-        if !matches!(flow::indexed(r, c.mode), b"compare" | b"on" | b"all") {
+        if !matches!(flow::indexed(r, c.mode), b"compare" | b"on" | b"all" | b"whole") {
             return;
         }
         // (a panic here is nobody's trouble: there is nothing to compare then)

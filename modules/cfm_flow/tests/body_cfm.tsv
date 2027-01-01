@@ -1,0 +1,2500 @@
+POST	/a/xmlrpc.phpx		image/png	-		1	1
+PUT	/a/XMLRPC.PHP		image/png	-	1	0	1
+POST	/a/wp-login.phpx		image/png	-		1	1
+PUT	/a/WP-LOGIN.PHP		image/png	-	1	0	1
+POST	/a/wp-signup.phpx		image/png	-		1	1
+PUT	/a/WP-SIGNUP.PHP		image/png	-	1	0	1
+POST	/a/wp-activate.phpx		image/png	-		1	1
+PUT	/a/WP-ACTIVATE.PHP		image/png	-	1	0	1
+POST	/a/admin-ajax.phpx		image/png	-		1	1
+PUT	/a/ADMIN-AJAX.PHP		image/png	-	1	0	1
+POST	/a/ajaxx		image/png	-		1	1
+PUT	/a/AJAX		image/png	-	1	0	1
+POST	/a/api/x		image/png	-		1	1
+PUT	/a/API/		image/png	-	1	0	1
+POST	/a/graphqlx		image/png	-		1	1
+PUT	/a/GRAPHQL		image/png	-	1	0	1
+POST	/a/rest/x		image/png	-		1	1
+PUT	/a/REST/		image/png	-	1	0	1
+POST	/a/wp-json/x		image/png	-		1	1
+PUT	/a/WP-JSON/		image/png	-	1	0	1
+POST	/a/wp-admin/x		image/png	-		1	1
+PUT	/a/WP-ADMIN/		image/png	-	1	0	1
+POST	/a/wp-content/x		image/png	-		1	1
+PUT	/a/WP-CONTENT/		image/png	-	1	0	1
+POST	/a/wp-includes/x		image/png	-		1	1
+PUT	/a/WP-INCLUDES/		image/png	-	1	0	1
+POST	/a/wc-api/x		image/png	-		1	1
+PUT	/a/WC-API/		image/png	-	1	0	1
+POST	/a/administrator/x		image/png	-		1	1
+PUT	/a/ADMINISTRATOR/		image/png	-	1	0	1
+POST	/a/components/x		image/png	-		1	1
+PUT	/a/COMPONENTS/		image/png	-	1	0	1
+POST	/a/modules/x		image/png	-		1	1
+PUT	/a/MODULES/		image/png	-	1	0	1
+POST	/a/plugins/x		image/png	-		1	1
+PUT	/a/PLUGINS/		image/png	-	1	0	1
+POST	/a/templates/x		image/png	-		1	1
+PUT	/a/TEMPLATES/		image/png	-	1	0	1
+POST	/a/media/x		image/png	-		1	1
+PUT	/a/MEDIA/		image/png	-	1	0	1
+POST	/a/user/loginx		image/png	-		1	1
+PUT	/a/USER/LOGIN		image/png	-	1	0	1
+POST	/a/adminx		image/png	-		1	1
+PUT	/a/ADMIN		image/png	-	1	0	1
+POST	/a/loginx		image/png	-		1	1
+PUT	/a/LOGIN		image/png	-	1	0	1
+POST	/a/authx		image/png	-		1	1
+PUT	/a/AUTH		image/png	-	1	0	1
+POST	/a/uploadx		image/png	-		1	1
+PUT	/a/UPLOAD		image/png	-	1	0	1
+POST	/a/importx		image/png	-		1	1
+PUT	/a/IMPORT		image/png	-	1	0	1
+POST	/a/installx		image/png	-		1	1
+PUT	/a/INSTALL		image/png	-	1	0	1
+POST	/a/setupx		image/png	-		1	1
+PUT	/a/SETUP		image/png	-	1	0	1
+POST	/a/updatex		image/png	-		1	1
+PUT	/a/UPDATE		image/png	-	1	0	1
+POST	/a/filemanagerx		image/png	-		1	1
+PUT	/a/FILEMANAGER		image/png	-	1	0	1
+POST	/a/connectorx		image/png	-		1	1
+PUT	/a/CONNECTOR		image/png	-	1	0	1
+POST	/a/shellx		image/png	-		1	1
+PUT	/a/SHELL		image/png	-	1	0	1
+POST	/a/cmdx		image/png	-		1	1
+PUT	/a/CMD		image/png	-	1	0	1
+POST	/a/cgi-bin/x		image/png	-		1	1
+PUT	/a/CGI-BIN/		image/png	-	1	0	1
+POST	/a/_ignition/x		image/png	-		1	1
+PUT	/a/_IGNITION/		image/png	-	1	0	1
+POST	/atimthumb.phpx		image/png	-		1	1
+PUT	/aTIMTHUMB.PHP		image/png	-	1	0	1
+POST	/a/webservice/x		image/png	-		1	1
+PUT	/a/WEBSERVICE/		image/png	-	1	0	1
+POST	/a/backend/x		image/png	-		1	1
+PUT	/a/BACKEND/		image/png	-	1	0	1
+POST	/a/catalog/x		image/png	-		1	1
+PUT	/a/CATALOG/		image/png	-	1	0	1
+POST	/a/system/x		image/png	-		1	1
+PUT	/a/SYSTEM/		image/png	-	1	0	1
+POST	/a/extension/x		image/png	-		1	1
+PUT	/a/EXTENSION/		image/png	-	1	0	1
+POST	/a/sites/default/x		image/png	-		1	1
+PUT	/a/SITES/DEFAULT/		image/png	-	1	0	1
+POST	//SOAP//default	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	90000000	1	1	2
+HEAD	/backend/	%73ervices=x	application/x-www-form-urlencoded	-		0	2
+POST	/x.php/info	services=1	Application/JSON	1048577		1	3
+OPTIONS	/soap/	wc-ajax	multipart/form-data; boundary=x	90000000		0	5
+post	/rest/soap	xwc-ajax=1	Application/JSON	-	1	1	3
+DELETE	/a/soaps/	%7	Application/JSON	300		1	3
+GET	timthumb.php		text/json	1048575		1	3
+POST	/uploads/x/y.php		application/vnd.api+json	1048577		1	3
+post	/soapy	services=1	multipart/mixed	1048575	1	1	1
+HEAD	/Order/new	a=1	json	0	1	0	1
+POST	/soap/	wc-ajax	json	90000000		0	1
+POST	/xmlrpc.php		application/json; x=multipart/form-data	-	1	1	5
+PUT	/soap	%73ervices=x	multipart/form-data; boundary=x	1048576		1	5
+POST	//SOAP//default		Application/JSON	1048577		0	3
+POST	/install	%7	application/soap+xml; action=x	1048575	1	1	4
+GET	/checkout	xwc-ajax=1	application/json; x=multipart/form-data	1	1	1	5
+post	/soap	wc-ajax=x	application/soap+xml; action=x	1048575		1	4
+PATCH	/x.phtml	%73ervices=x	application/x-www-form-urlencoded	1048576		1	2
+POST	/components/	wc-ajax=x	application/json; x=multipart/form-data	0	1	1	5
+PROPFIND	/import	%73ervices=x	Application/JSON	1	1	1	3
+POST	/administrator/	s+ervices	application/zip	0		1	1
+OPTIONS	/components/	a=1&WC-Ajax=	application/zip	-	1	0	1
+PUT	/install		text/xml	1048576	1	1	4
+PUT	/x.ph	a=1&WC-Ajax=		-		0	1
+POST	/x.php/info	a=1&WC-Ajax=	Application/JSON	90000000		1	3
+POST	/files/x.PHP5	wc-ajax=x	multipart/form-data; boundary=x	1048575	1	1	5
+post	/a/soaps/	wsdl&Services=all	text/json	0		1	3
+PUT	/x.php/info	wc-ajax=x	application/soap+xml; action=x	-		0	4
+PROPFIND	/admin	xwc-ajax=1	text/json	1		1	3
+POST	//SOAP//default	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	90000000	1	1	2
+DELETE	/a b	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	-	1	0	2
+PUT	/soapy	%7	application/zip	-		0	1
+HEAD	/wp-admin/	wc-ajax=x	application/octet-stream	300		0	1
+PUT	/soap		text/xml	1048576	1	1	4
+PATCH	/α.php		image/png	1048576	1	0	1
+POST	/x.php/info	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+GET	/soapy	%73ervices=x	application/octet-stream	1048577	1	0	1
+PUT	/api/	xwc-ajax=1	json	-		0	1
+PUT	/x.jpg	wc-ajax=x	image/png	-	1	0	1
+post	//SOAP//default	wsdl&Services=all	application/octet-stream	0	1	1	1
+POST	/_ignition/	a=%zz&services	application/zip	90000000	1	1	1
+OPTIONS	/files/a/b.php.txt	wc-ajax=x	application/x-www-form-urlencoded	1048577		0	2
+GET	/checkout		application/octet-stream	1048576	1	0	1
+GET	/modules/		Application/JSON	-	1	0	3
+POST	/plugins/		application/json; x=multipart/form-data	-	1	1	5
+GET	/x.php	xwc-ajax=1	Application/JSON	1048575		1	3
+PATCH	/x.php	a=%zz&services	x/jsonp	1048576	1	1	3
+OPTIONS	//SOAP//default		text/json	-		0	3
+POST	/xmlrpc.php	a=1	application/zip	1048576	1	1	1
+GET	/cmd		text/xml	90000000		0	4
+GET	/a.PHP		application/zip	90000000	1	0	1
+HEAD	/a/soaps/	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+HEAD	//SOAP//default		text/json	1048577		0	3
+POST	/index/soap/v1	s+ervices	image/png	1048577		0	1
+OPTIONS	/cmd	a=%zz&services	application/vnd.api+json	90000000	1	0	3
+PROPFIND	//SOAP//default		application/json; x=multipart/form-data	-	1	0	5
+OPTIONS	/files/a		application/x-www-form-urlencoded	-	1	0	2
+GET	/soap/	wsdl&Services=all	multipart/mixed	1048575		1	1
+post	/connector		application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+POST	/checkout	a=1&WC-Ajax=	Application/JSON	0		1	3
+POST	/rest/soap		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+PATCH	/a b	%7	application/zip	1048577		0	1
+post	/modules/	%7	Application/JSON	1048576	1	1	3
+GET	/soapy	%7	application/vnd.api+json	300	1	1	3
+DELETE	/media/	wsdl&Services=all	application/octet-stream	1048577		0	1
+PUT	/soap	a=1	x/jsonp	90000000		0	3
+PUT	/x.php	wc-ajax	application/x-www-form-urlencoded	90000000		0	2
+DELETE	/Order/new	%7	application/pdf; text/	300		1	1
+POST	/wp-adm/	wc-ajax=x	image/png	1048577	1	1	1
+POST	/	services=1	application/x-amf	-		0	1
+POST	/index/soap/v1	services=1	text/plain	1048575		1	1
+PATCH	/uploads/x/y.php	wsdl&Services=all	application/vnd.api+json	0		1	3
+POST	/x.php		x/jsonp	1		1	3
+PATCH	/x.php	a=1	application/octet-stream	300	1	0	1
+DELETE	/files/x.PHP5	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+POST	/administrator/	wsdl&Services=all	application/x-www-form-urlencoded	1048576	1	1	2
+OPTIONS	/soapy		application/json; x=multipart/form-data	1		1	5
+POST	/x.phtml/y			0	1	1	1
+DELETE	/xmlrpc.php	wc-ajax=x	application/x-amf	-		0	1
+DELETE	/x.jpg	%7	application/soap+xml; action=x	0		0	4
+HEAD	/files/a/b.php.txt		text/plain	1048576	1	1	1
+PROPFIND	/x.php/info	xwc-ajax=1	image/png	1048576	1	0	1
+HEAD	/x.phtml			1048575		1	1
+GET	/files/a/b.php.txt	a=1	application/vnd.api+json	90000000		0	3
+POST	/x.jpg		text/json	-		0	3
+POST	/x.php/info	wsdl&Services=all	Application/JSON	-	1	1	3
+HEAD	/wp-content/	wc-ajax	text/json	-	1	0	3
+GET	/soap	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		0	1
+POST	/user/login		application/octet-stream	1	1	1	1
+PROPFIND	/wp-admin/	wsdl&Services=all	application/json; x=multipart/form-data	300		1	5
+HEAD	/media/	wc-ajax=x	application/soap+xml; action=x	0		0	4
+GET	//SOAP//default	a=1&WC-Ajax=	application/vnd.api+json	-		0	3
+DELETE	/files/a	services=1	application/octet-stream	300	1	0	1
+POST	/filemanager	services=1	application/json; x=multipart/form-data	-		1	5
+POST	/wp-activate.php		application/json; x=multipart/form-data	90000000		1	5
+OPTIONS	/upload	xwc-ajax=1	application/vnd.api+json	90000000		0	3
+post	/a.PHP	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	1048577		1	2
+POST	/Order/new	a=%zz&services	application/octet-stream	0		0	1
+DELETE	/wp-adm/		json	0		0	1
+post	/x.phtml/y	%7	text/xml	1	1	1	4
+POST	/plugins/	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		1	1
+OPTIONS	/x.jpg	a=1&WC-Ajax=	application/octet-stream	1048575	1	0	1
+PATCH	/files/a/b.php.txt	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+OPTIONS	/x.jpg		application/x-www-form-urlencoded; charset=UTF-8	1	1	1	2
+PUT	/checkout	%73ervices=x	json	1048577	1	0	1
+POST	/soap/	a=1	text/json	300		1	3
+PROPFIND	/wp-includes/		application/zip	1		0	1
+post	/rest/soap	xwc-ajax=1	x/jsonp	-	1	1	3
+OPTIONS	/x.phtml		application/octet-stream	90000000		0	1
+PUT	/a.PHP	services=1	image/png	90000000	1	0	1
+POST	/soap/	wc-ajax	application/zip	1048577	1	0	1
+PATCH	/checkout	s+ervices	application/pdf; text/	1	1	1	1
+POST	/cmd	wc-ajax=x	application/x-amf	0		1	1
+PUT	/wp-includes/	a=1&WC-Ajax=	application/soap+xml; action=x	1		1	4
+post	//SOAP//default	a=1	application/vnd.api+json	0		1	3
+POST	/files/a	s+ervices	multipart/mixed	1048575	1	1	1
+post	/		application/x-www-form-urlencoded; charset=UTF-8	0		1	2
+GET	/modules/	services=1	application/x-www-form-urlencoded	300	1	1	2
+OPTIONS	/connector	%7	text/plain	1048575		1	1
+PROPFIND	/index/soap/v1	wc-ajax=x	application/x-amf	90000000	1	0	1
+POST	/cgi-bin/		Application/JSON	1048577		1	3
+DELETE	/wp-adm/		Application/JSON	1048577		0	3
+PATCH	timthumb.php	a=1	text/xml	1		1	4
+OPTIONS	/rest/soap	a=1&WC-Ajax=	application/vnd.api+json	1048576		1	3
+POST	/soapy	a=1	multipart/form-data; boundary=x	-		0	5
+DELETE	/wp-login.php	wc-ajax	application/x-amf	300		0	1
+POST	/wp-activate.php	a=%zz&services		1	1	1	1
+POST	/a b		json	1048576	1	1	1
+OPTIONS	/install	wsdl&Services=all	text/xml	1048576		1	4
+post	//SOAP//default	a=%zz&services	application/zip	90000000	1	1	1
+POST	/files/x.PHP5	services=1	application/json; x=multipart/form-data	0		1	5
+POST	/	a=1	application/pdf; text/	-		0	1
+PROPFIND	/files/a	wc-ajax=x	application/zip	1048577		0	1
+POST	/auth	xwc-ajax=1	application/soap+xml; action=x	0	1	1	4
+POST	/files/a/b.php.txt	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+PUT	/uploads/x/y.php	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	-	1	0	2
+OPTIONS	//SOAP//default		application/soap+xml; action=x	90000000		0	4
+POST	/x.phtml/y	%73ervices=x	multipart/mixed	1048577	1	1	1
+PATCH	/wp-login.php		application/x-www-form-urlencoded	-	1	0	2
+PUT	/wp-activate.php	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	0	1
+OPTIONS	/soap	services=1	multipart/form-data; boundary=x	-		0	5
+POST	/soap/	s+ervices	image/png	1048577	1	0	1
+POST	/webservice/		image/png	1048575		1	1
+DELETE	//SOAP//default	a=%zz&services	multipart/mixed	90000000		0	1
+DELETE	/a/soaps/		json	0	1	0	1
+GET	/cmd	%7	x/jsonp	300		1	3
+DELETE	//SOAP//default	wc-ajax	application/octet-stream	-	1	0	1
+post	/system/	a=1&WC-Ajax=		1048576		1	1
+GET	/cmd	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+POST	/index/soap/v1	wc-ajax=x	Application/JSON	1048577		1	3
+GET	/files/x.PHP5	s+ervices	multipart/mixed	90000000	1	0	1
+POST	/a.PHP		text/json	-		1	3
+post	/connector	services=1	application/x-www-form-urlencoded	300		1	2
+PROPFIND	/α.php		text/json	-	1	0	3
+OPTIONS	//SOAP//default	s+ervices	json	0		0	1
+OPTIONS	/files/a	s+ervices	multipart/mixed	1048575		1	1
+GET	/a.PHP	a=1	text/plain	300		1	1
+POST	/a/soaps/	xwc-ajax=1	Application/JSON	0		1	3
+DELETE	/files/a/b.php.txt	s+ervices	text/plain	0		0	1
+GET	/shell	services=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/files/a	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0		1	1
+OPTIONS	/files/a/b.php.txt	a=1&WC-Ajax=	x/jsonp	90000000		0	3
+POST	/a b	%73ervices=x	json	-		0	1
+DELETE	/files/a/b.php.txt	a=1&WC-Ajax=	image/png	1048575		0	1
+PROPFIND	/import	wc-ajax	Application/JSON	1048576		1	3
+OPTIONS	/α.php	a=1&WC-Ajax=	text/xml	0		0	4
+PUT	/a/soaps/	a=1	application/json; x=multipart/form-data	1	1	1	5
+PUT	/cmd		multipart/form-data; boundary=x	1048575		1	5
+post	/x.phtml/y	wc-ajax	application/zip	1048576		1	1
+POST	/		application/x-amf	300		0	1
+post	/files	wsdl&Services=all	json	1048577		0	1
+DELETE	/uploads/x/y.php	xwc-ajax=1	Application/JSON	1048576		1	3
+post	/rest/soap	a=%zz&services	multipart/mixed	0		1	1
+post	/x.jpg			-	1	1	1
+GET	/import		application/json; x=multipart/form-data	300		1	5
+DELETE	/soap		application/pdf; text/	300	1	1	1
+OPTIONS	/Order/new	xwc-ajax=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/shell	a=1&WC-Ajax=	application/soap+xml; action=x	0	1	1	4
+GET	/components/		application/zip	300		0	1
+POST	/Order/new	wc-ajax	Application/JSON	0	1	1	3
+POST	/setup	wsdl&Services=all	application/x-www-form-urlencoded; charset=UTF-8	-		1	2
+PUT	/rest/soap	a=1		90000000		0	1
+GET	/media/	a=1	text/json	-		0	3
+DELETE	/uploads/x/y.php	a=%zz&services	application/x-amf	0	1	0	1
+PATCH	/files/a	wsdl&Services=all	application/json; x=multipart/form-data	90000000		0	5
+DELETE	/index/soap/v1	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	1048575		1	2
+DELETE	/	%7		1	1	1	1
+POST	/webservice/		Application/JSON	300		1	3
+PUT	/soap/		text/json	1048575		1	3
+HEAD	/Order/new	s+ervices	application/octet-stream	0	1	0	1
+HEAD	/index/soap/v1	services=1	json	-		0	1
+post	/soapy	s+ervices	application/x-www-form-urlencoded	0	1	1	2
+HEAD	//SOAP//default	wsdl&Services=all	application/zip	90000000	1	0	1
+POST	/webservice/		multipart/form-data; boundary=x	300	1	1	5
+POST	/admin-ajax.php	%7	application/octet-stream	0		1	1
+post	timthumb.php	a=1	Application/JSON	300	1	1	3
+PATCH	/Order/new		x/jsonp	1048577	1	0	3
+PROPFIND	/connector	a=%zz&services	multipart/mixed	-		0	1
+GET	/x.ph	s+ervices	Application/JSON	1048577	1	0	3
+POST	/rest/soap	wc-ajax=x	application/pdf; text/	1048575	1	1	1
+POST	/a/soaps/	%7	Application/JSON	300		1	3
+PROPFIND	/a b	wsdl&Services=all	application/vnd.api+json	300		1	3
+GET	/files/x.PHP5		application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+POST	/media/		Application/JSON	-	1	1	3
+GET	/wc-api/	a=%zz&services	application/soap+xml; action=x	1048575	1	1	4
+PUT	/wp-adm/	a=1&WC-Ajax=	application/octet-stream	300		0	1
+POST	/files/a/b.php.txt		text/json	1048576		1	3
+POST	/wp-signup.php	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300		1	1
+POST	/a.PHP	a=%zz&services	text/xml	0		1	4
+OPTIONS	/extension/	a=1	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	0	2
+PUT	/files/a/b.php.txt	a=1&WC-Ajax=		300	1	1	1
+DELETE	/wp-adm/	s+ervices	text/json	300	1	1	3
+post	/α.php	xwc-ajax=1	application/json; x=multipart/form-data	1048575	1	1	5
+DELETE	/wp-login.php	services=1	Application/JSON	-		0	3
+POST	/cmd	s+ervices	image/png	-	1	1	1
+DELETE	/files		multipart/form-data; boundary=x	1		1	5
+OPTIONS	/a b	s+ervices	text/xml	1048575	1	1	4
+post	/wp-adm/		application/zip	1048575	1	0	1
+PUT	/x.php	%7	application/zip	-		0	1
+POST	/update		application/x-www-form-urlencoded	1	1	1	2
+post	/shell		application/octet-stream	0	1	1	1
+GET	/backend/	wc-ajax=x	text/plain	1	1	1	1
+PROPFIND	/webservice/	a=%zz&services	application/zip	-	1	0	1
+post	/Order/new	services=1		1		1	1
+HEAD	/catalog/	wc-ajax=x	application/x-www-form-urlencoded	-		0	2
+PROPFIND	/x.phtml/y	xwc-ajax=1	application/pdf; text/	1048576		1	1
+POST	/cmd	a=1	Application/JSON	-		1	3
+HEAD	/files/x.PHP5	services=1	application/json; x=multipart/form-data	1		1	5
+POST	/x.php	a=1	text/json	300	1	1	3
+PATCH	/uploads/x/y.php	wsdl&Services=all	multipart/form-data; boundary=x	-	1	0	5
+POST	/xmlrpc.php	s+ervices	multipart/form-data; boundary=x	300	1	1	5
+GET	/templates/	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	300	1	1	2
+PROPFIND	/Order/new	xwc-ajax=1	image/png	1048575	1	0	1
+POST	/x.phtml	wc-ajax=x	application/soap+xml; action=x	1048576		1	4
+post	/filemanager		x/jsonp	1048576	1	1	3
+HEAD	/shell	a=%zz&services	application/json; x=multipart/form-data	90000000		0	5
+PUT	/shell	a=%zz&services	text/json	1048576	1	1	3
+POST	/components/		x/jsonp	0	1	1	3
+POST	/a.PHP	a=%zz&services	text/json	-		1	3
+POST	/a b	a=1	multipart/mixed	0		1	1
+post	/soap		multipart/form-data; boundary=x	1048576	1	1	5
+GET	/soapy		text/json	-	1	0	3
+HEAD	/wp-json/	a=%zz&services	application/x-www-form-urlencoded	90000000		0	2
+POST	/a b	wsdl&Services=all	multipart/mixed	1		1	1
+GET	/x.phtml	s+ervices	text/plain	1048577	1	0	1
+POST	/system/	wsdl&Services=all	image/png	1048577	1	1	1
+POST	/x.php/info	s+ervices	text/xml	1048577	1	1	4
+POST	/x.phtml	a=%zz&services	x/jsonp	-		1	3
+DELETE	/files	%73ervices=x	multipart/mixed	90000000	1	0	1
+POST	/files/x.PHP5		multipart/mixed	0	1	1	1
+POST	/filemanager	xwc-ajax=1		1	1	1	1
+POST	/uploads/x/y.php	xwc-ajax=1	Application/JSON	1	1	1	3
+POST	/connector	wc-ajax	application/json; x=multipart/form-data	90000000		1	5
+POST	/x.phtml	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+POST	/index/soap/v1		application/vnd.api+json	90000000	1	1	3
+HEAD	/files/a/b.php.txt	wc-ajax=x	text/json	-		0	3
+HEAD	/files/x.PHP5	%73ervices=x	text/json	300	1	1	3
+POST	/index/soap/v1		application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+POST	/x.phtml/y		text/plain	300		1	1
+HEAD	/checkout	wc-ajax=x	application/octet-stream	1048576		0	1
+PUT	/soap	services=1	multipart/form-data; boundary=x	1		1	5
+HEAD	/wp-adm/	%73ervices=x	application/octet-stream	300		0	1
+POST	/soapy	%7	application/soap+xml; action=x	90000000	1	1	4
+HEAD	/wc-api/	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1		1	1
+PUT	/xmlrpc.php	wc-ajax=x	image/png	90000000	1	0	1
+POST	/α.php		application/soap+xml; action=x	0	1	1	4
+DELETE	//SOAP//default	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576		1	1
+OPTIONS	/soapy	%7	text/plain	1048575	1	1	1
+POST	/x.php/info	xwc-ajax=1	text/json	90000000	1	1	3
+GET	/wp-includes/	services=1	text/json	300		1	3
+POST	/upload	wc-ajax=x	application/x-www-form-urlencoded	1048576	1	1	2
+post	/rest/soap	services=1	multipart/form-data; boundary=x	300	1	1	5
+POST	/a/soaps/	%73ervices=x	application/soap+xml; action=x	1048576		1	4
+OPTIONS	/x.phtml/y	wsdl&Services=all	text/xml	-	1	0	4
+PUT	/a/soaps/	%73ervices=x	json	1048575	1	1	1
+POST	/api/	%7	application/pdf; text/	300		1	1
+POST	/administrator/	xwc-ajax=1	text/plain	0	1	1	1
+DELETE	/x.phtml/y	a=%zz&services	text/xml	1048575		1	4
+PROPFIND	/cgi-bin/	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+PUT	/setup	wc-ajax	application/json; x=multipart/form-data	90000000	1	0	5
+DELETE	/x.php/info	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1	1	1	2
+POST	/sites/default/	a=1&WC-Ajax=	application/zip	0	1	1	1
+POST	/x.php	wsdl&Services=all	application/x-amf	1048576	1	1	1
+GET	/	wc-ajax	x/jsonp	1048575	1	1	3
+post	/checkout	%7	application/x-amf	1		0	1
+PATCH	/α.php	wc-ajax	application/pdf; text/	0		1	1
+POST	/a/soaps/	xwc-ajax=1	text/xml	0		1	4
+GET	/soapy	wc-ajax	Application/JSON	1048575		1	3
+post	/a b		Application/JSON	-		0	3
+POST	/connector		text/json	-		1	3
+POST	/wp-admin/	a=%zz&services	Application/JSON	1048577		1	3
+POST	/administrator/	a=1&WC-Ajax=	application/soap+xml; action=x	1048577	1	1	4
+PUT	/files/x.PHP5	a=1&WC-Ajax=	application/soap+xml; action=x	1048575	1	1	4
+GET	/soap		application/octet-stream	1		0	1
+post	/shell	wc-ajax=x	application/vnd.api+json	-	1	1	3
+PATCH	/x.phtml/y	a=1	multipart/mixed	1048577		0	1
+POST	/ajax	s+ervices	Application/JSON	-		1	3
+OPTIONS	/files/a/b.php.txt	a=1&WC-Ajax=	json	300		1	1
+GET	/wp-adm/	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+PUT	/soapy		text/json	-	1	0	3
+PUT	/soap/	a=1&WC-Ajax=	text/plain	300		1	1
+POST	/install	wc-ajax	multipart/mixed	300	1	1	1
+PROPFIND	/import	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+PROPFIND	/extension/	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+DELETE	/a/soaps/	a=1	multipart/mixed	1048576	1	1	1
+GET	/cgi-bin/	wc-ajax=x	Application/JSON	90000000	1	0	3
+POST	/wc-api/		application/vnd.api+json	1048577		1	3
+PUT	/files/a		Application/JSON	300	1	1	3
+PUT	/cmd	wc-ajax=x	application/pdf; text/	1048576		1	1
+OPTIONS	/	services=1	text/plain	90000000		0	1
+PUT	/	%73ervices=x	application/x-amf	0	1	0	1
+GET	/index/soap/v1	wsdl&Services=all	application/json; x=multipart/form-data	1048576	1	1	5
+PATCH	/x.phtml	a=%zz&services	application/soap+xml; action=x	1	1	1	4
+DELETE	/soap/	a=1	application/octet-stream	1048577		0	1
+GET	/x.phtml		application/json; x=multipart/form-data	300	1	1	5
+post	/connector	xwc-ajax=1	multipart/form-data; boundary=x	-		1	5
+PATCH	/soap/	wc-ajax=x	application/x-www-form-urlencoded	-		0	2
+POST	/a b	s+ervices	text/json	-	1	1	3
+PROPFIND	/	a=1	text/json	90000000	1	0	3
+POST	/wp-adm/	%7	application/x-www-form-urlencoded	-	1	1	2
+DELETE	/x.php/info	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	0	1
+PUT	/index/soap/v1		Application/JSON	300		1	3
+POST	/soapy	%73ervices=x	json	1048577	1	1	1
+DELETE	/soap/		text/json	0	1	0	3
+DELETE	/_ignition/	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+POST	/a/soaps/		text/xml	1		1	4
+POST	/files/x.PHP5		application/zip	1	1	1	1
+post	/filemanager	wsdl&Services=all	multipart/form-data; boundary=x	1048575		1	5
+POST	/auth		application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+DELETE	/admin-ajax.php	a=1&WC-Ajax=	multipart/form-data; boundary=x	300		1	5
+POST	/backend/	s+ervices	application/x-www-form-urlencoded	1048576		1	2
+PROPFIND	/checkout	wc-ajax	Application/JSON	1048575	1	1	3
+PATCH	/rest/soap		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+GET	/modules/	%7	application/soap+xml; action=x	-	1	0	4
+POST	/files	services=1	text/plain	1048576	1	1	1
+HEAD	/import	a=1&WC-Ajax=	image/png	1048577		0	1
+OPTIONS	/uploads/x/y.php	xwc-ajax=1	json	1048575		1	1
+PATCH	/Order/new	wc-ajax	x/jsonp	-	1	0	3
+PUT	/x.phtml	%73ervices=x	text/xml	-	1	0	4
+POST	/uploads/x/y.php	wc-ajax	image/png	0	1	1	1
+DELETE	/x.phtml	wc-ajax	multipart/form-data; boundary=x	90000000		0	5
+POST	/login	%73ervices=x	x/jsonp	-	1	1	3
+POST	/admin	a=1&WC-Ajax=	multipart/mixed	90000000		1	1
+OPTIONS	//SOAP//default	%7		1048576	1	1	1
+PATCH	/rest/	a=1&WC-Ajax=	text/xml	-	1	0	4
+OPTIONS	/files/a/b.php.txt	wc-ajax=x	application/x-amf	0		0	1
+PROPFIND	/Order/new	xwc-ajax=1	Application/JSON	1048575		1	3
+POST	/wp-content/	wc-ajax	application/pdf; text/	1048577		1	1
+post	/ajax		application/zip	0		1	1
+HEAD	/wp-adm/	%73ervices=x	application/zip	90000000		0	1
+PUT	/a b	wc-ajax=x	multipart/form-data; boundary=x	90000000		0	5
+POST	/a b	wc-ajax	x/jsonp	0		1	3
+DELETE	/checkout	%73ervices=x	Application/JSON	1048576		1	3
+HEAD	/x.jpg	s+ervices	application/octet-stream	1		0	1
+POST	/soap	wc-ajax	text/json	1048577		0	3
+DELETE	/uploads/x/y.php	wsdl&Services=all	application/octet-stream	300		0	1
+PROPFIND	/x.phtml		application/soap+xml; action=x	1048576		1	4
+POST	/cmd	a=%zz&services	x/jsonp	1048576	1	1	3
+PROPFIND	/		json	1048577	1	0	1
+OPTIONS	/x.ph		image/png	-		0	1
+DELETE	/x.phtml/y	xwc-ajax=1	multipart/form-data; boundary=x	300	1	1	5
+PROPFIND	/wp-adm/	xwc-ajax=1		1048577	1	0	1
+OPTIONS	/x.jpg	xwc-ajax=1	text/plain	1		1	1
+GET	/import	wsdl&Services=all	application/pdf; text/	300	1	1	1
+PROPFIND	/uploads/x/y.php		application/json; x=multipart/form-data	1	1	1	5
+OPTIONS	/wp-activate.php	wc-ajax	application/vnd.api+json	1048577	1	0	3
+PROPFIND	/wc-api/	s+ervices	application/vnd.api+json	1		1	3
+post	/x.php	xwc-ajax=1	application/x-amf	1	1	1	1
+HEAD	/index/soap/v1	a=1&WC-Ajax=	Application/JSON	300	1	1	3
+PUT	/x.php	wc-ajax	x/jsonp	-	1	0	3
+PROPFIND	/templates/	a=1&WC-Ajax=	application/soap+xml; action=x	1048576	1	1	4
+PATCH	/user/login	s+ervices	application/pdf; text/	1048576		1	1
+POST	/files/a	wsdl&Services=all	multipart/mixed	-		0	1
+DELETE	/files/a/b.php.txt	%73ervices=x	multipart/mixed	1	1	1	1
+post	//SOAP//default	%73ervices=x		1048575		1	1
+PROPFIND	/files/a/b.php.txt	services=1	application/pdf; text/	1048577	1	0	1
+POST	/a b	services=1	application/x-amf	90000000		0	1
+post	/a b	s+ervices	json	1048575	1	1	1
+OPTIONS	/user/login	%7	x/jsonp	-		0	3
+POST	/a/soaps/		text/json	-	1	1	3
+PROPFIND	/files/x.PHP5		text/plain	300		1	1
+OPTIONS	/x.php		json	0		0	1
+POST	/components/	xwc-ajax=1	text/plain	-		1	1
+DELETE	/files/a		multipart/mixed	300		1	1
+post	/x.phtml/y	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		1	1
+POST	/plugins/	wc-ajax=x	application/vnd.api+json	1	1	1	3
+post	/backend/	xwc-ajax=1	text/xml	1048577	1	1	4
+PUT	/x.phtml	a=1&WC-Ajax=	application/vnd.api+json	-	1	0	3
+post	/wp-adm/	xwc-ajax=1	text/plain	1	1	1	1
+GET	/wp-adm/	a=%zz&services	text/xml	1048576	1	1	4
+GET	/soap	a=1	text/plain	1048575		1	1
+POST	/soap	wc-ajax	application/zip	1048577		0	1
+POST	/index/soap/v1		text/xml	1048577	1	1	4
+PROPFIND	/checkout	wc-ajax=x	application/octet-stream	90000000		0	1
+POST	/modules/	%73ervices=x	text/plain	1048577	1	1	1
+DELETE	/backend/	services=1	text/json	1048575		1	3
+GET	/wp-admin/	wsdl&Services=all	x/jsonp	1048575		1	3
+POST	/	s+ervices	application/json; x=multipart/form-data	0		1	5
+POST	/index/soap/v1		application/pdf; text/	1048575		1	1
+HEAD	/setup		multipart/mixed	-		0	1
+OPTIONS	/x.php/info	wc-ajax=x	application/zip	-	1	0	1
+HEAD	/files/a/b.php.txt	%73ervices=x	application/vnd.api+json	-		0	3
+POST	/soapy	a=%zz&services	application/x-amf	-	1	0	1
+PROPFIND	/auth		application/vnd.api+json	-		0	3
+OPTIONS	/backend/		json	1		1	1
+PROPFIND	/graphql	a=1&WC-Ajax=	x/jsonp	1048576		1	3
+GET	/a.PHP	wc-ajax=x	text/json	1048577	1	0	3
+POST	/system/		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+POST	/uploads/x/y.php	wc-ajax	text/xml	90000000	1	1	4
+HEAD	/extension/			0		0	1
+POST	/soap		json	1	1	1	1
+PUT	/a b	xwc-ajax=1	multipart/form-data; boundary=x	1		1	5
+PUT	//SOAP//default	%7	multipart/mixed	-		0	1
+post	/ajax	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		1	1
+POST	/x.php	a=1	text/json	300		1	3
+HEAD	/checkout	wc-ajax	x/jsonp	-		0	3
+GET	/soap/			1048575	1	1	1
+PROPFIND	/upload		application/pdf; text/	1048576		1	1
+post	/a b		application/x-amf	1048575		0	1
+OPTIONS	/_ignition/		text/plain	-	1	0	1
+PROPFIND	/import	xwc-ajax=1	application/json; x=multipart/form-data	1	1	1	5
+POST	/api/		x/jsonp	-		1	3
+GET	/a.PHP	services=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/x.php/info	wc-ajax=x	text/plain	-		1	1
+POST	/rest/	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	1	1
+post	/x.php/info	s+ervices		1048575		1	1
+PATCH	/soapy	wsdl&Services=all	image/png	90000000		0	1
+post	/wp-admin/		application/x-www-form-urlencoded	1048575		1	2
+DELETE	/files/x.PHP5		text/plain	1		1	1
+OPTIONS	/x.phtml/y	a=1	multipart/mixed	300		1	1
+post	/wp-adm/	wc-ajax=x	application/soap+xml; action=x	-		1	4
+PATCH	/x.phtml/y	%73ervices=x	Application/JSON	1048575	1	1	3
+OPTIONS	/soapy	wsdl&Services=all	application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+POST	/files/x.PHP5		application/pdf; text/	1048577		1	1
+HEAD	/graphql	a=1&WC-Ajax=	image/png	1048575		0	1
+PROPFIND	/plugins/	wc-ajax=x	multipart/mixed	-	1	0	1
+POST	//SOAP//default	xwc-ajax=1	application/x-www-form-urlencoded	-		0	2
+GET	/uploads/x/y.php	wc-ajax=x	multipart/mixed	-		0	1
+OPTIONS	/login	a=1&WC-Ajax=	application/x-www-form-urlencoded	1048577		0	2
+OPTIONS	/	a=%zz&services	text/json	1048576	1	1	3
+POST	/sites/default/	s+ervices		300		1	1
+POST	/a/soaps/	a=1&WC-Ajax=	Application/JSON	-		1	3
+POST	/_ignition/	a=1&WC-Ajax=	application/octet-stream	300		1	1
+PROPFIND	/x.ph	%73ervices=x		90000000	1	0	1
+POST	/index/soap/v1	a=%zz&services	application/pdf; text/	1		1	1
+PATCH	/plugins/	a=%zz&services	json	-	1	0	1
+PATCH	/files/a		application/x-www-form-urlencoded	-	1	0	2
+POST	/x.ph	s+ervices	application/pdf; text/	1048576		1	1
+GET	/Order/new			1048575		1	1
+POST	/soapy	wc-ajax=x	multipart/mixed	0	1	1	1
+PUT	/index/soap/v1	wsdl&Services=all	json	1048576	1	1	1
+POST	/update	xwc-ajax=1	application/x-amf	0	1	1	1
+POST	/checkout	%7	application/x-www-form-urlencoded	1048577	1	1	2
+POST	/files			-		0	1
+POST	/index/soap/v1	a=1	application/x-amf	1048576	1	0	1
+post	//SOAP//default	wc-ajax	text/json	300		1	3
+HEAD	/x.phtml/y	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	0	1
+GET	/soap	s+ervices	application/vnd.api+json	1048575	1	1	3
+GET	/a b	services=1	Application/JSON	-	1	0	3
+DELETE	/x.php	%7	application/x-www-form-urlencoded	-		0	2
+GET	/wp-adm/	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576	1	1	1
+DELETE	/a b	wc-ajax=x	x/jsonp	1048576		1	3
+POST	/files/a	wc-ajax	multipart/mixed	90000000		0	1
+POST	/setup	a=1	application/zip	0	1	1	1
+POST	/files	xwc-ajax=1		1048577	1	1	1
+POST	/wp-signup.php	xwc-ajax=1	application/soap+xml; action=x	-	1	1	4
+POST	/wc-api/	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+PATCH	/admin-ajax.php	%7	application/zip	1048575	1	0	1
+POST	/cmd	a=1	multipart/mixed	1048575	1	1	1
+GET	/soapy	wsdl&Services=all	text/json	-	1	0	3
+POST	/rest/soap	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+HEAD	/system/		application/x-www-form-urlencoded	1		1	2
+POST	/Order/new		application/octet-stream	0		0	1
+PATCH	/login		application/x-amf	300		0	1
+PATCH	/files/x.PHP5	a=1&WC-Ajax=	text/json	300		1	3
+GET	/		application/pdf; text/	1048575	1	1	1
+PATCH	/catalog/	%7	text/json	1	1	1	3
+PROPFIND	/catalog/	%7	Application/JSON	-		0	3
+PROPFIND	/a/soaps/		application/json; x=multipart/form-data	300		1	5
+POST	/admin-ajax.php	s+ervices	multipart/mixed	1048576	1	1	1
+PATCH	/checkout	services=1	application/x-amf	0	1	0	1
+POST	/files	wsdl&Services=all	application/json; x=multipart/form-data	1		1	5
+POST	/x.jpg	a=%zz&services		1048576		1	1
+DELETE	/soap		Application/JSON	-		0	3
+GET	/soap/	wc-ajax=x	x/jsonp	300	1	1	3
+GET	/wc-api/		text/plain	-	1	0	1
+OPTIONS	/user/login	a=1		1048576		1	1
+OPTIONS	/α.php		application/json; x=multipart/form-data	1048577		0	5
+PATCH	/connector	wc-ajax=x	application/octet-stream	300	1	0	1
+POST	/wc-api/	wc-ajax	Application/JSON	1		1	3
+DELETE	/xmlrpc.php	a=1	application/vnd.api+json	1048576		1	3
+POST	/soap	s+ervices	image/png	0	1	0	1
+HEAD	/files/a/b.php.txt	a=1	json	-	1	0	1
+HEAD	/files/a	xwc-ajax=1	text/json	0		0	3
+OPTIONS	/x.phtml	xwc-ajax=1	application/x-amf	1048575	1	0	1
+DELETE	/catalog/	wc-ajax	application/x-amf	1		0	1
+POST	/soapy	a=1	text/xml	1048577	1	1	4
+GET	/soap/	wc-ajax	json	1		1	1
+DELETE	/a/soaps/	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+DELETE	/x.ph	xwc-ajax=1	application/vnd.api+json	1048576	1	1	3
+DELETE	/files	%73ervices=x	image/png	-	1	0	1
+POST	/import			300	1	1	1
+POST	/wp-adm/	wc-ajax=x		300	1	1	1
+PUT	/x.php/info			-		0	1
+POST	/files/a	s+ervices	multipart/form-data; boundary=x	300		1	5
+POST	/x.ph	%73ervices=x	multipart/form-data; boundary=x	1048577		0	5
+POST	/shell	a=1&WC-Ajax=	multipart/form-data; boundary=x	-		1	5
+OPTIONS	/x.phtml/y	services=1	text/xml	1048576	1	1	4
+post	/x.php	xwc-ajax=1	Application/JSON	-		1	3
+GET	/a b	services=1	application/vnd.api+json	300	1	1	3
+GET	/rest/soap			-	1	0	1
+HEAD	/files/x.PHP5	s+ervices	image/png	-		0	1
+POST	/x.jpg	wc-ajax=x	application/x-amf	300	1	1	1
+PATCH	/a.PHP	%73ervices=x		-		0	1
+PUT	/files/a	a=1&WC-Ajax=	text/xml	0	1	1	4
+PUT	/checkout	a=1	json	1048576		1	1
+POST	/administrator/	a=1	text/json	1048577		1	3
+PROPFIND	/index/soap/v1	wc-ajax	application/vnd.api+json	1048577	1	0	3
+POST	/setup	%7	text/json	300	1	1	3
+post	/x.php/info		text/plain	-		1	1
+PUT	/	wc-ajax	json	-	1	0	1
+PROPFIND	/files	a=1	application/pdf; text/	300		1	1
+POST	/x.jpg	wsdl&Services=all	application/json; x=multipart/form-data	1048576	1	1	5
+DELETE	/Order/new	wsdl&Services=all	text/json	1048576		1	3
+POST	/backend/	services=1	text/plain	300	1	1	1
+POST	/wc-api/	%73ervices=x	application/x-www-form-urlencoded	-		1	2
+OPTIONS	/administrator/	services=1	application/octet-stream	-	1	0	1
+PROPFIND	/soap/	wc-ajax=x	text/plain	-		0	1
+POST	/checkout	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+PUT	/wp-admin/		application/json; x=multipart/form-data	300		1	5
+POST	/a b		application/pdf; text/	1048576		1	1
+POST	/α.php	a=1	application/zip	90000000		1	1
+POST	/modules/	%73ervices=x	application/octet-stream	-		1	1
+POST	/x.phtml		text/plain	1048577		1	1
+HEAD	/x.php/info	a=1&WC-Ajax=	application/zip	0	1	0	1
+PATCH	/rest/soap	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+POST	//SOAP//default	a=1	application/x-www-form-urlencoded; charset=UTF-8	300	1	1	2
+HEAD	/import		application/vnd.api+json	1048577		0	3
+POST	/wp-admin/	wsdl&Services=all	application/octet-stream	1048576	1	1	1
+HEAD	/files	xwc-ajax=1	image/png	-		0	1
+post	/x.php/info	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+POST	/extension/		text/xml	-		1	4
+OPTIONS	/admin	%7	text/json	1048576		1	3
+POST	//SOAP//default	a=%zz&services	x/jsonp	1048575	1	1	3
+HEAD	/x.phtml/y	a=1&WC-Ajax=	text/plain	-	1	0	1
+PATCH	/uploads/x/y.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000	1	0	1
+HEAD	/modules/		image/png	300		0	1
+DELETE	/templates/		application/soap+xml; action=x	300	1	1	4
+GET	/x.phtml/y	wc-ajax	application/pdf; text/	1048577		0	1
+post	/files	a=1&WC-Ajax=	x/jsonp	90000000		1	3
+HEAD	/files/a		text/plain	1048576		1	1
+GET	/templates/		application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+HEAD	/wp-admin/	wc-ajax=x	x/jsonp	0	1	0	3
+POST	/wp-json/	%7	text/xml	1048577		1	4
+POST	/wp-login.php		text/json	0	1	1	3
+HEAD	/files	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	0	1
+OPTIONS	/connector	a=1&WC-Ajax=	application/pdf; text/	1		1	1
+POST	/shell	a=1&WC-Ajax=		90000000	1	1	1
+PUT	/files		text/plain	-	1	0	1
+POST	/x.ph	a=1&WC-Ajax=	multipart/mixed	-	1	1	1
+post	//SOAP//default	%7	image/png	-	1	0	1
+GET	/shell	a=1	Application/JSON	90000000	1	0	3
+OPTIONS	/import	wc-ajax=x	application/octet-stream	-	1	0	1
+PATCH	/soapy	a=%zz&services	application/x-amf	300	1	0	1
+post	/Order/new		application/x-www-form-urlencoded	0	1	1	2
+post	/x.jpg	a=1	multipart/form-data; boundary=x	1048575	1	1	5
+PROPFIND	/media/	wc-ajax=x	application/json; x=multipart/form-data	1048575		1	5
+POST	//SOAP//default	a=1	application/x-amf	1	1	0	1
+POST	/a.PHP	wc-ajax		-	1	1	1
+PUT	/wp-content/	s+ervices	Application/JSON	1048576	1	1	3
+PUT	/a/soaps/		application/pdf; text/	1048577	1	0	1
+POST	/	xwc-ajax=1	application/x-www-form-urlencoded	90000000		0	2
+POST	/wp-activate.php		application/x-amf	90000000		1	1
+PATCH	/shell	xwc-ajax=1	application/x-www-form-urlencoded	90000000	1	0	2
+POST	/webservice/	a=1&WC-Ajax=	text/xml	1		1	4
+POST	/xmlrpc.php	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		1	1
+DELETE	/a/soaps/	services=1	json	300		1	1
+DELETE	/x.jpg	services=1	application/octet-stream	90000000		0	1
+OPTIONS	/upload	a=1	application/json; x=multipart/form-data	1048576	1	1	5
+GET	/uploads/x/y.php	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+post	/	services=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/	a=1&WC-Ajax=	application/soap+xml; action=x	1048577	1	1	4
+PUT	/x.phtml	a=1	text/plain	1		1	1
+OPTIONS	/components/		Application/JSON	90000000	1	0	3
+post	/a b	%7	application/soap+xml; action=x	1	1	1	4
+GET	/cmd	%7	application/vnd.api+json	300		1	3
+OPTIONS	/uploads/x/y.php	wc-ajax=x	multipart/form-data; boundary=x	300		1	5
+HEAD	/a.PHP	a=1&WC-Ajax=	application/x-amf	300	1	0	1
+GET	/admin-ajax.php	wc-ajax	application/pdf; text/	1048575		1	1
+post	/files/x.PHP5	a=1&WC-Ajax=	application/x-amf	0		1	1
+OPTIONS	/soap	wc-ajax	application/vnd.api+json	90000000		0	3
+PATCH	/soapy	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+GET	/a.PHP	s+ervices	application/soap+xml; action=x	90000000	1	0	4
+POST	/wp-adm/	a=1&WC-Ajax=	image/png	0		1	1
+POST	/files		x/jsonp	1048577	1	1	3
+post	/uploads/x/y.php	xwc-ajax=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/checkout	wsdl&Services=all	multipart/form-data; boundary=x	1048575	1	1	5
+OPTIONS	/admin-ajax.php	wsdl&Services=all	json	300		1	1
+POST	/a b	xwc-ajax=1	Application/JSON	-		0	3
+POST	/uploads/x/y.php	wc-ajax	text/xml	300	1	1	4
+HEAD	/α.php	a=%zz&services	application/zip	300	1	0	1
+POST	/wp-includes/	wsdl&Services=all	multipart/mixed	0		1	1
+GET	/update		application/x-amf	1048575	1	0	1
+PUT	/a b	a=1&WC-Ajax=	application/x-amf	1048577	1	0	1
+PATCH	/	s+ervices	json	1048576	1	1	1
+OPTIONS	/x.jpg	services=1	application/x-www-form-urlencoded	300		1	2
+HEAD	/x.ph	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+PATCH	/x.ph	wsdl&Services=all	application/x-www-form-urlencoded	1048575	1	1	2
+POST	/uploads/x/y.php	s+ervices	application/vnd.api+json	1048575	1	1	3
+HEAD	/wp-adm/	s+ervices		1048577	1	0	1
+POST	/update	a=1	multipart/form-data; boundary=x	1048577	1	1	5
+PUT	/uploads/x/y.php	wc-ajax	application/json; x=multipart/form-data	90000000	1	0	5
+POST	/a/soaps/	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1		1	1
+HEAD	/x.jpg	%73ervices=x	application/octet-stream	1048577	1	0	1
+post	/files/a/b.php.txt	wc-ajax		1	1	1	1
+POST	/x.jpg	%7	json	1048575	1	1	1
+PATCH	/	s+ervices	application/zip	1048576	1	0	1
+DELETE	/Order/new		x/jsonp	1048577		0	3
+POST	/index/soap/v1	a=1	multipart/form-data; boundary=x	300	1	1	5
+POST	/a b		text/plain	-		0	1
+POST	/soapy	wc-ajax=x	text/json	0	1	1	3
+POST	//SOAP//default	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+PUT	/soap/	wc-ajax=x	application/json; x=multipart/form-data	90000000		0	5
+POST	/x.jpg	%73ervices=x	x/jsonp	300	1	1	3
+PUT	/files/a/b.php.txt	%73ervices=x	application/zip	90000000	1	0	1
+DELETE	/Order/new		application/soap+xml; action=x	0		0	4
+DELETE	/modules/	services=1	application/x-www-form-urlencoded	-		0	2
+OPTIONS	/files/x.PHP5	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+POST	/soap		text/plain	-		0	1
+POST	/cgi-bin/	a=1&WC-Ajax=	multipart/mixed	-		1	1
+PATCH	/a/soaps/		text/json	90000000		0	3
+HEAD	/rest/soap	services=1	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+POST	/files/x.PHP5	a=%zz&services	Application/JSON	1048575	1	1	3
+HEAD	/files	%7	json	1	1	1	1
+GET	//SOAP//default	a=1&WC-Ajax=	json	1		1	1
+OPTIONS	/x.ph	wsdl&Services=all	application/soap+xml; action=x	0	1	0	4
+PUT	/setup	s+ervices	image/png	90000000	1	0	1
+PROPFIND	/files/a	wc-ajax		-	1	0	1
+POST	/cmd	%7	text/plain	1048575		1	1
+PROPFIND	/a/soaps/	wc-ajax=x	text/plain	1048576		1	1
+PROPFIND	/x.ph	wc-ajax=x	text/json	0	1	0	3
+PUT	/filemanager	wsdl&Services=all	application/pdf; text/	1048576		1	1
+POST	/wp-adm/	wc-ajax		-	1	1	1
+PATCH	/wp-adm/			1048575	1	1	1
+post	/x.php/info	services=1	application/soap+xml; action=x	1048576		1	4
+POST	/a b	s+ervices	text/json	90000000		0	3
+DELETE	/wp-signup.php	wsdl&Services=all	application/x-amf	1	1	0	1
+GET	/auth	a=1&WC-Ajax=		1048577		0	1
+post	/media/	a=1&WC-Ajax=	multipart/form-data; boundary=x	1	1	1	5
+HEAD	/api/	wc-ajax=x	application/vnd.api+json	0		0	3
+POST	/uploads/x/y.php	wc-ajax	image/png	90000000	1	1	1
+POST	/files	%73ervices=x	application/x-www-form-urlencoded	1048576	1	1	2
+PUT	/files/x.PHP5	%7	multipart/mixed	90000000		0	1
+OPTIONS	/x.jpg	a=1&WC-Ajax=	application/x-www-form-urlencoded	1048577	1	0	2
+PROPFIND	/admin-ajax.php	s+ervices	text/json	1	1	1	3
+PATCH	//SOAP//default	%7	multipart/mixed	-	1	0	1
+POST	/soapy	a=1	application/json; x=multipart/form-data	90000000	1	1	5
+POST	/connector		application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+POST	/Order/new	%7		0		1	1
+POST	/rest/soap	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	-		1	2
+POST	/_ignition/		application/x-amf	-	1	1	1
+OPTIONS	/a b		text/json	1048576	1	1	3
+POST	/wp-adm/	wsdl&Services=all	application/octet-stream	1	1	0	1
+OPTIONS	/wp-activate.php	services=1	json	-	1	0	1
+GET	/α.php	wsdl&Services=all		1048577	1	0	1
+post	/soapy	wsdl&Services=all	json	-		0	1
+DELETE	/soap	xwc-ajax=1		1048577		0	1
+PATCH	/α.php		application/vnd.api+json	90000000	1	0	3
+GET	/wp-login.php	%73ervices=x	application/pdf; text/	1	1	1	1
+POST	/Order/new	a=%zz&services	application/x-www-form-urlencoded	1		1	2
+HEAD	/files	wc-ajax	image/png	1048576		0	1
+HEAD	/x.php		application/vnd.api+json	1048576	1	1	3
+POST	/files/x.PHP5	xwc-ajax=1	x/jsonp	300	1	1	3
+POST	/soapy	a=1	text/plain	1048575	1	1	1
+POST	/α.php		multipart/mixed	300	1	1	1
+POST	//SOAP//default	wc-ajax	x/jsonp	1048576	1	1	3
+POST	/a.PHP	%7	x/jsonp	90000000	1	1	3
+PUT	/x.php/info	a=1&WC-Ajax=	multipart/mixed	90000000	1	0	1
+GET	/files	a=1&WC-Ajax=	json	1048575	1	1	1
+post	/files/a/b.php.txt	services=1		300		1	1
+DELETE	/wp-login.php	%73ervices=x	multipart/mixed	1		1	1
+OPTIONS	/x.jpg	a=%zz&services	application/zip	1	1	0	1
+post	/x.jpg	s+ervices		300	1	1	1
+OPTIONS	/webservice/		json	1048577		0	1
+PUT	/x.phtml	a=1&WC-Ajax=	json	1	1	1	1
+GET	/files/a/b.php.txt	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+PUT	/soap/	a=1	application/x-www-form-urlencoded; charset=UTF-8	0	1	1	2
+POST	/x.phtml/y	services=1	Application/JSON	1048576		1	3
+POST	/files	wc-ajax=x	x/jsonp	300		1	3
+post	/files/x.PHP5	%7	application/octet-stream	1048576	1	1	1
+DELETE	/files	%7	multipart/form-data; boundary=x	300		1	5
+PUT	/soapy	wsdl&Services=all	text/xml	1048577		0	4
+POST	/x.ph	services=1	application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+post	/Order/new	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-		1	2
+OPTIONS	/setup	s+ervices	application/pdf; text/	1048577		0	1
+POST	/wp-admin/		Application/JSON	-		1	3
+POST	/x.jpg		multipart/mixed	1048576	1	1	1
+POST	/wp-login.php	%7	application/x-amf	1048577	1	1	1
+PUT	/a.PHP	a=1	application/pdf; text/	1		1	1
+HEAD	/index/soap/v1	wsdl&Services=all	application/vnd.api+json	-	1	0	3
+PUT	/_ignition/	a=%zz&services		300		1	1
+POST	/x.phtml/y	%73ervices=x	Application/JSON	1048575		1	3
+PATCH	/x.jpg	wc-ajax=x	application/x-www-form-urlencoded	1	1	1	2
+PATCH	/soap/	wsdl&Services=all	application/soap+xml; action=x	-	1	0	4
+HEAD	/uploads/x/y.php	services=1	application/x-www-form-urlencoded	1048575	1	1	2
+OPTIONS	/templates/	xwc-ajax=1	multipart/mixed	1048577	1	0	1
+PUT	/media/	s+ervices	json	90000000	1	0	1
+POST	/x.ph		multipart/form-data; boundary=x	300	1	1	5
+POST	/x.ph	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+PROPFIND	/extension/	%7		300		1	1
+POST	/a.PHP		application/soap+xml; action=x	300		1	4
+HEAD	/x.phtml/y	a=1	x/jsonp	1048577	1	0	3
+HEAD	/rest/		text/json	300		1	3
+PATCH	/α.php		application/octet-stream	90000000	1	0	1
+POST	/rest/soap	xwc-ajax=1	application/soap+xml; action=x	90000000	1	1	4
+POST	/connector	wc-ajax=x	Application/JSON	300	1	1	3
+PATCH	/x.php	a=1	application/vnd.api+json	1048576	1	1	3
+PATCH	/wp-includes/	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+POST	/admin-ajax.php			1048575		1	1
+POST	/x.phtml/y	wsdl&Services=all	application/json; x=multipart/form-data	-	1	1	5
+OPTIONS	/cmd		text/plain	90000000		0	1
+PATCH	/system/	%7	json	0	1	1	1
+PROPFIND	/x.php/info	%7	application/octet-stream	0	1	0	1
+POST	/soap	xwc-ajax=1	x/jsonp	-	1	1	3
+post	/api/	a=%zz&services	text/xml	1048577	1	1	4
+DELETE	/files	wc-ajax	image/png	-	1	0	1
+POST	/update	s+ervices	application/zip	1048575		1	1
+POST	/x.jpg			1048577		0	1
+PUT	//SOAP//default		application/octet-stream	1048576		0	1
+POST	/x.phtml	%73ervices=x	text/plain	1048576		1	1
+post	/a b	services=1	application/x-amf	1		0	1
+HEAD	/	%73ervices=x	application/pdf; text/	300		1	1
+PROPFIND	/login		text/plain	300	1	1	1
+POST	/wp-activate.php	a=1&WC-Ajax=	text/plain	90000000		1	1
+POST	/x.phtml		Application/JSON	1048577	1	1	3
+HEAD	/_ignition/	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	1048575		1	2
+PATCH	/checkout		application/octet-stream	1	1	0	1
+POST	/a.PHP			90000000		1	1
+POST	/a.PHP		application/x-www-form-urlencoded; charset=UTF-8	1048577		1	2
+GET	/shell	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	0	2
+PATCH	/checkout	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+PATCH	/files	wc-ajax	application/octet-stream	1		0	1
+HEAD	/index/soap/v1	a=1&WC-Ajax=	multipart/form-data; boundary=x	-	1	0	5
+PATCH	/x.phtml/y	%7		-		0	1
+OPTIONS	/x.phtml/y	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000	1	0	1
+OPTIONS	/soapy	s+ervices	application/octet-stream	0		0	1
+DELETE	/ajax	%7	json	1		1	1
+POST	/filemanager		application/vnd.api+json	1048576	1	1	3
+POST	/Order/new	wc-ajax=x	image/png	90000000		1	1
+PUT	/shell	%73ervices=x	text/xml	-	1	0	4
+GET	/catalog/		application/x-amf	90000000		0	1
+PROPFIND	/files/a		json	1048575	1	1	1
+DELETE	/Order/new	services=1	x/jsonp	0		0	3
+PATCH	/wp-adm/	xwc-ajax=1	text/json	1		1	3
+POST	/x.phtml	wsdl&Services=all	application/pdf; text/	300	1	1	1
+GET	/upload	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	0	1
+PUT	/wp-adm/	wc-ajax	text/xml	1048575	1	1	4
+PROPFIND	/x.ph		multipart/form-data; boundary=x	300	1	1	5
+POST	/index/soap/v1	%7	Application/JSON	1048575		1	3
+POST	/rest/soap		Application/JSON	1048576	1	1	3
+OPTIONS	/checkout	%7	application/json; x=multipart/form-data	-	1	0	5
+POST	//SOAP//default	wsdl&Services=all	application/x-amf	1048577		0	1
+POST	/admin	services=1	Application/JSON	1048575		1	3
+GET	/x.php/info	a=1	text/json	0		0	3
+POST	/api/	s+ervices	application/soap+xml; action=x	300		1	4
+PROPFIND	/sites/default/		Application/JSON	-		0	3
+post	/templates/		x/jsonp	0	1	1	3
+PATCH	/Order/new	a=%zz&services	json	1	1	1	1
+PUT	/rest/soap	wsdl&Services=all	multipart/form-data; boundary=x	0		1	5
+PUT	/α.php	s+ervices	application/pdf; text/	90000000		0	1
+post	/index/soap/v1	%7	application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+OPTIONS	/setup	wc-ajax		300	1	1	1
+POST	/administrator/	%73ervices=x	application/x-www-form-urlencoded	0		1	2
+POST	/x.jpg	services=1	application/soap+xml; action=x	1048577	1	1	4
+GET	/Order/new	xwc-ajax=1	application/zip	-	1	0	1
+HEAD	/a/soaps/		Application/JSON	90000000	1	0	3
+OPTIONS	/x.jpg	xwc-ajax=1	application/vnd.api+json	1		1	3
+POST	/a/soaps/	wc-ajax	application/octet-stream	1048575		0	1
+OPTIONS	/a/soaps/	%73ervices=x	multipart/mixed	1	1	1	1
+PUT	timthumb.php	a=%zz&services	text/json	-	1	0	3
+PUT	/files/a	wc-ajax=x	application/vnd.api+json	1048575		1	3
+GET	/a b	xwc-ajax=1	Application/JSON	-	1	0	3
+POST	/	wc-ajax	text/json	90000000	1	1	3
+POST	/a b			1048575		1	1
+OPTIONS	/files/a/b.php.txt	wc-ajax	multipart/form-data; boundary=x	1048577	1	0	5
+OPTIONS	/wp-adm/	wc-ajax=x	Application/JSON	-		0	3
+POST	/Order/new		application/x-amf	0	1	0	1
+POST	/update	wc-ajax	application/vnd.api+json	0	1	1	3
+post	/x.phtml/y	a=1&WC-Ajax=	text/json	-		1	3
+post	/wp-adm/	a=1	json	1048575	1	1	1
+PUT	//SOAP//default	a=%zz&services	application/octet-stream	1048575	1	1	1
+post	//SOAP//default	wsdl&Services=all	application/octet-stream	-		0	1
+DELETE	/templates/		multipart/form-data; boundary=x	90000000	1	0	5
+POST	/wp-adm/		json	1	1	1	1
+post	/uploads/x/y.php	a=1&WC-Ajax=	multipart/form-data; boundary=x	90000000	1	1	5
+DELETE	/rest/soap	wc-ajax=x	application/x-www-form-urlencoded	300		1	2
+PATCH	/x.phtml/y	services=1	text/plain	-	1	0	1
+PUT	/files/x.PHP5	wsdl&Services=all	application/json; x=multipart/form-data	-	1	0	5
+PATCH	/admin-ajax.php		text/xml	1048576		1	4
+PROPFIND	/index/soap/v1	xwc-ajax=1	application/zip	1048575	1	0	1
+POST	/x.phtml	wc-ajax	json	-		1	1
+POST	/a b	wc-ajax	application/x-amf	-	1	0	1
+OPTIONS	/_ignition/	a=1	application/zip	1	1	0	1
+PATCH	//SOAP//default	xwc-ajax=1	application/soap+xml; action=x	1048576	1	1	4
+HEAD	/soapy	a=1&WC-Ajax=	text/json	1048577	1	0	3
+DELETE	/uploads/x/y.php	wc-ajax	application/json; x=multipart/form-data	90000000	1	0	5
+PUT	/x.jpg	%73ervices=x	application/x-amf	1048576		0	1
+POST	/files	a=%zz&services	Application/JSON	0	1	1	3
+OPTIONS	/wp-includes/			300		1	1
+POST	/graphql		application/octet-stream	-	1	1	1
+DELETE	/x.jpg	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		0	1
+DELETE	/x.jpg		application/x-www-form-urlencoded	1048577		0	2
+POST	/a b		application/x-www-form-urlencoded	-	1	1	2
+GET	/a.PHP		image/png	-	1	0	1
+HEAD	/system/	wsdl&Services=all	application/pdf; text/	-		0	1
+POST	/x.ph	wc-ajax	application/vnd.api+json	1		1	3
+GET	/user/login	%7		0		0	1
+POST	/backend/	wc-ajax=x	application/soap+xml; action=x	1048576		1	4
+POST	/files	services=1	application/soap+xml; action=x	1048576	1	1	4
+POST	/rest/soap		text/json	300		1	3
+HEAD	/x.jpg	a=1&WC-Ajax=		1048575		1	1
+GET	/import	a=1&WC-Ajax=	multipart/form-data; boundary=x	1	1	1	5
+POST	/catalog/	services=1	multipart/mixed	1048575	1	1	1
+GET	/administrator/	services=1	text/plain	1048577		0	1
+DELETE	/wp-login.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+HEAD	/files	services=1	application/vnd.api+json	1		1	3
+HEAD	/soap	a=%zz&services	application/vnd.api+json	0		0	3
+GET	/soapy		multipart/mixed	0		0	1
+POST	/	a=1&WC-Ajax=	application/pdf; text/	1	1	1	1
+POST	/checkout	a=1&WC-Ajax=	text/json	1048577		1	3
+post	/x.jpg	%7	application/octet-stream	1048577	1	0	1
+POST	/x.phtml		json	1048577		1	1
+PROPFIND	/wp-json/	%7	text/xml	1	1	1	4
+POST	/rest/soap	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576		1	1
+PUT	/a b	wsdl&Services=all	application/x-www-form-urlencoded	1048575	1	1	2
+PUT	//SOAP//default	services=1	x/jsonp	90000000		0	3
+POST	/system/	%7	Application/JSON	90000000	1	1	3
+OPTIONS	/files			1	1	1	1
+POST	//SOAP//default	wc-ajax	image/png	1048576		0	1
+post	/modules/		image/png	300		1	1
+GET	/soap		multipart/mixed	1048575	1	1	1
+POST	/files/a	wsdl&Services=all	text/plain	300		1	1
+PATCH	/x.php	wsdl&Services=all	application/pdf; text/	-		0	1
+GET	/rest/soap	a=1	text/xml	300	1	1	4
+POST	/wp-adm/	wsdl&Services=all	Application/JSON	-		0	3
+GET	/update	a=%zz&services	multipart/mixed	-	1	0	1
+GET	/wp-adm/	%73ervices=x	json	1048576		1	1
+POST	/files/a/b.php.txt	a=%zz&services	multipart/form-data; boundary=x	-	1	1	5
+HEAD	/soapy	a=1	json	-		0	1
+POST	/files/x.PHP5	%7	application/vnd.api+json	300	1	1	3
+GET	/wp-json/	s+ervices	text/xml	1	1	1	4
+DELETE	/a b	wc-ajax=x	text/plain	-	1	0	1
+post	/files		application/soap+xml; action=x	300	1	1	4
+PUT	/files/a	a=1	multipart/form-data; boundary=x	90000000	1	0	5
+POST	/x.ph	%7	multipart/mixed	90000000	1	1	1
+POST	/α.php		application/soap+xml; action=x	1048577		1	4
+GET	/upload	%73ervices=x	application/x-amf	1048576	1	0	1
+GET	/rest/soap	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+HEAD	/admin	%73ervices=x	text/json	1048575		1	3
+POST	/templates/	s+ervices	application/octet-stream	1048575		1	1
+HEAD	/x.jpg	wc-ajax=x	text/xml	1048576		1	4
+GET	/auth		application/x-amf	1048577	1	0	1
+GET	/auth	xwc-ajax=1	text/plain	1048577	1	0	1
+POST	/x.php	wc-ajax	json	-		1	1
+POST	/a/soaps/	%73ervices=x	application/vnd.api+json	1048575	1	1	3
+POST	/administrator/	a=1&WC-Ajax=	application/json; x=multipart/form-data	1048575		1	5
+POST	/x.ph	wc-ajax=x	application/pdf; text/	1048575	1	1	1
+POST	/media/	%73ervices=x	application/x-amf	90000000		1	1
+POST	/admin-ajax.php		application/json; x=multipart/form-data	300		1	5
+GET	/upload	%73ervices=x	text/json	1048577		0	3
+POST	/α.php	a=1	image/png	1048577	1	1	1
+PROPFIND	/	wsdl&Services=all		1	1	1	1
+OPTIONS	/wp-json/	wc-ajax=x	application/x-www-form-urlencoded	-	1	0	2
+PUT	/rest/soap	wc-ajax	Application/JSON	-	1	0	3
+PROPFIND	/	%73ervices=x	application/soap+xml; action=x	1048577		0	4
+DELETE	/x.ph	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+DELETE	/x.jpg		image/png	300	1	0	1
+POST	/wp-adm/		application/pdf; text/	90000000		0	1
+POST	/x.php	wsdl&Services=all	application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+PATCH	/api/	%7	application/vnd.api+json	0	1	1	3
+PATCH	/rest/	wc-ajax	application/x-www-form-urlencoded	300	1	1	2
+PROPFIND	/import		application/zip	1048575		0	1
+DELETE	/shell	wc-ajax=x	json	-		0	1
+PUT	/x.ph	s+ervices	application/pdf; text/	1048575	1	1	1
+PROPFIND	/x.jpg	services=1	Application/JSON	-	1	0	3
+GET	/user/login	a=1&WC-Ajax=	text/plain	1048576	1	1	1
+POST	timthumb.php	wsdl&Services=all	application/zip	1048575	1	1	1
+DELETE	/wp-signup.php	wc-ajax=x	multipart/form-data; boundary=x	1048576	1	1	5
+PATCH	/a/soaps/	wc-ajax=x	application/json; x=multipart/form-data	-	1	0	5
+PUT	/files/a/b.php.txt		application/zip	90000000		0	1
+PUT	/files/a		text/xml	1048576	1	1	4
+GET	/setup		application/x-amf	300		0	1
+OPTIONS	/files	wc-ajax=x	application/x-amf	300	1	0	1
+HEAD	/admin	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	-	1	0	2
+PROPFIND	/api/	a=%zz&services	multipart/mixed	90000000		0	1
+POST	/Order/new	wc-ajax=x	application/pdf; text/	1048576		1	1
+HEAD	/files/a/b.php.txt	wc-ajax	application/octet-stream	1		0	1
+PROPFIND	/soapy	a=1&WC-Ajax=	application/octet-stream	300	1	0	1
+PATCH	/_ignition/		Application/JSON	1	1	1	3
+PUT	/x.php/info		application/x-amf	1		0	1
+POST	/checkout	wsdl&Services=all	text/xml	300		1	4
+PROPFIND	//SOAP//default	a=%zz&services	Application/JSON	0		0	3
+POST	/import	a=1	application/octet-stream	-	1	1	1
+POST	/soapy		text/xml	1048575		1	4
+DELETE	/Order/new	a=1&WC-Ajax=	application/x-amf	1048576	1	0	1
+POST	/x.ph	wc-ajax=x	text/plain	90000000	1	1	1
+PATCH	/sites/default/	services=1	json	1048575	1	1	1
+PROPFIND	//SOAP//default		multipart/mixed	300		1	1
+POST	/api/	s+ervices	application/octet-stream	90000000		1	1
+DELETE	/a b	xwc-ajax=1	multipart/form-data; boundary=x	-	1	0	5
+POST	/wp-signup.php	a=1&WC-Ajax=	application/x-amf	1048577	1	1	1
+OPTIONS	/files/a	a=%zz&services	application/json; x=multipart/form-data	1048575	1	1	5
+POST	/files/a/b.php.txt		application/x-www-form-urlencoded	300		1	2
+DELETE	/files	xwc-ajax=1	application/zip	300	1	0	1
+POST	/x.php	%7	multipart/mixed	1	1	1	1
+PROPFIND	/α.php	%7	Application/JSON	-		0	3
+DELETE	/soap/		text/plain	1048577	1	0	1
+POST	/files/x.PHP5		application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+POST	/x.php/info	%7	multipart/mixed	-		1	1
+PUT	/auth		application/json; x=multipart/form-data	90000000		0	5
+PATCH	/checkout			0		1	1
+GET	/admin-ajax.php	wc-ajax=x	x/jsonp	-	1	0	3
+DELETE	/Order/new	a=1	text/plain	1048575	1	1	1
+PATCH	/catalog/	%73ervices=x	text/plain	1048576	1	1	1
+DELETE	/Order/new	wc-ajax	multipart/form-data; boundary=x	300	1	1	5
+OPTIONS	/soapy		text/json	1048576		1	3
+GET	/cmd	a=1&WC-Ajax=	json	1048577		0	1
+PROPFIND	/x.phtml/y	%73ervices=x	json	0	1	0	1
+GET	/checkout	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	90000000	1	0	2
+OPTIONS	/administrator/		application/soap+xml; action=x	0	1	0	4
+DELETE	//SOAP//default	%73ervices=x	text/xml	1	1	1	4
+POST	/rest/	wc-ajax	application/x-www-form-urlencoded	1		1	2
+GET	/rest/soap	a=%zz&services	application/x-www-form-urlencoded	1048576		1	2
+DELETE	/uploads/x/y.php	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+POST	/x.jpg	wc-ajax	application/soap+xml; action=x	1		1	4
+PATCH	//SOAP//default	a=1	text/json	1		1	3
+POST	/files/a	a=1&WC-Ajax=	application/zip	1048577		1	1
+OPTIONS	/files/x.PHP5	services=1	x/jsonp	0	1	0	3
+POST	/files		application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+GET	/wp-json/	wc-ajax=x	text/plain	90000000	1	0	1
+post	/x.phtml/y	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+POST	/modules/	xwc-ajax=1	application/pdf; text/	-		1	1
+PATCH	/templates/	wc-ajax	application/json; x=multipart/form-data	1048577	1	0	5
+PROPFIND	/uploads/x/y.php	a=%zz&services	application/zip	1048577		0	1
+POST	/files/x.PHP5	a=1	multipart/form-data; boundary=x	-	1	1	5
+PUT	/ajax	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	-	1	0	2
+POST	//SOAP//default	a=%zz&services	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/files/x.PHP5	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+DELETE	/modules/		application/vnd.openxmlformats-officedocument.wordprocessingml.document	0		0	1
+DELETE	timthumb.php	services=1	multipart/form-data; boundary=x	1	1	1	5
+PUT	/α.php		text/plain	-		0	1
+OPTIONS	/upload	%73ervices=x	application/octet-stream	-	1	0	1
+PATCH	/update	a=%zz&services	application/soap+xml; action=x	-	1	0	4
+POST	/wc-api/	s+ervices	application/vnd.api+json	-		1	3
+PATCH	/checkout		json	1048575	1	1	1
+GET	/api/	wsdl&Services=all	application/zip	-		0	1
+PATCH	/a.PHP	%73ervices=x	application/octet-stream	300		0	1
+POST	/login	a=%zz&services	text/json	300		1	3
+PATCH	/files/a/b.php.txt		application/pdf; text/	90000000		0	1
+PATCH	/x.php	services=1	x/jsonp	1048577		0	3
+POST	/x.phtml/y	s+ervices	application/json; x=multipart/form-data	1048576	1	1	5
+PATCH	/soap	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	0	2
+POST	/files/a	a=1&WC-Ajax=	application/pdf; text/	1048577	1	1	1
+POST	/ajax	a=%zz&services	image/png	1048576	1	1	1
+PROPFIND	/a.PHP	wc-ajax	text/plain	90000000	1	0	1
+OPTIONS	/soap/	a=1		1048577	1	0	1
+PROPFIND	//SOAP//default	%7	text/json	0	1	0	3
+POST	/files/x.PHP5	s+ervices	application/soap+xml; action=x	1048577		1	4
+GET	/a.PHP	%7	json	1048577		0	1
+POST	/_ignition/	%7	Application/JSON	1048576		1	3
+post	/files/a	a=%zz&services	application/zip	1048575	1	0	1
+POST	/x.ph	a=%zz&services	text/xml	1048576		1	4
+PATCH	//SOAP//default		application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+PUT	/uploads/x/y.php	a=%zz&services	application/pdf; text/	300		1	1
+POST	/x.phtml/y		application/pdf; text/	1048576		1	1
+POST	/x.phtml/y		application/json; x=multipart/form-data	300		1	5
+HEAD	/files	%73ervices=x	application/octet-stream	300	1	0	1
+POST	/soapy	a=1&WC-Ajax=	text/xml	1	1	1	4
+post	/a.PHP	wc-ajax=x	text/json	1	1	1	3
+DELETE	//SOAP//default		application/x-www-form-urlencoded	-	1	0	2
+POST	/components/	%73ervices=x	application/zip	-	1	1	1
+PATCH	/x.jpg	services=1	text/plain	-	1	0	1
+PUT	/files/x.PHP5	wc-ajax=x	multipart/form-data; boundary=x	1048577	1	0	5
+POST	/login	wc-ajax=x	json	90000000		1	1
+POST	/x.ph	%73ervices=x	application/x-www-form-urlencoded	-		0	2
+OPTIONS	/soap/		text/json	0	1	0	3
+PROPFIND	/api/	services=1	application/x-www-form-urlencoded	-	1	0	2
+POST	/soap/	s+ervices	application/octet-stream	1048575		0	1
+POST	/media/		application/pdf; text/	1		1	1
+POST	/a b		application/x-amf	-		0	1
+HEAD	/sites/default/	s+ervices	Application/JSON	300		1	3
+GET	/a/soaps/	wc-ajax	Application/JSON	-		0	3
+HEAD	/a/soaps/	%7	application/pdf; text/	1048577	1	0	1
+GET	/files/x.PHP5	xwc-ajax=1		90000000	1	0	1
+GET	/x.php	s+ervices	json	1048576	1	1	1
+DELETE	/files/a	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+POST	//SOAP//default	s+ervices	text/json	1048575		1	3
+DELETE	//SOAP//default	xwc-ajax=1	image/png	1048575		0	1
+post	/checkout		application/soap+xml; action=x	1	1	1	4
+POST	/files	wc-ajax=x	application/octet-stream	300	1	1	1
+post	/files/x.PHP5	wc-ajax	application/zip	1048576	1	1	1
+POST	/Order/new	wc-ajax=x	multipart/mixed	1048577		1	1
+POST	/Order/new	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+POST	/files/a	s+ervices	application/soap+xml; action=x	1048577	1	1	4
+OPTIONS	/rest/	%73ervices=x	application/x-amf	300	1	0	1
+POST	/sites/default/	s+ervices	text/xml	1		1	4
+HEAD	/files/a/b.php.txt	a=1&WC-Ajax=	image/png	1	1	0	1
+POST	/files/x.PHP5		text/json	1048576		1	3
+GET	/x.jpg		x/jsonp	-	1	0	3
+PATCH	/x.phtml/y	%7	application/json; x=multipart/form-data	-	1	0	5
+POST	/components/	wc-ajax=x	image/png	-		1	1
+DELETE	/wp-json/	%7	Application/JSON	300		1	3
+POST	/files/x.PHP5	%73ervices=x	json	1048576		1	1
+GET	/Order/new	a=1&WC-Ajax=	application/x-www-form-urlencoded	1	1	1	2
+POST	/api/		text/plain	1		1	1
+OPTIONS	/x.php/info	services=1	text/plain	-	1	0	1
+HEAD	/uploads/x/y.php	xwc-ajax=1	text/xml	1048575		1	4
+PROPFIND	/Order/new	wc-ajax	multipart/mixed	1048576	1	1	1
+OPTIONS	/a/soaps/	a=1	application/x-www-form-urlencoded	1048575		1	2
+POST	/files/x.PHP5	%73ervices=x	application/soap+xml; action=x	1048577		1	4
+POST	/α.php	wc-ajax	x/jsonp	1048577		1	3
+post	/soap	%73ervices=x	application/x-amf	0		1	1
+POST	/rest/soap	xwc-ajax=1	application/x-www-form-urlencoded	1048576	1	1	2
+PUT	/x.phtml/y	s+ervices	x/jsonp	1048577	1	0	3
+OPTIONS	/x.phtml/y	wsdl&Services=all	application/pdf; text/	1048575		1	1
+POST	/backend/	s+ervices	application/vnd.api+json	1	1	1	3
+OPTIONS	/Order/new		application/pdf; text/	1048576	1	1	1
+HEAD	/_ignition/	a=1	image/png	1048576	1	0	1
+post	/wp-includes/	a=1	multipart/form-data; boundary=x	1	1	1	5
+HEAD	/wp-includes/	a=%zz&services	json	1048577	1	0	1
+post	/α.php	xwc-ajax=1		300	1	1	1
+POST	/checkout		application/x-amf	1048577		0	1
+HEAD	/extension/	wc-ajax	application/pdf; text/	1	1	1	1
+PATCH	//SOAP//default		application/vnd.api+json	1048576	1	1	3
+DELETE	//SOAP//default	a=1	application/soap+xml; action=x	0	1	0	4
+DELETE	/x.phtml/y		multipart/mixed	0		0	1
+PUT	/x.phtml	wc-ajax	Application/JSON	1048577	1	0	3
+POST	/x.phtml/y	services=1	application/x-amf	1048577		1	1
+HEAD	/auth	wc-ajax	json	1048577	1	0	1
+OPTIONS	/x.php	a=1	application/octet-stream	-	1	0	1
+POST	/soapy	a=%zz&services	Application/JSON	1048575		1	3
+DELETE	/wc-api/	wc-ajax=x	text/json	0		0	3
+DELETE	timthumb.php	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+HEAD	/files/x.PHP5		Application/JSON	90000000	1	0	3
+POST	/soap/	a=%zz&services	text/json	0	1	1	3
+POST	/webservice/	a=1	application/octet-stream	1048577	1	1	1
+DELETE	/a/soaps/		text/json	1048575	1	1	3
+POST	/x.php/info	xwc-ajax=1	application/json; x=multipart/form-data	0	1	1	5
+OPTIONS	/wp-adm/	wc-ajax=x	image/png	1048575		0	1
+post	//SOAP//default	services=1	application/octet-stream	1048577		0	1
+DELETE	/uploads/x/y.php	services=1	application/pdf; text/	1048576		1	1
+GET	/a.PHP	xwc-ajax=1		1048577	1	0	1
+PATCH	/a.PHP	a=1	application/soap+xml; action=x	1048576		1	4
+PROPFIND	/wp-admin/	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+PATCH	/files/a/b.php.txt		application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+DELETE	/soap/	wc-ajax	application/zip	1048576		0	1
+POST	/soap/	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+GET	/wp-adm/		application/x-amf	1048576		0	1
+PATCH	/wp-login.php	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	90000000	1	0	2
+DELETE	/	%73ervices=x	application/json; x=multipart/form-data	1	1	1	5
+PUT	/files/a/b.php.txt	s+ervices	application/x-www-form-urlencoded	1048575	1	1	2
+GET	/soapy	wsdl&Services=all	x/jsonp	-		0	3
+PATCH	/	a=1	multipart/form-data; boundary=x	1		1	5
+POST	/soap/	xwc-ajax=1	multipart/form-data; boundary=x	1		1	5
+POST	/soap	services=1	application/pdf; text/	1048576		1	1
+PUT	/soap	wsdl&Services=all	application/zip	-	1	0	1
+OPTIONS	/Order/new	a=1	text/json	1048575		1	3
+POST	/soapy	%7	application/vnd.api+json	90000000		0	3
+PUT	/	a=%zz&services	text/xml	-	1	0	4
+DELETE	/login	a=1&WC-Ajax=	application/x-amf	-	1	0	1
+PATCH	/files/x.PHP5	wc-ajax	application/x-www-form-urlencoded	1	1	1	2
+DELETE	/x.php	xwc-ajax=1	multipart/form-data; boundary=x	300	1	1	5
+PUT	/a/soaps/	a=1&WC-Ajax=	multipart/mixed	90000000		0	1
+PATCH	/Order/new	a=%zz&services	application/soap+xml; action=x	1048575		1	4
+POST	/shell	a=%zz&services	json	-	1	1	1
+OPTIONS	/files	wsdl&Services=all	x/jsonp	1048575	1	1	3
+post	/administrator/	a=1		0	1	1	1
+POST	/files/a	a=1&WC-Ajax=	application/x-www-form-urlencoded	1048576		1	2
+PATCH	/wp-activate.php	%7	Application/JSON	-		0	3
+PROPFIND	/files/a	a=1	application/x-amf	0		0	1
+POST	/user/login	wsdl&Services=all	x/jsonp	1	1	1	3
+HEAD	/x.ph	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+POST	/x.phtml	wc-ajax		0		1	1
+POST	/x.php/info	a=1&WC-Ajax=	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		1	1
+OPTIONS	/wp-adm/	a=%zz&services	application/pdf; text/	-	1	0	1
+POST	/soap/		Application/JSON	-		0	3
+HEAD	/		application/octet-stream	0		0	1
+PATCH	/sites/default/	a=%zz&services	application/octet-stream	90000000	1	0	1
+POST	/Order/new		application/zip	0		0	1
+OPTIONS	/x.ph	%73ervices=x	application/zip	1048575	1	0	1
+PUT	/api/		application/x-www-form-urlencoded	300	1	1	2
+PUT	/soap	wc-ajax	application/vnd.api+json	300	1	1	3
+POST	//SOAP//default	wc-ajax	application/x-amf	1048577	1	0	1
+DELETE	/files	services=1	application/octet-stream	1048576		0	1
+POST	/		application/soap+xml; action=x	0		1	4
+POST	/administrator/	s+ervices	Application/JSON	1048576		1	3
+POST	//SOAP//default	a=%zz&services	application/pdf; text/	300		1	1
+DELETE	/a b	s+ervices	application/json; x=multipart/form-data	-	1	0	5
+PUT	/index/soap/v1	%73ervices=x	application/octet-stream	300	1	1	1
+GET	/x.ph	a=1&WC-Ajax=	json	1048577		0	1
+OPTIONS	/upload	a=%zz&services		300		1	1
+DELETE	/files/a	a=%zz&services	text/json	1048576	1	1	3
+POST	/wp-activate.php	%7	application/json; x=multipart/form-data	1048576		1	5
+POST	/x.phtml/y	%73ervices=x	multipart/mixed	1048576	1	1	1
+GET	/index/soap/v1	a=1&WC-Ajax=	application/pdf; text/	0		0	1
+GET	/a b		application/x-www-form-urlencoded	1048575	1	1	2
+GET	/α.php	a=1	application/vnd.api+json	0		0	3
+HEAD	/a b		application/x-www-form-urlencoded; charset=UTF-8	1048575		1	2
+POST	timthumb.php	wc-ajax=x	x/jsonp	1048575		1	3
+GET	/checkout	a=1&WC-Ajax=	application/soap+xml; action=x	1048575	1	1	4
+PUT	/checkout	a=1&WC-Ajax=	json	1	1	1	1
+OPTIONS	/soapy	%73ervices=x	image/png	1048575		0	1
+HEAD	/α.php	wsdl&Services=all	multipart/mixed	90000000	1	0	1
+POST	/α.php	a=1	application/soap+xml; action=x	0		1	4
+DELETE	/soap/	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+OPTIONS	/soapy	%7	application/octet-stream	-	1	0	1
+POST	/setup		application/json; x=multipart/form-data	300		1	5
+post	/rest/soap	a=1&WC-Ajax=	multipart/form-data; boundary=x	1		1	5
+POST	/webservice/	wc-ajax	application/json; x=multipart/form-data	300		1	5
+PATCH	/wp-signup.php	wc-ajax	application/pdf; text/	1048576	1	1	1
+POST	/system/	wc-ajax=x	text/json	1	1	1	3
+POST	/a.PHP	wc-ajax	application/soap+xml; action=x	1048576	1	1	4
+PROPFIND	/files	a=1	application/json; x=multipart/form-data	1		1	5
+HEAD	/admin-ajax.php	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+PATCH	/rest/soap	s+ervices	x/jsonp	-		0	3
+PUT	/x.jpg		x/jsonp	90000000	1	0	3
+PUT	/api/	%7	application/zip	90000000		0	1
+DELETE	//SOAP//default	services=1		300		1	1
+PUT	/files/x.PHP5	%7	application/zip	300		0	1
+POST	/files	wc-ajax	text/plain	1048576	1	1	1
+POST	/wp-adm/	a=1&WC-Ajax=	text/json	1	1	1	3
+POST	/rest/soap		x/jsonp	1048577		1	3
+HEAD	/xmlrpc.php	services=1	multipart/mixed	1048576	1	1	1
+GET	/files/x.PHP5	%73ervices=x	Application/JSON	1048576	1	1	3
+PROPFIND	/webservice/	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1		1	1
+PATCH	/_ignition/	services=1	x/jsonp	-	1	0	3
+POST	/admin-ajax.php	services=1	x/jsonp	-	1	1	3
+PATCH	/a.PHP	wsdl&Services=all	application/zip	1	1	0	1
+GET	/x.phtml/y	wc-ajax	application/soap+xml; action=x	-	1	0	4
+HEAD	/uploads/x/y.php	xwc-ajax=1		0	1	0	1
+POST	/a.PHP	wsdl&Services=all	x/jsonp	-	1	1	3
+OPTIONS	/α.php	a=1	application/x-www-form-urlencoded	90000000		0	2
+POST	//SOAP//default	a=%zz&services	application/json; x=multipart/form-data	-		0	5
+POST	/checkout		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+POST	/Order/new	wc-ajax	application/vnd.api+json	1048575	1	1	3
+POST	/import	a=1	image/png	-	1	1	1
+GET	/Order/new	%73ervices=x	application/soap+xml; action=x	1048575	1	1	4
+POST	/x.phtml/y		application/json; x=multipart/form-data	300	1	1	5
+HEAD	/soapy	%73ervices=x	image/png	0		0	1
+post	/files/a/b.php.txt	a=1&WC-Ajax=	application/octet-stream	1048575	1	1	1
+POST	/uploads/x/y.php		application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+POST	/webservice/	xwc-ajax=1	application/json; x=multipart/form-data	1048576	1	1	5
+POST	/x.php/info		x/jsonp	-		1	3
+POST	/x.phtml	a=1&WC-Ajax=	application/soap+xml; action=x	300	1	1	4
+post	/x.jpg	wc-ajax	text/xml	90000000	1	1	4
+POST	/	services=1	json	1048575		1	1
+HEAD	/soapy		application/octet-stream	1	1	0	1
+POST	/administrator/	services=1	text/plain	-	1	1	1
+POST	/index/soap/v1	a=%zz&services	application/soap+xml; action=x	1048575		1	4
+POST	/x.php		image/png	-		1	1
+PATCH	/system/	wc-ajax	application/vnd.api+json	1048575	1	1	3
+DELETE	/wp-adm/	wc-ajax=x	json	0		0	1
+OPTIONS	/filemanager		text/xml	300	1	1	4
+PROPFIND	/wp-adm/		text/json	-		0	3
+POST	/checkout	%73ervices=x	Application/JSON	1048576	1	1	3
+GET	/x.phtml/y	xwc-ajax=1	application/pdf; text/	-	1	0	1
+POST	/x.php	wsdl&Services=all	application/pdf; text/	1048575		1	1
+HEAD	/ajax	xwc-ajax=1	Application/JSON	0		0	3
+POST	/rest/soap	a=1&WC-Ajax=	application/x-amf	1		1	1
+DELETE	/	a=1	text/xml	1048577		0	4
+POST	/checkout		json	-		0	1
+POST	/connector	services=1	json	90000000	1	1	1
+POST	/files/a/b.php.txt	wc-ajax=x	application/zip	1048576		1	1
+GET	/a/soaps/	a=%zz&services	text/json	1048575		1	3
+PUT	/a.PHP	%7	Application/JSON	300		1	3
+OPTIONS	/wp-adm/	wc-ajax=x	image/png	1048576	1	0	1
+HEAD	//SOAP//default	%73ervices=x	application/octet-stream	1048575		0	1
+POST	/x.php/info		application/pdf; text/	300		1	1
+DELETE	/α.php	wc-ajax=x	application/x-www-form-urlencoded	1	1	1	2
+POST	/import	%73ervices=x	application/json; x=multipart/form-data	0		1	5
+POST	/α.php		application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+POST	/soapy	services=1	application/soap+xml; action=x	300		1	4
+PUT	/α.php	wc-ajax	json	1048575	1	1	1
+HEAD	/checkout		multipart/mixed	-	1	0	1
+PUT	/wp-adm/		application/json; x=multipart/form-data	-		0	5
+OPTIONS	/	a=1&WC-Ajax=	text/xml	1048577		0	4
+POST	/cgi-bin/	a=%zz&services	application/json; x=multipart/form-data	-	1	1	5
+OPTIONS	/uploads/x/y.php	xwc-ajax=1	multipart/mixed	-		0	1
+post	/files/x.PHP5		json	-		1	1
+HEAD	/Order/new	wsdl&Services=all	x/jsonp	0		0	3
+POST	/soapy	xwc-ajax=1	application/x-amf	1048575		0	1
+HEAD	/rest/soap		x/jsonp	-	1	0	3
+PATCH	/a/soaps/	wsdl&Services=all	application/soap+xml; action=x	1048576	1	1	4
+PUT	/system/		multipart/mixed	-		0	1
+DELETE	/checkout	a=1&WC-Ajax=	Application/JSON	1048576	1	1	3
+PROPFIND	/x.phtml	a=1&WC-Ajax=	text/json	1048577	1	0	3
+DELETE	/cmd	wc-ajax=x	application/x-www-form-urlencoded	1048575		1	2
+PUT	/system/	wsdl&Services=all	text/plain	1048575	1	1	1
+GET	/extension/	a=1	application/zip	1048577	1	0	1
+PROPFIND	//SOAP//default	wc-ajax	json	90000000		0	1
+PUT	/cmd		application/zip	90000000	1	0	1
+POST	/checkout		application/octet-stream	90000000		0	1
+PUT	/wp-adm/	%73ervices=x	application/x-amf	0		0	1
+POST	/x.phtml/y	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+DELETE	/media/		application/pdf; text/	-	1	0	1
+POST	/checkout	a=1&WC-Ajax=	application/zip	90000000		1	1
+OPTIONS	/a.PHP		application/octet-stream	90000000	1	0	1
+OPTIONS	/files/a	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	0	1
+POST	/x.phtml	services=1	multipart/form-data; boundary=x	1048575	1	1	5
+DELETE	/soap/	%73ervices=x	Application/JSON	-		0	3
+POST	/α.php	wsdl&Services=all	x/jsonp	-		1	3
+post	//SOAP//default	wsdl&Services=all	json	0	1	1	1
+post	/graphql	wsdl&Services=all	application/pdf; text/	0	1	1	1
+POST	/rest/	wc-ajax=x	application/soap+xml; action=x	-		1	4
+GET	/x.phtml	%7	multipart/form-data; boundary=x	1048577		0	5
+POST	/checkout	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+DELETE	/x.php/info	a=1&WC-Ajax=	application/x-www-form-urlencoded	1048576	1	1	2
+PUT	/checkout	s+ervices	application/x-amf	1048575		0	1
+POST	/_ignition/	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0		1	1
+DELETE	/x.php	%73ervices=x	Application/JSON	1048576	1	1	3
+GET	//SOAP//default	wsdl&Services=all		0		0	1
+PROPFIND	/α.php	%7	application/zip	-	1	0	1
+PATCH	/_ignition/	wc-ajax		1048575	1	1	1
+post	/index/soap/v1		Application/JSON	1048576	1	1	3
+PUT	/a.PHP	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+POST	/checkout	a=%zz&services	image/png	1048576		0	1
+POST	/wp-adm/	s+ervices	application/soap+xml; action=x	1		1	4
+DELETE	/soapy	wc-ajax=x	Application/JSON	1	1	1	3
+POST	/rest/soap		application/x-www-form-urlencoded; charset=UTF-8	0	1	1	2
+POST	/cmd		text/xml	-		1	4
+POST	/x.phtml/y	xwc-ajax=1	application/pdf; text/	1048576		1	1
+POST	/rest/	wsdl&Services=all	multipart/mixed	0	1	1	1
+PATCH	/a/soaps/		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		0	1
+PUT	/catalog/		text/plain	1048575		1	1
+OPTIONS	/	a=1	application/vnd.api+json	1	1	1	3
+PATCH	/index/soap/v1	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+POST	/webservice/		text/json	1048577		1	3
+PUT	/wp-adm/	a=1	application/zip	1048575	1	0	1
+DELETE	/uploads/x/y.php	services=1	multipart/form-data; boundary=x	1048575		1	5
+POST	/files/a/b.php.txt	a=1	application/x-amf	1048575		1	1
+POST	/checkout	wc-ajax=x	multipart/mixed	1048575	1	1	1
+PATCH	/index/soap/v1	xwc-ajax=1	multipart/mixed	1048575		1	1
+POST	/files/a	s+ervices	x/jsonp	1048577		0	3
+POST	/rest/soap	a=%zz&services	application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+DELETE	/soapy	xwc-ajax=1	x/jsonp	1048576		1	3
+POST	/files/a	wc-ajax	image/png	1	1	0	1
+OPTIONS	/x.php/info		text/json	1		1	3
+PROPFIND	/x.php	wc-ajax=x	Application/JSON	90000000		0	3
+PUT	/soap/		image/png	300		0	1
+GET	/x.php/info		application/zip	1048577	1	0	1
+POST	/x.php/info	xwc-ajax=1	application/vnd.api+json	-		1	3
+POST	/files/a	wc-ajax=x	text/plain	-	1	1	1
+POST	/cmd	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	1	1
+PROPFIND	/x.phtml	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+HEAD	/x.jpg	wsdl&Services=all	application/x-www-form-urlencoded	-	1	0	2
+POST	/x.ph	wsdl&Services=all	multipart/mixed	1048576		1	1
+POST	/wp-adm/	s+ervices		1048575	1	1	1
+post	/a/soaps/	s+ervices	text/plain	-		0	1
+POST	/soap/	services=1	image/png	1048576	1	1	1
+PUT	/media/		image/png	-	1	0	1
+POST	/checkout	xwc-ajax=1	application/zip	1048576		0	1
+POST	/uploads/x/y.php	a=1	application/pdf; text/	1048577	1	1	1
+POST	/plugins/	%7	json	0		1	1
+POST	/soap	a=1	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	1	2
+HEAD	/filemanager	a=%zz&services	application/x-www-form-urlencoded	1048576	1	1	2
+HEAD	/soap	xwc-ajax=1	application/soap+xml; action=x	1048575		1	4
+GET	/x.ph	%73ervices=x	multipart/form-data; boundary=x	0	1	0	5
+post	/rest/soap	a=%zz&services	application/soap+xml; action=x	300	1	1	4
+GET	/index/soap/v1	a=1	application/octet-stream	90000000		0	1
+OPTIONS	/soapy	a=1&WC-Ajax=	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576	1	1	1
+GET	/	a=1&WC-Ajax=	application/x-amf	1048576		0	1
+HEAD	/extension/	s+ervices	application/pdf; text/	1	1	1	1
+POST	/_ignition/	a=1	application/octet-stream	300	1	1	1
+GET	/xmlrpc.php	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000	1	0	1
+POST	/components/	wsdl&Services=all	x/jsonp	1	1	1	3
+post	/components/	%73ervices=x	application/x-amf	1048576	1	1	1
+PATCH	/rest/soap		multipart/form-data; boundary=x	90000000		0	5
+PATCH	/wp-content/	a=%zz&services	Application/JSON	1048576		1	3
+DELETE	/extension/	wc-ajax=x	application/x-www-form-urlencoded	300		1	2
+POST	/x.php	wsdl&Services=all	application/pdf; text/	300	1	1	1
+PUT	/x.php		application/x-amf	-	1	0	1
+PUT	/files/a	wc-ajax		-	1	0	1
+POST	/rest/soap	wc-ajax	application/soap+xml; action=x	1048575		1	4
+POST	/login	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+PUT	/x.php	a=1&WC-Ajax=	application/zip	90000000	1	0	1
+POST	/rest/soap		multipart/mixed	1		1	1
+PUT	/files/a	s+ervices	text/json	-		0	3
+PATCH	/templates/	services=1	text/plain	-	1	0	1
+POST	/wp-signup.php	wsdl&Services=all	text/json	1048577	1	1	3
+PUT	/x.phtml/y		multipart/form-data; boundary=x	1048576	1	1	5
+PATCH	/filemanager	wsdl&Services=all	application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+HEAD	/xmlrpc.php	services=1	application/x-amf	300		0	1
+GET	/files	s+ervices	Application/JSON	1		1	3
+PATCH	/a/soaps/	a=1	multipart/mixed	0		1	1
+PUT	/a.PHP	wc-ajax=x	application/zip	0	1	0	1
+HEAD	/x.phtml/y	%7	image/png	1		0	1
+PUT	/files	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+DELETE	/x.php		application/x-amf	0		0	1
+POST	/	a=%zz&services	application/pdf; text/	-	1	1	1
+post	/soap/	a=1	application/pdf; text/	1048576	1	1	1
+PATCH	/α.php	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+PROPFIND	/wp-json/	wsdl&Services=all		1048576	1	1	1
+PROPFIND	/plugins/	%73ervices=x	application/json; x=multipart/form-data	-		0	5
+HEAD	/graphql	a=1&WC-Ajax=	Application/JSON	90000000	1	0	3
+DELETE	/α.php	%73ervices=x	application/x-www-form-urlencoded	0		0	2
+OPTIONS	//SOAP//default	wc-ajax=x	text/plain	-		0	1
+POST	/user/login	wc-ajax	application/octet-stream	90000000	1	1	1
+POST	/wp-adm/	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576	1	1	1
+PATCH	/x.jpg	wc-ajax=x	x/jsonp	0	1	1	3
+PROPFIND	/soapy	a=%zz&services	application/pdf; text/	-	1	0	1
+HEAD	/a/soaps/	wsdl&Services=all	application/soap+xml; action=x	-	1	0	4
+POST	/user/login	wc-ajax	application/octet-stream	1		1	1
+POST	/a.PHP	a=1&WC-Ajax=	application/x-www-form-urlencoded; charset=UTF-8	-		1	2
+PROPFIND	/checkout	wc-ajax=x	Application/JSON	0		0	3
+POST	/a.PHP		Application/JSON	1		1	3
+PATCH	/soapy	wc-ajax	application/x-amf	90000000	1	0	1
+PROPFIND	/α.php	wc-ajax=x	application/octet-stream	-		0	1
+PATCH	/plugins/	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+DELETE	/rest/soap	%7	multipart/form-data; boundary=x	1048576	1	1	5
+POST	//SOAP//default	%7	application/octet-stream	1048575		0	1
+PATCH	/x.php	%73ervices=x	application/x-amf	1048577		0	1
+POST	/files/a	wc-ajax	text/plain	1048577		0	1
+DELETE	/x.phtml/y		application/json; x=multipart/form-data	1		1	5
+PROPFIND	/x.ph	a=1&WC-Ajax=	application/vnd.api+json	300		1	3
+HEAD	/wp-adm/		application/soap+xml; action=x	-	1	0	4
+post	/x.phtml/y	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0		1	1
+POST	/_ignition/	%7	x/jsonp	1048576	1	1	3
+GET	/wp-signup.php	wc-ajax	application/x-www-form-urlencoded	90000000		0	2
+post	/x.jpg	%7	application/x-www-form-urlencoded	1048577	1	1	2
+POST	/import	wsdl&Services=all	multipart/form-data; boundary=x	-	1	1	5
+POST	/files/a		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+PUT	/soap		multipart/form-data; boundary=x	1048577		0	5
+POST	/x.ph		application/json; x=multipart/form-data	-	1	1	5
+POST	/templates/		application/x-www-form-urlencoded	0		1	2
+PROPFIND	/soap/	services=1	json	1048575	1	1	1
+post	/soap/	wsdl&Services=all	text/xml	1048577	1	1	4
+POST	/wp-activate.php	wc-ajax=x	application/json; x=multipart/form-data	300	1	1	5
+post	/upload	services=1	application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+POST	/setup	a=1&WC-Ajax=	Application/JSON	1		1	3
+DELETE	/x.php	a=1&WC-Ajax=	image/png	1048575	1	0	1
+OPTIONS	/files/a	wc-ajax	text/xml	-	1	0	4
+DELETE	/x.php/info	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577	1	0	1
+DELETE	/checkout	a=1	application/json; x=multipart/form-data	1048576		1	5
+PATCH	/soap/	s+ervices	Application/JSON	300		1	3
+POST	/α.php		application/json; x=multipart/form-data	-		1	5
+POST	/Order/new	s+ervices	image/png	0		0	1
+POST	//SOAP//default	services=1	image/png	300	1	1	1
+POST	/api/		Application/JSON	90000000	1	1	3
+POST	/x.phtml	wc-ajax	application/zip	1048577	1	1	1
+OPTIONS	/webservice/	a=1	multipart/mixed	1		1	1
+POST	/x.phtml		image/png	0		1	1
+GET	/shell	xwc-ajax=1	x/jsonp	-		0	3
+POST	/a b	wc-ajax=x	multipart/form-data; boundary=x	90000000		1	5
+POST	/backend/	a=1	application/vnd.api+json	-	1	1	3
+PATCH	/a.PHP	wsdl&Services=all	application/pdf; text/	-		0	1
+HEAD	/x.php	%7	application/json; x=multipart/form-data	300	1	1	5
+PROPFIND	/x.jpg	xwc-ajax=1	text/xml	1048577	1	0	4
+PUT	/x.jpg		json	-	1	0	1
+PATCH	/files	a=1	application/zip	-		0	1
+POST	/admin	wc-ajax	application/x-www-form-urlencoded	-		1	2
+POST	/uploads/x/y.php	%7	application/json; x=multipart/form-data	0	1	1	5
+post	/backend/	%7	text/xml	-		1	4
+PATCH	/api/	wc-ajax	text/plain	0		1	1
+POST	/x.php	xwc-ajax=1	application/octet-stream	1048576	1	1	1
+POST	/a b	wsdl&Services=all		1048577		0	1
+post	/install	wc-ajax=x	application/json; x=multipart/form-data	-		1	5
+POST	/files/x.PHP5	wsdl&Services=all		0		1	1
+DELETE	//SOAP//default	wc-ajax=x	x/jsonp	1	1	1	3
+GET	/wp-signup.php		application/json; x=multipart/form-data	1048577	1	0	5
+POST	/components/	wc-ajax=x	multipart/mixed	-		1	1
+GET	//SOAP//default	xwc-ajax=1		90000000		0	1
+POST	/wp-activate.php	a=1	application/pdf; text/	1048576	1	1	1
+PATCH	/uploads/x/y.php	wsdl&Services=all	application/octet-stream	1048577	1	0	1
+GET	/	services=1	application/octet-stream	1048577	1	0	1
+POST	/x.jpg	wc-ajax=x	text/plain	-	1	1	1
+POST	/	%73ervices=x	application/octet-stream	1048577		0	1
+POST	/x.jpg	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+DELETE	/templates/	a=1	application/vnd.api+json	90000000	1	0	3
+PROPFIND	/soap/	a=%zz&services	application/pdf; text/	-		0	1
+POST	/x.jpg	%73ervices=x	Application/JSON	0		1	3
+DELETE	/admin		x/jsonp	1048576	1	1	3
+PUT	/sites/default/		image/png	1048576		0	1
+HEAD	/admin-ajax.php		x/jsonp	90000000		0	3
+PUT	/templates/	%7	image/png	0	1	0	1
+DELETE	/Order/new	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+POST	/x.phtml/y	services=1	application/x-www-form-urlencoded	1048577	1	1	2
+HEAD	/plugins/		application/soap+xml; action=x	1048575	1	1	4
+POST	/files/a/b.php.txt	xwc-ajax=1	text/json	1		1	3
+DELETE	/a/soaps/	a=1	Application/JSON	-	1	0	3
+GET	/components/		image/png	-		0	1
+POST	/wp-adm/	a=1&WC-Ajax=	multipart/mixed	1048575		1	1
+POST	/administrator/	a=1	text/plain	1048576	1	1	1
+DELETE	/files	services=1	json	1	1	1	1
+POST	/x.phtml	a=%zz&services	application/soap+xml; action=x	300	1	1	4
+POST	/x.phtml/y	wc-ajax=x	image/png	0	1	1	1
+HEAD	/x.ph		application/octet-stream	1048575		0	1
+POST	/cgi-bin/		application/octet-stream	1048577		1	1
+PATCH	/media/	%73ervices=x	x/jsonp	1048577	1	0	3
+POST	/x.php	wsdl&Services=all	text/xml	1048577		1	4
+HEAD	/x.ph	a=%zz&services	text/json	-	1	0	3
+PATCH	/checkout	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300		1	1
+DELETE	/wp-content/	services=1	text/json	1048577	1	0	3
+PATCH	/soap/	a=1&WC-Ajax=	Application/JSON	-		0	3
+GET	/wp-login.php	services=1	multipart/form-data; boundary=x	0		0	5
+POST	/soap/		application/pdf; text/	-	1	1	1
+PATCH	/upload	a=1	text/xml	-		0	4
+POST	/templates/	a=%zz&services	json	0	1	1	1
+POST	/wp-adm/	s+ervices	application/octet-stream	300		0	1
+post	/x.ph	%7	application/pdf; text/	-	1	1	1
+POST	/files/a	wc-ajax=x	application/soap+xml; action=x	300		1	4
+HEAD	/a b	%7	application/x-www-form-urlencoded; charset=UTF-8	-	1	0	2
+HEAD	/index/soap/v1	%73ervices=x	image/png	1048576		0	1
+PATCH	/files/a		application/x-amf	300	1	0	1
+HEAD	/sites/default/	a=1	application/zip	1048576	1	0	1
+GET	/x.ph	xwc-ajax=1	text/xml	1048577		0	4
+post	/x.ph	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	0		1	2
+POST	/wp-json/		application/x-www-form-urlencoded; charset=UTF-8	1048575		1	2
+POST	timthumb.php	services=1	x/jsonp	-	1	1	3
+GET	/sites/default/	a=1&WC-Ajax=	application/octet-stream	1048575		0	1
+GET	/cmd		image/png	1048576		0	1
+POST	/cmd	xwc-ajax=1	multipart/mixed	90000000	1	1	1
+HEAD	/wc-api/	%73ervices=x	json	300	1	1	1
+PROPFIND	/a.PHP	%73ervices=x	application/x-amf	300	1	0	1
+HEAD	/wp-json/		text/xml	1048575		1	4
+DELETE	/α.php	wc-ajax=x		-		0	1
+POST	/system/		application/x-amf	0	1	1	1
+PUT	/plugins/		application/x-www-form-urlencoded	-		0	2
+PUT	/x.php/info	wc-ajax	text/plain	1048577		0	1
+PATCH	/plugins/			1	1	1	1
+POST	/system/	a=1	text/json	1048577		1	3
+PUT	/x.phtml/y	wc-ajax=x	application/json; x=multipart/form-data	0		1	5
+PROPFIND	/login	a=1	text/json	300	1	1	3
+GET	/login	wc-ajax		1048575	1	1	1
+PATCH	//SOAP//default	wc-ajax=x	application/pdf; text/	90000000	1	0	1
+OPTIONS	/x.jpg	s+ervices		1		1	1
+DELETE	/files/a	a=1&WC-Ajax=	application/vnd.api+json	1048577	1	0	3
+POST	/admin	s+ervices	application/zip	300		1	1
+GET	/ajax	%7	application/zip	300		0	1
+GET	/files	a=1&WC-Ajax=	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+HEAD	/x.php	wc-ajax	text/plain	1	1	1	1
+POST	/rest/soap	wc-ajax=x	multipart/mixed	300	1	1	1
+PUT	/soap	a=%zz&services	multipart/form-data; boundary=x	90000000		0	5
+DELETE	/login	wc-ajax	application/vnd.api+json	1048577		0	3
+post	/soap	s+ervices	application/pdf; text/	-	1	1	1
+HEAD	/wp-admin/	s+ervices	text/plain	1048577		0	1
+GET	/media/	%73ervices=x	application/soap+xml; action=x	-	1	0	4
+POST	/x.phtml	services=1	text/xml	1		1	4
+PUT	/α.php		Application/JSON	90000000	1	0	3
+POST	/files/a/b.php.txt	wc-ajax	application/soap+xml; action=x	1048577	1	1	4
+PUT	/x.ph	s+ervices	multipart/form-data; boundary=x	-	1	0	5
+POST	/backend/	wc-ajax=x	application/x-amf	0		1	1
+POST	/admin-ajax.php	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+PATCH	/files/a/b.php.txt	services=1	x/jsonp	1048577		0	3
+POST	/x.php	wc-ajax=x	application/json; x=multipart/form-data	-	1	1	5
+POST	/media/	a=1	application/octet-stream	1		1	1
+PROPFIND	/x.phtml/y	a=1	multipart/form-data; boundary=x	-	1	0	5
+PROPFIND	/wp-adm/	a=1	application/pdf; text/	1048577		0	1
+GET	/x.ph		application/x-amf	1048576	1	0	1
+POST	/a/soaps/	xwc-ajax=1	x/jsonp	1048577	1	1	3
+GET	/files/a	a=1	application/vnd.api+json	0		0	3
+POST	/Order/new	wsdl&Services=all	application/zip	0	1	0	1
+post	/wp-adm/	wc-ajax=x		1048576	1	1	1
+post	/x.phtml/y	wc-ajax=x	json	1048575		1	1
+POST	/x.phtml		application/zip	1	1	1	1
+POST	/soapy	%7	text/json	1048575		1	3
+GET	/modules/	wc-ajax=x	application/vnd.api+json	1048576		1	3
+HEAD	//SOAP//default	services=1	multipart/form-data; boundary=x	1048575		1	5
+DELETE	timthumb.php	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+POST	/templates/	wc-ajax=x	multipart/mixed	-		1	1
+POST	/Order/new		multipart/mixed	90000000		0	1
+POST	/α.php	a=1		90000000		1	1
+POST	timthumb.php		application/zip	1048576	1	1	1
+POST	/x.ph		application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+PUT	/webservice/	xwc-ajax=1	application/octet-stream	300	1	0	1
+PATCH	/uploads/x/y.php		application/octet-stream	90000000		0	1
+OPTIONS	//SOAP//default		text/xml	300	1	1	4
+GET	/media/	services=1	text/json	1048576		1	3
+POST	/	%7	application/zip	1048577		0	1
+POST	/administrator/	%7	multipart/mixed	1048575	1	1	1
+POST	/uploads/x/y.php	xwc-ajax=1	application/zip	300	1	1	1
+PROPFIND	/uploads/x/y.php	%7	application/soap+xml; action=x	1		1	4
+HEAD	/soapy	a=1	text/xml	1048575	1	1	4
+HEAD	/files	services=1	application/x-www-form-urlencoded	-		0	2
+POST	/α.php	wsdl&Services=all	multipart/form-data; boundary=x	1048576	1	1	5
+HEAD	/files/a	a=1&WC-Ajax=	image/png	1048575	1	0	1
+POST	/ajax	xwc-ajax=1	application/soap+xml; action=x	-	1	1	4
+POST	//SOAP//default		multipart/mixed	300	1	1	1
+post	/a/soaps/	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+OPTIONS	/graphql	s+ervices	x/jsonp	-	1	0	3
+POST	/x.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576		1	1
+POST	/_ignition/	wc-ajax	x/jsonp	-		1	3
+HEAD	/files/a	wc-ajax=x	application/zip	-		0	1
+POST	/x.ph	xwc-ajax=1	text/plain	0	1	1	1
+PROPFIND	/graphql	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		0	1
+PUT	/setup		text/xml	90000000	1	0	4
+POST	/system/	a=1&WC-Ajax=	json	-	1	1	1
+post	/files	wsdl&Services=all	multipart/mixed	1		1	1
+HEAD	/rest/soap	services=1	Application/JSON	90000000	1	0	3
+PUT	/_ignition/	wc-ajax	application/vnd.api+json	0	1	1	3
+POST	/soap	wc-ajax	multipart/form-data; boundary=x	-	1	1	5
+OPTIONS	/api/		application/x-amf	1		0	1
+GET	/soap	%7	image/png	1048575		0	1
+POST	/x.phtml	s+ervices	text/plain	1048577	1	1	1
+OPTIONS	/files/a/b.php.txt	services=1		-	1	0	1
+POST	/uploads/x/y.php	a=%zz&services	multipart/form-data; boundary=x	300		1	5
+HEAD	/wp-content/	xwc-ajax=1	application/pdf; text/	1048576		1	1
+PATCH	/checkout	services=1	x/jsonp	1	1	1	3
+PROPFIND	/sites/default/		application/json; x=multipart/form-data	1048575	1	1	5
+post	/x.phtml/y	wc-ajax=x	application/pdf; text/	1048577	1	1	1
+PUT	/setup	wc-ajax	text/plain	-		0	1
+POST	/a.PHP	wsdl&Services=all	Application/JSON	1048576	1	1	3
+POST	/x.php/info	a=%zz&services	json	0		1	1
+HEAD	/soapy	s+ervices	image/png	-		0	1
+post	/update		text/plain	-	1	1	1
+PUT	/xmlrpc.php		multipart/form-data; boundary=x	1048576		1	5
+POST	/soapy	s+ervices	image/png	1048575		0	1
+PATCH	/wp-json/		application/zip	1048576	1	0	1
+POST	/checkout	%73ervices=x	application/pdf; text/	300	1	1	1
+HEAD	/rest/		json	300		1	1
+POST	/x.jpg		application/octet-stream	1048577		0	1
+POST	/files		multipart/mixed	-		0	1
+PUT	/Order/new		application/zip	-		0	1
+DELETE	/checkout	s+ervices	application/x-amf	1048575	1	0	1
+POST	//SOAP//default	a=1&WC-Ajax=	application/zip	1048576		1	1
+GET	/x.ph	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576	1	1	1
+PATCH	/soap/	s+ervices	Application/JSON	1048576	1	1	3
+post	/index/soap/v1		application/zip	-		0	1
+DELETE	/a.PHP		application/soap+xml; action=x	90000000		0	4
+post	/soap	%7	text/json	-		0	3
+PATCH	/x.php/info	s+ervices	text/json	90000000	1	0	3
+PATCH	/α.php	a=%zz&services	text/json	1048575	1	1	3
+GET	/files/x.PHP5	%73ervices=x		1048575	1	1	1
+POST	//SOAP//default	xwc-ajax=1	application/pdf; text/	1	1	1	1
+PATCH	/	%7	json	-	1	0	1
+POST	/cmd	a=1&WC-Ajax=	application/zip	300	1	1	1
+GET	/administrator/		text/json	1048577		0	3
+PROPFIND	/a/soaps/	%7	multipart/form-data; boundary=x	1		1	5
+POST	/import	a=%zz&services	application/x-www-form-urlencoded	300		1	2
+POST	/install	services=1	application/x-www-form-urlencoded	-		1	2
+PUT	/x.php/info	services=1	x/jsonp	1	1	1	3
+DELETE	/x.jpg		application/soap+xml; action=x	1		1	4
+OPTIONS	/index/soap/v1	wc-ajax=x	application/zip	-	1	0	1
+HEAD	/cmd	a=1&WC-Ajax=	multipart/mixed	300		1	1
+POST	/files/x.PHP5	s+ervices	application/soap+xml; action=x	300	1	1	4
+POST	/x.ph	wc-ajax=x	application/x-amf	1		1	1
+HEAD	/sites/default/	%73ervices=x	application/x-amf	1048575		0	1
+PATCH	/uploads/x/y.php	wc-ajax=x	image/png	-	1	0	1
+PROPFIND	/x.phtml/y	wc-ajax	application/json; x=multipart/form-data	-		0	5
+POST	/files/a	wsdl&Services=all	text/plain	-	1	1	1
+POST	/x.phtml	%7	multipart/mixed	0		1	1
+POST	/ajax	xwc-ajax=1	application/json; x=multipart/form-data	1048576		1	5
+POST	/x.php	wc-ajax	text/plain	1		1	1
+PROPFIND	/files/a	xwc-ajax=1	json	-	1	0	1
+GET	/ajax	wc-ajax	multipart/form-data; boundary=x	1048577	1	0	5
+PUT	/wp-includes/	xwc-ajax=1	json	1048577	1	0	1
+POST	/files/a	wc-ajax	application/x-amf	-	1	0	1
+PATCH	/a b	a=%zz&services	text/plain	-	1	0	1
+POST	/index/soap/v1	wc-ajax	text/xml	1048576		1	4
+POST	/wp-signup.php	services=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048577		1	1
+GET	/a/soaps/	a=%zz&services	text/plain	-	1	0	1
+POST	/x.phtml	a=%zz&services	multipart/form-data; boundary=x	1	1	1	5
+PROPFIND	/import		application/soap+xml; action=x	0	1	0	4
+PUT	/wc-api/	wsdl&Services=all	application/json; x=multipart/form-data	1048575		1	5
+POST	/files/a/b.php.txt	wsdl&Services=all	multipart/form-data; boundary=x	1048577		1	5
+GET	/	wc-ajax=x	text/xml	-	1	0	4
+post	/a.PHP			90000000		1	1
+post	/a.PHP	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+PATCH	/x.phtml	wc-ajax	application/x-amf	90000000		0	1
+HEAD	/soap	a=1	multipart/mixed	-	1	0	1
+OPTIONS	/catalog/	wc-ajax=x	multipart/form-data; boundary=x	1048575	1	1	5
+POST	/filemanager	xwc-ajax=1	application/zip	1		1	1
+GET	/index/soap/v1	%7	application/x-www-form-urlencoded; charset=UTF-8	0	1	0	2
+PUT	/a.PHP	a=%zz&services	text/plain	-		0	1
+PUT	/index/soap/v1	%7	application/soap+xml; action=x	0		1	4
+POST	/files	%7	image/png	1048575	1	0	1
+POST	/index/soap/v1	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	-	1	1	2
+PUT	/extension/	a=1&WC-Ajax=	application/pdf; text/	1048575	1	1	1
+POST	/components/		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576		1	1
+POST	/files/a/b.php.txt	wc-ajax=x	text/plain	300		1	1
+PUT	/rest/soap		x/jsonp	-		0	3
+PATCH	/a.PHP	%73ervices=x	x/jsonp	1048575	1	1	3
+POST	/Order/new	a=1&WC-Ajax=	text/plain	1048575		1	1
+DELETE	/x.phtml/y	s+ervices		1048577	1	0	1
+POST	/soapy	a=1&WC-Ajax=	application/vnd.api+json	1048576	1	1	3
+GET	/wp-signup.php	wsdl&Services=all	text/json	1		1	3
+PROPFIND	/files/a/b.php.txt	%7	application/pdf; text/	1048575		1	1
+post	/modules/	services=1	application/x-www-form-urlencoded	300		1	2
+HEAD	/soap	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1	1	1	1
+HEAD	/x.phtml	a=1	application/json; x=multipart/form-data	1		1	5
+OPTIONS	/media/	wc-ajax=x	text/plain	1048577		0	1
+POST	/a/soaps/	%73ervices=x	application/pdf; text/	-	1	1	1
+PUT	/administrator/	s+ervices	multipart/form-data; boundary=x	-	1	0	5
+PROPFIND	/x.ph	a=1&WC-Ajax=	application/x-amf	1048577		0	1
+OPTIONS	/Order/new	wc-ajax=x	application/soap+xml; action=x	-		0	4
+POST	/x.jpg	wc-ajax	application/zip	1048577		0	1
+POST	/backend/		image/png	1048575		1	1
+PROPFIND	/wp-content/	services=1	multipart/mixed	1048575	1	1	1
+POST	/	a=1	multipart/mixed	-		0	1
+POST	/a.PHP	xwc-ajax=1	text/xml	0		1	4
+GET	/ajax	wc-ajax=x	text/json	-		0	3
+GET	/components/		Application/JSON	300		1	3
+post	/files/x.PHP5		multipart/form-data; boundary=x	1	1	1	5
+DELETE	/x.php/info		image/png	300	1	0	1
+GET	/x.ph		application/json; x=multipart/form-data	1	1	1	5
+PROPFIND	/Order/new	s+ervices	json	-		0	1
+PROPFIND	/files/a/b.php.txt	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1	1	1	1
+POST	/files	wsdl&Services=all	application/vnd.api+json	-	1	1	3
+PROPFIND	/x.php	a=1	multipart/form-data; boundary=x	0		0	5
+POST	/x.phtml/y	wc-ajax=x	text/xml	1048576		1	4
+post	/backend/	wc-ajax	image/png	-	1	1	1
+PUT	/soapy	s+ervices	multipart/form-data; boundary=x	0	1	1	5
+OPTIONS	/a/soaps/	a=%zz&services	text/xml	1048577		0	4
+PATCH	/wp-adm/	a=1&WC-Ajax=	image/png	300		0	1
+OPTIONS	/files	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+POST	/files/a/b.php.txt	wsdl&Services=all	application/x-amf	300		1	1
+POST	/Order/new	wc-ajax=x		90000000	1	1	1
+GET	/admin	services=1	text/xml	1	1	1	4
+PATCH	/x.ph	%73ervices=x	text/json	90000000	1	0	3
+OPTIONS	/x.jpg	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+post	/cmd	a=1	application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+POST	/wp-content/	%73ervices=x	Application/JSON	0	1	1	3
+POST	/x.php	wc-ajax=x	text/plain	1048576	1	1	1
+HEAD	/files/a	s+ervices	application/x-amf	90000000	1	0	1
+POST	/x.ph		multipart/mixed	1048576		1	1
+POST	/admin-ajax.php	services=1	text/plain	-		1	1
+POST	/files/x.PHP5	s+ervices	json	90000000		1	1
+POST	/files		x/jsonp	90000000	1	1	3
+HEAD	/Order/new	a=%zz&services	application/zip	1	1	0	1
+OPTIONS	/a b	wsdl&Services=all	application/x-amf	300		0	1
+HEAD	/checkout		application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+OPTIONS	/a.PHP	%73ervices=x	application/pdf; text/	1	1	1	1
+POST	/soap/	a=1	application/soap+xml; action=x	-		0	4
+POST	/xmlrpc.php	a=%zz&services	application/soap+xml; action=x	1048577	1	1	4
+POST	/a.PHP	wsdl&Services=all	application/zip	1048575	1	1	1
+PROPFIND	/α.php	%7	text/xml	-	1	0	4
+PROPFIND	/soapy	a=%zz&services	application/x-www-form-urlencoded	1048576	1	1	2
+GET	/soap		application/octet-stream	1048577		0	1
+GET	/a b	wsdl&Services=all	application/vnd.api+json	1048576		1	3
+OPTIONS	/checkout	wc-ajax	application/json; x=multipart/form-data	1048575	1	1	5
+DELETE	/soap		application/zip	90000000		0	1
+PATCH	/soap		text/json	1		1	3
+OPTIONS	/a.PHP		application/octet-stream	300		0	1
+POST	/a b	services=1	application/pdf; text/	1	1	1	1
+PUT	/x.phtml		application/pdf; text/	0		1	1
+PUT	/rest/soap	services=1	image/png	1048575		1	1
+POST	/media/		application/soap+xml; action=x	90000000	1	1	4
+PROPFIND	/a.PHP	a=1	text/json	1048577		0	3
+PATCH	/x.php/info	%7	text/plain	1048577	1	0	1
+GET	/x.php	a=1&WC-Ajax=	application/vnd.api+json	300	1	1	3
+GET	/x.phtml	%7	text/json	1048577		0	3
+DELETE	/wp-json/	%7	application/soap+xml; action=x	90000000	1	0	4
+PROPFIND	/uploads/x/y.php	wc-ajax		1		1	1
+POST	/soap/	a=1&WC-Ajax=		0	1	1	1
+POST	/components/		multipart/mixed	1048575		1	1
+HEAD	/checkout	xwc-ajax=1	application/vnd.api+json	1048575		1	3
+HEAD	/admin	%73ervices=x	application/json; x=multipart/form-data	-	1	0	5
+POST	/xmlrpc.php	s+ervices	text/plain	90000000	1	1	1
+PUT	/rest/soap		image/png	0	1	0	1
+POST	/x.phtml/y	xwc-ajax=1	x/jsonp	-		1	3
+PUT	/index/soap/v1	s+ervices	text/xml	1048576		1	4
+POST	/x.phtml	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+POST	/a/soaps/	wc-ajax	application/vnd.api+json	1048575	1	1	3
+POST	/a b	s+ervices	application/soap+xml; action=x	1048576		1	4
+PROPFIND	/rest/soap	xwc-ajax=1	Application/JSON	300		1	3
+OPTIONS	/α.php	xwc-ajax=1	text/xml	0	1	0	4
+POST	/files/x.PHP5	a=1&WC-Ajax=	text/xml	1		1	4
+PUT	/a/soaps/	services=1		1048576	1	1	1
+PROPFIND	/import	a=%zz&services	application/json; x=multipart/form-data	1048577	1	0	5
+POST	/soap	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+GET	/system/	services=1	multipart/form-data; boundary=x	90000000	1	0	5
+PATCH	/system/		application/json; x=multipart/form-data	-		0	5
+PROPFIND	/	wc-ajax=x	x/jsonp	-		0	3
+post	/soapy	%73ervices=x	application/json; x=multipart/form-data	1048577		0	5
+GET	/a b		image/png	1048576		0	1
+PUT	/wp-json/	a=1	application/x-www-form-urlencoded	1048575		1	2
+PATCH	/x.php/info	%73ervices=x	text/xml	0	1	1	4
+PATCH	/x.phtml/y	services=1	application/json; x=multipart/form-data	1048577	1	0	5
+PROPFIND	/files/x.PHP5	s+ervices	application/pdf; text/	1	1	1	1
+PROPFIND	/files/x.PHP5	%7	json	0		0	1
+POST	/rest/soap	a=1&WC-Ajax=	application/x-www-form-urlencoded	1	1	1	2
+PROPFIND	/a.PHP	a=%zz&services	Application/JSON	1	1	1	3
+DELETE	/index/soap/v1	wc-ajax	text/plain	-		0	1
+HEAD	//SOAP//default		application/json; x=multipart/form-data	1048576		1	5
+PUT	/index/soap/v1	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	0	2
+OPTIONS	/index/soap/v1	a=1&WC-Ajax=	text/plain	300		1	1
+GET	/files/x.PHP5	%7		90000000		0	1
+POST	/wp-signup.php	wsdl&Services=all	multipart/mixed	-		1	1
+PROPFIND	/x.php	%7	application/zip	1048576	1	0	1
+PUT	/checkout		application/json; x=multipart/form-data	300	1	1	5
+GET	//SOAP//default	services=1	text/plain	90000000		0	1
+HEAD	/soapy	services=1	application/zip	90000000		0	1
+PUT	/auth	a=1&WC-Ajax=	application/vnd.api+json	1	1	1	3
+POST	/x.php/info	%73ervices=x	application/x-amf	90000000	1	1	1
+PROPFIND	/soap	wsdl&Services=all	application/octet-stream	-	1	0	1
+post	/files	a=1&WC-Ajax=	json	0	1	1	1
+POST	/files/a/b.php.txt	wc-ajax=x	multipart/mixed	1048577	1	1	1
+PATCH	/soap	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576		1	1
+POST	/index/soap/v1	wsdl&Services=all	text/xml	1048577		0	4
+DELETE	/x.php/info		application/x-amf	90000000	1	0	1
+DELETE	/rest/soap	wsdl&Services=all	multipart/form-data; boundary=x	1048576	1	1	5
+PUT	/uploads/x/y.php		application/x-amf	0	1	0	1
+POST	/_ignition/	a=1		300	1	1	1
+post	/wp-activate.php	s+ervices	application/json; x=multipart/form-data	1048575		1	5
+DELETE	/wp-content/	wc-ajax	json	0	1	0	1
+post	/index/soap/v1	wsdl&Services=all	text/xml	1		1	4
+POST	/x.phtml/y		multipart/mixed	1		1	1
+post	/x.ph	a=%zz&services	text/xml	1048577	1	1	4
+PUT	/x.php/info	a=%zz&services	x/jsonp	300	1	1	3
+POST	/auth	%73ervices=x	application/vnd.api+json	1	1	1	3
+POST	/files/a/b.php.txt		json	90000000		1	1
+post	/a.PHP		text/plain	0	1	1	1
+OPTIONS	/sites/default/	%7	text/json	0	1	0	3
+HEAD	/x.jpg		multipart/form-data; boundary=x	300	1	1	5
+POST	//SOAP//default	wsdl&Services=all	json	300		1	1
+post	/user/login	a=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+post	/ajax	%73ervices=x	application/soap+xml; action=x	0		1	4
+POST	/setup	wsdl&Services=all		1048577		1	1
+DELETE	/upload		application/pdf; text/	1	1	1	1
+POST	/xmlrpc.php	a=1	multipart/form-data; boundary=x	1048576		1	5
+DELETE	/a/soaps/	services=1	x/jsonp	90000000	1	0	3
+POST	/a.PHP	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+OPTIONS	/extension/	xwc-ajax=1	application/pdf; text/	1		1	1
+PROPFIND	/a.PHP	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+post	/soapy		text/plain	90000000	1	1	1
+HEAD	/wp-activate.php	xwc-ajax=1	application/pdf; text/	1048575		1	1
+post	/wc-api/	a=%zz&services	application/vnd.api+json	1048577		1	3
+post	/x.phtml	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+POST	/soap/	wc-ajax	json	-	1	1	1
+HEAD	/wp-includes/	a=%zz&services	text/xml	1048576		1	4
+PUT	/files	%73ervices=x	application/zip	300	1	0	1
+POST	/α.php		text/plain	1048577	1	1	1
+POST	/uploads/x/y.php		json	-		1	1
+POST	/	wc-ajax	application/json; x=multipart/form-data	-		0	5
+DELETE	/admin	a=1&WC-Ajax=	json	0	1	0	1
+POST	/soap/	wsdl&Services=all	multipart/mixed	1	1	1	1
+PATCH	/wp-signup.php	wc-ajax=x	application/json; x=multipart/form-data	1	1	1	5
+GET	/modules/	a=%zz&services		-	1	0	1
+PUT	/		text/plain	1048575		1	1
+POST	/x.jpg		application/pdf; text/	1048576		1	1
+PROPFIND	/	wc-ajax=x	application/octet-stream	1		0	1
+DELETE	/x.php/info	wc-ajax	multipart/mixed	90000000		0	1
+HEAD	/	services=1	x/jsonp	300	1	1	3
+POST	/x.php/info	xwc-ajax=1	Application/JSON	-	1	1	3
+OPTIONS	/files/a/b.php.txt	a=1&WC-Ajax=	application/pdf; text/	1048575		1	1
+DELETE	/checkout	%73ervices=x	Application/JSON	1048577		0	3
+POST	/rest/	xwc-ajax=1	application/x-amf	300		1	1
+HEAD	/files/x.PHP5	wc-ajax=x	application/soap+xml; action=x	1048576	1	1	4
+OPTIONS	/upload	xwc-ajax=1	application/octet-stream	-		0	1
+POST	/x.php	a=1&WC-Ajax=	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		1	1
+GET	/a.PHP	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1	1	1	1
+post	/index/soap/v1	a=%zz&services	application/soap+xml; action=x	0	1	1	4
+POST	/x.phtml/y	s+ervices	application/vnd.api+json	0	1	1	3
+POST	timthumb.php		x/jsonp	-	1	1	3
+POST	/ajax	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		1	1
+POST	/files	services=1	multipart/form-data; boundary=x	1	1	1	5
+POST	/files/a		text/json	300	1	1	3
+DELETE	/uploads/x/y.php		application/x-www-form-urlencoded	1048576	1	1	2
+POST	/soap/	a=1	application/json; x=multipart/form-data	-		0	5
+post	/catalog/	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000	1	1	1
+HEAD	/files/x.PHP5	a=1	application/x-www-form-urlencoded	-		0	2
+POST	/media/	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+POST	/_ignition/	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+POST	/Order/new	wsdl&Services=all	multipart/form-data; boundary=x	300	1	1	5
+POST	/connector	a=1&WC-Ajax=	application/soap+xml; action=x	-		1	4
+OPTIONS	/wp-adm/	services=1		-		0	1
+OPTIONS	/install	wsdl&Services=all	application/zip	1048576	1	0	1
+post	/checkout			90000000	1	1	1
+GET	/soap	%73ervices=x	application/pdf; text/	1		1	1
+PATCH	/soap	wsdl&Services=all	text/plain	-		0	1
+PATCH	/administrator/		application/x-www-form-urlencoded; charset=UTF-8	300	1	1	2
+PUT	/index/soap/v1	a=%zz&services	application/pdf; text/	1	1	1	1
+OPTIONS	/wp-adm/	s+ervices	application/x-amf	300	1	0	1
+PROPFIND	/checkout	services=1	multipart/form-data; boundary=x	0	1	0	5
+OPTIONS	/x.php	wc-ajax	image/png	1048576	1	0	1
+DELETE	/components/	xwc-ajax=1		300		1	1
+POST	/a.PHP	wsdl&Services=all	text/xml	1	1	1	4
+OPTIONS	/system/	a=1	application/octet-stream	-	1	0	1
+GET	/			-		0	1
+post	/soapy	a=%zz&services	application/soap+xml; action=x	90000000		0	4
+post	/rest/		application/soap+xml; action=x	1048576		1	4
+POST	/x.ph	services=1	application/zip	300	1	0	1
+OPTIONS	/_ignition/	wsdl&Services=all	application/soap+xml; action=x	300	1	1	4
+HEAD	/connector	xwc-ajax=1		300	1	1	1
+HEAD	/files/a	wsdl&Services=all	text/plain	300		1	1
+OPTIONS	/rest/soap	a=1		-		0	1
+POST	/x.php	a=1&WC-Ajax=	multipart/form-data; boundary=x	300	1	1	5
+POST	/x.phtml	a=1&WC-Ajax=	image/png	0	1	1	1
+post	/a b		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+HEAD	/α.php	a=1&WC-Ajax=	multipart/mixed	1048576		1	1
+PATCH	/soapy	a=1&WC-Ajax=	application/pdf; text/	300	1	1	1
+GET	/files/a	%73ervices=x	application/json; x=multipart/form-data	90000000		0	5
+PUT	/files		multipart/mixed	-	1	0	1
+PUT	/x.jpg		application/x-amf	1048576		0	1
+POST	/plugins/		text/xml	-	1	1	4
+OPTIONS	/soap/		json	90000000		0	1
+POST	/x.phtml/y	%73ervices=x	image/png	90000000	1	1	1
+HEAD	/files/x.PHP5		json	90000000		0	1
+post	/x.ph	a=1	application/vnd.api+json	90000000	1	1	3
+PROPFIND	/install	wc-ajax=x	application/pdf; text/	90000000		0	1
+POST	/files/x.PHP5	a=%zz&services	text/json	1048577	1	1	3
+POST	/wp-adm/	%7		1048576	1	1	1
+HEAD	/x.php		application/pdf; text/	300		1	1
+POST	/a b	a=1&WC-Ajax=	application/json; x=multipart/form-data	0		1	5
+PROPFIND	/soap/	s+ervices	application/soap+xml; action=x	-	1	0	4
+GET	/files/a/b.php.txt	a=%zz&services	application/zip	-		0	1
+POST	/api/		application/octet-stream	1		1	1
+PATCH	/components/	xwc-ajax=1	application/soap+xml; action=x	-	1	0	4
+PUT	/wp-adm/	a=1&WC-Ajax=	application/zip	1048577		0	1
+DELETE	/_ignition/	xwc-ajax=1	application/vnd.api+json	1048575	1	1	3
+POST	/files/x.PHP5	wsdl&Services=all	image/png	1048575		1	1
+POST	/soapy	%7	multipart/form-data; boundary=x	0	1	1	5
+POST	/a/soaps/	a=%zz&services	Application/JSON	-		0	3
+OPTIONS	/wp-json/		text/xml	300	1	1	4
+post	/rest/soap	%73ervices=x		90000000		1	1
+PROPFIND	/soap/	services=1	application/x-www-form-urlencoded; charset=UTF-8	90000000		0	2
+PATCH	/x.php/info	a=1	application/octet-stream	300		0	1
+PUT	/x.ph		application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+POST	/x.jpg	a=1	x/jsonp	0	1	1	3
+PATCH	/Order/new	s+ervices	application/soap+xml; action=x	300		1	4
+HEAD	/wp-content/	%7	application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+POST	/soap	%7	application/octet-stream	1048577	1	0	1
+POST	/files/a/b.php.txt	s+ervices	Application/JSON	1048575		1	3
+POST	/rest/soap		application/pdf; text/	1048576		1	1
+PATCH	/cmd	a=1	application/json; x=multipart/form-data	1048576	1	1	5
+post	/wp-json/	wc-ajax=x	application/x-www-form-urlencoded	0		1	2
+POST	/rest/	a=1	multipart/form-data; boundary=x	-	1	1	5
+DELETE	/files/a/b.php.txt		multipart/form-data; boundary=x	0		0	5
+post	//SOAP//default	wsdl&Services=all	application/pdf; text/	1048576	1	1	1
+PATCH	/files/a/b.php.txt	s+ervices	image/png	300	1	0	1
+POST	/soap	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	1	2
+post	/Order/new	wsdl&Services=all		1	1	1	1
+DELETE	/wp-adm/	a=1&WC-Ajax=	application/zip	1048575		0	1
+GET	/soap/	%7	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+PATCH	/a/soaps/			0		1	1
+POST	/a/soaps/	s+ervices	json	1048575	1	1	1
+PROPFIND	/wp-adm/			1048576		1	1
+HEAD	/x.phtml		application/x-www-form-urlencoded	300		1	2
+POST	/wc-api/		application/pdf; text/	-	1	1	1
+PUT	/	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	1048577	1	0	2
+POST	/wp-signup.php	s+ervices	text/plain	1048576	1	1	1
+PATCH	/rest/soap		text/xml	1		1	4
+DELETE	/files	%7	application/vnd.api+json	90000000		0	3
+PROPFIND	/files	wc-ajax	application/vnd.api+json	1048577		0	3
+POST	//SOAP//default			300		1	1
+PROPFIND	/upload	services=1	application/vnd.api+json	1048575	1	1	3
+post	/_ignition/	services=1	application/soap+xml; action=x	1048576	1	1	4
+PUT	/index/soap/v1		application/soap+xml; action=x	90000000		0	4
+POST	/x.phtml/y	s+ervices	application/zip	1048577	1	1	1
+POST	/α.php	wsdl&Services=all	json	-		1	1
+PUT	/rest/soap	xwc-ajax=1	application/json; x=multipart/form-data	300		1	5
+DELETE	/x.ph	xwc-ajax=1	application/pdf; text/	1048577		0	1
+GET	/x.ph	a=%zz&services	application/vnd.api+json	0		0	3
+POST	/index/soap/v1	services=1	application/pdf; text/	300	1	1	1
+OPTIONS	/	%7	application/pdf; text/	1	1	1	1
+post	/x.php/info	xwc-ajax=1	application/octet-stream	1048575		1	1
+OPTIONS	/wp-adm/	wc-ajax=x	application/octet-stream	-		0	1
+PROPFIND	/auth	wsdl&Services=all	image/png	300		0	1
+PUT	/backend/		application/vnd.api+json	0	1	1	3
+post	/x.php/info		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+DELETE	/wc-api/	a=1	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+OPTIONS	/setup		application/zip	90000000		0	1
+POST	/x.php		application/x-www-form-urlencoded	1		1	2
+POST	/a/soaps/	wc-ajax=x	application/vnd.api+json	-	1	1	3
+PROPFIND	/soap	wsdl&Services=all	image/png	-		0	1
+DELETE	/files/x.PHP5	%73ervices=x	image/png	90000000		0	1
+POST	/plugins/		application/json; x=multipart/form-data	-		1	5
+POST	/wp-login.php	%73ervices=x	Application/JSON	90000000	1	1	3
+POST	/α.php	services=1	multipart/form-data; boundary=x	-	1	1	5
+POST	/	%73ervices=x	multipart/form-data; boundary=x	300	1	1	5
+PROPFIND	/soap		application/x-amf	1	1	0	1
+GET	/wp-admin/	a=1	application/x-www-form-urlencoded	300	1	1	2
+DELETE	/files/x.PHP5	%7	application/x-www-form-urlencoded; charset=UTF-8	90000000	1	0	2
+POST	/files/x.PHP5	wc-ajax=x	application/zip	0	1	1	1
+GET	/a b	a=1	text/plain	1048576		1	1
+POST	/index/soap/v1	a=1	application/soap+xml; action=x	1048575	1	1	4
+PROPFIND	/x.jpg		application/pdf; text/	90000000		0	1
+post	/administrator/	%73ervices=x	multipart/mixed	-	1	1	1
+OPTIONS	/Order/new	%7	text/json	300	1	1	3
+PUT	/wc-api/	%7	application/json; x=multipart/form-data	300		1	5
+PUT	/uploads/x/y.php	%73ervices=x	text/plain	0		1	1
+POST	/shell	xwc-ajax=1	multipart/form-data; boundary=x	-	1	1	5
+OPTIONS	/files/x.PHP5	a=%zz&services		1048577		0	1
+DELETE	/webservice/	a=1	application/x-amf	300	1	0	1
+POST	/x.phtml/y		application/x-amf	0		1	1
+POST	timthumb.php	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	90000000		1	2
+PATCH	/wp-content/	%7	Application/JSON	1	1	1	3
+POST	/wp-includes/	%7	application/zip	90000000		1	1
+POST	/checkout		application/pdf; text/	1048576	1	1	1
+POST	//SOAP//default	wsdl&Services=all	text/xml	1048576	1	1	4
+post	/wp-adm/		text/plain	1		1	1
+GET	/a.PHP	%7	image/png	90000000	1	0	1
+PUT	/x.phtml/y	%73ervices=x	multipart/form-data; boundary=x	1048575	1	1	5
+OPTIONS	/plugins/	xwc-ajax=1	application/zip	1048577	1	0	1
+post	timthumb.php	a=%zz&services	application/pdf; text/	-	1	1	1
+GET	/files/a/b.php.txt		text/json	0	1	0	3
+GET	/index/soap/v1	services=1	x/jsonp	-	1	0	3
+POST	/wp-adm/		image/png	-	1	0	1
+PATCH	/soapy	a=%zz&services	multipart/form-data; boundary=x	90000000		0	5
+POST	/x.phtml		application/pdf; text/	-		1	1
+OPTIONS	/wp-admin/	%73ervices=x		1048577	1	0	1
+post	/x.php	a=1	multipart/form-data; boundary=x	-	1	1	5
+PUT	/α.php	wc-ajax	application/json; x=multipart/form-data	1048575		1	5
+post	/admin-ajax.php		text/xml	300		1	4
+GET	/files/a/b.php.txt	%7	application/octet-stream	1048577		0	1
+DELETE	/a.PHP		text/xml	1048577	1	0	4
+POST	/files/a/b.php.txt	a=1&WC-Ajax=		1048575	1	1	1
+post	/system/	%73ervices=x	text/xml	1048576		1	4
+GET	/soap	services=1	multipart/mixed	300	1	1	1
+POST	/soap/	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048576	1	1	1
+PROPFIND	/connector		multipart/form-data; boundary=x	300		1	5
+PATCH	/soap/		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+POST	/a b	a=1&WC-Ajax=	Application/JSON	1048575	1	1	3
+OPTIONS	/backend/	a=1&WC-Ajax=	x/jsonp	1048576	1	1	3
+POST	/		x/jsonp	1048575		1	3
+GET	/media/	%73ervices=x	application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+PUT	/wp-adm/	s+ervices	text/xml	1048575		1	4
+GET	/shell	a=1	application/pdf; text/	1		1	1
+PUT	/wp-json/	services=1	text/json	1048577	1	0	3
+POST	/soap	a=%zz&services		1048577	1	1	1
+POST	/uploads/x/y.php	a=%zz&services	text/plain	300		1	1
+DELETE	/api/	a=1&WC-Ajax=	text/xml	1	1	1	4
+PATCH	//SOAP//default	a=1&WC-Ajax=	application/x-amf	-	1	0	1
+DELETE	/a b	xwc-ajax=1	text/xml	1048575		1	4
+PATCH	/index/soap/v1	a=1&WC-Ajax=	application/soap+xml; action=x	90000000		0	4
+HEAD	/soap/	a=1	application/pdf; text/	1048575	1	1	1
+OPTIONS	/files/a/b.php.txt	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+POST	/checkout		application/x-www-form-urlencoded	1048577	1	1	2
+PROPFIND	/templates/		multipart/form-data; boundary=x	-	1	0	5
+HEAD	/webservice/	wc-ajax=x	text/json	0		0	3
+PROPFIND	/a/soaps/	xwc-ajax=1	application/x-amf	-		0	1
+HEAD	/admin	services=1	x/jsonp	1048576		1	3
+GET	/Order/new		multipart/mixed	300	1	1	1
+DELETE	/x.ph	s+ervices	image/png	1	1	0	1
+POST	/wp-activate.php	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1048576	1	1	2
+POST	/administrator/		json	-	1	1	1
+OPTIONS	/x.ph	wc-ajax=x	image/png	-	1	0	1
+DELETE	/x.phtml		application/zip	300	1	0	1
+POST	/filemanager	a=%zz&services	image/png	-	1	1	1
+POST	/α.php	a=1	text/xml	90000000		1	4
+POST	/soap/	xwc-ajax=1	image/png	1	1	0	1
+OPTIONS	/Order/new	xwc-ajax=1	multipart/form-data; boundary=x	90000000		0	5
+POST	timthumb.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+PROPFIND	/soap	xwc-ajax=1	multipart/form-data; boundary=x	1048577		0	5
+PATCH	/login		text/plain	1048575	1	1	1
+POST	/login	a=1&WC-Ajax=	application/json; x=multipart/form-data	-		1	5
+POST	/ajax	a=1&WC-Ajax=	text/xml	90000000	1	1	4
+POST	/connector	a=%zz&services	text/plain	1048576	1	1	1
+DELETE	/wp-json/	a=1&WC-Ajax=	application/vnd.api+json	1048577		0	3
+PATCH	/wp-adm/	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+GET	/		text/json	300		1	3
+POST	/	a=%zz&services	text/json	-	1	1	3
+POST	/wc-api/	wc-ajax	application/soap+xml; action=x	-		1	4
+post	/soap/	a=1	json	-		0	1
+OPTIONS	/uploads/x/y.php		json	1048577		0	1
+DELETE	/x.php		json	1048577		0	1
+HEAD	/soap/		text/xml	300	1	1	4
+PROPFIND	/ajax		application/x-www-form-urlencoded	0		0	2
+post	/_ignition/	wc-ajax=x	application/vnd.api+json	1048577	1	1	3
+post	/files/a/b.php.txt	services=1	text/plain	-		1	1
+POST	/wp-adm/	wsdl&Services=all	x/jsonp	1048575	1	1	3
+POST	/x.php/info	wsdl&Services=all	application/x-www-form-urlencoded	300		1	2
+post	/files/a	a=1&WC-Ajax=	text/json	1048575		1	3
+POST	/user/login	s+ervices	text/xml	0		1	4
+POST	/files/a/b.php.txt		application/x-www-form-urlencoded	90000000		1	2
+POST	/wp-adm/		application/pdf; text/	300		1	1
+post	/uploads/x/y.php	a=1	application/pdf; text/	0		1	1
+POST	/a/soaps/	s+ervices		300		1	1
+POST	/rest/soap	wsdl&Services=all	application/pdf; text/	-		1	1
+POST	/a/soaps/	%7	application/zip	-		0	1
+PROPFIND	/files/a	wsdl&Services=all	x/jsonp	1048576	1	1	3
+POST	/wp-content/	s+ervices	application/vnd.api+json	300	1	1	3
+PUT	/components/			1048575		1	1
+post	/soap/	a=1&WC-Ajax=	application/vnd.api+json	0	1	1	3
+OPTIONS	/a/soaps/	s+ervices	application/zip	1048576	1	0	1
+PROPFIND	/x.jpg	wsdl&Services=all	json	90000000		0	1
+HEAD	/wp-admin/	a=1	Application/JSON	1048576	1	1	3
+post	/x.phtml/y		multipart/mixed	300	1	1	1
+post	/rest/soap		json	1048575	1	1	1
+PATCH	/a.PHP	xwc-ajax=1	multipart/mixed	1048577		0	1
+POST	/administrator/		application/octet-stream	90000000		1	1
+GET	/α.php	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+GET	/wp-signup.php	a=1	application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+DELETE	/Order/new	a=1	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+HEAD	/wp-adm/		json	1048577	1	0	1
+PATCH	/x.php	wsdl&Services=all	text/json	90000000		0	3
+OPTIONS	/α.php		application/vnd.api+json	90000000		0	3
+PROPFIND	/soap		Application/JSON	1048577	1	0	3
+POST	/soap/	xwc-ajax=1	json	0	1	1	1
+POST	/catalog/	services=1		90000000	1	1	1
+OPTIONS	/wp-adm/		application/x-amf	1		0	1
+POST	/a/soaps/	%73ervices=x	text/plain	1	1	1	1
+POST	/files/x.PHP5		multipart/mixed	1048576		1	1
+post	/ajax	xwc-ajax=1	application/pdf; text/	90000000		1	1
+POST	/files	%73ervices=x	application/vnd.api+json	1048577	1	1	3
+PATCH	/wp-adm/		x/jsonp	-		0	3
+GET	/user/login	services=1	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+PROPFIND	/files/x.PHP5	a=1	x/jsonp	300	1	1	3
+GET	/x.ph		application/json; x=multipart/form-data	-	1	0	5
+PUT	/wp-activate.php	a=%zz&services	application/pdf; text/	300	1	1	1
+post	/files/x.PHP5	%7	json	1048576	1	1	1
+PUT	/Order/new	%7	text/json	-		0	3
+POST	/filemanager	wsdl&Services=all	application/x-www-form-urlencoded	1	1	1	2
+POST	/rest/soap	%7	application/pdf; text/	-	1	1	1
+POST	/files/x.PHP5	a=%zz&services		-	1	1	1
+post	/soapy	services=1		1048575	1	1	1
+PATCH	/files/a/b.php.txt	wsdl&Services=all	application/octet-stream	90000000		0	1
+POST	/uploads/x/y.php	wc-ajax	application/pdf; text/	1048577		1	1
+DELETE	/checkout	s+ervices	application/zip	300	1	0	1
+GET	/	a=%zz&services	text/json	-	1	0	3
+HEAD	/wp-login.php	xwc-ajax=1	application/json; x=multipart/form-data	1048576	1	1	5
+GET	/Order/new	wsdl&Services=all	text/xml	0	1	0	4
+post	/files/x.PHP5	%7	x/jsonp	1		1	3
+POST	/wp-adm/	s+ervices	application/json; x=multipart/form-data	1048576	1	1	5
+PATCH	/soap	%73ervices=x	multipart/form-data; boundary=x	1048575		1	5
+post	/x.php/info	wsdl&Services=all	text/xml	1048577	1	1	4
+DELETE	/wp-json/	a=1	x/jsonp	90000000	1	0	3
+post	/a/soaps/	wc-ajax=x	Application/JSON	1	1	1	3
+POST	/x.php/info		x/jsonp	1		1	3
+GET	/system/	s+ervices	multipart/mixed	1048575		1	1
+PROPFIND	/wp-signup.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+POST	/wp-admin/	a=1	Application/JSON	-		1	3
+OPTIONS	/files		application/pdf; text/	-		0	1
+PUT	/a/soaps/		application/zip	-	1	0	1
+POST	/files/x.PHP5	xwc-ajax=1	image/png	-		1	1
+POST	/Order/new	a=%zz&services	multipart/form-data; boundary=x	1	1	1	5
+PROPFIND	/admin-ajax.php	a=1&WC-Ajax=	multipart/form-data; boundary=x	90000000	1	0	5
+PUT	/soap	wc-ajax	application/soap+xml; action=x	-		0	4
+POST	/		application/soap+xml; action=x	1		1	4
+post	/media/	a=%zz&services	text/json	90000000		1	3
+POST	/a/soaps/	xwc-ajax=1	application/x-www-form-urlencoded	1048576	1	1	2
+OPTIONS	/a/soaps/	%7	json	90000000		0	1
+POST	/webservice/	wc-ajax	image/png	90000000	1	1	1
+POST	/soap		image/png	0		0	1
+post	/ajax	wc-ajax=x	application/pdf; text/	-	1	1	1
+POST	/wp-adm/	%73ervices=x	application/x-amf	1048576		0	1
+PROPFIND	/x.phtml	wsdl&Services=all	Application/JSON	0		0	3
+POST	/administrator/		text/plain	1048577		1	1
+OPTIONS	/backend/	wsdl&Services=all	text/json	300		1	3
+HEAD	/webservice/	a=%zz&services		-	1	0	1
+POST	/rest/soap		text/xml	-	1	1	4
+GET	/x.ph		application/json; x=multipart/form-data	-		0	5
+DELETE	/soapy		image/png	1048575		0	1
+GET	/a.PHP	wc-ajax=x	multipart/form-data; boundary=x	1048577		0	5
+POST	/a.PHP	xwc-ajax=1	application/json; x=multipart/form-data	1		1	5
+PROPFIND	/rest/	a=1&WC-Ajax=	text/plain	1048577		0	1
+OPTIONS	/rest/soap		application/x-www-form-urlencoded	0		0	2
+PATCH	/soap/	services=1	multipart/form-data; boundary=x	1	1	1	5
+GET	/uploads/x/y.php	wc-ajax=x	application/json; x=multipart/form-data	1		1	5
+HEAD	/checkout	services=1	image/png	1048577	1	0	1
+PROPFIND	/admin	xwc-ajax=1	multipart/form-data; boundary=x	-	1	0	5
+POST	/soap/	a=1&WC-Ajax=	json	-	1	1	1
+POST	/xmlrpc.php	wc-ajax=x	Application/JSON	1048576	1	1	3
+POST	/a/soaps/	xwc-ajax=1	multipart/mixed	1	1	1	1
+HEAD	/x.php/info		multipart/form-data; boundary=x	1048575	1	1	5
+post	/a.PHP		text/plain	-	1	1	1
+PROPFIND	/xmlrpc.php	a=1&WC-Ajax=	application/pdf; text/	-		0	1
+post	//SOAP//default		text/xml	1048575	1	1	4
+POST	/xmlrpc.php	a=1&WC-Ajax=	application/zip	1048575		1	1
+PUT	/setup	wc-ajax	application/json; x=multipart/form-data	300	1	1	5
+DELETE	/files	s+ervices	text/json	1048576	1	1	3
+PUT	/soapy	wc-ajax	multipart/form-data; boundary=x	300		1	5
+DELETE	/api/		json	1048576	1	1	1
+DELETE	/shell	wc-ajax=x	text/plain	1048575	1	1	1
+GET	/index/soap/v1	wc-ajax=x	application/x-www-form-urlencoded; charset=UTF-8	0		0	2
+POST	/x.phtml	%7	application/json; x=multipart/form-data	-	1	1	5
+POST	/x.phtml		multipart/form-data; boundary=x	1048577		1	5
+PROPFIND	/x.phtml/y		application/octet-stream	90000000	1	0	1
+POST	/checkout	wc-ajax=x	application/octet-stream	1		1	1
+GET	timthumb.php		multipart/mixed	-	1	0	1
+post	/checkout		text/plain	1048576	1	1	1
+GET	/	a=1	json	90000000		0	1
+POST	/soap	wsdl&Services=all	application/x-amf	0		1	1
+DELETE	/rest/soap	a=1	application/octet-stream	-	1	0	1
+HEAD	/soap	services=1	application/octet-stream	1048575	1	0	1
+PROPFIND	/shell		application/pdf; text/	300		1	1
+GET	/auth	xwc-ajax=1		0		0	1
+POST	/shell	s+ervices	application/octet-stream	-	1	1	1
+PATCH	/x.php/info	a=%zz&services	application/vnd.api+json	-	1	0	3
+GET	/x.ph	a=1	application/x-amf	90000000	1	0	1
+GET	/files/a/b.php.txt	a=1	application/zip	90000000		0	1
+DELETE	/wc-api/		application/x-www-form-urlencoded	1048577		0	2
+PUT	/x.ph	s+ervices	application/x-amf	-		0	1
+PUT	/files/a/b.php.txt		Application/JSON	0		1	3
+POST	/rest/soap		multipart/mixed	1048576		1	1
+POST	/shell	xwc-ajax=1	application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		1	1
+OPTIONS	/modules/	services=1	application/soap+xml; action=x	300	1	1	4
+GET	/files/a	a=1	multipart/mixed	1048577		0	1
+HEAD	/a.PHP	%7	text/xml	90000000	1	0	4
+HEAD	/x.phtml	services=1	application/zip	1048576	1	0	1
+post	/x.ph	wc-ajax		-		0	1
+POST	/	wc-ajax=x	application/x-www-form-urlencoded	-		1	2
+PUT	/media/	wc-ajax	multipart/mixed	-		0	1
+POST	/x.php		application/x-amf	1	1	1	1
+POST	/	services=1	application/soap+xml; action=x	1048576		1	4
+PATCH	/uploads/x/y.php	a=1	image/png	300		0	1
+PATCH	/files/a/b.php.txt		application/json; x=multipart/form-data	1	1	1	5
+PATCH	/index/soap/v1	s+ervices	text/plain	1048577		0	1
+PROPFIND	/soapy	s+ervices	application/octet-stream	1	1	0	1
+PATCH	/files	a=%zz&services	multipart/mixed	90000000	1	0	1
+POST	/checkout		application/vnd.openxmlformats-officedocument.wordprocessingml.document	0	1	1	1
+post	/xmlrpc.php	a=1&WC-Ajax=		-		1	1
+PUT	/wp-adm/	a=1	x/jsonp	1048577	1	0	3
+PATCH	/α.php	s+ervices	application/x-amf	1048577		0	1
+PROPFIND	/wp-adm/	services=1	image/png	1048577		0	1
+post	/files	wc-ajax	application/vnd.api+json	0		1	3
+GET	/soap/		json	-	1	0	1
+GET	/x.php/info		multipart/form-data; boundary=x	-		0	5
+PROPFIND	/x.phtml	wsdl&Services=all	text/xml	0	1	0	4
+PROPFIND	/soap/		text/plain	300	1	1	1
+OPTIONS	/checkout	%7	application/vnd.api+json	1	1	1	3
+OPTIONS	/a.PHP	a=1&WC-Ajax=	application/pdf; text/	1		1	1
+DELETE	/Order/new		application/octet-stream	1048577	1	0	1
+POST	/x.ph	a=1	application/soap+xml; action=x	90000000	1	1	4
+GET	/x.php	services=1	text/plain	1048575	1	1	1
+OPTIONS	/files	a=%zz&services	text/xml	-		0	4
+post	/a.PHP	services=1	Application/JSON	300	1	1	3
+POST	/files/x.PHP5	s+ervices	x/jsonp	1	1	1	3
+POST	/α.php	%73ervices=x	multipart/form-data; boundary=x	0	1	1	5
+DELETE	/a/soaps/		text/json	90000000		0	3
+POST	//SOAP//default	s+ervices	application/octet-stream	300	1	0	1
+OPTIONS	/x.php/info	a=1&WC-Ajax=	Application/JSON	1048575		1	3
+PATCH	/Order/new	s+ervices	image/png	0		0	1
+POST	/files/a	%7	application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+POST	/soap/	wc-ajax	text/xml	-	1	1	4
+post	/auth	a=1&WC-Ajax=	application/x-amf	1048575		1	1
+post	/files	%73ervices=x	application/x-www-form-urlencoded	1048576		1	2
+HEAD	/login	xwc-ajax=1	json	1048577		0	1
+OPTIONS	/files/a	a=1&WC-Ajax=	text/plain	1048575	1	1	1
+PATCH	/x.ph	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+DELETE	/α.php	a=1&WC-Ajax=	text/json	1048575		1	3
+post	/files/a/b.php.txt	s+ervices	text/xml	-	1	1	4
+PATCH	/x.ph			0		1	1
+OPTIONS	/wp-login.php	a=%zz&services	json	300	1	1	1
+POST	/wc-api/	wc-ajax=x		-	1	1	1
+HEAD	//SOAP//default	wsdl&Services=all		-		0	1
+POST	/rest/soap	%73ervices=x	text/json	90000000	1	1	3
+post	/files/a	services=1	application/octet-stream	1048575	1	0	1
+post	/ajax	wc-ajax	application/json; x=multipart/form-data	300		1	5
+POST	/x.php	wc-ajax	application/x-www-form-urlencoded	-	1	1	2
+POST	/a.PHP		json	-	1	1	1
+PROPFIND	/rest/soap	wsdl&Services=all	multipart/form-data; boundary=x	300	1	1	5
+GET	/user/login	a=1	application/x-www-form-urlencoded; charset=UTF-8	1048576		1	2
+PATCH	/wp-activate.php	%73ervices=x	x/jsonp	1	1	1	3
+POST	/x.phtml/y	%7	json	-		1	1
+POST	/wp-adm/	a=1&WC-Ajax=	application/json; x=multipart/form-data	1048576		1	5
+PUT	/x.php	xwc-ajax=1	x/jsonp	300	1	1	3
+HEAD	/soapy	xwc-ajax=1	multipart/form-data; boundary=x	-		0	5
+PATCH	/templates/	%73ervices=x	Application/JSON	0	1	1	3
+PATCH	/catalog/	wc-ajax		0		1	1
+post	/x.jpg	a=1	x/jsonp	90000000	1	1	3
+PROPFIND	/catalog/		multipart/form-data; boundary=x	0	1	0	5
+GET	/x.phtml	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+PROPFIND	/ajax		application/x-www-form-urlencoded; charset=UTF-8	1048577		0	2
+POST	/upload	wc-ajax	application/x-www-form-urlencoded	1048577	1	1	2
+PATCH	/rest/soap	a=%zz&services	multipart/mixed	90000000	1	0	1
+post	/wp-includes/	xwc-ajax=1	text/json	-	1	1	3
+OPTIONS	/a b	a=%zz&services	application/vnd.api+json	-		0	3
+HEAD	/graphql			1048576	1	1	1
+PATCH	/checkout	%73ervices=x	text/json	0		1	3
+POST	/Order/new	s+ervices		1		1	1
+POST	/a b	a=%zz&services	x/jsonp	-		0	3
+HEAD	/uploads/x/y.php	a=%zz&services	application/x-amf	1048575		0	1
+POST	/x.php/info	a=1&WC-Ajax=	json	1048577		1	1
+POST	/upload			1048576		1	1
+PROPFIND	/α.php		application/vnd.api+json	1048575		1	3
+PUT	/checkout	xwc-ajax=1	multipart/mixed	-	1	0	1
+POST	/a/soaps/	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	300	1	1	2
+HEAD	/Order/new	wc-ajax=x	text/plain	-	1	0	1
+PUT	/a.PHP	wc-ajax	application/json; x=multipart/form-data	1048577	1	0	5
+GET	/Order/new	wc-ajax=x	Application/JSON	1	1	1	3
+POST	/x.ph		image/png	-		0	1
+PATCH	/x.phtml/y	%73ervices=x	application/x-www-form-urlencoded	-	1	0	2
+OPTIONS	/a b	services=1	application/x-amf	1048575		0	1
+POST	/soap/	%7	application/zip	0	1	0	1
+PATCH	/checkout	xwc-ajax=1	application/octet-stream	90000000		0	1
+post	/admin-ajax.php	a=1	application/x-www-form-urlencoded; charset=UTF-8	1		1	2
+POST	/uploads/x/y.php		application/soap+xml; action=x	-	1	1	4
+OPTIONS	/index/soap/v1	services=1	application/pdf; text/	0	1	0	1
+GET	/media/		text/plain	1048577		0	1
+post	/x.phtml/y	a=%zz&services	application/x-www-form-urlencoded	1	1	1	2
+POST	/extension/		application/x-www-form-urlencoded	1	1	1	2
+PROPFIND	/x.php	wsdl&Services=all	application/pdf; text/	1		1	1
+POST	//SOAP//default	%7	application/json; x=multipart/form-data	90000000	1	1	5
+POST	/uploads/x/y.php	wc-ajax=x	application/zip	1048576		1	1
+PATCH	/soap/	wc-ajax=x	text/plain	-	1	0	1
+HEAD	/connector	wc-ajax	application/vnd.openxmlformats-officedocument.wordprocessingml.document	300	1	1	1
+POST	/rest/soap	%73ervices=x	json	90000000		1	1
+post	/x.jpg		text/json	1048575		1	3
+PUT	/connector		multipart/form-data; boundary=x	300	1	1	5
+post	/soap	a=%zz&services	application/vnd.openxmlformats-officedocument.wordprocessingml.document	0		1	1
+POST	/catalog/	xwc-ajax=1	application/x-amf	1048575		1	1
+DELETE	/files	%73ervices=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+post	/Order/new		application/json; x=multipart/form-data	90000000	1	1	5
+PUT	/	wc-ajax	Application/JSON	-	1	0	3
+POST	/x.jpg	%7	application/vnd.api+json	1	1	1	3
+OPTIONS	/sites/default/	%73ervices=x	application/json; x=multipart/form-data	1		1	5
+POST	/graphql	s+ervices	application/soap+xml; action=x	1048577		1	4
+PATCH	/soap/	a=1&WC-Ajax=	multipart/form-data; boundary=x	1048577		0	5
+PROPFIND	/checkout	a=1&WC-Ajax=	text/xml	1048576		1	4
+PATCH	/checkout	a=%zz&services		1048575		1	1
+PROPFIND	/x.php/info		application/zip	90000000		0	1
+GET	/x.jpg	wsdl&Services=all	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	0	1
+PATCH	/wp-includes/		multipart/form-data; boundary=x	1048576		1	5
+PATCH	/files/a/b.php.txt		application/vnd.openxmlformats-officedocument.wordprocessingml.document	90000000		0	1
+DELETE	/files	wc-ajax	Application/JSON	90000000		0	3
+HEAD	/x.ph	services=1	application/json; x=multipart/form-data	90000000		0	5
+GET	/files/x.PHP5	a=1&WC-Ajax=	multipart/form-data; boundary=x	0		0	5
+POST	/shell	s+ervices	application/x-www-form-urlencoded; charset=UTF-8	-		1	2
+HEAD	/wp-adm/	wsdl&Services=all	Application/JSON	1048577		0	3
+POST	/import		application/vnd.api+json	1048575	1	1	3
+POST	/	%73ervices=x	json	1	1	1	1
+OPTIONS	/x.jpg		application/x-www-form-urlencoded	1048575	1	1	2
+PUT	/wp-adm/	%73ervices=x		1048576		1	1
+POST	/api/	a=%zz&services	application/vnd.api+json	-	1	1	3
+GET	/filemanager	wsdl&Services=all	application/vnd.api+json	0		0	3
+POST	/a/soaps/	wc-ajax	image/png	1048575	1	0	1
+POST	/uploads/x/y.php	services=1	application/x-www-form-urlencoded; charset=UTF-8	1048575	1	1	2
+post	/α.php	%7	multipart/mixed	90000000		1	1
+DELETE	/wp-json/	a=1&WC-Ajax=	image/png	1	1	0	1
+OPTIONS	/uploads/x/y.php	xwc-ajax=1	application/zip	0	1	0	1
+DELETE	/soap	a=1&WC-Ajax=	application/json; x=multipart/form-data	-	1	0	5
+PROPFIND	/files	a=1&WC-Ajax=	application/x-www-form-urlencoded	1048575		1	2
+post	/x.phtml	%7	application/vnd.api+json	1048575	1	1	3
+PROPFIND	/x.phtml	s+ervices	application/x-amf	300		0	1
+post	/checkout	wc-ajax	multipart/mixed	1048576		1	1
+HEAD	/soap/		x/jsonp	1048575		1	3
+POST	/files/x.PHP5			0	1	1	1
+POST	/wp-activate.php	s+ervices	application/x-amf	1048576	1	1	1
+HEAD	/xmlrpc.php	services=1	Application/JSON	-		0	3
+HEAD	/import	a=1		300		1	1
+POST	/user/login	xwc-ajax=1	application/octet-stream	-	1	1	1
+POST	/a/soaps/		text/plain	-		0	1
+POST	/a/soaps/	%73ervices=x	text/plain	300	1	1	1
+POST	/	%73ervices=x	application/zip	1048577	1	0	1
+post	/soap	%73ervices=x	text/xml	1048577	1	1	4
+POST	/	s+ervices	application/zip	1048576	1	0	1
+PATCH	/x.jpg	wc-ajax	json	1048576	1	1	1
+GET	/admin	%7	application/json; x=multipart/form-data	1048575		1	5
+GET	/files/a/b.php.txt		json	300		1	1
+PATCH	/wp-activate.php		application/vnd.api+json	300		1	3
+PUT	/checkout	wc-ajax=x	multipart/mixed	90000000	1	0	1
+DELETE	/α.php	wc-ajax	application/octet-stream	1		0	1
+HEAD	/modules/	wsdl&Services=all	multipart/mixed	90000000	1	0	1
+POST	/uploads/x/y.php	a=1	application/zip	1048575		1	1
+POST	/index/soap/v1	s+ervices	application/vnd.api+json	0	1	1	3
+POST	/files/a/b.php.txt	a=1	application/x-www-form-urlencoded	1048575		1	2
+POST	/x.php		text/xml	1	1	1	4
+POST	/soapy	wc-ajax=x	x/jsonp	1048577	1	1	3
+OPTIONS	/uploads/x/y.php		text/json	1048575	1	1	3
+POST	/files/a/b.php.txt	wsdl&Services=all	application/json; x=multipart/form-data	-	1	1	5
+HEAD	/soap/	s+ervices	text/xml	1048577		0	4
+HEAD	/x.jpg	wsdl&Services=all	text/plain	1048575	1	1	1
+GET	/cgi-bin/	%73ervices=x	multipart/mixed	90000000	1	0	1
+PATCH	/x.php/info	a=1&WC-Ajax=	application/pdf; text/	-	1	0	1
+POST	/x.jpg	wsdl&Services=all	x/jsonp	90000000		0	3
+POST	/backend/	a=1	multipart/mixed	1	1	1	1
+GET	/user/login		application/x-www-form-urlencoded	-	1	0	2
+POST	/soapy	wc-ajax=x	x/jsonp	-	1	1	3
+PATCH	/x.phtml		application/zip	0		0	1
+PROPFIND	/Order/new	services=1	application/json; x=multipart/form-data	0		0	5
+PROPFIND	/templates/		application/x-amf	-		0	1
+OPTIONS	/rest/soap	services=1	text/plain	-		0	1
+POST	/Order/new	wsdl&Services=all	application/x-amf	-		0	1
+POST	/templates/	services=1	json	1		1	1
+POST	/rest/soap	wsdl&Services=all	text/json	1048575	1	1	3
+OPTIONS	//SOAP//default	a=%zz&services	Application/JSON	-		0	3
+GET	/soapy	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575		1	1
+GET	/x.phtml	wsdl&Services=all	json	300		1	1
+GET	/x.ph	%7	application/zip	300		0	1
+OPTIONS	/wp-json/	s+ervices	image/png	-		0	1
+POST	/a b		json	1048576		1	1
+POST	/uploads/x/y.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+PROPFIND	/x.php	a=1	multipart/form-data; boundary=x	1	1	1	5
+PROPFIND	/rest/	wc-ajax=x	text/json	1048576	1	1	3
+post	/index/soap/v1	xwc-ajax=1	multipart/form-data; boundary=x	90000000		0	5
+OPTIONS	/soap/	wsdl&Services=all	application/soap+xml; action=x	1		1	4
+OPTIONS	/Order/new	s+ervices	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-		0	1
+POST	/checkout	wsdl&Services=all	multipart/mixed	300	1	1	1
+GET	/	%73ervices=x	application/zip	1	1	0	1
+post	/upload		application/octet-stream	1048576		1	1
+POST	/filemanager		application/x-www-form-urlencoded	1		1	2
+PROPFIND	/system/		text/xml	0	1	0	4
+HEAD	/soap		application/x-www-form-urlencoded	1048575		1	2
+post	/wp-admin/	a=%zz&services	application/zip	1048577	1	1	1
+PUT	/wp-content/	s+ervices	application/pdf; text/	1		1	1
+POST	/files/a	services=1	multipart/mixed	-	1	1	1
+POST	/auth	%7	application/x-amf	1048577	1	1	1
+DELETE	/x.phtml/y	wsdl&Services=all		300	1	1	1
+OPTIONS	/login		application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+PUT	/rest/soap	services=1	text/plain	0		1	1
+POST	/files/a	wsdl&Services=all	Application/JSON	1048577	1	1	3
+POST	/shell	%7	image/png	1	1	1	1
+PROPFIND	/login		application/octet-stream	1048577	1	0	1
+DELETE	/administrator/	xwc-ajax=1	text/xml	-		0	4
+PUT	/files		x/jsonp	1048576	1	1	3
+GET	/x.jpg	s+ervices	text/plain	1048576		1	1
+POST	/soapy	%7	multipart/form-data; boundary=x	1048576		1	5
+OPTIONS	/files/a/b.php.txt	a=1	application/soap+xml; action=x	-		0	4
+POST	/Order/new	a=1&WC-Ajax=	text/plain	1		1	1
+DELETE	/files	xwc-ajax=1		1		1	1
+POST	/filemanager	%7	multipart/mixed	-	1	1	1
+GET	/cmd	xwc-ajax=1	multipart/mixed	0		0	1
+DELETE	/x.php	%7	application/vnd.api+json	1	1	1	3
+DELETE	/index/soap/v1	a=1	application/x-www-form-urlencoded	1048577		0	2
+post	/x.phtml/y	wc-ajax	application/x-amf	1048577		1	1
+POST	/Order/new		application/zip	300	1	0	1
+POST	/system/	wsdl&Services=all	text/xml	-	1	1	4
+POST	/rest/soap	%73ervices=x	application/x-www-form-urlencoded	300	1	1	2
+POST	/wp-login.php		application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+OPTIONS	/files/a		application/x-amf	-	1	0	1
+OPTIONS	/sites/default/		application/pdf; text/	0		0	1
+HEAD	/α.php	services=1	application/x-www-form-urlencoded	-		0	2
+POST	/α.php	services=1	multipart/form-data; boundary=x	1	1	1	5
+HEAD	/wp-adm/		text/xml	1048576		1	4
+post	/upload	wc-ajax	application/x-www-form-urlencoded; charset=UTF-8	1048575		1	2
+POST	/x.php/info	wsdl&Services=all	text/json	-		1	3
+POST	/x.jpg		x/jsonp	-		0	3
+POST	/templates/	a=%zz&services	application/zip	1	1	1	1
+POST	/files/a/b.php.txt	wc-ajax=x	application/zip	-	1	1	1
+PUT	/cgi-bin/	%7	application/zip	1	1	0	1
+PATCH	/x.php/info	wc-ajax	application/vnd.api+json	-		0	3
+POST	/media/	xwc-ajax=1	image/png	0		1	1
+POST	/graphql	wc-ajax=x	text/json	-		1	3
+POST	/x.jpg	a=1&WC-Ajax=	application/vnd.api+json	0	1	1	3
+POST	/x.phtml	wsdl&Services=all	application/x-www-form-urlencoded	1048577		1	2
+GET	/soap		multipart/form-data; boundary=x	1048577		0	5
+OPTIONS	/wp-content/	%73ervices=x		90000000		0	1
+DELETE	/x.php/info	a=%zz&services	multipart/form-data; boundary=x	90000000		0	5
+PATCH	/files		application/soap+xml; action=x	1		1	4
+HEAD	/wp-login.php	a=1	text/json	-		0	3
+OPTIONS	/soap	xwc-ajax=1	text/xml	1		1	4
+GET	/Order/new	wc-ajax=x	multipart/form-data; boundary=x	-	1	0	5
+OPTIONS	/checkout	%73ervices=x	application/x-www-form-urlencoded	90000000		0	2
+POST	/x.phtml/y		image/png	1048576		1	1
+HEAD	/x.phtml/y	s+ervices		-	1	0	1
+PATCH	/	a=1	text/xml	90000000	1	0	4
+HEAD	/x.php	wc-ajax	multipart/form-data; boundary=x	1048576		1	5
+PROPFIND	/files		application/vnd.openxmlformats-officedocument.wordprocessingml.document	1048575	1	1	1
+GET	/a b		multipart/mixed	1048575	1	1	1
+GET	/uploads/x/y.php	a=1&WC-Ajax=	application/octet-stream	300		0	1
+POST	/x.php/info	services=1	application/x-www-form-urlencoded; charset=UTF-8	0		1	2
+PUT	/	wsdl&Services=all	application/x-www-form-urlencoded	90000000		0	2
+POST	/x.phtml/y	a=1&WC-Ajax=	application/json; x=multipart/form-data	1048576	1	1	5
+GET	/soap	a=1&WC-Ajax=	multipart/form-data; boundary=x	-	1	0	5
+GET	/connector	a=1	application/octet-stream	1048577	1	0	1
+post	/a b	xwc-ajax=1	application/x-www-form-urlencoded; charset=UTF-8	-		0	2
+POST	/a/soaps/	wc-ajax	Application/JSON	1048576	1	1	3
+PROPFIND	/index/soap/v1	%73ervices=x	application/soap+xml; action=x	90000000		0	4
+POST	/wp-admin/	wsdl&Services=all	application/soap+xml; action=x	1048577	1	1	4
+post	//SOAP//default	%73ervices=x	application/x-amf	1		1	1
+PROPFIND	/wp-includes/	a=1	application/x-amf	1048575	1	0	1
+PROPFIND	/files/a	wc-ajax=x	text/xml	1048577		0	4
+post	/graphql	a=1&WC-Ajax=	image/png	1048576		1	1
+OPTIONS	/x.phtml	a=1&WC-Ajax=	Application/JSON	1		1	3
+POST	/soap/	s+ervices	text/json	1048576	1	1	3
+GET	/rest/soap	wc-ajax	multipart/mixed	90000000		0	1
+post	/α.php	a=1	application/x-www-form-urlencoded	1		1	2
+post	/wp-signup.php	a=1	application/json; x=multipart/form-data	-	1	1	5
+POST	//SOAP//default	s+ervices	Application/JSON	-	1	1	3
+POST	/index/soap/v1	a=1&WC-Ajax=	json	1048576	1	1	1
+POST	/index/soap/v1	wc-ajax	text/xml	-		0	4
+PUT	/uploads/x/y.php	wsdl&Services=all	multipart/form-data; boundary=x	300	1	1	5
+PUT	/catalog/	s+ervices	text/plain	-	1	0	1
+DELETE	/soap	a=1&WC-Ajax=	text/plain	1		1	1
+post	/soap/		text/json	1048576	1	1	3
+PATCH	/files/a	wc-ajax=x	application/octet-stream	1048577		0	1
+HEAD	/x.phtml/y	a=1&WC-Ajax=	Application/JSON	1		1	3
+POST	/api/	a=%zz&services	x/jsonp	1048577	1	1	3
+POST	/checkout	xwc-ajax=1	text/json	1048577	1	1	3
+PUT	/α.php	a=1	application/octet-stream	1048575		0	1
+DELETE	/files/a	%7	multipart/mixed	1048575		1	1
+DELETE	/files/x.PHP5	wsdl&Services=all	application/soap+xml; action=x	300		1	4
+post	/x.ph		text/plain	-	1	1	1
+HEAD	/wp-activate.php	xwc-ajax=1	application/json; x=multipart/form-data	1048577	1	0	5
+PATCH	/files/x.PHP5		multipart/mixed	1048577	1	0	1
+post	/files/a/b.php.txt	s+ervices	image/png	1048576	1	1	1
+PROPFIND	/cgi-bin/	a=1&WC-Ajax=	application/vnd.api+json	-	1	0	3
+PUT	/files/x.PHP5	a=%zz&services	application/json; x=multipart/form-data	90000000	1	0	5
+PUT	/import	a=1	application/pdf; text/	1048577	1	0	1
+post	/checkout	wsdl&Services=all	application/vnd.api+json	90000000		0	3
+PUT	/α.php		text/xml	-	1	0	4
+GET	/a.PHP		multipart/form-data; boundary=x	90000000		0	5
+HEAD	/files/a/b.php.txt	%73ervices=x	application/octet-stream	-		0	1
+PUT	/index/soap/v1		x/jsonp	-		0	3
+POST	/Order/new	a=%zz&services	application/vnd.api+json	1048575	1	1	3
+GET	/wp-login.php	s+ervices		1	1	1	1
+POST	//SOAP//default		text/plain	-		0	1
+post	/x.jpg	wsdl&Services=all	json	1		1	1
+OPTIONS	/x.php/info	%7	multipart/mixed	1048576		1	1
+HEAD	/login	a=1	application/x-amf	1048577	1	0	1
+OPTIONS	/files/x.PHP5	a=%zz&services	text/plain	-		0	1
+post	/files/x.PHP5	wc-ajax	x/jsonp	0	1	1	3
+POST	/cgi-bin/	wc-ajax	application/pdf; text/	-	1	1	1
+HEAD	/files/a	a=%zz&services	text/plain	0	1	0	1
+POST	/x.jpg	wc-ajax=x	application/vnd.openxmlformats-officedocument.wordprocessingml.document	-	1	1	1
+OPTIONS	/soap/	a=1&WC-Ajax=	application/octet-stream	1048577		0	1
+DELETE	/x.ph	xwc-ajax=1	application/x-amf	1		0	1
+POST	/uploads/x/y.php	xwc-ajax=1	application/json; x=multipart/form-data	-	1	1	5
+HEAD	/a.PHP		text/xml	1048577	1	0	4
+GET	/a/soaps/		text/json	1048576	1	1	3
+POST	/files/a/b.php.txt		multipart/form-data; boundary=x	-		1	5
+GET	/x.jpg		multipart/form-data; boundary=x	1048576	1	1	5
+PATCH	/wp-content/	%73ervices=x	multipart/mixed	1048577	1	0	1
+post	/wp-json/	a=1	application/x-www-form-urlencoded; charset=UTF-8	300		1	2
+POST	/rest/soap		multipart/form-data; boundary=x	1048577	1	1	5
+PATCH	/graphql		text/json	0	1	1	3
+post	/files	s+ervices	application/zip	-		0	1
+PROPFIND	/uploads/x/y.php	xwc-ajax=1	application/octet-stream	0	1	0	1
+GET	/api/	wsdl&Services=all	text/json	90000000		0	3
+GET	/system/	a=%zz&services	application/x-www-form-urlencoded	1048577		0	2
+OPTIONS	/	s+ervices	text/json	-		0	3
+POST	/x.phtml	xwc-ajax=1	application/zip	0	1	1	1
+post	/x.phtml/y	s+ervices	text/json	90000000	1	1	3
+PATCH	/upload	%73ervices=x	multipart/form-data; boundary=x	300	1	1	5
+POST	/soapy	a=1&WC-Ajax=		1	1	1	1
+POST	/files/x.PHP5		application/soap+xml; action=x	-		1	4

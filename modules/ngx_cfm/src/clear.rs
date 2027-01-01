@@ -141,6 +141,9 @@ const SAY_SECS: u32 = 300;
 unsafe fn pace(r: *mut ngx_http_request_t, ip: &[u8], host: &[u8], now: u64) {
     // SAFETY: as above; the bytes of slices that live through the call
     unsafe {
+        if !matches!(str_of(&(*r).method_name), b"GET" | b"HEAD") {
+            return;
+        }
         let purpose = match var(r, "http_sec_purpose") {
             b"" => var(r, "http_purpose"),
             p => p,

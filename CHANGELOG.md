@@ -25,6 +25,11 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **Requests with a body can go their whole way without the Lua** (NATIVE-FLOW.md, step 5.6), on a host with `whole` in `/etc/cfm-edge/cfm-middle.conf`: forms, logins and uploads, any method; the form that is kept while its visitor solves a challenge and comes
+  back; the limit of logins; the visitor who waits for ClamAV. The site gets the same bytes the same way, and what streams goes on streaming. No host has it unless it is put there, and it needs `on` in `cfm-post.conf`. With the next CFM what
+  cfm-edge would have read, asked the WAF and handed to ClamAV is compared with `cfm.lua` for every request with a body (`body_same`, `body_differ`). **Put `whole` only where this cfm-edge runs**: an older one takes the word for off.
+  A form that it could not keep, should it meet a challenge, is left to `cfm.lua` (`left_no_place`). `CFM_POST_RESUME_ENABLE`, `_MAX_LEN` and `_TTL_SEC` (an hour at the most) count for what it keeps, which needs the next CFM: without that no host's bodies are its own. What goes wrong is
+  counted: `body_lost`, `back_unread`, `unasked`.
 - **A hit of the WAF on a request without a body can be cfm-edge's too** (NATIVE-FLOW.md, step 5.5), on a host with `all` in `/etc/cfm-edge/cfm-middle.conf`: telling the daemon, the refusal, the challenge with its mark, the
   crawler's redirect, without the Lua. No host has it unless it is put there. Where a host is `on`, as all are now, nothing changes: a hit is `cfm.lua`'s, and with the next CFM it is compared with what cfm-edge would have told and
   done (`hit_same`, `hit_differ`). **Put `all` only where this cfm-edge runs**: an older one takes the word for off. What a client was told of lately is one count now, for cfm-edge and the Lua (720 KB of shared memory); an unblock ends it.

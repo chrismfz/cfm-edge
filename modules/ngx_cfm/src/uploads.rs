@@ -57,8 +57,8 @@ use crate::{Module, content_type};
 
 const NONE: c_int = 0;
 const HANDED: c_int = 1;
-const INLINE: c_int = 2;
-const UNREAD: c_int = 3;
+pub const INLINE: c_int = 2;
+pub const UNREAD: c_int = 3;
 const NO_POLICY: c_int = -1;
 const BAD_CALL: c_int = -2;
 const FAILED: c_int = -5;
@@ -163,8 +163,11 @@ fn name() -> String {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // (one that is there is somebody's, and stays)
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    f.write_all(bytes)
+    f.write_all(bytes).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// A panel's account transfer: no verdict holds it up, whatever the site's mode. `path` as nginx routes it (decoded, no
@@ -212,6 +215,22 @@ fn hand_over(dir: &Path, body: Option<&Body>, size: u64, note: &[u8]) -> io::Res
     done
 }
 
+/// What goes with an upload: whose it is, and what the WAF made of its request.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub ip: Vec<u8>,
+    pub waf: Vec<u8>,
+    pub rule: Vec<u8>,
+    pub tag: Vec<u8>,
+}
+
+impl Seen {
+    /// Nothing hit; `partial`: not all of the rules ran.
+    pub fn clean(ip: &[u8], partial: bool) -> Seen {
+        Seen { ip: ip.to_vec(), waf: if partial { b"partial".to_vec() } else { b"none".to_vec() }, ..Seen::default() }
+    }
+}
+
 /// See the module's text.
 ///
 /// # Safety
@@ -228,14 +247,37 @@ pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_in
             return BAD_CALL;
         }
         let input = &*input;
+        let of = |s: Str| s.get().to_vec();
+        let seen = Seen { ip: of(input.ip), waf: of(input.waf), rule: of(input.rule), tag: of(input.tag) };
         let r = (*(r as *mut ngx_http_request_t)).main;
+        crate::hit::compare_upload(r, &seen);
+        hand(r, &seen)
+    }
+}
+
+const FORM: &[u8] = b"multipart/form-data";
+
+/// Might it have a file to scan?
+///
+/// # Safety
+/// `r` is live.
+pub unsafe fn is_form(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe { content_type((*r).headers_in.content_type).windows(FORM.len()).any(|w| w.eq_ignore_ascii_case(FORM)) }
+}
+
+/// The body of `cfm_upload_v1`, for cfm-edge itself too.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+pub unsafe fn hand(r: *mut ngx_http_request_t, seen: &Seen) -> c_int {
+    // SAFETY: as above
+    unsafe {
         let method = (*r).method as u32;
         if method != NGX_HTTP_POST && method != NGX_HTTP_PUT {
             return NONE;
         }
-        const FORM: &[u8] = b"multipart/form-data";
-        let ct = content_type((*r).headers_in.content_type);
-        if !ct.windows(FORM.len()).any(|w| w.eq_ignore_ascii_case(FORM)) {
+        if !is_form(r) {
             return NONE;
         }
         // nginx has it in lower case, without port and last dot; empty: the request names none
@@ -258,30 +300,7 @@ pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_in
             return UNREAD;
         }
         let Some(body) = body(r) else { return NONE };
-        let mut head = Vec::new();
-        let shown = match &body {
-            Body::Memory(b) if after_filename(b).is_none() => return NONE,
-            Body::Memory(b) => &b[..],
-            // One in a file is over nginx's buffer: it goes as it is, a file part may be anywhere in it.
-            Body::File(_, fd) if *fd >= 0 => {
-                head.resize(LABEL_IN, 0);
-                // nginx's own descriptor: it stays open
-                let f = std::mem::ManuallyDrop::new(File::from_raw_fd(*fd));
-                let n = f.read_at(&mut head, 0).unwrap_or(0);
-                &head[..n]
-            }
-            Body::File(..) => &[],
-        };
-        let uri = str_of(&(*r).unparsed_uri);
-        let mut note = Vec::with_capacity(512);
-        json(&mut note, "ip", input.ip.get());
-        json(&mut note, "host", host);
-        json(&mut note, "uri", &uri[..uri.len().min(URI_MAX)]);
-        json(&mut note, "method", str_of(&(*r).method_name));
-        json(&mut note, "filename", label(shown));
-        json(&mut note, "reason", input.tag.get());
-        json(&mut note, "waf", input.waf.get());
-        json(&mut note, "waf_rule_id", input.rule.get());
+        let Some(mut note) = note(r, host, &body, seen) else { return NONE };
         let size = match &body {
             Body::Memory(b) => b.len() as u64,
             Body::File(path, _) => fs::metadata(path).map_or(0, |m| m.len()),
@@ -301,6 +320,117 @@ pub unsafe extern "C" fn cfm_upload_v1(r: *mut c_void, input: *const In) -> c_in
                 FAILED
             }
         }
+    }
+}
+
+/// What is said of an upload, as the beginning of a JSON object. None: there is no file in it.
+///
+/// # Safety
+/// As [`hand`]'s.
+unsafe fn note(r: *mut ngx_http_request_t, host: &[u8], body: &Body, seen: &Seen) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    let shown = match body {
+        Body::Memory(b) => after_filename(b).map(|_| &b[..])?,
+        // One in a file is over nginx's buffer: it goes as it is, a file part may be anywhere in it.
+        Body::File(_, fd) if *fd >= 0 => {
+            head.resize(LABEL_IN, 0);
+            // SAFETY: nginx's own descriptor: it stays open
+            let f = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(*fd) });
+            let n = f.read_at(&mut head, 0).unwrap_or(0);
+            &head[..n]
+        }
+        Body::File(..) => &[],
+    };
+    // SAFETY: as above; the request's own strings
+    let (uri, method) = unsafe { (str_of(&(*r).unparsed_uri), str_of(&(*r).method_name)) };
+    let mut note = Vec::with_capacity(512);
+    json(&mut note, "ip", &seen.ip);
+    json(&mut note, "host", host);
+    json(&mut note, "uri", &uri[..uri.len().min(URI_MAX)]);
+    json(&mut note, "method", method);
+    json(&mut note, "filename", label(shown));
+    json(&mut note, "reason", &seen.tag);
+    json(&mut note, "waf", &seen.waf);
+    json(&mut note, "waf_rule_id", &seen.rule);
+    Some(note)
+}
+
+/// What becomes of an upload of this request's site, if it has one: None, nothing. Some(true): its visitor waits for the scan.
+///
+/// # Safety
+/// `r` is live.
+pub unsafe fn due(r: *mut ngx_http_request_t) -> Option<bool> {
+    // SAFETY: as above
+    unsafe {
+        if !matches!((*r).method as u32, NGX_HTTP_POST | NGX_HTTP_PUT) || !is_form(r) {
+            return None;
+        }
+        here(r)
+    }
+}
+
+/// The same for whatever upload there may be, at this address of this site.
+///
+/// # Safety
+/// As [`due`]'s.
+pub unsafe fn here(r: *mut ngx_http_request_t) -> Option<bool> {
+    // SAFETY: as above
+    unsafe {
+        let set = Module::main_conf(&*r).map(|c| str_of(&c.uploads)).filter(|p| !p.is_empty());
+        let text = read_policy(Path::new(OsStr::from_bytes(set.unwrap_or(POLICY.as_bytes()))))?;
+        match policy(&text, str_of(&(*r).headers_in.server))?.0 {
+            Mode::Off => None,
+            Mode::Scan => Some(false),
+            Mode::Inline => Some(!never_waits(str_of(&(*r).uri))),
+        }
+    }
+}
+
+/// Where a body that is in memory lies for a scan that its visitor waits for; the daemon removes it after that, or sweeps it ten minutes later
+/// (CFM's `cfm_clamav.lua` wrote it there too, and the daemon takes one from nowhere else).
+const PENDING: &str = "/var/lib/cfm/scanner/pending";
+/// The daemon's word on that wait, in the Lua it writes for `cfm_clamav.lua`.
+const WAIT: &str = "/var/lib/cfm/lua/cfm_clamav_config.lua";
+
+/// How long a visitor waits for a scan at the most; None: nobody does.
+pub fn wait() -> Option<u32> {
+    cfm_tables::uploads::wait(&fs::read_to_string(WAIT).unwrap_or_default())
+}
+
+/// A question to the daemon: has this upload something in it?
+pub struct Question {
+    pub text: Vec<u8>,
+    /// a file of ours, which is the daemon's once it was asked
+    pub copied: Option<PathBuf>,
+}
+
+/// Of an upload that [`hand`] said [`INLINE`] of, its body read. None: it has no file, or cannot be shown to the daemon (a line says why, and it counts as lost).
+///
+/// # Safety
+/// As [`hand`]'s.
+pub unsafe fn question(r: *mut ngx_http_request_t, seen: &Seen) -> Option<Question> {
+    // SAFETY: as above
+    unsafe {
+        let body = body(r)?;
+        let mut text = note(r, str_of(&(*r).headers_in.server), &body, seen)?;
+        let (path, copied) = match body {
+            Body::File(path, _) => (path, None),
+            Body::Memory(b) => {
+                let id = crate::flow::var(r, "request_id");
+                let who: String = seen.ip.iter().map(|&c| if c.is_ascii_alphanumeric() { c as char } else { '_' }).collect();
+                let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let path = Path::new(PENDING).join(format!("upload_{ms}_{who}_{}", String::from_utf8_lossy(&id[..id.len().min(8)])));
+                if let Err(e) = write_new(&path, &b) {
+                    ngx_log_error!(NGX_LOG_WARN, (*(*r).connection).log, "ngx_cfm: cfm_uploads: an upload could not be written for its scan: {}", e);
+                    crate::log::upload_lost(true);
+                    return None;
+                }
+                (path.clone(), Some(path))
+            }
+        };
+        json(&mut text, "body_file", path.as_os_str().as_bytes());
+        text.extend_from_slice(if copied.is_some() { b",\"already_copied\":true}" } else { b"}" });
+        Some(Question { text, copied })
     }
 }
 

@@ -526,7 +526,7 @@ second, and at once when the daemon refuses the token. `copies`: 8m (64k to 256m
 
 `cfm_post <size>;` (http block; off without it; 1m to 1g): memory for the POSTs that wait for their visitor to solve a challenge. CFM's Lua says which to keep and
 when to look for one (`src/post.rs` has the calls, `modules/cfm_flow/src/kept.rs` whose they are and what goes when there is no room). A reload with the
-same size keeps what waits. `NATIVE-FLOW.md`, "Step 4".
+same size keeps what waits. How long, how large and whether at all is the node's word (`cfm_post_told_v1`, once in a worker; 90 s without it). `NATIVE-FLOW.md`, "Step 4".
 
 ## `cfm_middle`
 

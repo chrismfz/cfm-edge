@@ -1,7 +1,7 @@
-//! A hit of the WAF on a request without a body (NATIVE-FLOW.md, step 5.5): what CFM's `cfm.lua` does with one. The daemon is told of it, the log has its lines, and
+//! A hit of the WAF (NATIVE-FLOW.md, steps 5.5 and 5.6): what CFM's `cfm.lua` does with one. The daemon is told of it, the log has its lines, and
 //! the request ends as `cfm_flow::middle` says, or goes on. What is told, and how often, is `cfm_waf::told`'s.
 //!
-//! On a host whose `$mode` of `cfm_middle` is `all` cfm-edge does it ([`Doing`], from get.rs). Where a hit is `cfm.lua`'s and the mode is another one, or
+//! On a host whose `$mode` of `cfm_middle` is `all`, or `whole` for a request with a body, cfm-edge does it ([`Doing`], from get.rs). Where a hit is `cfm.lua`'s and the mode is another one, or
 //! the request was left to it, what `cfm.lua` told and did is held against what this would have:
 //!
 //! ```c
@@ -33,6 +33,7 @@ use ngx::ngx_log_error;
 
 use crate::flow::{self, var};
 use crate::shared::str_of;
+use crate::uploads::Seen;
 
 const IP: &[u8] = b"/nginx/ip";
 const OBSERVE: &[u8] = b"/nginx/observe";
@@ -60,8 +61,13 @@ pub extern "C" fn cfm_hit_told_v1(push_secs: u32, redirect: c_int) {
     NODE.set((push_secs > 0).then_some(Node { push_secs, redirect: redirect != 0 }));
 }
 
+/// Does this worker know what the node sets, so that a hit can be done here?
+pub fn knows_node() -> bool {
+    NODE.get().is_some()
+}
+
 /// For the log, as the Lua's `log_sanitize`: what would end a line, or act on a terminal, as `\xNN`.
-fn plain(s: &[u8]) -> String {
+pub fn plain(s: &[u8]) -> String {
     let mut o = Vec::with_capacity(s.len());
     for &c in s.iter().take(LINE_MOST) {
         match c {
@@ -78,6 +84,8 @@ enum Step<'a> {
     Refused(Told<'a>),
     /// a crawler, to the page without what would fill a cart
     Sent,
+    /// a POST that came back from a challenge, and is refused, for it would meet another
+    Again(Told<'a>),
 }
 
 /// A verdict that is to be acted on.
@@ -90,19 +98,25 @@ struct Hit {
 }
 
 impl Hit {
-    /// The one that was just made. None: it is none of these, or nobody here knows what the node sets.
+    /// The one that was just made. None: it is none of these, or nobody here knows what the node sets. `any`: see `waf_judge::held`.
     ///
     /// # Safety
     /// `r` is live, in its worker's thread.
-    unsafe fn of(r: *mut ngx_http_request_t, cleared: bool) -> Option<Hit> {
+    unsafe fn of(r: *mut ngx_http_request_t, cleared: bool, any: bool) -> Option<Hit> {
         // SAFETY: as above
         unsafe {
             let node = NODE.get()?;
-            let (verdict, after) = crate::waf_judge::held(r)?;
+            let (verdict, after) = crate::waf_judge::held(r, any)?;
             let peer = var(r, "realip_remote_addr");
             let proxied = !peer.is_empty() && peer != str_of(&(*(*r).connection).addr_text);
             Some(Hit { verdict, after, cleared, proxied, node })
         }
+    }
+
+    /// None: nothing hit.
+    fn seen(&self, ip: &[u8]) -> Option<Seen> {
+        let t = self.told()?;
+        Some(Seen { ip: ip.to_vec(), waf: t.action.name().as_bytes().to_vec(), rule: t.by.id.to_string().into_bytes(), tag: t.by.reason.clone() })
     }
 
     fn told(&self) -> Option<Told<'_>> {
@@ -126,9 +140,11 @@ impl Hit {
         })
     }
 
-    fn steps(&self) -> Vec<Step<'_>> {
+    /// `back`: the POST came back from a challenge; then, is it the login that passes?
+    fn steps(&self, back: Option<bool>) -> Vec<Step<'_>> {
         let (Some(t), Some(h)) = (self.told(), self.is()) else { return Vec::new() };
-        match (h.act, t.burst()) {
+        match (h.act, t.burst().filter(|_| back != Some(true))) {
+            (WafAct::Challenge, _) if back.is_some() => vec![Step::Again(t)],
             (_, Some(b)) => vec![Step::Push(b), Step::Refused(b)],
             (WafAct::Block, _) if h.own => vec![Step::Push(t)],
             (WafAct::Block, _) => vec![Step::Refused(t), Step::Push(t)],
@@ -174,6 +190,8 @@ pub struct Doing {
     at: usize,
     /// the daemon heard of the step that it is at, or will not
     pushed: bool,
+    /// as in `Hit::steps`
+    back: Option<bool>,
 }
 
 impl Doing {
@@ -181,26 +199,32 @@ impl Doing {
     ///
     /// # Safety
     /// As [`Hit::of`]'s.
-    pub unsafe fn of(r: *mut ngx_http_request_t, cleared: bool) -> Option<Doing> {
+    pub unsafe fn of(r: *mut ngx_http_request_t, cleared: bool, back: bool, any: bool) -> Option<Doing> {
         // SAFETY: as above
-        Some(Doing { hit: unsafe { Hit::of(r, cleared) }?, at: 0, pushed: false })
+        Some(Doing { hit: unsafe { Hit::of(r, cleared, any) }?, at: 0, pushed: false, back: back.then_some(false) })
+    }
+
+    /// The login that came back is the one that passes.
+    pub fn spare(&mut self) {
+        self.back = Some(true);
+    }
+
+    /// What goes with an upload, of whom.
+    pub fn seen(&self, ip: &[u8]) -> Option<Seen> {
+        self.hit.seen(ip)
     }
 
     pub fn waf(&self) -> Waf {
         self.hit.is().map_or(Waf::Clean, Waf::Hit)
     }
 
-    /// Is there a connection for what it has to tell? A client without the daemon's mark would be let off with less at the challenge.
-    pub fn room(&self) -> bool {
+    /// What it has to tell the daemon, for `ask::hold_told`: a mark, and how much. A client without the mark would be let off with less at the challenge.
+    pub fn tells(&self) -> (bool, usize) {
         match self.hit.is().map(|h| h.act) {
-            None => true,
-            Some(WafAct::Challenge) => crate::ask::can_mark(),
-            Some(_) => crate::ask::can_tell(2),
+            None => (false, 0),
+            Some(WafAct::Challenge) if self.back.is_none() => (true, 1),
+            Some(_) => (false, 2),
         }
-    }
-
-    pub fn done(&self) -> bool {
-        self.at == usize::MAX
     }
 
     /// Where the crawler goes.
@@ -212,7 +236,28 @@ impl Doing {
         without_cart(unsafe { str_of(&(*r).unparsed_uri) })
     }
 
-    /// Goes on as far as it can. Some: the id of what the request waits for (`ask::tell_first`), and then it is called again. That the daemon did not
+    /// What the log has of it before anything is done: first, once. After this the request is not `cfm.lua`'s any more.
+    ///
+    /// # Safety
+    /// As [`Hit::of`]'s.
+    pub unsafe fn begin(&self, r: *mut ngx_http_request_t) {
+        // SAFETY: as above
+        unsafe {
+            let addr = str_of(&*(&raw const (*(*r).connection).addr_text));
+            flow::hit(flow::HIT_DONE);
+            for (id, text) in &self.hit.verdict.evidence {
+                evidence(r, *id, text);
+            }
+            if let Some((t, from)) = self.hit.told().and_then(|t| Some((t, t.from?))) {
+                ngx_log_error!(
+                    NGX_LOG_INFO, (*(*r).connection).log, "[cfm] waf_post_clearance_convert ip={} reason={} from={} to={}",
+                    plain(addr), plain(&t.by.reason), from.name(), t.action.name()
+                );
+            }
+        }
+    }
+
+    /// Goes on as far as it can, after [`Self::begin`]. Some: the id of what the request waits for (`ask::tell_first`), and then it is called again. That the daemon did not
     /// hear it is the caller's to count.
     ///
     /// # Safety
@@ -222,19 +267,7 @@ impl Doing {
         unsafe {
             let log = (*(*r).connection).log;
             let (addr, host) = (str_of(&*(&raw const (*(*r).connection).addr_text)), var(r, "host"));
-            if self.at == 0 && !self.pushed {
-                flow::hit(flow::HIT_DONE);
-                for (id, text) in &self.hit.verdict.evidence {
-                    evidence(r, *id, text);
-                }
-                if let Some((t, from)) = self.hit.told().and_then(|t| Some((t, t.from?))) {
-                    ngx_log_error!(
-                        NGX_LOG_INFO, log, "[cfm] waf_post_clearance_convert ip={} reason={} from={} to={}",
-                        plain(addr), plain(&t.by.reason), from.name(), t.action.name()
-                    );
-                }
-            }
-            let steps = self.hit.steps();
+            let steps = self.hit.steps(self.back);
             let sent = self.hit.told().map_or(0, |t| t.by.id);
             while let Some(step) = steps.get(self.at) {
                 match step {
@@ -275,6 +308,11 @@ impl Doing {
                             );
                         }
                         if !crate::ask::tell(OBSERVE, &t.refused(&who(r, &[], b""), 403)) {
+                            flow::hit(flow::HIT_UNTOLD);
+                        }
+                    }
+                    Step::Again(t) => {
+                        if !crate::ask::tell(OBSERVE, &t.refused_again(&who(r, &[], b""), 403)) {
                             flow::hit(flow::HIT_UNTOLD);
                         }
                     }
@@ -319,6 +357,38 @@ unsafe fn evidence(r: *mut ngx_http_request_t, rule: u32, text: &[u8]) {
     }
 }
 
+/// `cfm.lua` hands over an upload, right after the verdict: as it would have been here? (NATIVE-FLOW.md, step 5.6 a)
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+pub unsafe fn compare_upload(r: *mut ngx_http_request_t, seen: &Seen) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: as above
+        unsafe {
+            let Some(text) = crate::middle::noted(r).filter(|_| crate::uploads::is_form(r)) else { return };
+            let Some(l) = middle::learnt(text).filter(|l| !l.known.back) else { return };
+            // (it had its body read after that, or there is something that only the Lua knows)
+            let Some(hit) = l.cleared().and_then(|c| Hit::of(r, c, false)) else { return };
+            let ip = str_of(&*(&raw const (*(*r).connection).addr_text));
+            let ours = match hit.seen(ip) {
+                Some(s) => s,
+                None => match crate::verdict::before(r) {
+                    Ok(crate::verdict::Before::Runs(runs)) => Seen::clean(ip, runs.partial()),
+                    _ => return,
+                },
+            };
+            let differ = [
+                ("scan.ip", ours.ip == seen.ip),
+                ("scan.waf", ours.waf == seen.waf),
+                ("scan.rule", ours.rule == seen.rule),
+                ("scan.tag", ours.tag == seen.tag),
+            ];
+            let names: Vec<&str> = differ.iter().filter(|(_, same)| !same).map(|(n, _)| *n).collect();
+            crate::body::compared(r, &names);
+        }
+    }));
+}
+
 /// A hit that `cfm.lua` has, next to what it would have been here.
 struct Compared {
     hit: Hit,
@@ -361,7 +431,7 @@ pub unsafe extern "C" fn cfm_hit_hold_v1(r: *mut c_void) -> c_int {
     // SAFETY: as above
     let held = catch_unwind(AssertUnwindSafe(|| unsafe {
         let text = crate::middle::noted(r)?;
-        if r != (*r).main || crate::get::body(r) || !var(r, "arg_cfm_rt").is_empty() {
+        if r != (*r).main || !var(r, "arg_cfm_rt").is_empty() {
             return None;
         }
         let ip = address(str_of(&(*(*r).connection).addr_text))?;
@@ -369,7 +439,7 @@ pub unsafe extern "C" fn cfm_hit_hold_v1(r: *mut c_void) -> c_int {
         if crate::node::held()?.tests(ip) || compared(r).is_some() {
             return None;
         }
-        let hit = Hit::of(r, middle::learnt(text)?.cleared()?)?;
+        let hit = Hit::of(r, middle::learnt(text)?.cleared()?, false)?;
         hit.is()?;
         let c = ngx_pool_cleanup_add((*r).pool, 0);
         if c.is_null() {
@@ -403,7 +473,7 @@ pub unsafe extern "C" fn cfm_hit_said_v1(r: *mut c_void, what: c_int, text: *con
             Some(l) => names.extend(l.into_iter().map(|n| format!("{of}.{n}"))),
             None => names.push(of.into()),
         };
-        let steps = c.hit.steps();
+        let steps = c.hit.steps(None);
         match (what, steps.get(c.at)) {
             (1, Some(Step::Push(t))) => {
                 if !text.is_empty() {
@@ -441,7 +511,9 @@ pub unsafe fn ended(r: *mut ngx_http_request_t, text: &[u8], (action, up, status
         let Some(mut l) = middle::learnt(text) else { return };
         let Some(hit) = c.hit.is() else { return };
         let mut names = core::mem::take(&mut c.differ);
-        if c.at != c.hit.steps().len() {
+        // (an upload that ClamAV finds something in is refused before the daemon hears of the hit)
+        let steps = if l.known.infected == Some(true) { 0 } else { c.hit.steps(None).len() };
+        if c.at != steps {
             names.push("steps".into());
         }
         l.known.waf = Some(Waf::Hit(hit));

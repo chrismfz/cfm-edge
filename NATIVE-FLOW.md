@@ -206,7 +206,7 @@ compared, then on by host:
 | 5.3 | **The comparison**: `cfm.lua` says at its end what it knew and where the request went, and cfm-edge whether it would have gone there | *built* |
 | 5.4 | **A request without a body**, from the first step to the last, by cfm-edge: the cookie, the deny, the question, the pages that are kept. One with a hit of the WAF is `cfm.lua`'s at first | *built, off* |
 | 5.5 | **The WAF's hits** on such a request: telling the daemon, the crawler's redirect, the login limit, the challenge and its mark | *built, off; compared* |
-| 5.6 | **A body**: reading it, the login limit, keeping a form (step 4), an upload that its visitor waits for | |
+| 5.6 | **A body**: reading it, the login limit, keeping a form (step 4), an upload that its visitor waits for | *built, off; compared* |
 | 5.7 | **More questions than connections**: a queue in place of `full`; `cfm.lua` asks them now | |
 
 **5.1.** `next()` begins at the front each time and needs no state but what is known, so the caller can wait in between. Nothing is asked that the end does not need.
@@ -281,6 +281,88 @@ would take all sites of a node down.
 **But for a request that was already to be refused** (2027-01-01, with step 5.5; *not* part of the decision above, which speaks of letting requests pass: the operator can object, and then `guarded` in get.rs is the one place).
 Where the fault comes after it is known that the WAF refuses this request (a block, or a cleared client's login limit), or that an armed deny or the daemon does, it is refused all the same, as `middle::refused` says: 403, counted in `get_failed` and `get_failed_refused`, the same alarm.
 What was not done by then is not made up for: the daemon may not have been told of it. A challenge that was known passes, as anything else does. `tests/t/cfm_hit.t` TEST 13 has the fault, in the ASan build alone: its module has a cargo feature, `faults`, that the package's `%check` refuses in any other.
+
+**5.6.** Requests with a body, and those that are no GET or HEAD, where the host's mode is `whole` (`"~." whole;` in `cfm-middle.conf`). A word of its own: `on` and `all` are for what has no body, and a deploy must
+not turn this on. The words are steps: `whole` has all of `all`, `all` all of `on`. **A cfm-edge from before it takes the word for off**, as with `all`.
+
+What `cfm.lua` does with such a request, read and measured (65,000 in three hours on 8 nodes next to 840,000 GETs; 2 of them POSTs that came back from a challenge):
+
+| | `cfm.lua` | here |
+|---|---|---|
+| **Is the body read** | `waf_should_read_body_or_soap`: a POST to a path of a list (`/wp-admin/`, `*.php`, `/api/` …) always; any other by its type, its length (1 MB at the most) and whether the location holds bodies back anyway (`$cfm_body_buffered`); a PUT or PATCH by type and length; any other method with a length, the same. One that is not read goes on as a stream | `cfm_flow::body::read`, the same answer for the same words: CFM's own Lua writes `tests/body_cfm.tsv` |
+| **Reading it** | `ngx.req.read_body()`: nginx's own, into memory up to `client_body_buffer_size`, else a file; `Expect: 100-continue`, 408, 413, 400 are nginx's | the same call with the same three bits (`request.c`), so the site gets the same bytes the same way. While the client sends, no handler runs |
+| **The WAF** | the first 32 KB, `$cfm_waf_hits` and `$cfm_body_facts` (written while the body is read), the budget by its type | the same engine call; the budgets a worker's Lua tells at its first request (`cfm_waf_budgets_v1`) |
+| **An upload** | `cfm_upload_v1` hands it over and nobody waits; on a site in inline mode the Lua asks `/nginx/upload/scan` and the visitor waits 3 s at the most; no answer: it passes | the same function; the question goes over `cfm_ask`'s connections, 64 of a worker's 512 at the most |
+| **The login limit** | rule 501 for a client who has solved a challenge: 403; the one login that came back from the challenge passes, once in its window (`abrs\|`) | the same, and that "once" is one count for both sides (`cfm_waf_spare_v1`) |
+| **A challenge** | the POST is kept (`cfm_post`, step 4), 303 to the challenge with its token; what is no form, longer than 512 KB or without room gets the challenge's page | `post.rs` without the Lua |
+| **It comes back** (`cfm_rt=n…`) | the request becomes the POST again, and begins at the clearance; challenged once more it is refused (`block_replayed`) | the same, in the same handler |
+
+In doses, each of use alone:
+
+| | What |
+|---|---|
+| a | **The comparison** (`on`, `all` and `compare`; whatever `cfm.lua` still does): at the engine's call for a request with a body cfm-edge makes the whole question itself and holds it against the Lua's, the fact that a body was read among it; what an upload is handed over as; what is told of a hit (5.5 d) for requests with a body too; the end (5.3) has them already. `body_same`, `body_differ`, and a line with the names of what differs. The engine is asked once, so this costs the making of a question |
+| b | **Doing it** (`get.rs`): what can be known without the body is known before it is read, so a request that is left to `cfm.lua` is left untouched as a rule. One that is left later has its body read, which `cfm.lua` finds |
+| c | **The forms**: kept, and put back |
+| d | **The wait for ClamAV** |
+
+**Nothing twice.** What counts, tells or writes (the verdict counts logins) comes after the last thing that takes the client's time: an upload that is to be scanned is read before the verdict, also where the WAF gets none of it (`cfm.lua` reads that one after it, so an upload that is
+refused for its address is read to its end here). Before the verdict the request takes a place for its question to the daemon (`ask::hold`) and, where its visitor will wait for ClamAV, one for the scan; with the verdict it takes what its hit has to tell the daemon, a mark above all.
+What is held nobody else gets: not the Lua's own questions, not what the daemon is told. Without them the request is `cfm.lua`'s (`left_busy`). From the verdict on it is never left to `cfm.lua`.
+
+**Who comes back for a form has its places before it is the POST again.** The GET may take its time to end (HTTP/2, HTTP/3), and a GET it still is: without its places it is `cfm.lua`'s, and the form stays kept until that puts it back. So no form whose visitor has not solved the challenge passes because cfm-edge's
+connections are taken.
+
+**What can change while a request waits** is looked at where `cfm.lua` looks. "Head": before the body; for who comes back for a form all of it once more when its GET has ended, as `cfm.lua`, which reads that first.
+
+| What | `cfm.lua` | Here |
+|---|---|---|
+| bans, a user agent's rule, a fingerprint's policy and floor, lockdown | head, and not again for who comes back | the same (`cfm_flow front`) |
+| the clearance, and whether it was taken back | head | head; a cookie that is good there is made anew at the end, by both |
+| `FP_POLICY`, the WAF test addresses, the forced challenge, the site's own pages | head (the tests again at the deny) | head; a test address is `cfm.lua`'s |
+| is the WAF on, the site's excludes, the number of header lines | head | head |
+| how the forms are kept | at the challenge | at the challenge |
+| the WAF's rules, its settings, the count of logins | after the body | after the body |
+| the uploads' policy, how long a visitor waits | after the verdict | before it (whether to read, a place) and after it |
+| **an armed deny** | after the body, the WAF, the scan and the mark | the same; at the head too, where the daemon would have to be asked about one who is cleared (`left_deny`). Where that comes up only later, the daemon is asked here, and no answer of it that was kept will do; it is the whole question (`/nginx/decision`), of which only the deny counts |
+| the daemon's decision, a throttle, the page cache | last | last |
+
+**Nginx can end the reading of a body itself** (too long, not as it has to be). With an `error_page` that leads on to a location, the request there is a new one, as where the body was refused before it was read.
+
+**No form is lost that `cfm.lua` would keep.** Where `cfm_post` could not keep this one, should it meet a challenge, the request is `cfm.lua`'s before anything is done (`left_no_place`): its type comes twice, its address is a whole URL without a path, it is longer than 512 KB where the node lets it be
+(`CFM_POST_RESUME_MAX_LEN`), or there is no room for it. One that the WAF challenges is kept first, before its hit is told, and anew once its visitor has waited for ClamAV or the daemon: for its whole time, wherever others took its room meanwhile. What the node sets is honoured: whether a form is kept at all, the longest, and for how long (an hour at the most), also for a form that `cfm.lua` gives cfm-edge to keep.
+
+**What stays `cfm.lua`'s**: those; a form that it kept itself (a token without the `n`, `left_form`); every body of a host whose `$cfm_post_mode` is not `on` (`left_body`); a worker that was not told the budgets or the settings of the forms yet (`left_waf_settings`: an older CFM, or its first request); one
+more visitor than may wait for a scan, or no connection for the question (`left_busy`); and what 5.5 leaves.
+
+**What can still go wrong**, each counted, said once a minute in the error log, and a warning of `edge_health`:
+
+- `body_lost`: a challenged form that is not kept after all and has to be filled in again. Between the look whether it fits and the keeping others may have taken the room (by the daemon's word it can be 300 ms and a scan later; a long one may not find room a second time after a scan), or there was no randomness or memory for it. (One whose body nginx had to put in a file is kept by neither side, and not counted here. A form that
+  waits can also be pushed out by newer ones, `pushed_out` in `edge_health` `native-post`, or come back too late: as with `cfm.lua`.)
+- `back_unread`: a form that came back, once it is a POST again, is nobody else's. All that could leave it is asked before; where the engine then has no verdict, a rule fell over or the rules on its body say nothing, it passes on what is known, as with `cfm.lua`.
+- `unasked`: a request passed without the daemon's word. It had its place, but nginx itself had no connection or no memory for the question. It passes, as where the daemon does not answer [decided 2026-12-31].
+
+**The client is gone**: while it sends, nginx ends the request (400, 408) as it did. While ClamAV or the daemon is waited for, what came whole is delivered all the same, as by `cfm.lua`: an order is an order. It waits no longer than any other (the daemon's `timeout`, `CLAM_INLINE_TIMEOUT`, and a
+second). A GET ends at once. **A fault of ours** passes, as in 5.4, but for a request that the WAF has refused already; where the verdict itself fails, `cfm.lua` has the request, its body read.
+
+Not the same as `cfm.lua`, and accepted:
+
+- The wait for ClamAV is `CLAM_INLINE_TIMEOUT` all told; the Lua's was so long for each of connecting, sending and the answer. The name of the file in that question is read as for all other uploads: the first in quotes of either kind.
+- A small upload whose visitor waits is written to `/var/lib/cfm/scanner/pending`, where the daemon takes it from; the path is in the binary, as the policy's.
+
+**What the comparison does not cover**, so that a day without a difference says nothing of it:
+
+- a form that came back: cfm-edge compares neither the question nor the hit of it (the keeping and giving back has its own count, `native-post`);
+- the wait for ClamAV: what is asked and what follows from the answer. Only what an upload is handed over as is compared;
+- what a cleared client is told and counted by: the cookie made anew, its sign of life, `cfm_pcw`;
+- the node's switches and settings themselves (`cfm_node`, the forms'): each side reads its own;
+- time: a body that comes slowly, clients that leave, workers that reload.
+
+**Before `whole` is used anywhere**: a day of `body_same` on all nodes with no `body_differ`, no `hit_differ` and no `middle_differ`. Then a site of ours, by hand, in a browser and by `curl`, each once without and once with a solved challenge, and the site's own log next to it: a contact form; a login, a wrong
+password, and so many that the limit comes; a shop's order to its end, paid and not; a media upload, small and of some MB, several at once; a form that meets a challenge and comes back; the same filled in on a phone; an upload with the EICAR file on a site in inline mode, and with the daemon stopped; a script's JSON and
+an app that sends PUT, DELETE or chunked bodies; a backup plugin's large upload. Then one node for a day, `edge_health` `native-flow` and the sites' 4xx and 5xx next to the day before.
+
+Tests: `tests/t/cfm_whole.t`, `tests/cfm-conf.sh` "with a body" (CFM's real configuration, rules and Lua by three hosts: each answer, each line in both logs, all that the daemon and ClamAV hear, every header and the sum of the body that the site gets), `make fuzz-flow`. What it costs: BENCHMARKS.md.
 
 ## Step 6: around it
 

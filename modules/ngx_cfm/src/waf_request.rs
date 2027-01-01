@@ -117,10 +117,10 @@ pub struct In {
 }
 
 impl In {
-    /// A request without a body, as [`crate::verdict`] reads it: how many header lines, was a length missing, how far the engine
-    /// reads and what of a body is read; its client, who connected, is the client a trusted proxy's address.
+    /// A request as [`crate::verdict`] reads it: how many header lines, was a length missing of a body that was not read, how far the engine
+    /// reads and what of a body is read; its client, who connected, is the client a trusted proxy's address; what was read of its body, and its facts.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn without_body(
+    pub(crate) fn of(
         method: &ngx::ffi::ngx_str_t,
         uri: &[u8],
         raw_uri: &[u8],
@@ -129,6 +129,7 @@ impl In {
         cookie: &[u8],
         (max_headers, no_length, body_budget, body_read): (u32, bool, usize, usize),
         (client, peer, proxy): (&[u8], &[u8], bool),
+        (body, facts): (&[u8], Option<&[u8]>),
     ) -> In {
         In {
             size: size_of::<In>() as u32,
@@ -139,17 +140,47 @@ impl In {
             query: Str::of(query),
             host: Str::of(host),
             cookie: Str::of(cookie),
-            body: Str::of(b""),
+            body: Str::of(body),
             body_budget,
             body_flags: if no_length { BODY_UNMEASURED } else { 0 },
             reserved: 0,
             body_read,
             client: Str::of(client),
             peer: Str::of(peer),
-            facts: Str::none(),
+            facts: facts.map_or(Str::none(), Str::of),
             client_flags: if proxy { CLIENT_PROXY } else { 0 },
             reserved2: 0,
         }
+    }
+
+    /// What is not the same in another's.
+    ///
+    /// # Safety
+    /// Both are [`In::whole`], and point to their bytes.
+    pub(crate) unsafe fn differ(&self, o: &In) -> Vec<&'static str> {
+        // SAFETY: as above
+        let same = |a: Str, b: Str| unsafe { a.get() == b.get() };
+        [
+            ("headers", self.max_headers == o.max_headers),
+            ("method", same(self.method, o.method)),
+            ("uri", same(self.uri, o.uri)),
+            ("raw_uri", same(self.raw_uri, o.raw_uri)),
+            ("query", same(self.query, o.query)),
+            ("host", same(self.host, o.host)),
+            ("cookie", same(self.cookie, o.cookie)),
+            ("body", same(self.body, o.body)),
+            ("budget", self.body_budget == o.body_budget),
+            ("flags", self.body_flags == o.body_flags),
+            ("cut", self.body_read == o.body_read),
+            ("client", same(self.client, o.client)),
+            ("peer", same(self.peer, o.peer)),
+            ("facts", same(self.facts, o.facts)),
+            ("proxy", self.client_flags == o.client_flags),
+        ]
+        .into_iter()
+        .filter(|(_, same)| !same)
+        .map(|(name, _)| name)
+        .collect()
     }
 
     /// The caller's struct has every field that this engine knows.
