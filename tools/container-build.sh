@@ -96,10 +96,16 @@ installed=""
 logs=""
 # shellcheck disable=SC2329  # the trap calls it
 cleanup() {
-    local n
+    local n f
+    trap '' INT TERM   # a second Ctrl-C would leave a container running
+    # what the tests that did not end have said: which check hangs
+    for f in ${logs:+"$logs"/*}; do [ ! -f "$f" ] || { echo "==> cut off: ${f##*/[0-9]-}"; cat "$f"; }; done
     # shellcheck disable=SC2046  # one word per job
     kill $(jobs -rp) 2>/dev/null || true
-    for n in "$name" "$name-smoke" "$name-cfm-conf" "$name-panel-conf"; do "$ENGINE" rm -f "$n" >/dev/null 2>&1 || true; done
+    for n in "$name" "$name-smoke" "$name-cfm-conf" "$name-panel-conf"; do
+        "$ENGINE" kill "$n" >/dev/null 2>&1 || true   # at once: podman's rm -f waits 10 s first
+        "$ENGINE" rm -f "$n" >/dev/null 2>&1 || true
+    done
     [ -z "$installed" ] || "$ENGINE" rmi -f "$installed" >/dev/null 2>&1 || true
     [ -z "$logs" ] || rm -rf "$logs"
 }
@@ -161,16 +167,20 @@ if [ "$MODE" = build ]; then
             echo "==> builder image: $in"
         else
             echo "==> builder image: making $in (the next builds of this week use it)"
-            # Not args: what -e sets stays in the image (a BUILD_STAMP would
-            # be the next build's).
-            run --network host "${ca[@]}" -e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}" \
-                -v "${REPO_DIR}:/src:ro${Z}" "$IMAGE" bash -c "$prologue$needs$toolchain"
-            "$ENGINE" commit "$name" "$in" >/dev/null
-            "$ENGINE" rm "$name" >/dev/null
-            # the earlier weeks'
+            # the earlier weeks' first, for their room (one that a build
+            # still uses is refused)
             for old in $("$ENGINE" images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost/cfm-edge-builder:el' || true); do
                 case "$old" in *"-$week-"*) ;; *) "$ENGINE" rmi "$old" >/dev/null 2>&1 || true ;; esac
             done
+            # Not args: what -e sets stays in the image (a BUILD_STAMP would
+            # be the next build's). A proxy's address does stay, where EDGE_CA
+            # is set: the image is this host's alone.
+            run --network host "${ca[@]}" -e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}" \
+                -v "${REPO_DIR}:/src:ro${Z}" "$IMAGE" bash -c "$prologue$needs$toolchain"
+            # another build may have made it meanwhile: a second one under the
+            # same name would leave the first without any, for good
+            "$ENGINE" image inspect "$in" >/dev/null 2>&1 || "$ENGINE" commit "$name" "$in" >/dev/null
+            "$ENGINE" rm "$name" >/dev/null
         fi
         first='export RUST_PREBUILT=/opt/cfm-edge-rust'
     fi
@@ -292,12 +302,13 @@ if [ "${#side[@]}" -gt 1 ]; then
     logs="$(mktemp -d)"
     pids=()
     for i in "${!side[@]}"; do
-        ( name="$name-${side[$i]}"; one "${side[$i]}" ) >"$logs/$i" 2>&1 &
+        ( name="$name-${side[$i]}"; one "${side[$i]}" ) >"$logs/$i-${side[$i]}" 2>&1 &
         pids+=("$!")
     done
     for i in "${!side[@]}"; do
         wait "${pids[$i]}" || rc=1
-        cat "$logs/$i"
+        cat "$logs/$i-${side[$i]}"
+        rm "$logs/$i-${side[$i]}"
     done
 else
     alone=(${side[@]+"${side[@]}"} ${alone[@]+"${alone[@]}"})

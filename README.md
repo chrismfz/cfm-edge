@@ -111,7 +111,8 @@ and verifies sources and drives those containers:
 - `rpm2cpio`, `cpio` and `dpkg-deb` for `make deb` (EL: `dnf install cpio
   dpkg`, dpkg from EPEL).
 - Optional: `ssh` + `rsync` and a key for repo.nixpal.com (`make sync`).
-- About 5 GB of disk for images and the build tree.
+- About 12 GB of free disk: some 5 GB stay (the images and the build tree), the
+  rest is used while the week's builder image is made.
 
 On a new VM, `make doctor` checks all of this and names what is missing.
 
