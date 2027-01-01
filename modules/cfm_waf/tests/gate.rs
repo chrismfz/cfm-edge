@@ -49,9 +49,9 @@ const QUERY: [&str; 26] = [
 const BODY: [&str; 7] = [
     "b64_injection", "xxe", "java_text", "java_body", "control_query", "control_body", "request_line",
 ];
-const TEXTS: [&str; 14] = [
+const TEXTS: [&str; 15] = [
     "scan_query", "scan_query_nodata", "scan_query_plus", "scan_args", "scan_args_wide", "scan_args_all", "scan_body", "scan_all",
-    "scan_post", "scan_marks", "sql_query", "sql_query_ws", "sql_post", "sql_post_ws",
+    "scan_post", "scan_marks", "sql_query", "sql_query_ws", "sql_post", "sql_post_ws", "sql_fields",
 ];
 /// What stands around their strings.
 const NEAR: [&str; 86] = [

@@ -31,6 +31,7 @@ fn set() -> &'static cfm_waf::RuleSet {
             include_str!("../../tests/fixtures/rule-10050.json"),
             include_str!("../../tests/fixtures/rule-452.json"),
             include_str!("../../tests/fixtures/rule-453.json"),
+            include_str!("../../tests/fixtures/rule-454.json"),
             include_str!("../../tests/fixtures/rule-340.json"),
             include_str!("../../tests/fixtures/rule-341.json"),
             include_str!("../../tests/fixtures/rule-103.json"),

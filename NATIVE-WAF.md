@@ -1820,6 +1820,17 @@ of the file.
 every other rule its answer. Where it is spent, the rules that still had to ask say nothing (`nr=`), which rule 614 makes a hit of once one of them acts. The other rules' went from 20 to 21 M
 (`tests/heads.rs`, `the_budget`: the dearest request made against them needs 16.9 M).
 
+### Engine 25
+
+**`sql_fields`: every field alone, without SQL's comments** (`sql_fields` in `src/texts.rs`, `tests/sql_fields.rs`), for CFM's rule 454. The path, each name, value and file name as PHP decodes it, of the query and of a POSTed
+form, multipart or JSON body (one of another type in pieces), and the strings of a value that is JSON; a `&` between them. Each as it was sent, and read in the ways that a server may read its comments: as a blank, as nothing, an executable
+one run or skipped, a `#` as one too. A rule asks only whether a shape is anywhere. All that is held of a body is read, whatever `body_budget` says. It is empty where nothing opens a comment.
+
+**A solved challenge lets go only what it is for** (`Judge::cleared`). A challenge of high risk refuses a client who has solved one; behind the headline of a rule that lets such a client go it was let go with it. It refuses there too
+now, but for one that the site itself set to a challenge. `tests/judge.rs` (`since`) says where that differs from the Lua that the judge replaced.
+
+The request's budget went from 21 to 24 M; the dearest request made against the rules needs 18.9 M (`tests/heads.rs`, `the_budget`).
+
 ## What other WAFs have, and what we take (2026-12-21)
 
 The comparison covers ModSecurity v3, Coraza and OWASP CRS v4

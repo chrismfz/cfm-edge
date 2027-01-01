@@ -596,6 +596,30 @@ fn every_known() -> Vec<One> {
     all
 }
 
+/// What the Lua said, but for a client who has solved a challenge: since engine 25 a challenge of high risk behind a headline
+/// that is let go refuses, which the Lua let go with it. The first that bans, or the first.
+fn since(lua: &str, judge: &Judge) -> String {
+    let mut parts: Vec<String> = lua.split('\u{2}').map(String::from).collect();
+    let from = parts.iter().position(|p| p.starts_with("cleared ")).unwrap();
+    if !parts[0].split(' ').nth(1).is_some_and(|a| a.starts_with("challenge")) {
+        return lua.into();
+    }
+    let hits: Vec<(u32, String)> = parts[1..from].iter().filter_map(|h| {
+        let [id, action, _, reason] = h.splitn(4, ' ').collect::<Vec<_>>()[..] else { panic!("{h}") };
+        (action.starts_with("challenge") && high_risk(reason.as_bytes())).then(|| (id.parse().unwrap(), reason.into()))
+    }).collect();
+    let Some((id, reason)) = hits.iter().find(|h| !judge.held(h.0)).or(hits.first()) else {
+        return lua.into();
+    };
+    // (the second of the four has high risk only logged)
+    for i in [from, from + 2, from + 3] {
+        if parts[i].split(' ').nth(2) == Some("logonly") {
+            parts[i] = format!("cleared {id} block true {reason}");
+        }
+    }
+    parts.join("\u{2}")
+}
+
 /// The cases the two differ on, in batches: a million lines are not kept at once.
 fn differ(cfm: &str, node: &(&str, Node), judges: &[Judge], pages: &[Page], cases: impl Iterator<Item = Asks>) -> (usize, Vec<Vec<String>>) {
     let mut cases = cases.filter(comparable(cfm)).peekable();
@@ -606,7 +630,7 @@ fn differ(cfm: &str, node: &(&str, Node), judges: &[Judge], pages: &[Page], case
         let lua = ask(cfm, node.0, pages, &batch);
         for (judge, bad) in judges.iter().zip(&mut all) {
             for (c, want) in batch.iter().zip(&lua) {
-                let got = c.judged(judge, &node.1, &pages[c.page]);
+                let (got, want) = (c.judged(judge, &node.1, &pages[c.page]), &since(want, judge));
                 if got != *want {
                     bad.push(format!("{:?}\n{}\n   lua   {}\n   judge {}", pages[c.page], c.lua(), show(want), show(&got)));
                 }
@@ -1281,6 +1305,7 @@ fn a_site_of_its_own() {
         rule(104, "block", "WAF_SECRET_FILE", ""),
         rule(301, "block", "WAF_SQLI", ""),
         rule(302, "challenge_v2", "WAF_XSS", r#", "modes": {"SURE": "block", "SOFT": "logonly"}"#),
+        rule(321, "challenge_v2", "WAF_RCE", r#", "hold": true"#),
         rule(322, "challenge_v2", "WAF_RCE", ""),
         rule(323, "challenge_v2", "WAF_RCE", ""),
         rule(329, "block", "WAF_PHP_OBJECT", ""),
@@ -1323,11 +1348,17 @@ fn a_site_of_its_own() {
     // a challenge of the site's is over once it is solved, of a family of high risk too
     assert_eq!(ask(&[(322, "X")], &[]), "322:challenge_v2 | 322, then 322:block");
     assert_eq!(ask(&[(322, "X")], &[(322, ChallengeV2)]), "322:challenge_v2<challenge_v2 | 322, then 322:logonly");
-    assert_eq!(ask(&[(302, "X"), (322, "X")], &[(302, ChallengeClick)]), "302:challenge_click<challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    assert_eq!(ask(&[(302, "X"), (322, "X")], &[(302, ChallengeClick)]), "302:challenge_click<challenge_v2 322:challenge_v2 | 302, then 322:block");
     // the mode it has already changes nothing for who solved a challenge
     let two = [(302, "X"), (322, "X")];
-    assert_eq!(ask(&two, &[]), "302:challenge_v2 322:challenge_v2 | 302, then 302:logonly");
-    assert_eq!(ask(&two, &[(302, ChallengeV2)]), "302:challenge_v2<challenge_v2 322:challenge_v2 | 302, then 302:logonly");
+    assert_eq!(ask(&two, &[]), "302:challenge_v2 322:challenge_v2 | 302, then 322:block");
+    assert_eq!(ask(&two, &[(302, ChallengeV2)]), "302:challenge_v2<challenge_v2 322:challenge_v2 | 302, then 322:block");
+    // the one of high risk behind it is the site's to let go
+    assert_eq!(ask(&two, &[(322, ChallengeV2)]), "302:challenge_v2 322:challenge_v2<challenge_v2 | 302, then 302:logonly");
+    assert_eq!(ask(&two, &[(322, Logonly)]), "302:challenge_v2 322:logonly<challenge_v2 | 302, then 302:logonly");
+    // one that bans is what a refusal is for, before one whose ban is held
+    assert_eq!(ask(&[(302, "X"), (321, "X"), (322, "X")], &[]).split_once(" | ").unwrap().1, "302, then 322:block");
+    assert_eq!(ask(&[(302, "X"), (321, "X")], &[]).split_once(" | ").unwrap().1, "302, then 321:block");
     // one of high risk that is let go here hides no other
     let two = [(322, "X"), (323, "X")];
     assert_eq!(ask(&two, &[]), "322:challenge_v2 323:challenge_v2 | 322, then 322:block");
