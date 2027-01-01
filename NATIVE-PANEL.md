@@ -1,7 +1,6 @@
 # The panel ports, natively
 
-**Status, 2027-01-01:** a plan, reviewed by two readers who tried to break it. Nothing of it is built, and it waits for the operator's word ("To be decided", at the end). It is step 7 of
-`NATIVE-FLOW.md`.
+**Status, 2027-01-01:** P0 and P1 are built (the tests, the alarm, the tunnel, which is off); the operator has decided what was open (at the end). P2 on waits for step 5 of `NATIVE-FLOW.md`, whose step 7 this is.
 
 **In one line:** cPanel's, WHM's and webmail's ports go through the edge by two Lua files today. cfm-edge takes their place, and so that **whatever
 breaks on our side, cPanel's own login answers**.
@@ -26,7 +25,7 @@ What `cfm_panel.lua` does, in its order:
 | 2 | The edge's own addresses, asked from outside | 404 |
 | 3 | cPanel's API, single sign-on and transfer paths | **to cpsrvd**, nothing looked at |
 | 4 | `/healthz`, `/ping`, `/.well-known/` | to cpsrvd |
-| 5 | The WAF, without the body. Only a rule at `block` acts, the others are logged | 403 |
+| 5 | The WAF, without the body, but not inside a session (`/cpsess<digits>/…`, since 2027-01-01). Only a rule at `block` acts, the others are logged | 403 |
 | 6 | A fingerprint's policy. Only `deny` acts | 403 |
 | 7 | **Only at the front door** (`/`, `/login`, `/cpanel`, `/whm`, `/webmail`): the daemon's decision. Only a block acts, a solved challenge or not | 403 |
 | 8 | There: a solved challenge (a cookie per port). It is made anew, and the daemon hears of it every 120 s | to cpsrvd |
@@ -65,12 +64,12 @@ What goes with it, and has to move too:
 - **Large**: 65 uploads over 1 MB, the largest 165 MB.
 - **No account was moved from one of these servers in that time.** cPanel's own lists, looked at on four of them, have no transfer since the start of December either, only restored packages. What
   is known of transfers is from May 2026 (CFM's commits of `cfm_panel_tunnel.lua`): 99 GB in one, and three ways to hang at its end.
-- **The tests do not run it.** `tests/cfm-conf.sh` has a stand-in for the panel's listeners, CFM's Lua tests have a stand-in for nginx.
+- **No test ran it**: `tests/cfm-conf.sh` had a stand-in for the panel's listeners, CFM's Lua tests have a stand-in for nginx. (`tests/panel-conf.sh` does now.)
 
 ## What it is for
 
 The edge without Lua: 1,870 lines go, and with them the last place where a visitor's request meets LuaJIT. **Not speed, and no new protection.** What an
-operator sees must be what it was, but for what "To be decided" names.
+operator sees must be what it was, but for what "Decided" names.
 
 ## Nobody is locked out
 
@@ -79,7 +78,7 @@ It is the one thing that must not go wrong, so it comes first. Five ways to be l
 | | Today | Then |
 |---|---|---|
 | **Our code does not run** (a file that does not load) | 500 for all of cPanel | a port that is `on` (P3) does not meet the Lua at all. **The address of cpsrvd is written into the configuration**, where the Lua sets it in a variable today. A step can only refuse or challenge, so one that does not run, fails or panics leaves a request that goes to cpsrvd |
-| **The daemon is down** | the decision is skipped, but a browser goes to the challenge, whose page is the daemon's: 502, or up to 300 s of waiting when it hangs. Seen 13 times in the week. The fail-safe that would switch the DNAT off is in the daemon too | the daemon is asked at the front door anyway (7). When it gave no answer, or is being left alone for that, nobody is sent to the challenge (decision 1). That is known of the node and not of one visitor's failed page: what a visitor can bring about must not open the door |
+| **The daemon is down** | the decision is skipped, but a browser goes to the challenge, whose page is the daemon's: 502, or up to 300 s of waiting when it hangs. Seen 13 times in the week. The fail-safe that would switch the DNAT off is in the daemon too | the daemon is asked at the front door anyway (7). When it gave no answer, or is being left alone for that, nobody is sent to the challenge (decision 1; the Lua does so already). That is known of the node and not of one visitor's failed page: what a visitor can bring about must not open the door |
 | **The daemon's secret cannot be read** | no cookie is ever good: a browser solves the challenge and gets it again, for ever | no secret: no challenge, and an alarm |
 | **A challenge was solved, and the cookie is not good** (the edge has an old secret, a browser that keeps no cookie) | the same, for ever | the edge remembers for 60 s that this address solved the one of this port. It comes back with no good cookie: it goes in, with a line in the log |
 | **The edge is there, and refuses everybody** | nobody notices: the daemon's fail-safe asks whether the ports can be connected to, and the web's health | it asks the way a visitor does, and past the edge (below) |
@@ -146,7 +145,7 @@ WHM's transfer tool opens one connection to the source server's 2087, sends `GET
 that, so the Lua copies bytes: cpsrvd gets the client's own request line and headers, and after that each side what the other says.
 
 **nginx has the pump** already: what carries a WebSocket after its `101`, and what `ngx_http_tunnel_module` begins for `CONNECT` before the server has said anything (`ignore_input`). Around it goes a
-small C module of our own, built from nginx's tunnel module: it takes a GET, speaks TLS to the server, sends a text that `ngx_cfm` makes, and keeps nginx's own answer from going in front of cpsrvd's.
+small C module of our own, built from nginx's tunnel module: it takes a GET, speaks TLS to the server, sends the client's request with our addresses in it, and keeps nginx's own answer from going in front of cpsrvd's.
 **No patch of nginx**: one of the proxy module would sit in the way of every site, and would be made anew at every version. A reviewer built a sketch of it, and it carried every byte both ways, with TLS on both
 sides and HTTP/1.0 and 1.1. C and not Rust, because it sets bits of the request (`CLAUDE.md`).
 
@@ -156,7 +155,7 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 
 1. **The end of cpsrvd's side is the end**, and the client hears of it at once: it waits for that close.
 2. **The visitor's address goes along, and only ours.** Every `X-Forwarded-*`, `X-Real-IP` and `CF-Connecting-IP` of the client is taken out and ours put in. Without it cpsrvd never ends the
-   transfer; with the client's, it believes the client. A folded line is a 400 of nginx's. Whether names that nginx leaves out of its list (an underscore) go along, as now, is decided and tested.
+   transfer; with the client's, it believes the client. A folded line is a 400 of nginx's. A name that nginx leaves out of its list (an underscore) does not go along, as in every other location of these ports.
 3. **An hour of silence is normal**, while the source reads its disk. Three limits say so, not one: for cpsrvd's answer, for what it takes (600 s today) and for what the client takes (300 s).
 4. **The client's HTTP version stays** (1.0), and nginx adds nothing: no header, no chunk at the end.
 5. **Nothing is lost at the end.** `lingering_close off`, which the Lua's location has, closes at once: if the client still sent something, the kernel throws away what it has not read yet. In the experiment 188 of the
@@ -165,6 +164,14 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 7. **A length or an `Expect` in the request is not waited for**, as the Lua does not.
 8. **A 502 before the pump closes the connection**, so that no byte of rsync is read as a request.
 9. **Known and left**: if sending to cpsrvd fails while the client is still reading the end, that end is lost. The Lua does the same, and nginx's pump is the WebSockets' too. Tested, so that it is known when it happens.
+
+10. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
+
+```nginx
+cfm_tunnel https://127.0.0.1:2087 [timeout=1h];      # location; http:// too; only an address of 127.0.0.0/8, whose certificate is not looked at
+```
+
+It sets 3, 5, 8 and 10 itself, whatever the configuration says for the location. `X-Forwarded-Port` is the port cPanel has (2087), as in every other location; the Lua said the listener's (12087).
 
 Each transfer writes what the Lua writes: the start, which side ended it, and the bytes each way. The location stays in front of the broader `/acctxfer` one, and `cfm_flow panel` is off in it.
 
@@ -176,10 +183,10 @@ the first transfer of a customer went through.
 
 | | What | Where | Needs |
 |---|---|---|---|
-| **P0** | **The tests and the alarm.** `cfm-conf.sh` serves CFM's real listeners with a stand-in for cpsrvd: every end of the table above, the headers cpsrvd gets, a terminal, a large upload, a client that leaves, the daemon away. The fail-safe's question and the watch over real visitors, both only reporting | both | – |
-| **P1** | **The tunnel**, by a switch, the Lua's by default | both | P0 |
+| **P0** *built* | **The tests and the alarm.** `tests/panel-conf.sh` (with `cfm-conf`, on every image) serves CFM's real listeners with a stand-in for cpsrvd: every end of the table above, the headers cpsrvd gets, a terminal, a large upload, a client that leaves, the daemon away. The fail-safe's question and the watch over real visitors, both only reporting | both | – |
+| **P1** *built, off* | **The tunnel** (`modules/cfm_tunnel`), by port: `/etc/cfm-edge/cfm-tunnel-<port>.conf`, the Lua's by default | both | P0 |
 | **P2** | **The order, and the comparison.** The Lua decides. At the end of a request cfm-edge says what it would have done; a difference is counted and logged without anything of the client's. cpsrvd's address goes into the configuration | both | 5.4 on all nodes |
-| **P3** | **On**, by port and node: 2222 first, which shows only that it refuses (nobody is behind it), then the three without TLS, then 2096, 2083 and 2087 on one node, then the others | configuration | P2 clean |
+| **P3** | **On**, by port and node: the three without TLS, then 2096, 2083 and 2087 on one node, then the others | configuration | P2 clean |
 | **P4** | **The Lua goes**, with its record in CFM's `edge-native/`. `cfm dnat cpanel status` and `edge_health` ask cfm-edge what it does, where they look for the Lua's file now | both | P3 on all for a release, a real transfer, the WAF's settings without Lua |
 
 - **P0 and P1 touch none of step 5's files**, so they can go beside it. P1 is a module in every node's binary all the same: ASan, and a canary. P2 on cannot go beside step 5.
@@ -198,13 +205,12 @@ the first transfer of a customer went through.
 - **An edge that is older than the configuration** refuses `-t`. cfm-edge first, then CFM with the floor in its packages, as always.
 - **A downgrade of CFM** brings the Lua's listeners back, and cfm-edge still has Lua until step 8. After that there is no way back to them: P4 says so in its record.
 
-## To be decided by the operator
+## Decided by the operator, 2027-01-01
 
-1. **The daemon does not answer, and a browser without a solved challenge comes to the front door.** Today 502. Proposed: it goes to cPanel's login, with a line in the log and an alarm.
-   It goes with cPHulk on, which does not need the daemon, or with the risk that nobody counts failed logins for those minutes.
-2. **The fail-safe's new question**: may it switch the DNAT off by itself, with the two limits above, after it has only reported for two weeks?
-3. **phpMyAdmin inside a session and the WAF.** Its addresses have SQL in them because that is what it is for. Proposed: where nginx's decoded path begins with `/cpsess<digits>/3rdparty/phpMyAdmin/`, the three rules
-   for SQL at `block` (301, 309, 319) only log, on the panel ports alone; no other rule. The edge sees only the shape of the path, so this counts on cpsrvd to refuse a session that is not one: tested first. It can be done in the
-   Lua now.
-4. **2222 on a node without DirectAdmin**: no redirect, or leave it as it is? It is a door to nothing that only strangers try.
-5. **P0 and P1 now, beside step 5**, or all of it when step 5 is done?
+1. **The daemon does not answer: a browser goes to cPanel's login**, with a line in the log and an alarm ("no service stops because CFM does"). Also where cfm-edge cannot read the daemon's secret. Where cPHulk is off,
+   nobody counts failed logins for those minutes. *In the Lua since CFM's change of that day.*
+2. **The fail-safe's new question may switch the DNAT off by itself**, with the two limits above, after it has only reported for two weeks. *It reports; `would_off` in `edge_health`'s `panel-front-door` is the count to decide on.*
+3. **No WAF rule runs inside a session** (`/cpsess<digits>/…`, nginx's decoded path), on the panel ports: wider than the three rules for phpMyAdmin that were proposed. cpsrvd refuses a session that is not one: tried on 2083, 2087
+   and 2096, without a cookie and with a made-up one. A fingerprint's `deny` holds there. *In the Lua since the same change.*
+4. **2222 is not redirected on a cPanel node without DirectAdmin.** *Since the same change; so P3 has no port that only strangers try, and begins with the three without TLS.*
+5. **P0 and P1 go now**, beside step 5.

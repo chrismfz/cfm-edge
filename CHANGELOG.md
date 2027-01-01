@@ -21,6 +21,9 @@ Fixed / Hardened / Security / Removed**.
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
 
 ### Added
+- **`cfm_tunnel https://127.0.0.1:2087;`** (a location; `modules/cfm_tunnel`, C): a cPanel account transfer, which is rsync behind the headers of a GET, carried by nginx's own pump in the place of CFM's Lua (NATIVE-PANEL.md, P1).
+  In no configuration by itself: CFM's listeners take it by port from `/etc/cfm-edge/cfm-tunnel-<port>.conf`. The end of an answer is not lost on a slow client that still writes, which `lingering_close off` in the Lua's location can do.
+- `tests/panel-conf.sh`, with `cfm-conf` on every image: CFM's real panel listeners between a visitor and a stand-in for cPanel (NATIVE-PANEL.md, P0). It needs the CFM of 2027-01-01.
 - **The pages of a site in the Site Cache too go their whole way without the Lua** (NATIVE-FLOW.md, step 5.4), where the host is `on`: a copy, or the site's answer to be stored, by the rules there were. Pages that
   cannot be stored are remembered by cfm-edge, for all workers, in 2 MB of shared memory (`cfm_cache_marked_v1`, for CFM's Lua). `get_page` counts them. It works with the CFM before it too.
 - **A GET or HEAD without a body can be cfm-edge's from the first step to the last** (NATIVE-FLOW.md, step 5.4), on a host with `on` in `/etc/cfm-edge/cfm-middle.conf`: the clearance, the
