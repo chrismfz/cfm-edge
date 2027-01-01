@@ -7,8 +7,9 @@
 //! **A flood takes nothing from anybody but other POSTs that wait**: one client has [`PER_CLIENT`] at the most and one large one,
 //! all large ones together half of the memory, and where there is no room the oldest goes.
 
-/// How long one waits.
+/// How long one waits, where the node does not say (`CFM_POST_RESUME_TTL_SEC`), and the longest that it can.
 pub const KEPT_MS: u64 = 90_000;
+pub const LONGEST_MS: u64 = 3_600_000;
 /// How many can wait where there are so many blocks. A small form has one block, and a large store more places than a token can name none.
 pub fn entries(blocks: usize) -> usize {
     (blocks / 2).clamp(1, 1 << 20)
@@ -87,7 +88,7 @@ impl Entry {
 
     fn live(&self, now: u64) -> bool {
         // (a clock that began anew: another's)
-        self.serial != 0 && self.until > now && self.until - now <= KEPT_MS
+        self.serial != 0 && self.until > now && self.until - now <= LONGEST_MS
     }
 
     fn large(&self) -> bool {
@@ -175,14 +176,25 @@ impl Store<'_> {
         free
     }
 
-    /// Keeps it. Its place, for `take`, and how many that still counted had to go for it. None: there is no room, or it is too long.
-    pub fn keep(&mut self, p: &Post, id: Id, now: u64) -> Option<(usize, usize)> {
-        let parts = p.parts();
-        let total: usize = parts.iter().map(|p| p.len()).sum();
+    /// How many blocks it takes. None: it is too long, now and always.
+    fn needs(&self, p: &Post) -> Option<usize> {
+        let total: usize = p.parts().iter().map(|p| p.len()).sum();
         let need = total.div_ceil(BLOCK).max(1);
-        if p.body.is_empty() || p.body.len() > BODY || total > ALL || (need > SMALL && need > self.owners.len() / 2) || need > self.owners.len() {
-            return None;
-        }
+        let all = self.owners.len();
+        (!p.body.is_empty() && p.body.len() <= BODY && total <= ALL && need <= if need > SMALL { all / 2 } else { all }).then_some(need)
+    }
+
+    /// Would it be kept, were it asked for now? A small one makes others go; a large one only its own kind.
+    pub fn fits(&self, p: &Post, now: u64) -> bool {
+        let Some(need) = self.needs(p) else { return false };
+        let small: usize = self.entries.iter().filter(|e| e.live(now) && !e.large()).map(|e| e.blocks as usize).sum();
+        need <= SMALL || small + need <= self.owners.len()
+    }
+
+    /// Keeps it. Its place, for `take`, and how many that still counted had to go for it. None: there is no room, or it is too long.
+    pub fn keep(&mut self, p: &Post, id: Id, now: u64, most_ms: u64) -> Option<(usize, usize)> {
+        let parts = p.parts();
+        let need = self.needs(p)?;
         // one look at them all: most of the time that is all there is to it
         let who = client(p.ip);
         let large = need > SMALL;
@@ -264,7 +276,7 @@ impl Store<'_> {
             }
         }
         let e = &mut self.entries[at];
-        *e = Entry { until: now + KEPT_MS, client: who, id, len: parts.map(|p| p.len() as u32), blocks: need as u32, ..Entry::FREE };
+        *e = Entry { until: now + most_ms.clamp(1, LONGEST_MS), client: who, id, len: parts.map(|p| p.len() as u32), blocks: need as u32, ..Entry::FREE };
         written(&mut e.serial, serial);
         Some((at, gone))
     }
@@ -391,7 +403,7 @@ mod tests {
         for len in [1, 100, BLOCK - 40, BLOCK, BLOCK + 1, 70_000, BODY] {
             let body: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
             let p = post("192.0.2.1", &body);
-            let (at, gone) = m.s().keep(&p, id(1), 1000).unwrap();
+            let (at, gone) = m.s().keep(&p, id(1), 1000, KEPT_MS).unwrap();
             assert_eq!(gone, 0);
             assert!(m.s().take(at, &id(1), b"192.0.2.2", b"a.example", 1000, |_| true).is_err());
             assert!(m.s().take(at, &id(1), b"192.0.2.1", b"b.example", 1000, |_| true).is_err());
@@ -405,30 +417,31 @@ mod tests {
             assert_eq!((m.s().count(1000), m.s().free(usize::MAX >> 40).len()), (0, 512));
         }
         let p = post("192.0.2.1", b"x");
-        let (at, _) = m.s().keep(&p, id(1), 1000).unwrap();
+        let (at, _) = m.s().keep(&p, id(1), 1000, KEPT_MS).unwrap();
         assert!(m.s().take(at, &id(1), p.ip, p.host, 1000 + KEPT_MS, |_| true).is_err());
         // a clock that began anew
+        let (at, _) = m.s().keep(&p, id(1), 2 * LONGEST_MS, KEPT_MS).unwrap();
         assert!(m.s().take(at, &id(1), p.ip, p.host, 5, |_| true).is_err());
     }
 
     #[test]
     fn what_is_not_kept() {
         let mut m = Mem::new(8, 512);
-        assert!(m.s().keep(&post("192.0.2.1", b""), id(1), 1).is_none());
-        assert!(m.s().keep(&post("192.0.2.1", &vec![0; BODY + 1]), id(1), 1).is_none());
+        assert!(m.s().keep(&post("192.0.2.1", b""), id(1), 1, KEPT_MS).is_none());
+        assert!(m.s().keep(&post("192.0.2.1", &vec![0; BODY + 1]), id(1), 1, KEPT_MS).is_none());
         let uri = vec![b'a'; 64 << 10];
-        assert!(m.s().keep(&Post { uri: &uri, ..post("192.0.2.1", &vec![0; BODY]) }, id(1), 1).is_none());
+        assert!(m.s().keep(&Post { uri: &uri, ..post("192.0.2.1", &vec![0; BODY]) }, id(1), 1, KEPT_MS).is_none());
         assert_eq!(m.s().count(1), 0);
         // too small a memory for a large one, and for any
         let mut m = Mem::new(8, 20);
-        assert!(m.s().keep(&post("192.0.2.1", &[0; 100_000]), id(1), 1).is_none());
-        assert!(m.s().keep(&post("192.0.2.1", &[0; 50_000]), id(1), 1).is_some());
+        assert!(m.s().keep(&post("192.0.2.1", &[0; 100_000]), id(1), 1, KEPT_MS).is_none());
+        assert!(m.s().keep(&post("192.0.2.1", &[0; 50_000]), id(1), 1, KEPT_MS).is_some());
     }
 
     #[test]
     fn a_client_has_so_many() {
         let mut m = Mem::new(64, 1024);
-        let one = |m: &mut Mem, ip: &str, n: u8, body: &[u8]| m.s().keep(&post(ip, body), id(n), 1000 + u64::from(n)).unwrap();
+        let one = |m: &mut Mem, ip: &str, n: u8, body: &[u8]| m.s().keep(&post(ip, body), id(n), 1000 + u64::from(n), KEPT_MS).unwrap();
         let there = |m: &Mem, n: u8| m.entries.iter().any(|e| e.serial != 0 && e.id == id(n));
         for n in 0..PER_CLIENT as u8 {
             // (all of one /64)
@@ -453,11 +466,11 @@ mod tests {
         let small = vec![b's'; 60_000];
         let big = vec![b'b'; BODY];
         let mut now = 1000;
-        let (at, _) = m.s().keep(&post("198.51.100.1", &small), id(200), now).unwrap();
+        let (at, _) = m.s().keep(&post("198.51.100.1", &small), id(200), now, KEPT_MS).unwrap();
         let mut gone = 0;
         for n in 0..200u32 {
             now += 1;
-            gone += m.s().keep(&post(&format!("192.0.2.{}", n), &big), [n as u8; 16], now).unwrap().1;
+            gone += m.s().keep(&post(&format!("192.0.2.{}", n), &big), [n as u8; 16], now, KEPT_MS).unwrap().1;
         }
         // and the memory is what ends the small ones, not the places
         assert_eq!(m.entries.len(), 2048);
@@ -468,10 +481,10 @@ mod tests {
         // small ones may have all of it: then no large one gets in, and the oldest go
         for n in 0..600u32 {
             now += 1;
-            m.s().keep(&post(&format!("10.0.{}.{}", n / 250, n % 250), &small), [9; 16], now).unwrap();
+            m.s().keep(&post(&format!("10.0.{}.{}", n / 250, n % 250), &small), [9; 16], now, KEPT_MS).unwrap();
         }
         assert!(m.entries.iter().all(|e| !e.large() || e.serial == 0));
-        assert!(m.s().keep(&post("192.0.2.1", &big), id(1), now).is_none());
+        assert!(m.s().keep(&post("192.0.2.1", &big), id(1), now, KEPT_MS).is_none());
         assert!(m.s().free(usize::MAX >> 40).len() < 16);
     }
 
@@ -479,7 +492,7 @@ mod tests {
     fn a_worker_that_was_killed() {
         let mut m = Mem::new(8, 64);
         let p = post("192.0.2.1", &[b'x'; 20_000]);
-        let (at, _) = m.s().keep(&p, id(1), 1000).unwrap();
+        let (at, _) = m.s().keep(&p, id(1), 1000, KEPT_MS).unwrap();
         // while it wrote another: its serial is given, and blocks name an entry that never counted
         m.last = 2;
         for i in 30..40 {
@@ -488,11 +501,11 @@ mod tests {
         assert_eq!(m.s().free(usize::MAX >> 40).len(), 64 - 5);
         // they are given again
         let q = post("192.0.2.9", &[b'y'; 50_000]);
-        let (at2, _) = m.s().keep(&q, id(2), 1000).unwrap();
+        let (at2, _) = m.s().keep(&q, id(2), 1000, KEPT_MS).unwrap();
         assert_eq!(m.s().take(at, &id(1), p.ip, p.host, 1000, |_| true).unwrap().post(), p);
         assert_eq!(m.s().take(at2, &id(2), q.ip, q.host, 1000, |_| true).unwrap().post(), q);
         // an entry that says nonsense gives nothing, and does not crash
-        let (at, _) = m.s().keep(&p, id(3), 1000).unwrap();
+        let (at, _) = m.s().keep(&p, id(3), 1000, KEPT_MS).unwrap();
         for bad in [0, 1, 4, 6, u32::MAX] {
             m.entries[at].blocks = bad;
             assert!(m.s().take(at, &id(3), p.ip, p.host, 1000, |_| true).is_err());
@@ -511,11 +524,40 @@ mod tests {
     fn only_for_its_address() {
         let mut m = Mem::new(8, 64);
         let p = post("192.0.2.1", b"abc");
-        let (at, _) = m.s().keep(&p, id(1), 1000).unwrap();
+        let (at, _) = m.s().keep(&p, id(1), 1000, KEPT_MS).unwrap();
         let mut take = |path: &[u8]| m.s().take(at, &id(1), p.ip, p.host, 1000, |p| raw_path(p.uri) == path).map(|b| b.post() == p);
         assert_eq!((take(b"/a"), take(b""), take(b"/%61"), take(b"/%61")), (Err(No::Address), Err(No::Address), Ok(true), Err(No::None)));
         for (u, p) in [("/a?b#c", "/a"), ("/a#b?c", "/a"), ("?x", ""), ("/", "/"), ("", "")] {
             assert_eq!(raw_path(u.as_bytes()), p.as_bytes());
+        }
+    }
+
+    #[test]
+    fn what_fits_is_kept_and_nothing_else() {
+        let (mut n, mut yes) = (0u64, 0);
+        for seed in 0..40usize {
+            let mut m = Mem::new(40, 64);
+            for i in 0..60usize {
+                let (who, len) = ((seed * 7 + i * 13) % 50, [1, 3000, 60_000, 70_000, 100_000, 125_000, 140_000][(seed + i * i) % 7]);
+                let (ip, body) = (format!("192.0.2.{who}"), vec![b'x'; len]);
+                let (p, now) = (post(&ip, &body), 1000 + n);
+                let fits = m.s().fits(&p, now);
+                assert_eq!(m.s().keep(&p, id(i as u8), now, KEPT_MS).is_some(), fits, "{seed} {i} {len}");
+                n += 1;
+                yes += u64::from(fits);
+            }
+        }
+        assert!(yes > n / 3 && yes < n, "{yes} of {n}");
+    }
+
+    #[test]
+    fn as_long_as_the_node_says() {
+        let p = post("192.0.2.1", b"x");
+        for (ms, last) in [(5_000, 5_000), (600_000, 600_000), (LONGEST_MS * 2, LONGEST_MS), (0, 1)] {
+            let mut m = Mem::new(8, 64);
+            let (at, _) = m.s().keep(&p, id(1), 1000, ms).unwrap();
+            assert!(m.s().take(at, &id(1), p.ip, p.host, 1000 + last, |_| true).is_err());
+            assert!(m.s().take(at, &id(1), p.ip, p.host, 1000 + last - 1, |_| true).is_ok());
         }
     }
 

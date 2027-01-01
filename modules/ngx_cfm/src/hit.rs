@@ -199,9 +199,9 @@ impl Doing {
     ///
     /// # Safety
     /// As [`Hit::of`]'s.
-    pub unsafe fn of(r: *mut ngx_http_request_t, cleared: bool, back: bool) -> Option<Doing> {
+    pub unsafe fn of(r: *mut ngx_http_request_t, cleared: bool, back: bool, any: bool) -> Option<Doing> {
         // SAFETY: as above
-        Some(Doing { hit: unsafe { Hit::of(r, cleared, back) }?, at: 0, pushed: false, back: back.then_some(false) })
+        Some(Doing { hit: unsafe { Hit::of(r, cleared, any) }?, at: 0, pushed: false, back: back.then_some(false) })
     }
 
     /// The login that came back is the one that passes.

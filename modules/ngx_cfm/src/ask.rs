@@ -315,6 +315,8 @@ struct Ask {
     marks: bool,
     /// it is told this, and its answer is wanted: a scan, which may take so long
     scan: Option<ngx_msec_t>,
+    /// its place was held for it ([`hold`])
+    sure: bool,
     hash: Hash,
     since: u64,
     waits: Waits,
@@ -359,6 +361,8 @@ struct Worker {
     marks: usize,
     /// how many are [`scan`]'s, which count for none of the two
     scans: usize,
+    /// places that requests hold for a question that they will ask later: nobody else has one of the last so many
+    held: usize,
     untold_at: i64,
 }
 
@@ -395,6 +399,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
             tells: 0,
             marks: 0,
             scans: 0,
+            held: 0,
             untold_at: 0,
         };
         WORKER.set(Box::into_raw(Box::new(w)));
@@ -549,6 +554,10 @@ fn send(i: usize, new: bool) {
     }
     out.extend(b"\r\n");
     out.extend(body);
+    // (one that goes out again had its place)
+    if !new && !ask.sure && w.room() <= w.held {
+        return done(i, Err(No::Full));
+    }
     let kept = if new { None } else { w.idle.pop() };
     let left = most - waited;
     let conn = match kept.map_or_else(connect, Ok) {
@@ -793,6 +802,10 @@ fn say(log: *mut ngx_log_t, what: Option<Say>) {
 }
 
 impl Worker {
+    fn room(&self) -> usize {
+        self.idle.len() + MOST.saturating_sub(self.conns.len())
+    }
+
     /// The daemon's word on an upload, or none. It says nothing of whether the daemon answers questions: a scan waits for ClamAV.
     fn scanned(&mut self, i: usize, got: Result<Vec<u8>, No>) {
         let Some(a) = &mut self.asks[i].ask else { return };
@@ -927,7 +940,7 @@ unsafe fn question<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
 
 /// # Safety
 /// As [`question`]'s; who waits lives as long as the request does.
-unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)> {
+unsafe fn start(r: *mut ngx_http_request_t, waits: Waits, sure: bool) -> Option<(u64, bool)> {
     let w = worker()?;
     // SAFETY: as above
     let hash: Hash = sha256(&unsafe { known(r) }.key())?[..16].try_into().ok()?;
@@ -952,7 +965,7 @@ unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)>
     }
     // SAFETY: as above
     let target = if ready { Vec::new() } else { unsafe { question(r) }.target() };
-    let (i, id) = w.add(Ask { target, tell: None, marks: false, scan: None, hash, since: now, waits, state, token: 0, new_token: false });
+    let (i, id) = w.add(Ask { target, tell: None, marks: false, scan: None, sure, hash, since: now, waits, state, token: 0, new_token: false });
     // SAFETY: room for the id, in the pool
     unsafe {
         ptr::write((*cleanup).data as *mut u64, id);
@@ -966,13 +979,13 @@ unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)>
 }
 
 /// The same question for cfm-edge itself (NATIVE-FLOW.md, step 5.4 c). Its id, and whether [`answer`] has something at once; else `ev`
-/// runs when it has. None: no `cfm_ask`, or no memory.
+/// runs when it has. None: no `cfm_ask`, or no memory. `sure`: it had its place held, and let go of it just now.
 ///
 /// # Safety
 /// `r` is live, in its worker's thread; `ev` lives as long as `r`, and its timer is taken back when that ends.
-pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t) -> Option<(u64, bool)> {
+pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, sure: bool) -> Option<(u64, bool)> {
     // SAFETY: as above
-    let (id, ready) = unsafe { start(r, Waits::Request(ev)) }?;
+    let (id, ready) = unsafe { start(r, Waits::Request(ev), sure) }?;
     // (no place, no daemon: it was over before it began, and the event is on its way for nothing)
     let over = !ready && worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
     if over {
@@ -988,7 +1001,18 @@ pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t) -> Option<(u
 
 /// Is there a connection for one more question? Without one it is `cfm.lua`'s to ask, in its own way.
 pub fn room() -> bool {
-    worker().is_some_and(|w| !w.idle.is_empty() || w.conns.len() < MOST)
+    worker().is_some_and(|w| w.room() > w.held)
+}
+
+/// The same, and it stays so: for a request that will ask when it has done what cannot be done twice. [`let_go`] once for each.
+pub fn hold() -> bool {
+    worker().filter(|w| w.room() > w.held).map(|w| w.held += 1).is_some()
+}
+
+pub fn let_go() {
+    if let Some(w) = worker() {
+        w.held = w.held.saturating_sub(1);
+    }
 }
 
 /// How long a request waits at the most, should its answer be lost: longer than any question takes.
@@ -1032,7 +1056,7 @@ pub unsafe extern "C" fn cfm_ask_start_v1(r: *mut c_void, sem: *mut c_void, id: 
         return -1;
     }
     // SAFETY: as above
-    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, Waits::Lua(sem)) })) {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, Waits::Lua(sem), false) })) {
         Ok(Some((n, ready))) => {
             // SAFETY: the caller's
             unsafe { *id = n };
@@ -1101,7 +1125,7 @@ pub fn tell(path: &[u8], body: &[u8]) -> bool {
 /// Can it be told that much more, with nobody waiting for it?
 pub fn can_tell(more: usize) -> bool {
     // SAFETY: the worker's own, for its whole life
-    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.idle.len() + (MOST - w.conns.len()) >= more)
+    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.room() >= more + w.held)
 }
 
 /// May one more request wait for that ([`tell_first`])? Half of the connections stay for questions, as for what nobody waits for.
@@ -1167,6 +1191,7 @@ unsafe fn begin(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path: &[u8], b
         tell: Some(body),
         marks: scan.is_none(),
         scan,
+        sure: false,
         hash: [0; 16],
         since: ms(),
         waits: Waits::Request(ev),
@@ -1297,7 +1322,7 @@ fn told(path: &[u8], body: &[u8], most: usize) -> bool {
             return None;
         }
         let (target, tell) = (path.to_vec(), Some(body.to_vec()));
-        let (i, id) = w.add(Ask { target, tell, marks: false, scan: None, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
+        let (i, id) = w.add(Ask { target, tell, marks: false, scan: None, sure: false, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
         if send_tell(i, id).is_err() {
             // (nobody was told that it was not told)
             return there(id).map(|_| ());

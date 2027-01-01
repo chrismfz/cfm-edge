@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5743; // "CFMFLOWC"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5744; // "CFMFLOWD"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -153,6 +153,7 @@ struct Counts {
     bodies: [AtomicU64; BODY.len()],
     body_differ_at: AtomicU64,
     scan_none_at: AtomicU64,
+    gone_wrong_at: AtomicU64,
     left_for: [AtomicU64; LEFT.len()],
     /// of these, how many because something was not there, and when last
     lacked: AtomicU64,
@@ -231,7 +232,9 @@ pub fn hit(what: usize) {
 
 /// Of requests with a body (step 5.6): those that cfm-edge read one of; POSTs that it kept for after the challenge, and that came back; held against what `cfm.lua`
 /// asked and handed over; and uploads whose visitor waited for ClamAV: all, refused, and those that passed without an answer.
-const BODY: [&str; 8] = ["body_read", "body_kept", "body_back", "body_same", "body_differ", "scan_asked", "scan_found", "scan_none"];
+/// Then what went wrong: a challenged form that could not be kept, and is lost; one that came back and passed without all that the WAF says of it; and a request that passed
+/// without the daemon's word, for it could not be asked.
+const BODY: [&str; 11] = ["body_read", "body_kept", "body_back", "body_same", "body_differ", "scan_asked", "scan_found", "scan_none", "body_lost", "back_unread", "unasked"];
 pub const BODY_READ: usize = 0;
 pub const BODY_KEPT: usize = 1;
 pub const BODY_BACK: usize = 2;
@@ -240,6 +243,9 @@ pub const BODY_DIFFER: usize = 4;
 pub const SCAN_ASKED: usize = 5;
 pub const SCAN_FOUND: usize = 6;
 pub const SCAN_NONE: usize = 7;
+pub const BODY_LOST: usize = 8;
+pub const BACK_UNREAD: usize = 9;
+pub const UNASKED: usize = 10;
 
 pub fn body(what: usize) {
     if let Some(n) = counts() {
@@ -247,6 +253,7 @@ pub fn body(what: usize) {
         match what {
             BODY_DIFFER => n.body_differ_at.store(now() as u64, Relaxed),
             SCAN_NONE => n.scan_none_at.store(now() as u64, Relaxed),
+            BODY_LOST | BACK_UNREAD | UNASKED => n.gone_wrong_at.store(now() as u64, Relaxed),
             _ => (),
         }
     }
@@ -325,9 +332,11 @@ pub enum Left {
     Policies,
     /// no connection is left for a question
     Busy,
+    /// a form that could not be kept here, should it meet a challenge
+    NoPlace,
 }
-const LEFT: [&str; 18] =
-    ["body", "form", "pages", "panel", "test", "revoked", "deny", "hit", "switches", "lists", "token", "waf_settings", "excludes", "verdict", "no_memory", "headers", "policies", "busy"];
+const LEFT: [&str; 19] =
+    ["body", "form", "pages", "panel", "test", "revoked", "deny", "hit", "switches", "lists", "token", "waf_settings", "excludes", "verdict", "no_memory", "headers", "policies", "busy", "no_place"];
 
 pub fn left(why: Left) {
     if let Some(n) = counts() {
@@ -508,7 +517,7 @@ pub fn status(o: &mut String) {
                 for (name, a) in BODY.iter().zip(&c.bodies) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));
                 }
-                let _ = write!(o, r#","body_differ_at":{},"scan_none_at":{}"#, n(&c.body_differ_at), n(&c.scan_none_at));
+                let _ = write!(o, r#","body_differ_at":{},"scan_none_at":{},"gone_wrong_at":{}"#, n(&c.body_differ_at), n(&c.scan_none_at), n(&c.gone_wrong_at));
                 let lost = crate::waf_rate::PUSHED.lost().unwrap_or(0);
                 let _ = write!(o, r#","hit_differ_at":{},"hit_untold_at":{},"hit_lost":{lost}"#, n(&c.hit_differ_at), n(&c.hit_untold_at));
                 for (name, a) in LEFT.iter().zip(&c.left_for) {

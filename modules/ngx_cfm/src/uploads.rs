@@ -163,8 +163,11 @@ fn name() -> String {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // (one that is there is somebody's, and stays)
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    f.write_all(bytes)
+    f.write_all(bytes).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// A panel's account transfer: no verdict holds it up, whatever the site's mode. `path` as nginx routes it (decoded, no
@@ -352,24 +355,35 @@ unsafe fn note(r: *mut ngx_http_request_t, host: &[u8], body: &Body, seen: &Seen
     Some(note)
 }
 
-/// Where a body that is in memory lies for a scan that its visitor waits for; the daemon removes it after that, or an hour later
+/// What becomes of an upload of this request's site, if it has one: None, nothing. Some(true): its visitor waits for the scan.
+///
+/// # Safety
+/// `r` is live.
+pub unsafe fn due(r: *mut ngx_http_request_t) -> Option<bool> {
+    // SAFETY: as above
+    unsafe {
+        if !matches!((*r).method as u32, NGX_HTTP_POST | NGX_HTTP_PUT) || !is_form(r) {
+            return None;
+        }
+        let set = Module::main_conf(&*r).map(|c| str_of(&c.uploads)).filter(|p| !p.is_empty());
+        let text = read_policy(Path::new(OsStr::from_bytes(set.unwrap_or(POLICY.as_bytes()))))?;
+        match policy(&text, str_of(&(*r).headers_in.server))?.0 {
+            Mode::Off => None,
+            Mode::Scan => Some(false),
+            Mode::Inline => Some(!never_waits(str_of(&(*r).uri))),
+        }
+    }
+}
+
+/// Where a body that is in memory lies for a scan that its visitor waits for; the daemon removes it after that, or sweeps it ten minutes later
 /// (CFM's `cfm_clamav.lua` wrote it there too, and the daemon takes one from nowhere else).
 const PENDING: &str = "/var/lib/cfm/scanner/pending";
 /// The daemon's word on that wait, in the Lua it writes for `cfm_clamav.lua`.
 const WAIT: &str = "/var/lib/cfm/lua/cfm_clamav_config.lua";
-const WAIT_MS: u32 = 3000;
 
 /// How long a visitor waits for a scan at the most; None: nobody does.
 pub fn wait() -> Option<u32> {
-    let text = fs::read_to_string(WAIT).unwrap_or_default();
-    let of = |name: &str| {
-        let v = text.lines().find_map(|l| l.trim().strip_prefix(name)?.trim_start().strip_prefix('='))?;
-        Some(v.trim().trim_end_matches(',').to_string())
-    };
-    if of("enabled").as_deref() == Some("false") {
-        return None;
-    }
-    Some(of("inline_timeout_ms").and_then(|v| v.parse().ok()).filter(|ms| (1..=60_000).contains(ms)).unwrap_or(WAIT_MS))
+    cfm_tables::uploads::wait(&fs::read_to_string(WAIT).unwrap_or_default())
 }
 
 /// A question to the daemon: has this upload something in it?

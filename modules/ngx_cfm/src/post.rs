@@ -9,7 +9,11 @@
 //! int cfm_post_keep_v1(void *r, unsigned char *token);                      /* room for 38 */
 //! int cfm_post_back_v1(void *r, cfm_post_str_t *body, cfm_post_str_t *uri);
 //! int cfm_post_same_v1(void *r, const cfm_post_str_t *token, const cfm_post_str_t *theirs, int n);
+//! void cfm_post_told_v1(int enabled, uint64_t longest, uint64_t secs);
 //! ```
+//!
+//! `told`, once in a worker: what the node sets (`CFM_POST_RESUME_ENABLE`, `_MAX_LEN`, `_TTL_SEC`): is a form kept at all, the longest body, for how long (an hour at
+//! the most). Without it cfm-edge does no request with a body itself, and keeps what `cfm.lua` gives it for 90 s.
 //!
 //! `keep`: 1, `token` is its token for the address (`cfm_rt=`); 0, this request is not kept (no POST, another type, no body, one that
 //! is too long or lies in a file, no room); -1, there is no `cfm_post`. `back`: 1, the request is now the POST as it was sent, with its method, address, type and body;
@@ -21,10 +25,11 @@ use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write as _;
 use core::ptr;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
-use cfm_flow::kept::{self, BLOCK, Entry, Id, KEPT_MS, No, Owner, Post, Store};
+use cfm_flow::kept::{self, BLOCK, Entry, Id, KEPT_MS, LONGEST_MS, No, Owner, Post, Store};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_HTTP_GET, NGX_HTTP_POST, NGX_LOG_WARN, ngx_alloc_chain_link, ngx_command_t, ngx_conf_t, ngx_create_temp_buf, ngx_hash_key, ngx_http_request_t,
@@ -230,7 +235,7 @@ unsafe fn keep(r: *mut ngx_http_request_t) -> Option<String> {
         if RAND_bytes(id.as_mut_ptr(), id.len() as c_int) != 1 {
             return None;
         }
-        let got = locked(|s| s.keep(&Post { ip, host, uri, path, ctype, body: &body }, id, crate::ask::ms()))?;
+        let got = locked(|s| s.keep(&Post { ip, host, uri, path, ctype, body: &body }, id, crate::ask::ms(), settings().map_or(KEPT_MS, |s| s.ms)))?;
         let Some((at, gone)) = got else {
             count(REFUSED, 1);
             return None;
@@ -375,15 +380,81 @@ unsafe fn back(r: *mut ngx_http_request_t) -> Option<(Str, Str)> {
     }
 }
 
-/// Would this POST be kept, as far as its head says? Then its body has to be read.
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub enabled: bool,
+    longest: u64,
+    ms: u64,
+}
+
+thread_local! {
+    static SETTINGS: Cell<Option<Settings>> = const { Cell::new(None) };
+}
+
+/// See the module's text. In a worker's own thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn cfm_post_told_v1(enabled: c_int, longest: u64, secs: u64) {
+    SETTINGS.set(Some(Settings { enabled: enabled != 0, longest, ms: secs.saturating_mul(1000).clamp(1, LONGEST_MS) }));
+}
+
+/// None: this worker was not told.
+pub fn settings() -> Option<Settings> {
+    SETTINGS.get()
+}
+
+/// Is this POST kept, as far as its head says, should it meet a challenge? Then its body has to be read.
 ///
 /// # Safety
 /// `r` is live, in its worker's thread.
 pub unsafe fn may_keep(r: *mut ngx_http_request_t) -> bool {
+    let Some(set) = settings().filter(|s| s.enabled) else { return false };
     // SAFETY: as above; the request's own strings
     unsafe {
-        let n = core::str::from_utf8(var(r, "content_length")).ok().and_then(|n| n.parse::<usize>().ok());
-        (*r).method == NGX_HTTP_POST as usize && kept::type_is_kept(var(r, "content_type")) && n.is_some_and(|n| n > 0 && n <= kept::BODY)
+        let n = core::str::from_utf8(var(r, "content_length")).ok().and_then(|n| n.parse::<u64>().ok());
+        (*r).method == NGX_HTTP_POST as usize && kept::type_is_kept(var(r, "content_type")) && n.is_some_and(|n| n > 0 && n <= set.longest)
+    }
+}
+
+/// One that `cfm.lua` keeps and this cannot, whatever its body is: its type comes twice, or its address is no path.
+///
+/// # Safety
+/// As [`may_keep`]'s.
+pub unsafe fn is_odd(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe {
+        (*r).method == NGX_HTTP_POST as usize
+            && settings().is_some_and(|s| s.enabled)
+            && ((*r).headers_in.content_type.as_ref().is_some_and(|h| !h.next.is_null()) || !str_of(&(*r).unparsed_uri).starts_with(b"/"))
+    }
+}
+
+/// Would this POST, its body read, be lost here if it were challenged now, where `cfm.lua` would keep it in its own memory?
+///
+/// # Safety
+/// As [`may_keep`]'s.
+pub unsafe fn would_lose(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe {
+        if !may_keep(r) {
+            return false;
+        }
+        // (one that lies in a file `cfm.lua` does not keep either)
+        let Some(body) = crate::body::memory(r) else { return false };
+        let (ip, host) = owner(r);
+        let p = Post { ip, host, uri: str_of(&(*r).unparsed_uri), path: str_of(&(*r).uri), ctype: var(r, "content_type"), body: &body };
+        locked(|s| s.fits(&p, crate::ask::ms())) != Some(true)
+    }
+}
+
+/// It is not needed after all: it is refused.
+///
+/// # Safety
+/// As [`may_keep`]'s.
+pub unsafe fn forget(r: *mut ngx_http_request_t, token: &str) {
+    // SAFETY: as above
+    let (ip, host) = unsafe { owner(r) };
+    if let Some((at, id)) = kept::read_token(token.as_bytes()) {
+        let _ = locked(|s| s.take(at, &id, ip, host, crate::ask::ms(), |_| true));
     }
 }
 
@@ -498,7 +569,7 @@ pub fn status(o: &mut String) {
     // SAFETY: as `count`'s
     let Some(s) = (unsafe { SHARED.load(Relaxed).as_ref() }) else { return o.push_str(r#"{"state":"off"}"#) };
     let now = crate::ask::ms();
-    let _ = write!(o, r#"{{"state":"on","waiting":{},"seconds":{},"blocks":{}"#, locked(|s| s.count(now)).unwrap_or(0), KEPT_MS / 1000, s.blocks);
+    let _ = write!(o, r#"{{"state":"on","waiting":{},"seconds":{},"blocks":{}"#, locked(|s| s.count(now)).unwrap_or(0), settings().map_or(KEPT_MS, |s| s.ms) / 1000, s.blocks);
     for (name, n) in COUNTS.iter().zip(&s.counts) {
         let _ = write!(o, r#","{name}":{}"#, n.load(Relaxed));
     }
