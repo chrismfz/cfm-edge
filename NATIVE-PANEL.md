@@ -152,28 +152,30 @@ sides and HTTP/1.0 and 1.1. C and not Rust, because it sets bits of the request 
 
 Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does nowhere), and transfers past the edge by address (who fetches an account is not known before).
 
-**What it has to do, each a test before the module is written.** 1 to 4 are what hung transfers in May 2026; 5 to 9 came out of the review, by experiment or from nginx's source:
+**What it has to do, each a test before the module is written.** 1 to 4 are what hung transfers in May 2026; 5 to 12 came out of three reviews and the building, by experiment or from nginx's source:
 
 1. **The end of cpsrvd's side is the end**, and the client hears of it at once: it waits for that close.
 2. **The visitor's address goes along, and only ours.** Every `X-Forwarded-*`, `X-Real-IP` and `CF-Connecting-IP` of the client is taken out and ours put in. Without it cpsrvd never ends the
    transfer; with the client's, it believes the client. A folded line is a 400 of nginx's. A name that nginx leaves out of its list (an underscore) does not go along, as in every other location of these ports.
 3. **An hour of silence is normal**, while the source reads its disk. Three limits say so, not one: for cpsrvd's answer, for what it takes (600 s today) and for what the client takes (300 s).
-4. **The client's HTTP version stays** (1.0), and nginx adds nothing: no header, no chunk at the end.
+4. **The client's HTTP version stays** (1.0; without one it is refused), and nginx adds nothing: no header, no chunk at the end. The connection to cpsrvd is for this request alone, and says so (`Connection: close`, whatever the client wrote).
 5. **Nothing is lost at the end.** `lingering_close off`, which the Lua's location has, closes at once: if the client still sent something, the kernel throws away what it has not read yet. In the experiment 188 of the
-   last 200 KB were lost, over TLS all of them; with `always` none, and the client heard of the end as soon. The Lua does lose it: of 3 MB, 60 KB arrived at such a client (`tests/panel-conf.sh`
+   last 200 KB were lost, over TLS all of them; with `always` none, and the client heard of the end as soon. nginx then listens for the client for a minute after its last byte, 5 minutes in all (5 and 30 s by default: too short for a slow disk). The Lua does lose it: of 3 MB, 60 KB arrived at such a client (`tests/panel-conf.sh`
    prints it at each run).
 6. **Bytes that come with the headers** reach cpsrvd, and are copied out first: nginx's pump uses the buffer that they came in, and writes the next ones over the request's own line. The log then has rsync in the place of the address.
 7. **A length or an `Expect` in the request is not waited for**, as the Lua does not.
 8. **A 502 before the pump closes the connection**, so that no byte of rsync is read as a request.
-9. **Known and left**: if sending to cpsrvd fails while the client is still reading the end, that end is lost. The Lua does the same, and nginx's pump is the WebSockets' too. Tested, so that it is known when it happens.
-
-10. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
+9. **What cpsrvd does not take any more ends nothing.** nginx's pump ends at the first send that fails, and what it still holds for the client is lost: up to 64 KB where cpsrvd had closed and a slow client still wrote. The module
+   has no send fail: it lets go of what cpsrvd does not take, and carries on to the end of what cpsrvd sent. (The Lua ends there, and loses it.)
+10. **One early byte slows nothing down.** The pump ends its first buffer where the early bytes end. With a buffer as long as they are it carries all that follows byte by byte, and a worker does nothing else meanwhile.
+11. **The request fits into the socket at once** (64 KB at the most; else 500): with `ignore_input` anything from cpsrvd begins the pump, a TLS session ticket too, and what is not sent by then never is.
+12. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
 
 ```nginx
 cfm_tunnel https://127.0.0.1:2087 [timeout=1h];      # location; http:// too; only an address of 127.0.0.0/8, whose certificate is not looked at
 ```
 
-It sets 3, 5, 8 and 10 itself, whatever the configuration says for the location. `X-Forwarded-Port` is the port cPanel has (2087), as in every other location; the Lua said the listener's (12087).
+It sets 3, 5, 8 and 12 itself, whatever the configuration says for the location. `X-Forwarded-Port` is the port cPanel has (2087), as in every other location; the Lua said the listener's (12087).
 
 Each transfer writes what the Lua writes: the start, which side ended it, and the bytes each way. The location stays in front of the broader `/acctxfer` one, and `cfm_flow panel` is off in it.
 

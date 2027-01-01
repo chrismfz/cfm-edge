@@ -3,6 +3,7 @@
 #   - it gets the client's line and headers as they came, and of the addresses in them only ours;
 #   - bytes that came with the headers, whoever speaks first, and every byte both ways;
 #   - nothing of nginx's in front of its answer or behind it, and the log keeps the request's own line;
+#   - one early byte does not have the rest carried byte by byte, and holds nobody up;
 #   - a length, chunks and an Expect are not waited for, and no body limit is nginx's;
 #   - the end of either side is the end, silence is for as long as it may be, and no server is one 502;
 #   - what the directive refuses.
@@ -40,6 +41,14 @@ our $SERVER = q{
             local how = ngx.var.arg_how or "echo"
             if how == "first" then s:send("HTTP/1.0 200 FIRST\r\n\r\n") s:send("got " .. tostring(s:receive(3))) return end
             if how == "silent" then s:receive(1) return end
+            if how == "hears" then local d, e = s:receive(9) ngx.log(ngx.WARN, "the server heard: ", tostring(e), ".") return end
+            if how == "much" then while s:send(("m"):rep(65536)) do end return end
+            if how == "counts" then
+                local n = 0
+                while n < 16000001 do local d = s:receiveany(1048576) if not d then return end n = n + #d end
+                s:send("HTTP/1.0 200 OK\r\n\r\ncounted " .. n)
+                return
+            end
             if how == "drip" then
                 s:send("HTTP/1.0 200 OK\r\n\r\n")
                 for i = 1, 6 do s:send(".") ngx.sleep(0.4) end
@@ -76,6 +85,8 @@ our $TO = q{
         s:send(a.head .. "\r\n\r\n" .. (a.with or ""))
         if a.drip then for i = 1, 6 do ngx.sleep(0.4) s:send(".") end end
         if a.after then ngx.sleep(0.3) s:send(a.after) end
+        if a.takes then ngx.sleep(3) s:close() ngx.say("took nothing") return end
+        if a.much then for i = 1, 250 do s:send(("m"):rep(64000)) end ngx.update_time() end
         if a.close then ngx.sleep(0.2) s:close() ngx.sleep(0.3) ngx.say("closed") return end
         local all, err, part = s:receive("*a")
         ngx.update_time()
@@ -91,7 +102,7 @@ __DATA__
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- raw_request eval
-"GET /s/a%20b//c?rsync_command=%5B%5D&x=\"1\" HTTP/1.0\r\nHost: Srv.Example.com:2087\r\nx-forwarded-FOR: 9.9.9.9\r\nX-Forwarded-For: 8.8.8.8\r\nX-Real-IP: 9.9.9.9\r\nX-Forwarded-Host: e\r\nX-Forwarded-Port: 1\r\nX-Forwarded-Proto: g\r\nX-Forwarded-Server: e\r\nCF-Connecting-IP: 9.9.9.9\r\nAuthorization: whm root:x\r\nX-Own: kept\r\nX-Own: twice\r\n\r\n"
+"GET /s/a%20b//c?rsync_command=%5B%5D&x=\"1\" HTTP/1.0\r\nHost: Srv.Example.com:2087\r\nx-forwarded-FOR: 9.9.9.9\r\nX-Forwarded-For: 8.8.8.8\r\nX-Real-IP: 9.9.9.9\r\nX-Forwarded-Host: e\r\nX-Forwarded-Port: 1\r\nX-Forwarded-Proto: g\r\nX-Forwarded-Server: e\r\nCF-Connecting-IP: 9.9.9.9\r\nAuthorization: whm root:x\r\nX-Own: kept\r\nConnection: keep-alive\r\nKeep-Alive: 99\r\nX-Own: twice\r\n\r\n"
 --- response_headers
 X-The: servers
 ! X-Ours
@@ -109,10 +120,11 @@ X-Forwarded-Port: \d+
 X-Forwarded-Proto: http
 X-Forwarded-Server: srv\.example\.com
 CF-Connecting-IP: 127\.0\.0\.1
+Connection: close
 
 body 0 \w+\z}
 --- error_log eval
-[qr/\[warn\] .*\[cfm_tunnel\] start: \/s\/a b\/c to port \d+/, qr/\[warn\] .*\[cfm_tunnel\] done: cPanel's side ended it; \d+ bytes to cPanel, \d+ from it/]
+[qr/\[warn\] .*\[cfm_tunnel\] start: to port \d+/, qr/\[warn\] .*\[cfm_tunnel\] done: cPanel's side ended it; \d+ bytes to cPanel, \d+ from it/]
 --- no_error_log
 [error]
 [alert]
@@ -219,11 +231,12 @@ err none in time
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- request
-GET /ask?close=1&after=ab&head=GET%20/s/?how=waits%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?close=1&after=ab&head=GET%20/s/?how=hears%20HTTP/1.0%0d%0aHost:%20a
 --- response_body
 closed
 --- error_log
 [cfm_tunnel] done: the client's side ended it
+the server heard: closed.
 
 
 
@@ -253,6 +266,8 @@ qr{\AHTTP/1\.1 502 (?!.*HTTP/1\.1 ).*Connection: close.*err none}s
 --- config eval: $::TO
 --- raw_request eval
 "GET /p/ HTTP/1.0\r\nHost: a\r\nX_Real_IP: 9.9.9.9\r\n\r\n"
+--- response_body_like eval
+qr{\AGET /p/ HTTP/1\.0\nHost: a\nX-Real-IP: 127\.0\.0\.1\n}
 --- response_body_unlike: 9\.9\.9\.9
 
 
@@ -280,7 +295,68 @@ qr{ 505 }
 
 
 
-=== TEST 16: only this machine, and a port
+=== TEST 16: one byte that came with the headers, and 16 MB behind it: in no time, and the worker is there for others
+--- http_config eval: $::SERVER
+--- config eval: $::TO
+--- request
+GET /ask?about=1&much=1&with=e&head=GET%20/p/?how=counts%20HTTP/1.0%0d%0aHost:%20a
+--- response_body
+HTTP/1.0 200 OK
+
+counted 16000001
+err none in 0 s
+
+
+
+=== TEST 17: a client that does not take anything
+--- http_config eval: $::SERVER
+--- config eval: "send_timeout 100s;" . $::TO
+--- request
+GET /ask?takes=1&head=GET%20/q/?how=much%20HTTP/1.0%0d%0aHost:%20a
+--- response_body
+took nothing
+--- error_log
+[cfm_tunnel] done: nothing moved for too long
+
+
+
+=== TEST 18: no headers, no transfer
+--- http_config eval: $::SERVER
+--- config eval: $::TO
+--- raw_request eval
+"GET /p/\r\n"
+--- http09
+--- response_body_like: 400 Bad Request
+--- no_error_log
+[cfm_tunnel] start
+
+
+
+=== TEST 19: an address with a line break in it makes no line of its own in the log
+--- http_config eval: $::SERVER
+--- config eval: $::TO
+--- request
+GET /p/x%0Aforged:%20line
+--- ignore_response
+--- error_log
+[cfm_tunnel] start: to port
+--- no_error_log eval
+qr/^forged/
+
+
+
+=== TEST 20: a request that the socket may not take at once
+--- http_config eval: $::SERVER
+--- config eval: "large_client_header_buffers 4 64k;" . $::TO
+--- raw_request eval
+"GET /s/ HTTP/1.0\r\nHost: a\r\nX-A: " . ("a" x 40000) . "\r\nX-B: " . ("b" x 40000) . "\r\n\r\n"
+--- error_code: 500
+--- error_log
+bytes is too long
+
+
+
+=== TEST 21: only this machine, and a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://10.0.0.1:2087; }
@@ -290,7 +366,7 @@ location /p/ { cfm_tunnel https://10.0.0.1:2087; }
 
 
 
-=== TEST 17: an address without a port
+=== TEST 22: an address without a port
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1; }
@@ -300,7 +376,7 @@ location /p/ { cfm_tunnel https://127.0.0.1; }
 
 
 
-=== TEST 18: no time at all
+=== TEST 23: no time at all
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
@@ -310,7 +386,7 @@ location /p/ { cfm_tunnel https://127.0.0.1:2087 timeout=0; }
 
 
 
-=== TEST 19: no scheme
+=== TEST 24: no scheme
 --- http_config eval: $::SERVER
 --- config
 location /p/ { cfm_tunnel 127.0.0.1:2087; }

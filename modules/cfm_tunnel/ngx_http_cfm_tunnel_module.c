@@ -13,7 +13,8 @@
  * answer (ignore_input). This module is made after that one, and adds:
  *
  *  - any method, and a request of our own text: the client's line and headers
- *    as they came, but every address in them is ours;
+ *    as they came, but every address in them is ours, and the connection is
+ *    for this one request;
  *  - TLS to the server, which has to be on this machine: its certificate is
  *    not looked at;
  *  - no answer of nginx's in front of the server's;
@@ -32,12 +33,21 @@
 #define NGX_HTTP_CFM_TUNNEL_CONNECT  30000
 #define NGX_HTTP_CFM_TUNNEL_SILENCE  3600000
 #define NGX_HTTP_CFM_TUNNEL_BUFFER   65536
+#define NGX_HTTP_CFM_TUNNEL_REQUEST  65536
+#define NGX_HTTP_CFM_TUNNEL_LINGER   60000
+#define NGX_HTTP_CFM_TUNNEL_LINGERS  300000
 
 
 typedef struct {
     ngx_http_upstream_conf_t     upstream;
     ngx_str_t                    port;       /* the server's, as text */
 } ngx_http_cfm_tunnel_loc_conf_t;
+
+
+typedef struct {
+    ngx_send_pt                  send;       /* the server's connection's own */
+    unsigned                     deaf:1;     /* the server takes no more */
+} ngx_http_cfm_tunnel_ctx_t;
 
 
 static ngx_int_t ngx_http_cfm_tunnel_handler(ngx_http_request_t *r);
@@ -48,6 +58,8 @@ static void ngx_http_cfm_tunnel_abort_request(ngx_http_request_t *r);
 static void ngx_http_cfm_tunnel_finalize_request(ngx_http_request_t *r,
     ngx_int_t rc);
 static ngx_int_t ngx_http_cfm_tunnel_header_filter(ngx_http_request_t *r);
+static ssize_t ngx_http_cfm_tunnel_send(ngx_connection_t *c, u_char *buf,
+    size_t size);
 
 static void *ngx_http_cfm_tunnel_create_loc_conf(ngx_conf_t *cf);
 static char *ngx_http_cfm_tunnel_merge_loc_conf(ngx_conf_t *cf, void *parent,
@@ -108,7 +120,8 @@ static ngx_http_output_header_filter_pt  ngx_http_next_header_filter;
 
 /*
  * What says who the client is, or where it came in. cpsrvd believes these of
- * us, so a client's own never go on. In lower case, as nginx keeps the names.
+ * us, so a client's own never go on. Nor does what it says of the connection:
+ * that one is ours, for one request. In lower case, as nginx keeps the names.
  */
 static ngx_str_t  ngx_http_cfm_tunnel_ours[] = {
     ngx_string("x-real-ip"),
@@ -118,6 +131,8 @@ static ngx_str_t  ngx_http_cfm_tunnel_ours[] = {
     ngx_string("x-forwarded-proto"),
     ngx_string("x-forwarded-server"),
     ngx_string("cf-connecting-ip"),
+    ngx_string("connection"),
+    ngx_string("keep-alive"),
     ngx_null_string
 };
 
@@ -129,12 +144,19 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
     ngx_int_t                        rc;
     ngx_buf_t                       *b;
     ngx_http_upstream_t             *u;
+    ngx_http_cfm_tunnel_ctx_t       *ctx;
     ngx_http_cfm_tunnel_loc_conf_t  *tlcf;
 
     /* a stream of HTTP/2 or 3 has no connection of its own to give away */
 
     if (r != r->main || r->http_version >= NGX_HTTP_VERSION_20) {
         return NGX_HTTP_VERSION_NOT_SUPPORTED;
+    }
+
+    /* HTTP/0.9 has no headers, and ours have to be read */
+
+    if (r->http_version < NGX_HTTP_VERSION_10) {
+        return NGX_HTTP_BAD_REQUEST;
     }
 
     /*
@@ -148,17 +170,21 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
      * What came with the headers is the client's first bytes. The pump takes
      * them out of r->header_in and then uses that buffer for what comes next:
      * over the request's line and headers, which the log still wants. So it
-     * gets one of its own.
+     * gets one of its own. The bytes stand at its end, for that is where the
+     * pump takes the buffer to end ("b->end = b->last"): with a buffer that is
+     * as long as they are, one byte that came early has it carry all the rest
+     * byte by byte, and a client that sends much holds up the worker.
      */
 
     n = r->header_in->last - r->header_in->pos;
 
-    b = ngx_create_temp_buf(r->pool, ngx_max(n, 1));
+    b = ngx_create_temp_buf(r->pool, ngx_max(n, NGX_HTTP_CFM_TUNNEL_BUFFER));
     if (b == NULL) {
         return NGX_HTTP_INTERNAL_SERVER_ERROR;
     }
 
-    b->last = ngx_cpymem(b->last, r->header_in->pos, n);
+    b->pos = b->end - n;
+    b->last = ngx_cpymem(b->pos, r->header_in->pos, n);
     r->header_in->pos = r->header_in->last;
     r->header_in = b;
 
@@ -170,6 +196,13 @@ ngx_http_cfm_tunnel_handler(ngx_http_request_t *r)
     r->headers_in.content_length_n = -1;
     r->headers_in.chunked = 0;
     r->headers_in.expect = NULL;
+
+    ctx = ngx_pcalloc(r->pool, sizeof(ngx_http_cfm_tunnel_ctx_t));
+    if (ctx == NULL) {
+        return NGX_HTTP_INTERNAL_SERVER_ERROR;
+    }
+
+    ngx_http_set_ctx(r, ctx, ngx_http_cfm_tunnel_module);
 
     if (ngx_http_upstream_create(r) != NGX_OK) {
         return NGX_HTTP_INTERNAL_SERVER_ERROR;
@@ -236,7 +269,8 @@ ngx_http_cfm_tunnel_create_request(ngx_http_request_t *r)
         "X-Forwarded-Port: %V" CRLF
         "X-Forwarded-Proto: %V" CRLF
         "X-Forwarded-Server: %V" CRLF
-        "CF-Connecting-IP: %V" CRLF CRLF;
+        "CF-Connecting-IP: %V" CRLF
+        "Connection: close" CRLF CRLF;
 
     tlcf = ngx_http_get_module_loc_conf(r, ngx_http_cfm_tunnel_module);
 
@@ -260,6 +294,21 @@ ngx_http_cfm_tunnel_create_request(ngx_http_request_t *r)
     for (pass = 0; pass < 2; pass++) {
 
         if (pass) {
+
+            /*
+             * Without an answer to wait for, whatever comes from the server
+             * begins the pump, a session ticket of TLS 1.3 too, and then what
+             * is left of the request is never sent. So it has to fit into the
+             * socket at once.
+             */
+
+            if (len > NGX_HTTP_CFM_TUNNEL_REQUEST) {
+                ngx_log_error(NGX_LOG_WARN, r->connection->log, 0,
+                              "[cfm_tunnel] a request of %uz bytes is too long",
+                              len);
+                return NGX_ERROR;
+            }
+
             b = ngx_create_temp_buf(r->pool, len);
             if (b == NULL) {
                 return NGX_ERROR;
@@ -320,7 +369,7 @@ ngx_http_cfm_tunnel_create_request(ngx_http_request_t *r)
     r->upstream->request_bufs = cl;
 
     ngx_log_error(NGX_LOG_WARN, r->connection->log, 0,
-                  "[cfm_tunnel] start: %V to port %V", &r->uri, &tlcf->port);
+                  "[cfm_tunnel] start: to port %V", &tlcf->port);
 
     return NGX_OK;
 }
@@ -353,16 +402,54 @@ ngx_http_cfm_tunnel_process_header(ngx_http_request_t *r)
 }
 
 
+/*
+ * To the server. It may have said all it had to and closed, while the client
+ * still has some of that to get and sends something itself: nginx's pump ends
+ * at the first send that fails, and what it holds for the client is lost. So
+ * none fails here. What the server does not take is nobody's, and the pump
+ * goes on to the end of what the server sent.
+ */
+
+static ssize_t
+ngx_http_cfm_tunnel_send(ngx_connection_t *c, u_char *buf, size_t size)
+{
+    ssize_t                     n;
+    ngx_http_request_t         *r;
+    ngx_http_cfm_tunnel_ctx_t  *ctx;
+
+    r = c->data;
+    ctx = ngx_http_get_module_ctx(r, ngx_http_cfm_tunnel_module);
+
+    if (!ctx->deaf) {
+        n = ctx->send(c, buf, size);
+
+        if (n != NGX_ERROR) {
+            return n;
+        }
+
+        ctx->deaf = 1;
+    }
+
+    return size;
+}
+
+
 /* The answer's first bytes are the server's own, and its headers are in them. */
 
 static ngx_int_t
 ngx_http_cfm_tunnel_header_filter(ngx_http_request_t *r)
 {
+    ngx_http_cfm_tunnel_ctx_t  *ctx;
+
     if (r == r->main
         && r->upstream
         && r->upstream->process_header == ngx_http_cfm_tunnel_process_header
         && r->upstream->upgrade)
     {
+        ctx = ngx_http_get_module_ctx(r, ngx_http_cfm_tunnel_module);
+        ctx->send = r->upstream->peer.connection->send;
+        r->upstream->peer.connection->send = ngx_http_cfm_tunnel_send;
+
         r->header_sent = 1;
         return NGX_OK;
     }
@@ -456,13 +543,17 @@ ngx_http_cfm_tunnel_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
      * The core module's own are merged by now. The client may take as long as
      * the server. And the end: nginx's FIN goes out at once either way, but
      * with lingering_close off a byte of the client's that nobody read has the
-     * kernel throw away what the client did not take yet.
+     * kernel throw away what the client did not take yet. So has one that comes
+     * after nginx stopped listening for it, which by default is soon: a client
+     * with a slow disk takes its time over the last megabytes.
      */
 
     clcf = ngx_http_conf_get_module_loc_conf(cf, ngx_http_core_module);
 
     clcf->send_timeout = conf->upstream.send_timeout;
     clcf->lingering_close = NGX_HTTP_LINGERING_ALWAYS;
+    clcf->lingering_timeout = NGX_HTTP_CFM_TUNNEL_LINGER;
+    clcf->lingering_time = NGX_HTTP_CFM_TUNNEL_LINGERS;
 
     /* a length is the client's to settle with the server: no 413 of nginx's */
 

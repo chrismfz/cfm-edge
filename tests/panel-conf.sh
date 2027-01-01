@@ -310,6 +310,9 @@ if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     transfers "cfm-edge"
     # the end, with a client that is slow to read and still says something: nothing of it may be lost
     is "a transfer, cfm-edge: a slow client has all of it" "$(slow)" 3000000
+    # longer than nginx listens to a connection that it has closed, by itself
+    XFER_STAYS=2 XFER_THEN='sleep 7; echo more; sleep 0.5; echo more' XFER_READS='{ sleep 8; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=3000000' 0
+    is "a transfer, cfm-edge: also after a pause of 8 s" "$(back)" 3000000
     # a reload in the middle: the old worker carries it to its end
     { sleep 1; "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -s reload; } &
     XFER_THEN='sleep 2.5; head -c 1000 /dev/zero | tr "\0" B' xfer 2087 '/acctxferrsync/acct?n=1000&back=100000' 0; wait $!
