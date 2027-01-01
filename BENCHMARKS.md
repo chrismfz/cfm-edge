@@ -876,6 +876,20 @@ that finds no room of its own is looked for less exactly, and rules ran that had
 
 A longer look at each text costs the multipart requests something (up to 20 µs on the small one, a tenth on five photos; +9 and +8 % in a second run), and no list there is told apart
 better for it.
+
+## 2027-01-01: a page of the Site Cache by cfm-edge from the first step to the last
+
+**What:** `ONLY=page MIDDLE=on make bench-flow`, the first with the second dose of step 5.4 (`NATIVE-FLOW.md`), the other CFM's main with `cfm.lua`, both on the same cfm-edge. CPU of the worker, and the
+time until the answer.
+
+| Request | Now | Before | Two runs | Answer |
+|---|---:|---:|---:|---:|
+| cached page, a copy | 103 µs | 202 µs | -49 %, -54 % | 158 µs, was 242 µs |
+| cached page, a client with a session (from the site) | 1010 µs | 1184 µs | -15 %, -15 % | 2138 µs, was 2343 µs |
+
+Where `cfm.lua` has the request (`MIDDLE` not set) it costs what it did: -4 % and +1 %. **Half the cost of a page that is a copy was the Lua on its way.** The header filter's Lua, which still runs for
+both, is in all of these.
+
 ## 2026-12-31, night: a GET from the first step to the last, by cfm-edge itself (NATIVE-FLOW.md step 5.4)
 
 **What:** `ONLY=page MIDDLE=on make bench-flow`: the first has its GETs by cfm-edge to their end, the other by `cfm.lua` with steps 2 and 3 on, as on the nodes. Two runs; CPU of the worker, and the
