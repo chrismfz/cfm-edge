@@ -39,6 +39,18 @@ mkdir -p "$R"/{edge/logs,cpanel/logs,daemon/logs,lib/lua,lib/nginx,lib/certs/sel
 chmod 0755 "$R"; chmod 0777 "$R/spare"
 asan_setup "$BIN" "$R"
 
+# ── what cfm-edge holds its own order against (modules/cfm_flow, panel.rs) is still what CFM's cfm_panel.lua does ──
+T="$(dirname "$0")/../modules/cfm_flow/tests"
+same() { [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]; } # (EL9's and EL10's images have no cmp and no diff)
+for w in order:panel_cfm text:panel_text; do
+    if BIN="$BIN" "$T/panel_cfm.sh" "$CFM" "${w%%:*}" >"$R/${w#*:}.tsv" 2>"$R/panel_cfm.err" && same "$R/${w#*:}.tsv" "$T/${w#*:}.tsv"; then
+        ok "${w#*:}.tsv is what cfm_panel.lua does"
+    else
+        bad "${w#*:}.tsv is not what this cfm_panel.lua does: make it again (panel_cfm.sh says how), and have panel.rs do the same"
+        { head -5 "$R/panel_cfm.err"; echo "what it does now, and the file has not:"; grep -vxFf "$T/${w#*:}.tsv" "$R/${w#*:}.tsv" | head -4; } | cut -c1-300 | sed 's/^/        /' || true
+    fi
+done
+
 # ── CFM's own files ──
 cp -p "$CFM"/configs/lua/*.lua "$R/lib/lua/"
 TOK="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
