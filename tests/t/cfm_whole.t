@@ -39,7 +39,10 @@
 #   38    a form that the WAF challenged is kept anew after the wait for ClamAV;
 #   39    so is the room for the daemon's mark held;
 #   40    what is held is nobody else's;
-#   41    what passes without a word of the WAF or the daemon is counted.
+#   41    what passes without a word of the WAF or the daemon is counted;
+#   42-43 what is armed, taken back or over while a request waits is looked at where cfm.lua looks: a deny after the body and the scan; for who comes back for a form its
+#         clearance too, after its GET has ended;
+#   44    what is held for a mark no telling takes; the last two places are enough for an upload.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -62,7 +65,7 @@ ffi.cdef [[
     void cfm_waf_budgets_v1(const uint32_t *of, size_t n); int cfm_waf_spare_v1(const char *client, size_t len, uint32_t secs);
     void cfm_post_told_v1(int enabled, uint64_t longest, uint64_t secs); int kill(int pid, int sig);
     typedef struct { const unsigned char *data; size_t len; } cfm_post_str_t; int cfm_post_back_v1(void *r, cfm_post_str_t *body, cfm_post_str_t *uri);
-    int cfm_ask_start_v1(void *r, void *sem, uint64_t *id); int cfm_ask_take_v1(uint64_t id, unsigned char *out, size_t cap, size_t *len);
+    int cfm_ask_start_v1(void *r, void *sem, uint64_t *id); int cfm_ask_tell_v1(const unsigned char *path, size_t path_len, const unsigned char *body, size_t body_len); int cfm_ask_take_v1(uint64_t id, unsigned char *out, size_t cap, size_t *len);
     void cfm_hit_told_v1(uint32_t push_secs, int redirect); int cfm_hit_hold_v1(void *r); int cfm_waf_push_v1(const char *key, size_t len, const char *ip, size_t ip_len, uint32_t secs); int cfm_waf_push_forget_v1(const char *ip, size_t len); int cfm_waf_pushed_v1(void);
     int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);
     void cfm_hit_said_v1(void *r, int what, const char *text, size_t len, const char *key, size_t key_len, uint32_t secs);
@@ -257,6 +260,7 @@ our $HTTP = q{
             d:incr("scans", 1, 0)
             if all:find("HANG", 1, true) then ngx.sleep(4.5) end
             if all:find("SLOW", 1, true) then ngx.sleep(0.4) if AFTER then AFTER:post(3) end end
+            if all:find("LONG", 1, true) then ngx.sleep(2.3) end
             if all:find("ODD", 1, true) then return ngx.exit(500) end
             b = all:find("EICAR", 1, true) and '{"block":true,"verdict":"infected","signature":"Test.Eicar"}' or '{"block":false,"verdict":"clean"}'
             ngx.header["Content-Length"] = #b ngx.print(b)
@@ -264,6 +268,7 @@ our $HTTP = q{
         end
         d:incr("n", 1, 0)
         if ngx.var.arg_host == "slowly.example" then ngx.sleep(0.15) elseif ngx.var.arg_host == "crawls.example" then ngx.sleep(1.5) end
+        if ngx.var.arg_host == "policy.example" then local b = '{"ip_action":"block","vhost_action":"allow","policy_deny":true}' ngx.header["Content-Length"] = #b return ngx.print(b) end
         if ngx.var.arg_host == "held.example" then while not RELEASED do ngx.sleep(0.02) end end
         local b = '{"ip_action":"allow","vhost_action":"allow"}'
         if ngx.var.arg_host == "chal.example" or ngx.var.arg_host == CHALLENGED then b = '{"ip_action":"allow","vhost_action":"challenge"}' end
@@ -302,6 +307,31 @@ sub pair { my $d = "/tmp/cfm_whole.$$"; mkdir $d; system(qq(openssl req -x509 -n
 # the same server by HTTP/3
 sub quic { "server { listen 127.0.0.1:\$TEST_NGINX_RAND_PORT_2 quic; ssl_certificate \$TEST_NGINX_HTML_DIR/c.pem; ssl_certificate_key \$TEST_NGINX_HTML_DIR/k.pem; $main::SERVER }\n" }
 sub go { my ($lua) = @_; $main::SERVER . "location = /go { cfm_flow off; access_by_lua_block { return } content_by_lua_block {\n$lua\n} }" }
+
+# the tables with a deny of 203.0.113.9, with one of a country (which nobody here knows of a client: the daemon is to say), and with the client's clearance taken back; `table_is` puts one in
+# the place of the other, and workers look once a second
+sub seal { my ($b) = @_; substr($b, 16, 8) = pack("Q<", length $b); substr($b, 40, 32) = "\0" x 32; substr($b, 40, 32) = sha256($b); $b }
+our $DENY = do { my $b = $TABLES; substr($b, 72 + 32 + 1, 1) = "\x02"; substr($b, 72 + 32 + 24, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("VVCx3", 0xCB007109, 0, 32); seal($b) };
+our $REV = do { my $b = $TABLES; substr($b, 72 + 128 + 1, 1) = "\x02"; substr($b, 72 + 128 + 16, 4) = pack("V", 1); substr($b, 512 + 20, 0) = pack("VV", 0xCB007109, 0); seal($b) };
+our $COUNTRY = do { my $b = $TABLES; substr($b, 72 + 32 + 1, 1) = "\x02"; substr($b, 72 + 32 + 16, 4) = pack("V", 1); substr($b, 512 + 8, 0) = pack("a2x2V", "GR", 0); seal($b) };
+our @TF = ((grep { $_->[0] ne "init.lua" } @FILES), ["t.deny", $DENY], ["t.rev", $REV], ["t.cc", $COUNTRY], ["init.lua", $INIT . q{
+TAB = ngx.config.prefix() .. "html/tab"
+os.execute("mkdir -p -m 755 " .. TAB .. "; cd " .. TAB .. "/.. && for f in bin deny rev cc; do cp t.$f tab/t.$f; done; cp t.bin tab/cur; chown -R root:root tab")
+function table_is(f) os.execute("cd " .. TAB .. "; cp " .. f .. " new; mv new cur") ngx.sleep(1.3) end
+function lit(k, v) return string.char(0, #k) .. k .. string.char(#v % 256) .. v end
+function slit(k, v) if #v < 127 then return lit(k, v) end local n = #v - 127 return string.char(0, #k) .. k .. string.char(127, n % 128 + 128, math.floor(n / 128)) .. v end
+function fr(t, f, sid, p) return string.char(0, math.floor(#p / 256), #p % 256, t, f, 0, 0, math.floor(sid / 256), sid % 256) .. p end
+PRE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" .. fr(4, 0, 0, "")
+function h2(path, host, ip, more) local s = ngx.socket.tcp() s:settimeout(1500) assert(s:connect("127.0.0.1", ngx.var.server_port))
+  s:send(PRE .. fr(1, 4, 1, lit(":method", "GET") .. slit(":path", path) .. lit(":scheme", "http") .. lit(":authority", host) .. lit("cf-connecting-ip", ip) .. (more or ""))) return s end
+function h2end(s) s:send(fr(0, 1, 1, "")) local a, _, rest = s:receive("*a") s:close() a = a or rest or "" return a:match("site<(.-)>") or "no site: " .. #a end
+function cookie_for(ip, host, secs)
+    local ffi = require "ffi"
+    local key, b = "0123456789abcdef0123456789abcdef", ffi.new("unsigned char[4096]")
+    return "cfm_clearance=" .. ffi.string(b, ffi.C.cfm_clear_mint_v1(ip, #ip, host, #host, "web", 3, key, #key, ngx.time() + secs, b, 4096))
+end
+}]);
+our $H2 = $HTTP =~ s/HTML_DIR\/t.bin/HTML_DIR\/tab\/cur/r =~ s/client_body_timeout 1s/client_body_timeout 10s/r;
 
 run_tests();
 
@@ -1744,3 +1774,114 @@ GET /go
 --- grep_error_log eval: qr/a request passed without the daemon's word/
 --- grep_error_log_out eval
 ($ENV{CFM_EDGE_ASAN} // "") eq "1" ? "a request passed without the daemon's word\n" : ""
+
+
+
+=== TEST 42: a deny that is armed, or over, while a request waits
+--- http_config eval: $main::H2
+--- config eval
+main::go(q{
+    local function slowly(h) h.wait = 0.5 return ngx.thread.spawn(function() return (post("/f", { "a=", "1", "2", "3", "4", "5" }, h)) end) end
+    local function scanned(h) h.type = FORM return ngx.thread.spawn(function() return (post("/u", form("f", "LONG", "a.txt"), h)) end) end
+    local function see(what, f, t, from, h)
+        table_is(from)
+        local it = f(h)
+        ngx.sleep(0.2)
+        table_is(t)
+        local _, l = ngx.thread.wait(it)
+        ngx.say(what, ": ", l)
+    end
+    policy("inline")
+    see("its body, cleared", slowly, "t.deny", "t.bin", { cleared = true })
+    see("its body, not cleared", slowly, "t.deny", "t.bin", {})
+    see("its scan, cleared", scanned, "t.deny", "t.bin", { cleared = true })
+    see("its scan, not cleared", scanned, "t.deny", "t.bin", {})
+    see("it is over", slowly, "t.bin", "t.deny", {})
+    see("the daemon says yes", scanned, "t.cc", "t.bin", { cleared = true, host = "policy.example" })
+    see("the daemon says no", scanned, "t.cc", "t.bin", { cleared = true, host = "chal.example" })
+    ngx.say(counts("get_failed front_failed unasked left_deny"))
+})
+--- user_files eval: [@main::TF]
+--- request
+GET /go
+--- timeout: 50
+--- response_body
+its body, cleared: 403 policy_deny cfm_block_policy native
+its body, not cleared: 403 block cfm_block_policy native
+its scan, cleared: 403 policy_deny cfm_block_policy native
+its scan, not cleared: 403 block cfm_block_policy native
+it is over: 200 allow cfm_apache native
+the daemon says yes: 403 policy_deny cfm_block_policy native
+the daemon says no: 200 allow_cookie cfm_apache native
+get_failed=0 front_failed=0 unasked=0 left_deny=0
+--- no_error_log
+[error]
+
+
+
+=== TEST 43: who comes back for a form, and what was good when the GET began is not when it ends
+--- http_config eval: $main::H2
+--- config eval
+"http2 on;" . main::go(q{
+    local H, IP = "chal.example", "203.0.113.9"
+    local function see(what, t, cookie_, wait)
+        local to = kept("/f", "a=1")
+        local s = h2(to, H, IP, cookie_ and slit("cookie", cookie_))
+        ngx.sleep(0.1)
+        if t then table_is(t) end
+        if wait then ngx.sleep(wait) end
+        ngx.say(what, ": ", (h2end(s):gsub("^GET /f%?cfm_rt=.*", "the GET"):gsub(": %d+$", "")), ", ", counts("body_back get_site get_refused left_revoked"))
+        table_is("t.bin")
+        return to
+    end
+    local to = see("taken back", "t.rev", cookie(IP, H))
+    -- (it is there for cfm.lua)
+    ngx.say("and then: ", (get(to, { host = H, cleared = true })), ", ", counts("body_back get_site"))
+    see("denied", "t.deny", cookie(IP, H))
+    see("over", nil, cookie_for(IP, H, 2), 3)
+    see("never solved", nil, nil)
+    see("solved", nil, cookie(IP, H))
+})
+--- user_files eval: [@main::TF]
+--- request
+GET /go
+--- timeout: 50
+--- response_body
+taken back: the GET, body_back=0 get_site=0 get_refused=0 left_revoked=1
+and then: 200 allow_cookie cfm_apache native, body_back=1 get_site=1
+denied: no site, body_back=2 get_site=1 get_refused=1 left_revoked=1
+over: no site, body_back=3 get_site=1 get_refused=2 left_revoked=1
+never solved: no site, body_back=4 get_site=1 get_refused=3 left_revoked=1
+solved: POST /f application/x-www-form-urlencoded 3 - 3 3872c9, body_back=5 get_site=2 get_refused=3 left_revoked=1
+
+
+
+=== TEST 44: the Lua tells the daemon a lot, and the room for a mark is held all the same; an upload takes the last two places
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=4s/r
+--- config eval
+main::go(q{
+    policy("inline")
+    local t, u = {}, {}
+    for i = 1, 4 do u[i] = ngx.thread.spawn(function() return (post("/u?a=chaltwo", form("f", "SLOW", "a.txt"), { type = FORM, ip = "198.18.7." .. i })) end) end
+    ngx.sleep(0.1)
+    local C, p, b, n = require("ffi").C, "/nginx/ip", '{"ip":"192.0.2.1","host":"hang.example"}', 0
+    for i = 1, 300 do if C.cfm_ask_tell_v1(p, #p, b, #b) == 0 then n = n + 1 end end
+    for i = 1, 4 do local _, l = ngx.thread.wait(u[i]) ngx.say(l) end
+    ngx.say(n, " told by the Lua, ", counts("hit_untold"))
+    ngx.sleep(2)
+    for i = 1, 510 do t[i] = ngx.thread.spawn(function() get("/", { host = "crawls.example", ip = "198.19." .. math.floor(i / 250) .. "." .. i % 250 + 1 }) end) end
+    ngx.sleep(0.4)
+    ngx.say((post("/u", form("f", "EICAR", "a.txt"), { type = FORM })), " ", counts("scan_none left_busy"))
+    for i = 1, 510 do ngx.thread.wait(t[i]) end
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 20
+--- response_body
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+252 told by the Lua, hit_untold=0
+403 clam_block cfm_apache native scan_none=0 left_busy=0

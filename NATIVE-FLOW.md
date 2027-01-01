@@ -313,6 +313,20 @@ What is held nobody else gets: not the Lua's own questions, not what the daemon 
 **Who comes back for a form has its places before it is the POST again.** The GET may take its time to end (HTTP/2, HTTP/3), and a GET it still is: without its places it is `cfm.lua`'s, and the form stays kept until that puts it back. So no form whose visitor has not solved the challenge passes because cfm-edge's
 connections are taken.
 
+**What can change while a request waits** is looked at where `cfm.lua` looks. "Head": before the body; for who comes back for a form all of it once more when its GET has ended, as `cfm.lua`, which reads that first.
+
+| What | `cfm.lua` | Here |
+|---|---|---|
+| bans, a user agent's rule, a fingerprint's policy and floor, lockdown | head, and not again for who comes back | the same (`cfm_flow front`) |
+| the clearance, and whether it was taken back | head | head; a cookie that is good there is made anew at the end, by both |
+| `FP_POLICY`, the WAF test addresses, the forced challenge, the site's own pages | head (the tests again at the deny) | head; a test address is `cfm.lua`'s |
+| is the WAF on, the site's excludes, the number of header lines | head | head |
+| how the forms are kept | at the challenge | at the challenge |
+| the WAF's rules, its settings, the count of logins | after the body | after the body |
+| the uploads' policy, how long a visitor waits | after the verdict | before it (whether to read, a place) and after it |
+| **an armed deny** | after the body, the WAF, the scan and the mark | the same; at the head too, where the daemon would have to be asked about one who is cleared (`left_deny`). Where that comes up only later, the daemon is asked here |
+| the daemon's decision, a throttle, the page cache | last | last |
+
 **Nginx can end the reading of a body itself** (too long, not as it has to be). With an `error_page` that leads on to a location, the request there is a new one, as where the body was refused before it was read.
 
 **No form is lost that `cfm.lua` would keep.** Where `cfm_post` could not keep this one, should it meet a challenge, the request is `cfm.lua`'s before anything is done (`left_no_place`): its type comes twice, its address is a whole URL without a path, it is longer than 512 KB where the node lets it be
@@ -334,7 +348,6 @@ second). A GET ends at once. **A fault of ours** passes, as in 5.4, but for a re
 Not the same as `cfm.lua`, and accepted:
 
 - The wait for ClamAV is `CLAM_INLINE_TIMEOUT` all told; the Lua's was so long for each of connecting, sending and the answer. The name of the file in that question is read as for all other uploads: the first in quotes of either kind.
-- An armed deny, the cookie and the lists are looked at before the body is read, in the Lua some of them after it: a deny that comes while a client still sends meets its next request.
 - A small upload whose visitor waits is written to `/var/lib/cfm/scanner/pending`, where the daemon takes it from; the path is in the binary, as the policy's.
 
 **What the comparison does not cover**, so that a day without a difference says nothing of it:

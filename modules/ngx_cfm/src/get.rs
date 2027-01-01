@@ -100,13 +100,17 @@ struct State {
     held_told: Option<(bool, usize)>,
     /// it waited for something after its form was kept
     slept: bool,
+    /// it waited for its body, a scan or a mark: what is armed or taken back meanwhile is looked at anew
+    stale: bool,
+    floor: bool,
 }
 
 impl State {
     /// A place for its question, and for a scan that its visitor waits for: what it does after this cannot be done twice, and it waits meanwhile, where others take what
     /// is free. False: there is none.
     fn hold(&mut self, scan: bool) -> bool {
-        let asks = !self.known.sure_to_pass();
+        // (a deny may be over by the time that counts)
+        let asks = !self.known.cleared && !self.known.forced;
         self.held = self.held || asks && crate::ask::hold();
         self.held_scan = self.held_scan || scan && crate::ask::can_scan() && crate::ask::hold();
         (self.held || !asks) && (self.held_scan || !scan)
@@ -199,6 +203,7 @@ pub unsafe fn again(r: *mut ngx_http_request_t) -> Option<ngx_int_t> {
             (*s).let_go();
             return None;
         }
+        (*s).stale = true;
         Some(guarded(r, || on(s)))
     }
 }
@@ -254,6 +259,8 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, 
                 held_scan: false,
                 held_told: None,
                 slept: false,
+                stale: false,
+                floor,
             },
         );
         (*s).ev.data = s.cast();
@@ -382,18 +389,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, whole: Whole) -> Result
         if !switches.policies {
             return Err(Left::Policies);
         }
-        {
-            let ours = var(r, "cfm_geo_native") == b"on";
-            let cc = if ours { <[u8; 2]>::try_from(var(r, "cfm_geo_cc")).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic)) } else { None };
-            let asn = if ours { crate::geo::asn_of(r).flatten().map(|(n, _)| n) } else { None };
-            known.denied = Some(match t.denied(ip, cc, asn, now) {
-                Answer::Yes { mode: Mode::Enforce, .. } => true,
-                Answer::No => false,
-                // the daemon knows, or decides (`EDGE_CLIENT_DENY = log`): it is asked about one that is not cleared anyway
-                _ if known.cleared => return Err(Left::Deny),
-                _ => false,
-            });
-        }
+        known.denied = Some(denied(r, known.cleared).ok_or(Left::Deny)?);
         let runs = match crate::verdict::before(r)? {
             Before::Off => {
                 known.waf = Some(Waf::Off);
@@ -410,6 +406,25 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, whole: Whole) -> Result
             return Err(Left::Busy);
         }
         Ok((known, runs, if back { At::Back } else { At::Body }))
+    }
+}
+
+/// Has an armed deny this client, as of now? None, of one that is cleared: the daemon knows, or decides (`EDGE_CLIENT_DENY = log`); of any other it is asked anyway.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+unsafe fn denied(r: *mut ngx_http_request_t, cleared: bool) -> Option<bool> {
+    // SAFETY: as above
+    let said = unsafe {
+        let ours = var(r, "cfm_geo_native") == b"on";
+        let cc = if ours { <[u8; 2]>::try_from(var(r, "cfm_geo_cc")).ok().filter(|c| c.iter().all(u8::is_ascii_alphabetic)) } else { None };
+        let asn = if ours { crate::geo::asn_of(r).flatten().map(|(n, _)| n) } else { None };
+        address(str_of(&(*(*r).connection).addr_text)).zip(crate::tables::tables()).map(|(ip, t)| t.denied(ip, cc, asn, ngx_time() as i64))
+    };
+    match said {
+        Some(Answer::Yes { mode: Mode::Enforce, .. }) => Some(true),
+        Some(Answer::No) => Some(false),
+        _ => (!cleared).then_some(false),
     }
 }
 
@@ -728,6 +743,14 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
             if let Some(rc) = read(s) {
                 return rc;
             }
+            // Who it is and what it may is asked as of now, as `cfm.lua` does, which reads the GET to its end first: its clearance may be over or taken back meanwhile.
+            if core::mem::take(&mut (*s).stale) {
+                match catch_unwind(AssertUnwindSafe(|| facts(r, (*s).floor, (*s).whole))) {
+                    Ok(Ok((known, runs, _))) => ((*s).known, (*s).runs) = (known, runs),
+                    Ok(Err(why)) => return leave(s, Some(why)),
+                    Err(_) => return leave(s, None),
+                }
+            }
             // Its places first, while it is the GET that it came as: that may have taken its time to end, and others the connections that were free. Without them it is
             // `cfm.lua`'s, and what it came for still kept. As the POST it is nobody else's, and must not pass because of us.
             if !(*s).hold(crate::uploads::here(r) == Some(true)) {
@@ -815,6 +838,10 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                 lost(r);
             }
         }
+        // (`cfm.lua` looks at the denies here: after the body, the WAF and the scan)
+        if core::mem::take(&mut (*s).stale) && (*s).id == 0 {
+            (*s).known.denied = denied(r, (*s).known.cleared);
+        }
         loop {
             let ask = match next(&(*s).known) {
                 Next::End(e) => {
@@ -825,7 +852,8 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                 Next::Ask(a) => a,
             };
             match ask {
-                Ask::Decision => {
+                // (the deny: of one that is cleared, where the daemon has to say it)
+                Ask::Decision | Ask::Denied => {
                     if (*s).id == 0 {
                         let sure = (*s).held;
                         (*s).let_go_ask();
@@ -851,7 +879,12 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                         // upload scanned and tell the daemon once more.
                         Got::NotAsked => wrong(r, flow::UNASKED, "a request passed without the daemon's word, which could not be asked"),
                     }
-                    (*s).known.decision = Some((*s).said.decision);
+                    let d = (*s).said.decision;
+                    if ask == Ask::Denied {
+                        (*s).known.denied = Some(d.ip == cfm_flow::middle::Act::Block && d.policy);
+                    } else {
+                        (*s).known.decision = Some(d);
+                    }
                 }
                 Ask::Wait => (*s).known.wait = Some((&(*s).said).throttle.as_ref().map_or(0, |t| wait(r, t))),
                 Ask::Keep => {
@@ -871,7 +904,7 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                     (*s).known.kept = Some(!(&(*s).token).is_empty());
                 }
                 // (all of these are known by now)
-                Ask::Waf | Ask::Spared | Ask::Scan | Ask::Denied => panic!("{ask:?}"),
+                Ask::Waf | Ask::Spared | Ask::Scan => panic!("{ask:?}"),
             }
         }
     }
