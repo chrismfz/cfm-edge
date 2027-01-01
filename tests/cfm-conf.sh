@@ -1869,6 +1869,21 @@ check "no Lua load errors in the edge's error logs" test ! -s "$R/loaderr"
 [ -s "$R/loaderr" ] && sed 's/^/        /' "$R/loaderr"
 echo "  (expected without a daemon:) $(cat "$R"/logs/*.log 2>/dev/null | grep -c 'connect() to unix:' || true) unix-socket connect failures"
 
+# A cfm.lua that does not run is a 500 on every site that needs it, and CFM's DNAT failsafe takes the edge out of the way by what /__ssl_debug says. So the
+# probe has to go through cfm.lua, also where cfm-edge takes the first steps itself and the node's own requests need no Lua (every node, since 2026-12-31).
+if [ "$NGX_CFM" = 1 ]; then
+    echo '"~." on;' >"$R/conf/cfm-flow.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    well="$(dbg_both)"
+    cp -p "$R/lib/lua/cfm.lua" "$R/cfm.lua.whole"
+    echo 'error("a broken cfm.lua")' >"$R/lib/lua/cfm.lua"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    broken="$(dbg_both)"
+    cat "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"; rm -f "$R/cfm.lua.whole" "$R/conf/cfm-flow.conf"
+    "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
+    check "the failsafe's probe hears of a cfm.lua that does not run: $broken, and with a whole one $well" test "$broken" = "500 500" -a "$well" != "500 500"
+fi
+
 stop_all
 asan_check || fail=1; ASAN_DIR=""   # the EXIT trap checks only what was not
 if [ "$fail" = 0 ]; then echo "CFM CONF OK"; else echo "CFM CONF FAILED"; tail -40 "$R"/logs/error.log 2>/dev/null; exit 1; fi
