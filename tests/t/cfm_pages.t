@@ -164,7 +164,10 @@ sub t { my ($lua) = @_; 'set $tls_port $TEST_NGINX_RAND_PORT_1; location = /t { 
 
 add_block_preprocessor(sub {
     my $b = shift;
-    $b->set_value("http_config", $main::HTTP . ($b->tls // $main::TLS));
+    my $http = $main::HTTP;
+    # a case that is not about a daemon that is late, and asks so much at once that a busy machine's is: what it would refuse passes then
+    if (defined $b->patient) { $http =~ s/timeout=300ms/timeout=8s/ or die "no cfm_ask timeout to change" }
+    $b->set_value("http_config", $http . ($b->tls // $main::TLS));
     $b->set_value("user_files", [@main::FILES]) unless defined $b->user_files;
     $b->set_value("request", "GET /t") unless defined $b->request;
     $b->set_value("timeout", 15);
@@ -284,6 +287,7 @@ main::t(q{
 
 
 === TEST 6: many at once
+--- patient
 --- config eval
 main::t(q{
     local n, bad = 0, 0
@@ -304,7 +308,7 @@ main::t(q{
             local body = ""
             if chunked then repeat local c = tonumber(s:receive("*l"), 16) body = body .. s:receive(c + 2) until c == 0 else body = s:receive(len) end
             n = n + 1
-            if h == "block.test" and not line:find(" 403 ") or h ~= "block.test" and body:sub(1, #p) ~= p then bad = bad + 1 end
+            if h == "block.test" and not line:find(" 403 ") or h ~= "block.test" and body:sub(1, #p) ~= p then bad = bad + 1 ngx.say(h, p, ": ", line, " ", body:sub(1, 40)) end
         end
         s:close()
     end
