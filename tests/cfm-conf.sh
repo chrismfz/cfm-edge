@@ -1890,8 +1890,8 @@ if [ "$NGX_CFM" = 1 ]; then
     # the same words as in CFM's internal/apiserver/edge_health_lua.go
     at='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} \[error\] [0-9]+#[0-9]+: (\*[0-9]+ )?'
     check "one that stops on a visitor's request: not the probe's to hear ($later), the log says it as edge_health reads it" \
-        bash -c 'test "$1" = "200 200" && grep -qE "$2"'"'"'\[lua\] ([^ ]+ ){1,2}\[cfm\] request_failure .* stack=([^ ]*/)?cfm[a-z_]*\.lua:[0-9]+'"'"' "$3"' _ "$later" "$at" "$R/logs/error.log"
-    check "  and one that does not run" grep -qE "${at}(lua entry thread aborted: |failed to (load external Lua file|run access_by_lua))" "$R/logs/error.log"
+        bash -c 'test "$1" = "200 200" && grep -qE "$2"'"'"'\[lua\] ([^ ]+ ){1,2}\[cfm\] request_failure .* stack=([^ ]*/)?cfm[a-z_]*\.lua:[0-9]+: a fault behind'"'"' "$3"' _ "$later" "$at" "$R/logs/error.log"
+    check "  and one that does not run" grep -qE "${at}(lua entry thread aborted: |failed to (load external Lua file|run access_by_lua)).*a broken cfm\.lua" "$R/logs/error.log"
     cat "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"; rm -f "$R/cfm.lua.whole" "$R/conf/cfm-flow.conf" "$R/conf/cfm-middle.conf"
     probe_with "200 200" >/dev/null
 fi
