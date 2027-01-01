@@ -42,6 +42,7 @@ H = {
     "Sec-Fetch-Dest": "document", "Cookie": "a=b; wp_woocommerce_session=1234567890abcdef", "CF-Connecting-IP": "203.0.113.23",
 }
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+BARE = {"Accept-Language": None, "Sec-Fetch-Site": None, "Sec-Fetch-Mode": None, "Sec-Fetch-Dest": None}  # a browser that no browser is: rule 612
 NEW = {"User-Agent": H["User-Agent"] + " unsolved"}  # the daemon has this one solve a challenge first
 CSS = "/wp-content/themes/shop/style.css?ver=6.9"
 # name: TLS, method, path (%d: another each time), host, more headers, body, status
@@ -60,6 +61,12 @@ CASES = {
     "page, refused by the daemon": (True, "GET", "/shop/?n=%d", "refused.example.gr", {}, None, 403),
     "cached page, a copy": (True, "GET", "/shop/shoes/", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
     "cached page, a client with a session": (True, "GET", "/shop/shoes/", "pages.example.gr", {}, None, 200),
+    # (each a client of its own, whom the daemon has not heard of lately; then one client again and again)
+    "a hit that is logged": (True, "GET", "/shop/?n=%d", HOST, {**BARE, "CF-Connecting-IP": "198.18.%d.%d"}, None, 200),
+    "a hit that is logged, the same client": (True, "GET", "/shop/shoes/", HOST, BARE, None, 200),
+    "a hit that is refused": (True, "GET", "/shop/?n=%d&q=1%%20union%%20select%%201,2", HOST, {"CF-Connecting-IP": "198.18.%d.%d"}, None, 403),
+    "a hit that is refused, the same client": (True, "GET", "/shop/?q=1%20union%20select%201,2", HOST, {}, None, 403),
+    "a hit that is challenged": (True, "GET", "/shop/?n=%d&q=<script>alert(1)</script>", HOST, {"CF-Connecting-IP": "198.18.%d.%d"}, None, 200),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),
     "challenged form, 2 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
     "challenged form, 300 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 17000, 303),
@@ -83,10 +90,13 @@ class Edge:
     def batch(self, case, n, back=False):
         """µs of CPU, and µs until the answer, a request"""
         tls, method, path, host, more, body, status = case
-        c, headers, took = self.con[tls], {**H, "Host": host, **more}, []
+        c, headers, took = self.con[tls], {k: v for k, v in {**H, "Host": host, **more}.items() if v is not None}, []
+        client = headers["CF-Connecting-IP"]
         before = self.cpu()
         for _ in range(n):
             self.n += 1
+            if "%d" in client:
+                headers["CF-Connecting-IP"] = client % (self.n >> 8 & 255, self.n & 255)
             t = time.perf_counter()
             c.request(method, path % self.n if "%d" in path else path, body, headers)
             r = c.getresponse()
