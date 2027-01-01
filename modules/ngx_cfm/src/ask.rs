@@ -66,6 +66,8 @@ const IDLE: ngx_msec_t = 60_000;
 /// Connections of a worker: those that wait for a question, and all.
 const IDLE_MOST: usize = 64;
 const MOST: usize = 512;
+/// Of these, those that requests may wait on for the daemon to have heard something: with a daemon that hangs they would have all of them.
+const MARKS: usize = MOST / 4;
 const COPIES: usize = 8 << 20;
 const COPIES_MIN: usize = 64 << 10;
 const COPIES_MAX: usize = 256 << 20;
@@ -307,6 +309,8 @@ struct Ask {
     target: Vec<u8>,
     /// it is told this, and asked nothing
     tell: Option<Vec<u8>>,
+    /// ... and a request waited for that when it began
+    marks: bool,
     hash: Hash,
     since: u64,
     waits: Waits,
@@ -347,6 +351,8 @@ struct Worker {
     differ_at: i64,
     /// how many of `asks` only tell, and when it was last said that one did not get there
     tells: usize,
+    /// and how many of these are [`tell_first`]'s
+    marks: usize,
     untold_at: i64,
 }
 
@@ -381,6 +387,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
             conns: Vec::new(),
             differ_at: 0,
             tells: 0,
+            marks: 0,
             untold_at: 0,
         };
         WORKER.set(Box::into_raw(Box::new(w)));
@@ -780,8 +787,14 @@ impl Worker {
             self.untold_at = now;
             ngx_log_error!(NGX_LOG_WARN, self.log, "[cfm] the daemon was not told: {} {:?} (said once a minute)", safe(&ask.target), no);
         }
+        // who waits for it takes its end with [`heard`]
         let waits = self.asks[i].ask.as_ref().map_or(Waits::No, |a| a.waits);
-        self.forget(i);
+        if waits == Waits::No {
+            return self.forget(i);
+        }
+        if let Some(a) = &mut self.asks[i].ask {
+            a.state = got.map_or_else(State::Not, |()| State::Is { body: Vec::new(), kept: false });
+        }
         wake(waits);
     }
 
@@ -789,6 +802,7 @@ impl Worker {
         let s = &mut self.asks[i];
         if let Some(ask) = s.ask.take() {
             self.tells -= usize::from(ask.tell.is_some());
+            self.marks -= usize::from(ask.marks);
             s.used = s.used.wrapping_add(1);
             self.free.push(i);
         }
@@ -796,6 +810,7 @@ impl Worker {
 
     fn add(&mut self, ask: Ask) -> (usize, u64) {
         self.tells += usize::from(ask.tell.is_some());
+        self.marks += usize::from(ask.marks);
         let i = self.free.pop().unwrap_or_else(|| {
             self.asks.push(Slot { used: 1, ask: None });
             self.asks.len() - 1
@@ -907,7 +922,7 @@ unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)>
     }
     // SAFETY: as above
     let target = if ready { Vec::new() } else { unsafe { question(r) }.target() };
-    let (i, id) = w.add(Ask { target, tell: None, hash, since: now, waits, state, token: 0, new_token: false });
+    let (i, id) = w.add(Ask { target, tell: None, marks: false, hash, since: now, waits, state, token: 0, new_token: false });
     // SAFETY: room for the id, in the pool
     unsafe {
         ptr::write((*cleanup).data as *mut u64, id);
@@ -1059,16 +1074,22 @@ pub fn can_tell(more: usize) -> bool {
     worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.idle.len() + (MOST - w.conns.len()) >= more)
 }
 
+/// May one more request wait for that ([`tell_first`])? Half of the connections stay for questions, as for what nobody waits for.
+pub fn can_mark() -> bool {
+    worker().is_some_and(|w| w.marks < MARKS) && can_tell(1)
+}
+
 /// The daemon is told something that the client's next request needs it to know: `r` waits until it has heard, `ev` runs then, as in [`ask`]. The
-/// id, and whether that is over already. None: no `cfm_ask`, or no memory: it was not told.
+/// id, and whether that is over already; [`heard`] says how. None: no `cfm_ask`, no room or no memory: it was not told.
 ///
 /// # Safety
 /// As [`ask`]'s.
 pub unsafe fn tell_first(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path: &[u8], body: Vec<u8>) -> Option<(u64, bool)> {
-    let w = worker()?;
+    let w = worker().filter(|_| can_mark())?;
     let (i, id) = w.add(Ask {
         target: path.to_vec(),
         tell: Some(body),
+        marks: true,
         hash: [0; 16],
         since: ms(),
         waits: Waits::Request(ev),
@@ -1086,7 +1107,7 @@ pub unsafe fn tell_first(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path:
         ptr::write((*cleanup).data as *mut u64, id);
         (*cleanup).handler = Some(gone);
         send(i, false);
-        let over = there(id).is_none();
+        let over = worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
         if over && (*ev).timer_set() != 0 {
             ngx_del_timer(ev);
         }
@@ -1098,13 +1119,20 @@ fn there(id: u64) -> Option<usize> {
     worker()?.of(id)
 }
 
-/// The request waited long enough for [`tell_first`], and goes on. True: the daemon had heard, or it is known that it did not.
-pub fn let_go(id: u64) -> bool {
-    let Some(i) = there(id) else { return true };
-    if let Some(a) = worker().and_then(|w| w.asks[i].ask.as_mut()) {
-        a.waits = Waits::No;
+/// Has the daemon heard what [`tell_first`] had for it? Asked once; a request that waited long enough lets go of it with this.
+pub fn heard(id: u64) -> bool {
+    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return false };
+    match w.asks[i].ask.as_mut() {
+        Some(a) if matches!(a.state, State::Waiting) => {
+            a.waits = Waits::No;
+            false
+        }
+        a => {
+            let yes = a.is_some_and(|a| matches!(a.state, State::Is { .. }));
+            w.forget(i);
+            yes
+        }
     }
-    false
 }
 
 /// See the module's text.
@@ -1179,7 +1207,7 @@ fn told(path: &[u8], body: &[u8], most: usize) -> bool {
             return None;
         }
         let (target, tell) = (path.to_vec(), Some(body.to_vec()));
-        let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
+        let (i, id) = w.add(Ask { target, tell, marks: false, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
         send(i, false);
         // it is over already: it never went out, and the caller tells it its way
         if there(id).is_none() {

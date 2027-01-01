@@ -15,12 +15,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cfm_clear::{Bound, Verdict};
 use cfm_flow::answer::{self, Throttle, WINDOW, Whole};
-use cfm_flow::middle::{Ask, End, Known, Next, Waf, WafAct, Where, next};
+use cfm_flow::middle::{Ask, End, Known, Next, Waf, WafAct, Where, next, refused};
 use cfm_tables::{Answer, Mode, address};
 use cfm_waf::sha256::digest;
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_AGAIN, NGX_HTTP_MOVED_PERMANENTLY, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
+    NGX_AGAIN, NGX_HTTP_FORBIDDEN, NGX_HTTP_MOVED_PERMANENTLY, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
     ngx_http_core_run_phases, ngx_http_finalize_request, ngx_http_request_t, ngx_http_run_posted_requests, ngx_http_test_reading, ngx_int_t,
     ngx_pool_cleanup_add, ngx_time,
 };
@@ -131,7 +131,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, 
     }
 }
 
-/// What nginx calls must not unwind into it. A fault in the flow lets the request pass, with an alarm (NATIVE-FLOW.md).
+/// What nginx calls must not unwind into it. A fault in the flow lets the request pass, with an alarm, but for one that was already to be refused (NATIVE-FLOW.md).
 ///
 /// # Safety
 /// As [`again`]'s.
@@ -142,8 +142,18 @@ unsafe fn guarded(r: *mut ngx_http_request_t, f: impl FnOnce() -> ngx_int_t) -> 
             flow::get(flow::GET_FAILED);
             // SAFETY: as above
             unsafe {
-                ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "ngx_cfm: a request's way failed, and it passes");
-                let s = state(r);
+                let (s, log) = (state(r), (*(*r).connection).log);
+                // what was known of it may be what fails
+                let refused = if s.is_null() { None } else { catch_unwind(AssertUnwindSafe(|| refused(&(*s).known))).ok().flatten() };
+                if let Some(e) = refused {
+                    flow::get(flow::GET_FAILED_REFUSED);
+                    ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: a request's way failed, and it is refused, as it was to be");
+                    (*s).id = 0;
+                    flow::set(r, (*s).vars[flow::UPSTREAM], e.up.as_bytes());
+                    flow::set(r, (*s).vars[flow::PASS], b"");
+                    return flow::refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", e.action.as_bytes())]);
+                }
+                ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: a request's way failed, and it passes");
                 if s.is_null() || !flow::to_site(r, &(*s).vars) {
                     return Status::NGX_ERROR.into();
                 }
@@ -310,8 +320,9 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
         let mut kept = false;
         // first what follows from a hit, whatever the end is
         if let Some(h) = (*s).hit.as_mut().filter(|h| !h.done()) {
-            if (*s).id != 0 {
-                crate::ask::let_go((*s).id);
+            // (it waited for the daemon to have the mark)
+            if (*s).id != 0 && !crate::ask::heard((*s).id) {
+                flow::hit(flow::HIT_UNTOLD);
             }
             if let Some(id) = h.go(r, &raw mut (*s).ev) {
                 return waits(s, id);

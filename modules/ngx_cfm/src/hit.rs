@@ -194,7 +194,7 @@ impl Doing {
     pub fn room(&self) -> bool {
         match self.hit.is().map(|h| h.act) {
             None => true,
-            Some(WafAct::Challenge) => crate::ask::room(),
+            Some(WafAct::Challenge) => crate::ask::can_mark(),
             Some(_) => crate::ask::can_tell(2),
         }
     }
@@ -212,7 +212,8 @@ impl Doing {
         without_cart(unsafe { str_of(&(*r).unparsed_uri) })
     }
 
-    /// Goes on as far as it can. Some: the id of what the request waits for (`ask::tell_first`), and then it is called again.
+    /// Goes on as far as it can. Some: the id of what the request waits for (`ask::tell_first`), and then it is called again. That the daemon did not
+    /// hear it is the caller's to count.
     ///
     /// # Safety
     /// As [`Hit::of`]'s; `ev` as in `ask::tell_first`.
@@ -240,7 +241,7 @@ impl Doing {
                     Step::Push(t) => {
                         if !core::mem::replace(&mut self.pushed, true) {
                             // (no store, no room in it: it is told)
-                            if crate::waf_rate::first(&t.key(addr), t.window(self.hit.node.push_secs)) == 0 {
+                            if crate::waf_rate::first(&t.key(addr), addr, t.window(self.hit.node.push_secs)) == 0 {
                                 flow::hit(flow::HIT_QUIET);
                             } else {
                                 flow::hit(flow::HIT_TOLD);
@@ -253,7 +254,8 @@ impl Doing {
                                 } else {
                                     match crate::ask::tell_first(r, ev, IP, body) {
                                         Some((id, false)) => return Some(id),
-                                        Some(_) => (),
+                                        Some((id, true)) if crate::ask::heard(id) => (),
+                                        Some(_) => flow::hit(flow::HIT_UNTOLD),
                                         None => flow::hit(flow::HIT_UNTOLD),
                                     }
                                 }

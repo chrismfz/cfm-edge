@@ -156,6 +156,29 @@ fn as_cfm_lua() {
     assert_eq!(bad, 0, "of {n}");
 }
 
+/// A fault of ours lets a request pass that nobody had decided on, and no other.
+#[test]
+fn what_a_fault_cannot_undo() {
+    let hit = Hit { act: WafAct::Block, converted: false, identity: false, burst: false, crawl: false, own: false };
+    let of = |waf, more: fn(&mut Known)| {
+        let mut k = Known { waf, infected: Some(false), kept: Some(false), policies: true, ..Known::default() };
+        more(&mut k);
+        middle::refused(&k).map(|e| (e.to, e.action, e.up))
+    };
+    let some = |action, up| Some((Where::Refused(403), action, up));
+    assert_eq!(of(Some(Waf::Hit(hit)), |_| ()), some("block", "cfm_block"));
+    assert_eq!(of(Some(Waf::Hit(Hit { own: true, ..hit })), |_| ()), some("block", "cfm_block_rule"));
+    assert_eq!(of(Some(Waf::Hit(Hit { converted: true, ..hit })), |k| k.cleared = true), some("block_pc", "cfm_block"));
+    let capped = Hit { act: WafAct::Logonly, converted: true, burst: true, ..hit };
+    assert_eq!(of(Some(Waf::Hit(capped)), |k| k.cleared = true), some("login_capped_pc", "cfm_block"));
+    assert_eq!(of(Some(Waf::Clean), |k| k.denied = Some(true)), some("block", "cfm_block_policy"));
+    // not known yet, or no refusal
+    assert_eq!(of(None, |_| ()), None);
+    assert_eq!(of(Some(Waf::Clean), |k| k.denied = Some(false)), None);
+    assert_eq!(of(Some(Waf::Hit(Hit { act: WafAct::Challenge, ..hit })), |_| ()), None);
+    assert_eq!(of(Some(Waf::Hit(Hit { act: WafAct::Logonly, ..hit })), |k| k.cleared = true), None);
+}
+
 #[test]
 fn what_is_not_the_same() {
     let hold = |l: &str, action: &str, up: &str, status| middle::learnt(l.as_bytes()).unwrap().hold(action.as_bytes(), up.as_bytes(), status);

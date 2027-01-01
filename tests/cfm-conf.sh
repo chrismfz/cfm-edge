@@ -1133,7 +1133,7 @@ fi
 # The WAF's hits (NATIVE-FLOW.md step 5.5), through CFM's real configuration, rules and Lua: every request by four hosts, cfm.lua alone (off), cfm.lua with what cfm-edge would have
 # done held against it (cmp, on), and cfm-edge itself (all). Each host has clients of its own, for one client is told of once in a while. The answers with all
 # their headers, the lines in both logs and what the daemon hears have to be the same.
-if [ -f "$CFM/configs/lua/cfm_waf_native_request.lua" ] && grep -q cfm_hit_hold_v1 "$CFM/configs/lua/cfm_waf_native_request.lua"; then
+if [ -f "$CFM/configs/lua/cfm_waf_native_request.lua" ] && grep -q cfm_waf_push_forget_v1 "$CFM/configs/lua/cfm_waf_native_request.lua"; then
     ht_live=/var/run/cfm/cfm_nginx.sock
     if [ -e "$ht_live" ]; then bad "the WAF's hits: $ht_live is there: a live node?"; else
     ht_tok="the-hits-of-the-waf-check-of-this-run-only-0123456789"
@@ -1287,6 +1287,22 @@ EOF
     ht_hit 201; ht_hit 201 -d a=1; ht_hit 202 -d a=1; ht_hit 202; sleep 0.5
     ht_x="$(for i in 201 202; do grep -aF "\"198.18.0.$i\"" "$R/htd/logs/t.log" | grep -acF ' /nginx/ip ' || true; done | paste -sd' ')"
     check "the WAF's hits: a client is told of once, whoever had its requests ($ht_x)" test "$ht_x" = "1 1"
+    # an unblock: a client that the daemon was told of is told of anew at its next hit, a refused one and a challenged one, by cfm.lua and by cfm-edge
+    ht_purge() { curl -s --max-time 5 -X POST -H "X-CFM-Token: $ht_tok" -H "X-CFM-Purge-IP: $1" http://127.0.0.1:9080/cfm-admin/purge-ip | grep -oE '"wafpush":[0-9]+' | cut -d: -f2 || true; }
+    : >"$R/htd/logs/t.log"; ht_x=""
+    for h in off all; do for ht_q in 'q=1%20union%20select%201,2' 'q=<script>alert(1)</script>'; do for ht_c in 203.0.113 2001:db8:77:; do
+        # (<client> has the hits, <its neighbour> is unblocked: the same address, or of IPv6 one of the same /64)
+        ht_i=$((ht_i + 1)); ht_who="$ht_c.$ht_i"; ht_free="$ht_who"
+        [ "$ht_c" = 203.0.113 ] || { ht_who="$ht_c$ht_i::1"; ht_free="$ht_c$ht_i::2"; }
+        for ht_n in 1 2 free 3 4; do
+            if [ "$ht_n" = free ]; then ht_x="$ht_x $(ht_purge "$ht_free")/"; continue; fi
+            curl -s -g -o /dev/null --max-time 5 --interface 127.0.0.77 -H "Host: $h.example.com" -H "CF-Connecting-IP: $ht_who" "http://127.0.0.1:9080/a?$ht_q" || true
+        done
+        sleep 0.2
+        ht_x="$ht_x$(grep -aF "\"$ht_who\"" "$R/htd/logs/t.log" | grep -acF ' /nginx/ip ' || true)"
+    done; done; done
+    check "the WAF's hits: an unblock has a client's next hit told again (what it said / how many of four hits were told:$ht_x)" test "$ht_x" = " 1/2 1/2 1/2 1/2 1/2 1/2 1/2 1/2"
+    check "the WAF's hits: and says of a client without a hit that there was none" test "$(ht_purge 203.0.113.251)" = 0
     "$BIN" -p "$R/htd/" -c "$R/htd/nginx.conf" -s stop; sleep 0.5; rm -f "$ht_live" "$R/spare/cfm_nginx.sock"
     mid_check "the WAF's hits" 150 "$ht_tok"
     else bad "the WAF's hits: the stand-ins do not start"; sed 's/^/        /' "$R/htd/start.log"; fi

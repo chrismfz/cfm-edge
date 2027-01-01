@@ -3,14 +3,15 @@
 #   1     the ends of a visitor who has solved nothing: on to the site, a block, a site's own, the three challenges, the crawler's redirect and who does not get it;
 #   2     what the daemon hears of each, in which order, and the lines in the log;
 #   3     of a cleared client: a challenge that is a block, or only logged, too many logins;
-#   4     once in a window: over two workers, over cfm-edge and the Lua, and apart by action;
+#   4     once in a window: over two workers, over cfm-edge and the Lua, and apart by action; an unblock forgives a client, however its address is written, and its whole /64;
 #   5     a challenge waits until the daemon has the mark; one that does not answer holds nobody for long;
 #   6     no daemon at all: the WAF's ends are the same;
 #   7     who asked is gone while the daemon is told;
 #   8     by HTTP/2, side by side on one connection;
 #   9     whose hits are cfm.lua's: a mode that is not `all`, a worker that was not told what the node sets, a body, a test address;
 #   10    a rule that has something for the log: its line is there once a minute for a client;
-#   11    the comparison: cfm.lua did the same, or something else, or said it in another order, or not all of it.
+#   11    the comparison: cfm.lua did the same, or something else, or said it in another order, or not all of it;
+#   12    a daemon that hangs: the challenges that wait for it leave connections for questions, and what has no room is cfm.lua's.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -18,6 +19,7 @@ use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 master_on();
 workers(1);
+add_block_preprocessor(sub { workers($_[0]->name =~ /once in a window/ ? 2 : 1) });
 worker_connections(4096);
 no_shuffle();
 no_root_location();
@@ -58,7 +60,7 @@ our $HTTP = q{
         local ffi, base = require "ffi", require "resty.core.base"
         ffi.cdef [[
             void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);
-            void cfm_hit_told_v1(uint32_t push_secs, int redirect); int cfm_hit_hold_v1(void *r); int cfm_waf_push_v1(const char *key, size_t len, uint32_t secs);
+            void cfm_hit_told_v1(uint32_t push_secs, int redirect); int cfm_hit_hold_v1(void *r); int cfm_waf_push_v1(const char *key, size_t len, const char *ip, size_t ip_len, uint32_t secs); int cfm_waf_push_forget_v1(const char *ip, size_t len); int cfm_waf_pushed_v1(void);
             int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);
             void cfm_hit_said_v1(void *r, int what, const char *text, size_t len, const char *key, size_t key_len, uint32_t secs);
             typedef struct { const unsigned char *data; size_t len; } str_t;
@@ -146,7 +148,7 @@ our $SERVER = q{
     cfm_clear_guard on;
     cfm_flow front $front;
     rewrite_by_lua_block { if ngx.var.http_x_direct then direct() end }
-    add_header X-Vars "[$cfm_upstream] $cfm_pass." always;
+    add_header X-Vars "[$cfm_upstream] $cfm_pass." always; add_header X-Pid "[$pid]" always;
     access_by_lua_block { ngx.header["X-Lua"] = decide() }
     location / { content_by_lua_block { ngx.say("page") } }
 };
@@ -265,29 +267,46 @@ observe {"ip":"203.0.113.9","host":"a.example","uri":"/?a=login","method":"GET",
 --- config eval
 main::go(q{
     local ffi = require "ffi"
-    local function first(key, secs) return ffi.C.cfm_waf_push_v1(key, #key, secs) end
-    for _ = 1, 20 do get("/?a=probe", {}) end
+    local function first(key, secs, ip) ip = ip or "203.0.113.9" return ffi.C.cfm_waf_push_v1(key, #key, ip, #ip, secs) end
+    local function forget(ip) return ffi.C.cfm_waf_push_forget_v1(ip, #ip) end
+    -- until both workers had some
+    local pids, had, all = {}, 0, 0
+    while all < 2000 and (had < 2 or all < 20) do
+        local _, a = get("/?a=probe", {})
+        local pid = a:match("X%-Pid: %[(%d+)%]")
+        if not pids[pid] then pids[pid], had = true, had + 1 end
+        all = all + 1
+    end
     local _, n = told():gsub("\n", "")
-    ngx.say("twenty: ", n, " ", counts("hit_told hit_quiet"))
+    ngx.say("by two workers: ", had, " told ", n, " ", counts("hit_told"), " ", counts("hit_quiet") == "hit_quiet=" .. all - 1 and "the others not" or counts("hit_quiet") .. " of " .. all)
     -- the Lua, for a request with a body of the same client
-    ngx.say("the Lua: ", first("wafpush|WAF_BAD_UA|logonly|203.0.113.9", 60), " ", first("wafpush|WAF_BAD_UA|logonly|203.0.113.8", 60))
+    ngx.say("the Lua: ", first("wafpush|WAF_BAD_UA|logonly|203.0.113.9", 60), " ", first("wafpush|WAF_BAD_UA|logonly|203.0.113.8", 60, "203.0.113.8"))
     get("/?a=probe", { ip = "203.0.113.8" })
     ngx.say("after the Lua: ", told() == "" and "quiet" or "told")
     get("/?a=probe", { host = "own.example" }) get("/?a=union", {}) get("/?a=union", {})
     _, n = told():gsub("ip .%\"ip", "")
     ngx.say("others: ", n)
     ngx.say("its end: ", first("k", 1), first("k", 1), " ", ngx.sleep(1.2) or "", first("k", 1), " ", first("", 1), " ", first("k", 0))
+    -- an unblock
+    ngx.say("forgiven: ", forget("203.0.113.8"), forget("203.0.113.8"), forget("198.51.100.1"))
+    get("/?a=probe", { ip = "203.0.113.8" }) get("/?a=probe", { ip = "203.0.113.8" }) get("/?a=probe", {})
+    _, n = told():gsub("203.0.113.8", "")
+    ngx.say("then: ", n)
+    local a, b, c = first("x|2001:db8::1", 60, "2001:db8::1"), first("x|2001:db8::1", 60, "2001:db8::1"), ffi.C.cfm_waf_pushed_v1()
+    ngx.say("a /64: ", a, b, " ", forget("2001:DB8:0:0:5::7"), " ", first("x|2001:db8::1", 60, "2001:db8::1"), " ", c - ffi.C.cfm_waf_pushed_v1())
 })
---- workers: 2
 --- user_files eval: [@main::FILES]
 --- request
 GET /go
 --- response_body
-twenty: 1 hit_told=1 hit_quiet=19
+by two workers: 2 told 1 hit_told=1 the others not
 the Lua: 0 1
 after the Lua: quiet
 others: 2
 its end: 10 1 -2 -2
+forgiven: 100
+then: 1
+a /64: 10 1 1 0
 --- timeout: 10
 --- no_error_log
 [error]
@@ -317,7 +336,7 @@ GET /go
 --- response_body
 200 challenge cfm_challenge native waited heard first
 403 block cfm_block native at once
-200 challenge cfm_challenge native for its time 1 untold=1 hit_untold=0
+200 challenge cfm_challenge native for its time 1 untold=1 hit_untold=1
 --- no_error_log
 [error]
 
@@ -337,7 +356,7 @@ GET /go
 200 logonly cfm_apache native
 403 block cfm_block native
 200 challenge cfm_challenge native
-hit_done=3 hit_untold=3 get_failed=0
+hit_done=3 hit_untold=4 get_failed=0
 
 
 
@@ -491,5 +510,37 @@ hit_differ in=push.action,push.extra,push.ttl_sec,key,window rule=301
 hit_differ in=order,order rule=301
 hit_differ in=steps rule=301
 hit_differ in=end:block rule=301
+--- no_error_log
+[error]
+
+
+
+=== TEST 12: a daemon that hangs
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=3s/r
+--- config eval
+main::go(q{
+    local s, native, lua, bad = {}, 0, 0, 0
+    for i = 1, 300 do
+        s[i] = assert(ngx.socket.tcp())
+        s[i]:settimeout(8000)
+        assert(s[i]:connect("127.0.0.1", ngx.var.server_port))
+        assert(s[i]:send("GET /?a=chaltwo HTTP/1.0\r\nHost: hang.example\r\nCF-Connecting-IP: 198.18." .. math.floor(i / 250) .. "." .. i % 250 + 1 .. "\r\n\r\n"))
+    end
+    -- a question has its answer all the same, by cfm-edge
+    local l = get("/", {})
+    for i = 1, 300 do
+        local a = assert(s[i]:receive("*a"))
+        if a:find("X-Lua", 1, true) then lua = lua + 1 elseif a:find("X-CFM-Action: challenge", 1, true) then native = native + 1 else bad = bad + 1 end
+    end
+    ngx.say(l, " ", native + lua, " ", native >= 128 and "some wait" or native, " ", lua > 0 and "some are the Lua's" or "none is the Lua's", " ", bad)
+    ngx.say(counts("left_busy") == "left_busy=" .. lua and "counted" or counts("left_busy") .. " " .. lua, " ", counts("hit_done") == "hit_done=" .. native and "once" or counts("hit_done"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body
+200 allow cfm_apache native 300 some wait some are the Lua's 0
+counted once
+--- timeout: 20
 --- no_error_log
 [error]

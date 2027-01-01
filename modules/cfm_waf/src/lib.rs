@@ -34,6 +34,7 @@ pub mod json;
 pub mod judge;
 mod login;
 mod magento;
+pub mod marks;
 pub mod names;
 mod nested;
 mod objects;

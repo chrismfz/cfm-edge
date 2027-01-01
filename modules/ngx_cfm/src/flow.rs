@@ -184,13 +184,15 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
 }
 
 /// The whole way (`get.rs`): to the site, to the challenge, refused; failed.
-const GET: [&str; 5] = ["get_site", "get_challenge", "get_refused", "get_failed", "get_page"];
+const GET: [&str; 6] = ["get_site", "get_challenge", "get_refused", "get_failed", "get_page", "get_failed_refused"];
 pub const GET_SITE: usize = 0;
 pub const GET_CHALLENGE: usize = 1;
 pub const GET_REFUSED: usize = 2;
 pub const GET_FAILED: usize = 3;
 /// of those to the site, how many asked the page cache
 pub const GET_PAGE: usize = 4;
+/// of those that failed, how many were to be refused already, and were
+pub const GET_FAILED_REFUSED: usize = 5;
 
 pub fn get(what: usize) {
     if let Some(n) = counts() {
@@ -201,7 +203,8 @@ pub fn get(what: usize) {
     }
 }
 
-/// Hits of the WAF (hit.rs): done here; the daemon told of it, or not, for it had heard of this client lately; what it could not be told; those of `cfm.lua`,
+/// Hits of the WAF (hit.rs): done here; the daemon to be told of it, or not, for it had heard of this client lately; what of that did not get there (nobody took it, or no answer
+/// to a challenge's mark); those of `cfm.lua`,
 /// compared.
 const HIT: [&str; 6] = ["hit_done", "hit_told", "hit_quiet", "hit_untold", "hit_same", "hit_differ"];
 pub const HIT_DONE: usize = 0;
