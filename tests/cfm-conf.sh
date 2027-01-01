@@ -1385,7 +1385,7 @@ EOF
             pg_ask() { # host, client, scheme:port, path, more: status and headers, then the answer
                 curl -sk -i --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $2" -H 'Accept-Encoding: gzip' "${@:5}" "${3%:*}://$1:${3#*:}$4" | tr -d '\r' \
                     | sed -E "1s/^HTTP.* ([0-9]{3}).*/\1/; /^[Dd]ate:/d; s/${1%%.*}\.example/H.example/g; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/" \
-                    | awk 'b { print "= " $0; next } /^$/ { b = 1; next } NR == 1 { print; next } { print | "sort"; } END { close("sort") }' | paste -sd'|' || true
+                    | awk 'b { print "= " $0; next } /^$/ { b = 1; next } NR == 1 { print; fflush(); next } { print | "LC_ALL=C sort"; } END { close("LC_ALL=C sort") }' | paste -sd'|' || true
             }
             # (each worker's Lua has to have said what the node sets for its WAF)
             for _ in $(seq 60); do pg_ask warm.example.com 203.0.113.95 http:9080 / -o /dev/null >/dev/null; done
@@ -1498,7 +1498,7 @@ LIST
         bash -c '[ -n "$2" ] && [ -n "$3" ] && grep -qF "\"tiers\":[$2]" <<<"$1" && grep -qF "\"key_mark\":\"$3\"" <<<"$1" && grep -q "\"ready\":true" <<<"$1"' _ "$pg_says" "$pg_tiers" "$pg_mark"
     if [ "${pg_all:-0}" -gt 0 ]; then
         check "pages by cfm-edge from the first step to the last: every answer is the one cfm.lua's site has ($pg_all requests, $(grep -c 'X-CFM-Action\|x-cfm-action' "$R/pg.nat" || true) with an action)" \
-            bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 48 ] && grep -q "ANOTHER.*answer1$" "$1"' _ "$R/pg.lua" "$R/pg.nat"
+            bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 48 ] && grep ANOTHER "$1" | grep -qE "(^|[|])= answer1([|]|$)"' _ "$R/pg.lua" "$R/pg.nat"
         paste -d'\n' "$R/pg.lua" "$R/pg.nat" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        cfm-edge " substr($0, 1, 400) }'
         check "pages by cfm-edge: the log has the same of them ($(wc -l <"$R/pg.llua") lines)" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 47 ] && [ "$(grep -c "mwhy=\"uncacheable:" "$1")" -ge 7 ]' _ "$R/pg.llua" "$R/pg.lnat"
         paste -d'\n' "$R/pg.llua" "$R/pg.lnat" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        cfm-edge " substr($0, 1, 400) }'

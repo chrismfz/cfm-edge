@@ -427,7 +427,7 @@ a new worker: - cfm_apache - 0 uncacheable:setcookie:PHPSESSID allow
 main::t(q{
     for _, s in ipairs { "503", "404" } do
         local a = how("a.test", "/flip?s=" .. s)
-        ngx.sleep(2.3)
+        ngx.sleep(3.2) -- (nginx counts whole seconds: 2 are over after 3)
         ngx.say(s, " [", a, "] [", (how("a.test", "/flip?s=" .. s)), "] [", (how("a.test", "/flip?s=" .. s)), "]")
     end
     how("a.test", "/ill") how("a.test", "/gone")
