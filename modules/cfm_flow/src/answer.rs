@@ -142,6 +142,18 @@ impl Json<'_> {
     }
 }
 
+/// What the daemon says of an upload whose visitor waits: what was found, where it is to be refused (`block` is true). None: it passes.
+pub(crate) fn blocked(body: &[u8]) -> Option<Vec<u8>> {
+    let (mut j, mut block, mut what) = (Json { b: body, at: 0 }, false, Vec::new());
+    j.object(DEEP, |name, v| match (name, v) {
+        (b"block", v) => block = v == Value::Yes,
+        (b"signature", Value::Text(t)) => what = t,
+        _ => (),
+    })?;
+    j.space();
+    (block && j.at == body.len()).then_some(what)
+}
+
 /// None: it is no JSON object. Of a name that is there twice the last counts.
 pub fn may_keep(body: &[u8]) -> Option<bool> {
     let mut j = Json { b: body, at: 0 };

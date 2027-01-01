@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5742; // "CFMFLOWB"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5743; // "CFMFLOWC"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -149,6 +149,10 @@ struct Counts {
     /// when last a hit was not what it would have been here, and when one could not be told
     hit_differ_at: AtomicU64,
     hit_untold_at: AtomicU64,
+    /// [`BODY`]
+    bodies: [AtomicU64; BODY.len()],
+    body_differ_at: AtomicU64,
+    scan_none_at: AtomicU64,
     left_for: [AtomicU64; LEFT.len()],
     /// of these, how many because something was not there, and when last
     lacked: AtomicU64,
@@ -220,6 +224,29 @@ pub fn hit(what: usize) {
         match what {
             HIT_DIFFER => n.hit_differ_at.store(now() as u64, Relaxed),
             HIT_UNTOLD => n.hit_untold_at.store(now() as u64, Relaxed),
+            _ => (),
+        }
+    }
+}
+
+/// Of requests with a body (step 5.6): those that cfm-edge read one of; POSTs that it kept for after the challenge, and that came back; held against what `cfm.lua`
+/// asked and handed over; and uploads whose visitor waited for ClamAV: all, refused, and those that passed without an answer.
+const BODY: [&str; 8] = ["body_read", "body_kept", "body_back", "body_same", "body_differ", "scan_asked", "scan_found", "scan_none"];
+pub const BODY_READ: usize = 0;
+pub const BODY_KEPT: usize = 1;
+pub const BODY_BACK: usize = 2;
+pub const BODY_SAME: usize = 3;
+pub const BODY_DIFFER: usize = 4;
+pub const SCAN_ASKED: usize = 5;
+pub const SCAN_FOUND: usize = 6;
+pub const SCAN_NONE: usize = 7;
+
+pub fn body(what: usize) {
+    if let Some(n) = counts() {
+        n.bodies[what].fetch_add(1, Relaxed);
+        match what {
+            BODY_DIFFER => n.body_differ_at.store(now() as u64, Relaxed),
+            SCAN_NONE => n.scan_none_at.store(now() as u64, Relaxed),
             _ => (),
         }
     }
@@ -478,6 +505,10 @@ pub fn status(o: &mut String) {
                 for (name, a) in HIT.iter().zip(&c.hits) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));
                 }
+                for (name, a) in BODY.iter().zip(&c.bodies) {
+                    let _ = write!(o, r#","{name}":{}"#, n(a));
+                }
+                let _ = write!(o, r#","body_differ_at":{},"scan_none_at":{}"#, n(&c.body_differ_at), n(&c.scan_none_at));
                 let lost = crate::waf_rate::PUSHED.lost().unwrap_or(0);
                 let _ = write!(o, r#","hit_differ_at":{},"hit_untold_at":{},"hit_lost":{lost}"#, n(&c.hit_differ_at), n(&c.hit_untold_at));
                 for (name, a) in LEFT.iter().zip(&c.left_for) {
@@ -654,7 +685,7 @@ unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &Vars) 
                 set(r, vars[FLOW], what.word().as_bytes());
                 let whole = crate::middle::whole(r);
                 if !held && whole != crate::middle::Whole::No {
-                    if let Some(rc) = crate::get::begin(r, vars, what.word().contains("challenge"), whole == crate::middle::Whole::Hits) {
+                    if let Some(rc) = crate::get::begin(r, vars, what.word().contains("challenge"), whole) {
                         return rc;
                     }
                 }

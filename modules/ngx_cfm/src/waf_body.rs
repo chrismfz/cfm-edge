@@ -88,6 +88,19 @@ unsafe fn read(r: *mut ngx_http_request_t, body: &[u8]) -> Option<Held> {
     }
 }
 
+/// The two lines, of hits and of facts, on a body that was put back; None: nothing is reported.
+///
+/// # Safety
+/// `r` is a live request, to be read in its worker's own thread, with the method and type that `body` came with.
+pub(crate) unsafe fn put_back(r: *mut ngx_http_request_t, body: &[u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    cfm_waf::client::caught(true);
+    // SAFETY: as above
+    let read = catch_unwind(AssertUnwindSafe(|| unsafe { read(r, body) }));
+    cfm_waf::client::caught(false);
+    let h = read.ok()??;
+    Some((h.hits, h.facts))
+}
+
 /// The line of hits on a body as if a POST had sent it, whatever the request's method is; None: there is no
 /// rule on a body.
 ///

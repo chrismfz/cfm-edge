@@ -20,6 +20,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write as _;
 use core::ptr;
+use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed};
 
@@ -197,32 +198,13 @@ unsafe fn owner<'a>(r: *mut ngx_http_request_t) -> (&'a [u8], &'a [u8]) {
     unsafe { (str_of(&*(&raw const (*(*r).connection).addr_text)), var(r, "host")) }
 }
 
-/// The body that was read. None: there is none, or (a part of) it lies in a file.
+/// The body that was read. None: there is none, it is too long, or (a part of) it lies in a file.
 ///
 /// # Safety
 /// `r` is live and its body read.
-unsafe fn body(r: *mut ngx_http_request_t) -> Option<Vec<u8>> {
-    // SAFETY: as above; the chain nginx made of it
-    unsafe {
-        let b = (*r).request_body.as_ref()?;
-        if !b.temp_file.is_null() {
-            return None;
-        }
-        let mut all = Vec::new();
-        let mut c = b.bufs;
-        while !c.is_null() {
-            let (from, to) = ((*(*c).buf).pos, (*(*c).buf).last);
-            if !from.is_null() && to > from {
-                let n = to as usize - from as usize;
-                if all.len() + n > kept::BODY {
-                    return None;
-                }
-                all.extend_from_slice(core::slice::from_raw_parts(from, n));
-            }
-            c = (*c).next;
-        }
-        (!all.is_empty()).then_some(all)
-    }
+unsafe fn body<'a>(r: *mut ngx_http_request_t) -> Option<Cow<'a, [u8]>> {
+    // SAFETY: as above
+    unsafe { crate::body::memory(r) }.filter(|b| b.len() <= kept::BODY)
 }
 
 /// # Safety
@@ -391,6 +373,48 @@ unsafe fn back(r: *mut ngx_http_request_t) -> Option<(Str, Str)> {
         count(BACK, 1);
         Some((Str { data: (*buf).pos, len: p.body.len() }, Str::of(sent)))
     }
+}
+
+/// Would this POST be kept, as far as its head says? Then its body has to be read.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+pub unsafe fn may_keep(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above; the request's own strings
+    unsafe {
+        let n = core::str::from_utf8(var(r, "content_length")).ok().and_then(|n| n.parse::<usize>().ok());
+        (*r).method == NGX_HTTP_POST as usize && kept::type_is_kept(var(r, "content_type")) && n.is_some_and(|n| n > 0 && n <= kept::BODY)
+    }
+}
+
+/// [`cfm_post_keep_v1`] for cfm-edge itself: its token.
+///
+/// # Safety
+/// `r` is live, its body read, in its worker's thread.
+pub unsafe fn kept(r: *mut ngx_http_request_t) -> Option<String> {
+    // SAFETY: as above
+    catch_unwind(AssertUnwindSafe(|| unsafe { keep(r) })).unwrap_or_else(|_| {
+        count(FAILED, 1);
+        None
+    })
+}
+
+/// [`cfm_post_back_v1`] for cfm-edge itself: is this GET now the POST that it came back for?
+///
+/// # Safety
+/// As [`kept`]'s.
+pub unsafe fn is_back(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    catch_unwind(AssertUnwindSafe(|| unsafe { back(r) })).unwrap_or_else(|_| {
+        count(FAILED, 1);
+        None
+    })
+    .is_some()
+}
+
+/// Does this query name one that cfm-edge kept?
+pub fn names_one(args: &[u8]) -> bool {
+    kept::tokens(args).next().is_some()
 }
 
 /// See the module's text.

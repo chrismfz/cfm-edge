@@ -31,6 +31,13 @@
 //! 0 it may pass, `limit` a window have not; more, the seconds until its window is over. Less than 0,
 //! not counted, as above: the caller lets it pass.
 //!
+//! In the first one too, for both sides: may this login pass, the one that its client has just solved a challenge for? One does in `secs`, however many
+//! came back. 1 yes, 0 no; less than 0, not counted:
+//!
+//! ```c
+//! int cfm_waf_spare_v1(const unsigned char *client, size_t len, uint32_t secs);
+//! ```
+//!
 //! A third, `cfm_waf_rules`'s too, has what the daemon was told of a client's hits lately, by cfm-edge itself (hit.rs) and by CFM's Lua: one
 //! for both, or a client whose requests go both ways would be told of twice:
 //!
@@ -275,6 +282,23 @@ pub unsafe extern "C" fn cfm_waf_push_v1(key: *const u8, len: usize, ip: *const 
     }
     // SAFETY: as above
     unsafe { first(core::slice::from_raw_parts(key, len), core::slice::from_raw_parts(ip, ip_len), secs) }
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `client` points to its bytes. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_spare_v1(client: *const u8, len: usize, secs: u32) -> c_int {
+    if secs == 0 || secs > 86_400 {
+        return BAD_CALL;
+    }
+    let kind = b"abrs";
+    // SAFETY: as above; no rule has this number
+    match unsafe { cfm_waf_rate_v1(u32::MAX, kind.as_ptr(), kind.len(), client, len, secs * 1000) } {
+        n if n < 0 => n,
+        n => (n == 1).into(),
+    }
 }
 
 /// The same for cfm-edge itself.

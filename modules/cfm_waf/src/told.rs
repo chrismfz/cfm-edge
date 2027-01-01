@@ -214,13 +214,22 @@ impl<'a> Told<'a> {
 
     /// For `/nginx/observe`: this request was refused for it.
     pub fn refused(&self, who: &Who, status: u16) -> Vec<u8> {
+        self.refused_for(who, status, &self.by.reason)
+    }
+
+    /// The same of a POST that came back from a challenge, and would meet one again.
+    pub fn refused_again(&self, who: &Who, status: u16) -> Vec<u8> {
+        self.refused_for(who, status, b"REPLAYED_POST_RECHALLENGED")
+    }
+
+    fn refused_for(&self, who: &Who, status: u16, reason: &[u8]) -> Vec<u8> {
         let mut o = Json::new();
         o.text("ip", who.ip);
         o.text("host", who.host);
         o.text("uri", who.uri);
         o.text("method", who.method);
         o.raw("status", &status.to_string());
-        o.text("reason", &self.by.reason);
+        o.text("reason", reason);
         o.raw("waf_rule_id", &self.by.id.to_string());
         o.text("ua", &who.agent[..who.agent.len().min(256)]);
         o.end()

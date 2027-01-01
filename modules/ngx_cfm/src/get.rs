@@ -1,37 +1,67 @@
-//! A request without a body from the first step to the last (NATIVE-FLOW.md, step 5.4): on a host whose `$mode` of `cfm_middle` is `on`, a
-//! GET or HEAD that `cfm_flow front` lets go on does not go to `cfm.lua`. The order and the ends are `cfm_flow::middle`'s, which step 5.3
+//! A request from the first step to the last (NATIVE-FLOW.md, steps 5.4 to 5.6): on a host whose `$mode` of `cfm_middle` is `on`, a
+//! GET or HEAD without a body that `cfm_flow front` lets go on does not go to `cfm.lua`; where it is `whole`, one with a body, or of another method, neither. The order and the ends are `cfm_flow::middle`'s, which step 5.3
 //! compares with `cfm.lua`'s; here is what it asks for, and the doing.
 //!
-//! Left to `cfm.lua`, whole, and before anything is counted: a form that comes back (`cfm_rt`), a crawler that a lockdown holds, a client
+//! Left to `cfm.lua`, whole, and before anything is counted: a form that comes back (`cfm_rt`) and is not for `whole`, a crawler that a lockdown holds, a client
 //! whose clearance was taken back, a cleared one while there may be a deny that is not known here, a WAF test address, a host of cPanel's
 //! own services, and every request while a list or a switch is not there. And one with a hit of the WAF,
-//! with its verdict (verdict.rs), but where the mode is `all`: then it is done here too (hit.rs).
+//! with its verdict (verdict.rs), but where the mode is `all` or `whole`: then it is done here too (hit.rs).
 //!
 //! While the daemon is asked the handler has returned `NGX_AGAIN`; its answer runs the request's phases on, which come back here ([`again`]).
 
 use core::ffi::c_void;
 use core::ptr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 
 use cfm_clear::{Bound, Verdict};
-use cfm_flow::answer::{self, Throttle, WINDOW, Whole};
+use cfm_flow::answer::{self, Throttle, WINDOW, Whole as Word};
 use cfm_flow::middle::{Ask, End, Known, Next, Waf, WafAct, Where, next, refused};
 use cfm_tables::{Answer, Mode, address};
 use cfm_waf::sha256::digest;
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_AGAIN, NGX_HTTP_FORBIDDEN, NGX_HTTP_MOVED_PERMANENTLY, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
-    ngx_http_core_run_phases, ngx_http_finalize_request, ngx_http_request_t, ngx_http_run_posted_requests, ngx_http_test_reading, ngx_int_t,
+    NGX_AGAIN, NGX_HTTP_FORBIDDEN, NGX_HTTP_MOVED_PERMANENTLY, NGX_HTTP_SEE_OTHER, NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_del_timer, ngx_event_t, ngx_handle_read_event, ngx_http_block_reading,
+    ngx_http_core_run_phases, ngx_http_finalize_request, ngx_http_request_t, ngx_http_run_posted_requests, ngx_http_test_reading, ngx_int_t, ngx_msec_t,
     ngx_pool_cleanup_add, ngx_time,
 };
 use ngx::ngx_log_error;
 
-use crate::ask::Got;
+use crate::ask::{Got, Scanned};
 use crate::flow::{self, Left, var};
 use crate::hit::Doing;
 use crate::shared::{safe, str_of};
-use crate::verdict::{Said, verdict};
+use crate::middle::Whole;
+use crate::uploads::Seen;
+use crate::verdict::{Before, Body, Runs, Said, verdict};
 use crate::waf_judge::Decision;
+
+/// How far it is. Each step is done once, but for what it waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    /// a GET that names a form, which waited for its visitor
+    Back,
+    /// the body, where it is read for the WAF
+    Body,
+    Waf,
+    /// an upload, which ClamAV is to see
+    Scan,
+    /// what follows from a hit
+    Hit,
+    /// the rest, in the order of `cfm_flow::middle`
+    End,
+    /// it is through, or `cfm.lua`'s
+    Over,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    No,
+    /// nginx is being asked for it
+    Asked,
+    /// it comes in, and the handler has returned
+    Waits,
+}
 
 /// A request that is on its way here. In its pool, the data of a clean-up.
 struct State {
@@ -40,11 +70,25 @@ struct State {
     r: *mut ngx_http_request_t,
     vars: flow::Vars,
     known: Known,
+    /// which requests are done here
+    whole: Whole,
+    at: At,
+    /// how the WAF looks at it; None: it does not
+    runs: Option<Runs>,
+    reading: Reading,
+    /// the WAF gets what was read: it may have been read for something else
+    seen: bool,
     /// the question's id
     id: u64,
     waits: bool,
     /// the WAF's, or something of it for the log
     hit: Option<Box<Doing>>,
+    /// the scan that its visitor waits for: a file of ours, which is the daemon's once that has the question
+    copied: Option<PathBuf>,
+    /// what ClamAV found
+    found: Vec<u8>,
+    /// of a POST that is kept
+    token: String,
 }
 
 /// The request ends, whatever became of it.
@@ -55,8 +99,17 @@ unsafe extern "C" fn over(data: *mut c_void) {
         if (*s).ev.timer_set() != 0 {
             ngx_del_timer(&raw mut (*s).ev);
         }
-        drop((*s).hit.take());
+        ptr::drop_in_place(s);
     }
+}
+
+/// Was it here, and is `cfm.lua`'s now? Then its body may have been read for more than that asks.
+///
+/// # Safety
+/// `r` is live.
+pub unsafe fn had(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe { !state(r).is_null() }
 }
 
 /// # Safety
@@ -85,10 +138,10 @@ pub unsafe fn again(r: *mut ngx_http_request_t) -> Option<ngx_int_t> {
     unsafe {
         let s = state(r);
         // (one that has its answer goes on; one that is through and comes by again, by a named location, is new)
-        if s.is_null() || (*s).id == 0 {
+        if s.is_null() || (*s).at == At::Over {
             return None;
         }
-        if (*s).waits {
+        if (*s).waits || (*s).reading == Reading::Waits {
             return Some(NGX_AGAIN as ngx_int_t);
         }
         Some(guarded(r, || on(s)))
@@ -98,11 +151,11 @@ pub unsafe fn again(r: *mut ngx_http_request_t) -> Option<ngx_int_t> {
 /// None: the request is `cfm.lua`'s.
 ///
 /// # Safety
-/// `r` is live, in this module's access handler, new here; `floor`: a fingerprint's policy wants a challenge; `hits`: one of the WAF is done here.
-pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, hits: bool) -> Option<ngx_int_t> {
+/// `r` is live, in this module's access handler, new here; `floor`: a fingerprint's policy wants a challenge; `whole`: which requests are done here.
+pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, whole: Whole) -> Option<ngx_int_t> {
     // SAFETY: as above
     unsafe {
-        let (known, hit) = match catch_unwind(AssertUnwindSafe(|| facts(r, floor, hits))) {
+        let (known, runs, at) = match catch_unwind(AssertUnwindSafe(|| facts(r, floor, whole))) {
             Ok(Ok(k)) => k,
             Ok(Err(why)) => {
                 flow::left(why);
@@ -110,8 +163,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, 
             }
             // (nothing was decided: `cfm.lua` has it, as where the front fails)
             Err(_) => {
-                flow::front_failed();
-                ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "ngx_cfm: cfm_flow failed on a request, which goes to cfm.lua");
+                failed(r);
                 return None;
             }
         };
@@ -122,12 +174,57 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, 
         }
         let s = (*c).data as *mut State;
         // SAFETY: room for one; an event of zeros is one that waits for nothing
-        ptr::write(s, State { ev: core::mem::zeroed(), r, vars: *vars, known, id: 0, waits: false, hit });
+        ptr::write(
+            s,
+            State {
+                ev: core::mem::zeroed(),
+                r,
+                vars: *vars,
+                known,
+                whole,
+                at,
+                runs,
+                reading: Reading::No,
+                seen: false,
+                id: 0,
+                waits: false,
+                hit: None,
+                copied: None,
+                found: Vec::new(),
+                token: String::new(),
+            },
+        );
         (*s).ev.data = s.cast();
         (*s).ev.handler = Some(answered);
         (*s).ev.log = (*(*r).connection).log;
         (*c).handler = Some(over);
         Some(guarded(r, || on(s)))
+    }
+}
+
+/// # Safety
+/// `r` is live.
+unsafe fn failed(r: *mut ngx_http_request_t) {
+    flow::front_failed();
+    // SAFETY: as above
+    let log = unsafe { (*(*r).connection).log };
+    ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: cfm_flow failed on a request, which goes to cfm.lua");
+}
+
+/// `cfm.lua` has it from here. Its body may have been read, which that finds.
+///
+/// # Safety
+/// As [`on`]'s.
+unsafe fn leave(s: *mut State, why: Option<Left>) -> ngx_int_t {
+    // SAFETY: as above
+    unsafe {
+        match why {
+            Some(why) => flow::left(why),
+            None => failed((*s).r),
+        }
+        (*s).at = At::Over;
+        crate::middle::begin((*s).r, (*s).known.floor);
+        Status::NGX_DECLINED.into()
     }
 }
 
@@ -145,10 +242,12 @@ unsafe fn guarded(r: *mut ngx_http_request_t, f: impl FnOnce() -> ngx_int_t) -> 
                 let (s, log) = (state(r), (*(*r).connection).log);
                 // what was known of it may be what fails
                 let refused = if s.is_null() { None } else { catch_unwind(AssertUnwindSafe(|| refused(&(*s).known))).ok().flatten() };
+                if !s.is_null() {
+                    (*s).at = At::Over;
+                }
                 if let Some(e) = refused {
                     flow::get(flow::GET_FAILED_REFUSED);
                     ngx_log_error!(NGX_LOG_ERR, log, "ngx_cfm: a request's way failed, and it is refused, as it was to be");
-                    (*s).id = 0;
                     flow::set(r, (*s).vars[flow::UPSTREAM], e.up.as_bytes());
                     flow::set(r, (*s).vars[flow::PASS], b"");
                     return flow::refuse(r, NGX_HTTP_FORBIDDEN, &[("X-CFM-Action", "x-cfm-action", e.action.as_bytes())]);
@@ -157,41 +256,33 @@ unsafe fn guarded(r: *mut ngx_http_request_t, f: impl FnOnce() -> ngx_int_t) -> 
                 if s.is_null() || !flow::to_site(r, &(*s).vars) {
                     return Status::NGX_ERROR.into();
                 }
-                (*s).id = 0;
                 flow::end_phase(r)
             }
         }
     }
 }
 
-/// May it have a body? What the WAF is asked about, and what is held against `cfm.lua`'s, has none.
-///
-/// # Safety
-/// `r` is live.
-pub unsafe fn body(r: *mut ngx_http_request_t) -> bool {
-    // SAFETY: as above
-    unsafe {
-        // (one that names a body's type has the engine read more of the query)
-        // (HTTP/2 and 3 need name no length: nginx says `chunked` of a body that is still to come)
-        (*r).headers_in.chunked() != 0
-            || !matches!(var(r, "http_content_length"), b"" | b"0")
-            || !var(r, "http_transfer_encoding").is_empty()
-            || !var(r, "http_content_type").is_empty()
-    }
-}
-
-/// What needs no waiting. An error: `cfm.lua` has it from here.
+/// What needs no waiting, and not the body. An error: `cfm.lua` has it from here, untouched.
 ///
 /// # Safety
 /// As [`begin`]'s.
-unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, hits: bool) -> Result<(Known, Option<Box<Doing>>), Left> {
+unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, whole: Whole) -> Result<(Known, Option<Runs>, At), Left> {
     // SAFETY: as above; the request's own strings, used only in this call
     unsafe {
-        let method = str_of(&(*r).method_name);
-        if body(r) || !matches!(method, b"GET" | b"HEAD") {
-            return Err(Left::Body);
+        let read = matches!(str_of(&(*r).method_name), b"GET" | b"HEAD");
+        // what has a body only where this host has it so, its POSTs are kept here, and this worker knows how far the WAF reads one
+        let bodies = whole >= Whole::Bodies && var(r, "cfm_post_mode") == b"on";
+        if !read || crate::body::has(r) {
+            if !bodies {
+                return Err(Left::Body);
+            }
+            if !crate::verdict::knows_bodies() {
+                return Err(Left::WafSettings);
+            }
         }
-        if !var(r, "arg_cfm_rt").is_empty() {
+        let back = !var(r, "arg_cfm_rt").is_empty();
+        // (one that `cfm.lua` kept is its own to put back)
+        if back && !(bodies && crate::verdict::knows_bodies() && crate::post::names_one(str_of(&(*r).args))) {
             return Err(Left::Form);
         }
         if crate::cache::unknown(r) {
@@ -234,33 +325,220 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, hits: bool) -> Result<(
                 _ => false,
             });
         }
+        let runs = match crate::verdict::before(r)? {
+            Before::Off => {
+                known.waf = Some(Waf::Off);
+                None
+            }
+            Before::Excluded => {
+                known.waf = Some(Waf::Excluded);
+                None
+            }
+            Before::Runs(runs) => Some(runs),
+        };
         // before the WAF looks, which counts logins: a request is not handed over after that
-        if !known.cleared && !known.forced && known.denied != Some(true) && !crate::ask::room() {
+        if !known.may_ask() {
             return Err(Left::Busy);
         }
-        let (mut out, mut hit) = (Decision::empty(), None);
-        known.waf = Some(match verdict(r, &mut out)? {
-            Said::Off => Waf::Off,
-            Said::Excluded => Waf::Excluded,
+        Ok((known, runs, if back { At::Back } else { At::Body }))
+    }
+}
+
+trait MayAsk {
+    fn may_ask(&self) -> bool;
+}
+
+impl MayAsk for Known {
+    /// Is there a connection for the question about it, if there will be one?
+    fn may_ask(&self) -> bool {
+        self.cleared || self.forced || self.denied == Some(true) || crate::ask::room()
+    }
+}
+
+/// The body is there.
+unsafe extern "C" fn has_read(r: *mut ngx_http_request_t) {
+    // SAFETY: nginx calls it with the live request that [`read`] asked for
+    unsafe {
+        let s = state(r);
+        if !s.is_null() && core::mem::replace(&mut (*s).reading, Reading::No) == Reading::Waits {
+            (*r).write_event_handler = Some(ngx_http_core_run_phases);
+            ngx_http_core_run_phases(r);
+        }
+    }
+}
+
+/// The whole body is read, if it was not. Some: the handler returns this, and comes by again when it is there, or never.
+///
+/// # Safety
+/// As [`on`]'s.
+unsafe fn read(s: *mut State) -> Option<ngx_int_t> {
+    // SAFETY: as above
+    unsafe {
+        if !(*(*s).r).request_body.is_null() {
+            return None;
+        }
+        if (*s).at != At::Back {
+            flow::body(flow::BODY_READ);
+        }
+        (*s).reading = Reading::Asked;
+        match crate::body::read((*s).r, has_read) {
+            crate::body::Reading::Done => (*s).reading = Reading::No,
+            crate::body::Reading::Ends(rc) => {
+                ((*s).reading, (*s).at) = (Reading::No, At::Over);
+                return Some(rc);
+            }
+            crate::body::Reading::Waits => {
+                // (HTTP/2 may have had the last of it meanwhile)
+                if (*s).reading == Reading::Asked {
+                    (*s).reading = Reading::Waits;
+                    return Some(Status::NGX_DONE.into());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The WAF's verdict. An error: `cfm.lua` is to ask.
+///
+/// # Safety
+/// As [`on`]'s.
+unsafe fn look(s: *mut State) -> Result<(), Left> {
+    // SAFETY: as above
+    unsafe {
+        let (r, known) = ((*s).r, &mut (*s).known);
+        let Some(runs) = (*s).runs.as_ref() else { return Ok(()) };
+        // (a body may have taken its time)
+        if !known.back && !known.may_ask() {
+            return Err(Left::Busy);
+        }
+        let read = (*s).seen || known.back;
+        let first = if read { crate::body::first(r) } else { Default::default() };
+        let (hits, facts);
+        let body = if known.back {
+            // it did not come through nginx's body filter
+            (hits, facts) = crate::body::memory(r).and_then(|all| crate::waf_body::put_back(r, &all)).unwrap_or_default();
+            Body { first: &first, read, hits: hits.as_deref(), facts: facts.as_deref() }
+        } else {
+            crate::body::told(r, &first, read)
+        };
+        // the rules on a body are there, and say nothing of this one: `cfm.lua` counts that
+        if !known.back && !first.is_empty() && body.hits.is_none() && str_of(&(*r).method_name) == b"POST" && crate::waf::cfm_waf_loaded_v1(ptr::null(), 0, 416) != 0 {
+            return Err(Left::Verdict);
+        }
+        let mut out = Decision::empty();
+        known.waf = Some(match verdict(r, runs, &body, &mut out)? {
             Said::Clean => {
                 flow::seen(var(r, "host"));
                 Waf::Clean
             }
             Said::Hit => {
-                let h = if hits { Doing::of(r, known.cleared) } else { None }.ok_or(Left::Hit)?;
-                if !h.room() {
-                    return Err(Left::Busy);
+                let h = if (*s).whole >= Whole::Hits { Doing::of(r, known.cleared, known.back) } else { None };
+                match h {
+                    Some(h) if known.back || h.room() => {
+                        flow::seen(var(r, "host"));
+                        let waf = h.waf();
+                        (*s).hit = Some(Box::new(h));
+                        waf
+                    }
+                    Some(_) => return Err(Left::Busy),
+                    // (one that is a POST again is nobody else's: what is known of it counts)
+                    None if known.back => Waf::Unread,
+                    None => return Err(Left::Hit),
                 }
-                flow::seen(var(r, "host"));
-                let waf = h.waf();
-                hit = Some(Box::new(h));
-                waf
             }
+            Said::None if known.back => Waf::Unread,
             Said::None => return Err(Left::Verdict),
         });
-        // nothing to scan, and nothing to keep
-        (known.infected, known.kept) = (Some(false), Some(false));
-        Ok((known, hit))
+        Ok(())
+    }
+}
+
+/// Its upload goes to ClamAV, if it has one. Ok(Some): the handler returns this, and comes by again. An error: as [`look`]'s.
+///
+/// # Safety
+/// As [`on`]'s.
+unsafe fn scan(s: *mut State) -> Result<Option<ngx_int_t>, Left> {
+    // SAFETY: as above
+    unsafe {
+        let r = (*s).r;
+        if (*s).id != 0 {
+            let id = core::mem::take(&mut (*s).id);
+            let found = match crate::ask::scanned(id) {
+                Scanned::Answer(a) => cfm_flow::body::infected(&a),
+                no => {
+                    // no answer: it passes
+                    flow::body(flow::SCAN_NONE);
+                    ngx_log_error!(NGX_LOG_WARN, (*(*r).connection).log, "[cfm_clamav] inline: no verdict, and the upload passes");
+                    if let (Scanned::NotAsked, Some(path)) = (no, (*s).copied.take()) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    None
+                }
+            };
+            (*s).known.infected = Some(found.is_some());
+            if let Some(what) = found {
+                flow::body(flow::SCAN_FOUND);
+                (*s).found = what;
+            }
+            return Ok(None);
+        }
+        let due = match (*s).known.waf {
+            None | Some(Waf::Off | Waf::Excluded | Waf::Headers) => false,
+            Some(Waf::Hit(h)) => h.act != WafAct::Block && !(h.act == WafAct::Challenge && (*s).known.back),
+            _ => true,
+        };
+        let mut waits = None;
+        if due && matches!(str_of(&(*r).method_name), b"POST" | b"PUT") {
+            let ip = str_of(&(*(*r).connection).addr_text);
+            let partial = (*s).runs.as_ref().is_some_and(Runs::partial);
+            let clean = || if (*s).known.waf == Some(Waf::Unread) { Seen { waf: b"off".to_vec(), ..Seen::clean(ip, false) } } else { Seen::clean(ip, partial) };
+            let seen = (*s).hit.as_ref().and_then(|h| h.seen(ip)).unwrap_or_else(clean);
+            match crate::uploads::hand(r, &seen) {
+                // (the WAF had no need of it)
+                crate::uploads::UNREAD => match read(s) {
+                    Some(rc) => return Ok(Some(rc)),
+                    None => return scan(s),
+                },
+                crate::uploads::INLINE => {
+                    if (*r).request_body.is_null() {
+                        if let Some(rc) = read(s) {
+                            return Ok(Some(rc));
+                        }
+                    }
+                    if let Some(ms) = crate::uploads::wait() {
+                        if !(*s).known.back && !crate::ask::can_scan() {
+                            return Err(Left::Busy);
+                        }
+                        waits = crate::uploads::question(r, &seen).map(|q| (q, ms));
+                    }
+                }
+                _ => (),
+            }
+        }
+        (*s).known.infected = Some(false);
+        if let Some(h) = &(*s).hit {
+            h.begin(r);
+        }
+        let Some((q, ms)) = waits else { return Ok(None) };
+        (*s).known.infected = None;
+        (*s).copied = q.copied;
+        flow::body(flow::SCAN_ASKED);
+        match crate::ask::scan(r, &raw mut (*s).ev, q.text, ms) {
+            Some((id, over)) => {
+                (*s).id = id;
+                if over { scan(s) } else { Ok(Some(wait_for(s, id, ms as ngx_msec_t + 1_000))) }
+            }
+            None => {
+                // (as where the daemon is not there)
+                flow::body(flow::SCAN_NONE);
+                if let Some(path) = (*s).copied.take() {
+                    let _ = std::fs::remove_file(path);
+                }
+                (*s).known.infected = Some(false);
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -293,11 +571,18 @@ unsafe extern "C" fn answered(ev: *mut ngx_event_t) {
 /// As [`on`]'s.
 unsafe fn waits(s: *mut State, id: u64) -> ngx_int_t {
     // SAFETY: as above
+    unsafe { wait_for(s, id, crate::ask::patience()) }
+}
+
+/// # Safety
+/// As [`on`]'s.
+unsafe fn wait_for(s: *mut State, id: u64, most: ngx_msec_t) -> ngx_int_t {
+    // SAFETY: as above
     unsafe {
         let r = (*s).r;
         ((*s).id, (*s).waits) = (id, true);
         // its own time too: it keeps a worker that is to end until it is through, and none waits for good
-        ngx_add_timer(&raw mut (*s).ev, crate::ask::patience());
+        ngx_add_timer(&raw mut (*s).ev, most);
         // (a client that goes away meanwhile is noticed)
         (*r).read_event_handler = Some(ngx_http_test_reading);
         (*r).write_event_handler = Some(ngx_http_core_run_phases);
@@ -316,27 +601,81 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
     // SAFETY: as above
     unsafe {
         let r = (*s).r;
-        let mut said = Whole::default();
+        let mut said = Word::default();
         let mut kept = false;
+        if (*s).at == At::Back {
+            // (it has none, and nginx says so at once)
+            if let Some(rc) = read(s) {
+                return rc;
+            }
+            if crate::post::is_back(r) {
+                (*s).known.back = true;
+                flow::body(flow::BODY_BACK);
+                let (addr, host, uri) = (str_of(&(*(*r).connection).addr_text), var(r, "host"), str_of(&(*r).unparsed_uri));
+                let plain = crate::hit::plain;
+                ngx_log_error!(NGX_LOG_INFO, (*(*r).connection).log, "[cfm] post_resume_applied ip={} host={} uri={} by=cfm-edge", plain(addr), plain(host), plain(uri));
+            }
+            (*s).at = At::Body;
+        }
+        if (*s).at == At::Body {
+            if (*s).runs.is_some() && !(*s).known.back && crate::body::wanted(r) {
+                if let Some(rc) = read(s) {
+                    return rc;
+                }
+                (*s).seen = true;
+            }
+            (*s).at = At::Waf;
+        }
+        if (*s).at == At::Waf {
+            match catch_unwind(AssertUnwindSafe(|| look(s))) {
+                Ok(Ok(())) => (),
+                Ok(Err(why)) if !(*s).known.back => return leave(s, Some(why)),
+                // (nothing was decided: `cfm.lua` has it, as where the front fails)
+                Err(_) if !(*s).known.back => return leave(s, None),
+                // a POST again, which is nobody else's: it passes unread, as where the engine has no verdict
+                _ => (*s).known.waf = Some(Waf::Unread),
+            }
+            (*s).at = At::Scan;
+        }
         #[cfg(feature = "faults")]
         if !var(r, "arg_cfm_fault").is_empty() {
             panic!("a fault that was asked for");
         }
+        if (*s).at == At::Scan {
+            match scan(s) {
+                Ok(None) => (),
+                Ok(Some(rc)) => return rc,
+                Err(why) => return leave(s, Some(why)),
+            }
+            if let (true, Some(Waf::Hit(h)), Some(d)) = ((*s).known.back, (*s).known.waf, (*s).hit.as_mut()) {
+                if h.converted && h.burst {
+                    let yes = spared(r);
+                    (*s).known.spared = Some(yes);
+                    if yes {
+                        d.spare();
+                    }
+                }
+            }
+            (*s).at = if (*s).known.infected == Some(true) { At::End } else { At::Hit };
+        }
         // first what follows from a hit, whatever the end is
-        if let Some(h) = (*s).hit.as_mut().filter(|h| !h.done()) {
-            // (it waited for the daemon to have the mark)
-            if (*s).id != 0 && !crate::ask::heard((*s).id) {
-                flow::hit(flow::HIT_UNTOLD);
+        if (*s).at == At::Hit {
+            if let Some(h) = (*s).hit.as_mut() {
+                // (it waited for the daemon to have the mark)
+                if (*s).id != 0 && !crate::ask::heard((*s).id) {
+                    flow::hit(flow::HIT_UNTOLD);
+                }
+                if let Some(id) = h.go(r, &raw mut (*s).ev) {
+                    return waits(s, id);
+                }
+                (*s).id = 0;
             }
-            if let Some(id) = h.go(r, &raw mut (*s).ev) {
-                return waits(s, id);
-            }
-            (*s).id = 0;
+            (*s).at = At::End;
         }
         loop {
             let ask = match next(&(*s).known) {
                 Next::End(e) => {
-                    (*s).id = 0;
+                    (*s).at = At::Over;
                     return end(s, &e, &said, kept);
                 }
                 Next::Ask(a) => a,
@@ -348,10 +687,11 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                             Some((id, true)) => (*s).id = id,
                             Some((id, false)) => return waits(s, id),
                             // (no memory)
-                            None => {
-                                flow::left(Left::NoMemory);
-                                return Status::NGX_DECLINED.into();
+                            None if (*s).known.back => {
+                                (*s).known.decision = Some(said.decision);
+                                continue;
                             }
+                            None => return leave(s, Some(Left::NoMemory)),
                         }
                     }
                     // no answer: it passes, as `cfm.lua` has it (cfm_ask counts and says so)
@@ -362,19 +702,39 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                         }
                         Got::None => (),
                         // (there was room when it began: rare)
-                        Got::NotAsked => {
-                            flow::left(Left::Busy);
-                            (*s).id = 0;
-                            return Status::NGX_DECLINED.into();
-                        }
+                        Got::NotAsked if !(*s).known.back => return leave(s, Some(Left::Busy)),
+                        Got::NotAsked => (),
                     }
                     (*s).known.decision = Some(said.decision);
                 }
                 Ask::Wait => (*s).known.wait = Some(said.throttle.as_ref().map_or(0, |t| wait(r, t))),
-                // (all of these are known from the start)
-                Ask::Waf | Ask::Spared | Ask::Scan | Ask::Denied | Ask::Keep => panic!("{ask:?}"),
+                Ask::Keep => {
+                    if crate::post::may_keep(r) {
+                        if let Some(rc) = read(s) {
+                            return rc;
+                        }
+                        (*s).token = crate::post::kept(r).unwrap_or_default();
+                    }
+                    (*s).known.kept = Some(!(&(*s).token).is_empty());
+                }
+                // (all of these are known by now)
+                Ask::Waf | Ask::Spared | Ask::Scan | Ask::Denied => panic!("{ask:?}"),
             }
         }
+    }
+}
+
+/// Is this login, which came back from its challenge, the one of its client that passes? Without a count none is.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+unsafe fn spared(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe {
+        let addr = str_of(&(*(*r).connection).addr_text);
+        let client = address(addr).and_then(|ip| cfm_tables::client(ip, crate::tables::tables()));
+        let who = client.as_deref().map_or(addr, str::as_bytes);
+        crate::waf_rate::cfm_waf_spare_v1(who.as_ptr(), who.len(), crate::waf_judge::logins_secs()) == 1
     }
 }
 
@@ -397,7 +757,7 @@ unsafe fn wait(r: *mut ngx_http_request_t, t: &Throttle) -> u32 {
 
 /// # Safety
 /// As [`on`]'s.
-unsafe fn end(s: *mut State, e: &End, said: &Whole, kept: bool) -> ngx_int_t {
+unsafe fn end(s: *mut State, e: &End, said: &Word, kept: bool) -> ngx_int_t {
     // SAFETY: as above; what is set is static, or in the request's pool
     unsafe {
         let (r, vars) = ((*s).r, &(*s).vars);
@@ -455,9 +815,14 @@ unsafe fn end(s: *mut State, e: &End, said: &Whole, kept: bool) -> ngx_int_t {
                 flow::refuse(r, 429, &[action, ("Retry-After", "retry-after", secs.as_bytes())])
             }
             Where::Refused(code) => {
+                // (as `cfm.lua`, which leaves the two as they were for an infected upload, and says nothing of a POST that is challenged once more)
+                if e.action == "clam_block" {
+                    ngx_log_error!(NGX_LOG_WARN, log, "[cfm] clam_block {} sig={}", who(), safe(&(*s).found));
+                    return flow::refuse(r, code.into(), &[action]);
+                }
                 flow::set(r, vars[flow::UPSTREAM], e.up.as_bytes());
                 flow::set(r, vars[flow::PASS], b"");
-                if by_waf {
+                if by_waf || e.action == "block_replayed" {
                     return flow::refuse(r, code.into(), &[action]);
                 }
                 let by = match (e.action, (*s).known.denied) {
@@ -480,8 +845,18 @@ unsafe fn end(s: *mut State, e: &End, said: &Whole, kept: bool) -> ngx_int_t {
                 flow::set(r, vars[flow::PASS], b"");
                 NGX_HTTP_MOVED_PERMANENTLY as ngx_int_t
             }
-            // a form's: it has a body, and does not get here
-            Where::Kept => panic!("{:?}", e.to),
+            Where::Kept => {
+                flow::body(flow::BODY_KEPT);
+                flow::header(r, action.0, action.2, action.1);
+                (*r).headers_out.cache_control = flow::header(r, "Cache-Control", b"no-store", "cache-control");
+                // (as above)
+                if flow::header(r, "Location", &cfm_flow::body::challenge(str_of(&(*r).unparsed_uri), &(*s).token), "location").is_null() {
+                    return Status::NGX_ERROR.into();
+                }
+                flow::set(r, vars[flow::UPSTREAM], e.up.as_bytes());
+                flow::set(r, vars[flow::PASS], b"");
+                NGX_HTTP_SEE_OTHER as ngx_int_t
+            }
         }
     }
 }

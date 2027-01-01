@@ -38,6 +38,7 @@
 #   make fuzz-certs   the same on cfm_certs (the certificate store's reader)
 #   make fuzz-geo     the same on cfm_geo (the country and ASN table)
 #   make fuzz-clear   the same on cfm_clear (the clearance cookie)
+#   make fuzz-flow    the same on cfm_flow (what is done with a body, the daemon's word)
 #   make fuzz-log     the same on cfm_log (the line reported of each request)
 #   make fuzz-tables  the same on cfm_tables (the edge bans, denies and lockdowns)
 #   make fuzz-cache   the same on cfm_cache (the Site Cache's rules)
@@ -128,7 +129,7 @@ RPM_DEFINES := \
 # A bare `make` shows the help (it used to fetch the sources: `make sources`).
 .DEFAULT_GOAL := help
 
-.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-geo fuzz-fp fuzz-log fuzz-syn fuzz-waf test-rust bench-waf bench-flow waf-corpus
+.PHONY: help sources stage rpm srpm rpms rpm-el8 rpm-el9 rpm-el10 package deb test-all test-nginx doctor check update sync smoke-el8 smoke-el9 smoke-el10 cfm-conf-el8 cfm-conf-el9 cfm-conf-el10 lint clean distclean release fuzz-body fuzz-certs fuzz-clear fuzz-flow fuzz-geo fuzz-fp fuzz-log fuzz-syn fuzz-waf test-rust bench-waf bench-flow waf-corpus
 
 
 # `make help`: every target with its `## description`, as cfm's Makefile does.
@@ -376,6 +377,9 @@ fuzz-tables: sources ## libFuzzer + ASan on cfm_tables (the edge tables' check a
 
 fuzz-clear: sources ## libFuzzer + ASan on cfm_clear (the clearance cookie; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_clear/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-token cookies}" tools/fuzz-body.sh
+
+fuzz-flow: sources ## libFuzzer + ASan on cfm_flow (which bodies are read, where a kept form's visitor goes, the daemon's word; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_flow/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-body}" tools/fuzz-body.sh
 
 fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints, the tls_fp tuple; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello tuple}" tools/fuzz-body.sh

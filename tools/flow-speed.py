@@ -67,6 +67,13 @@ CASES = {
     "a hit that is refused": (True, "GET", "/shop/?n=%d&q=1%%20union%%20select%%201,2", HOST, {"CF-Connecting-IP": "198.18.%d.%d"}, None, 403),
     "a hit that is refused, the same client": (True, "GET", "/shop/?q=1%20union%20select%201,2", HOST, {}, None, 403),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),
+    # (each login another client's: a second one of a client counts against it)
+    "login": (True, "POST", "/wp-login.php", HOST, {**FORM, "CF-Connecting-IP": "198.18.%d.%d"}, b"log=admin&pwd=secret&wp-submit=Log+In&testcookie=1", 200),
+    "a script's JSON, 300 bytes": (True, "POST", "/wp-json/wc/store/v1/cart", HOST, {"Content-Type": "application/json"}, b'{"requests":[' + b'{"id":17,"quantity":1,"note":"lorem ipsum"},' * 6 + b'{}]}', 200),
+    "upload, 1 MB": (True, "POST", "/wp-admin/async-upload.php", HOST, {"Content-Type": "multipart/form-data; boundary=XX"},
+                     b'--XX\r\nContent-Disposition: form-data; name="async-upload"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xe0'
+                     + bytes(range(128, 256)) * 8192 + b"\r\n--XX--\r\n", 200),
+    "a hit in a form that is refused": (True, "POST", "/contact-us/?n=%d", HOST, {**FORM, "CF-Connecting-IP": "198.18.%d.%d"}, b"q=1' union select 1,2,3-- -", 403),
     "challenged form, 2 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
     "challenged form, 300 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 17000, 303),
     "challenged form, 2 KB, and back": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),

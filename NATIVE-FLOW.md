@@ -282,6 +282,33 @@ would take all sites of a node down.
 Where the fault comes after it is known that the WAF refuses this request (a block, or a cleared client's login limit), or that an armed deny or the daemon does, it is refused all the same, as `middle::refused` says: 403, counted in `get_failed` and `get_failed_refused`, the same alarm.
 What was not done by then is not made up for: the daemon may not have been told of it. A challenge that was known passes, as anything else does. `tests/t/cfm_hit.t` TEST 13 has the fault, in the ASan build alone: its module has a cargo feature, `faults`, that the package's `%check` refuses in any other.
 
+**5.6.** Requests with a body, and those that are no GET or HEAD, where the host's mode is `whole` (`"~." whole;` in `cfm-middle.conf`). A word of its own: `on` and `all` are for what has no body, and a deploy must
+not turn this on. The words are steps: `whole` has all of `all`, `all` all of `on`. **A cfm-edge from before it takes the word for off**, as with `all`.
+
+What `cfm.lua` does with such a request, read and measured (65,000 in three hours on 8 nodes next to 840,000 GETs; 2 of them POSTs that came back from a challenge):
+
+| | `cfm.lua` | here |
+|---|---|---|
+| **Is the body read** | `waf_should_read_body_or_soap`: a POST to a path of a list (`/wp-admin/`, `*.php`, `/api/` …) always; any other by its type, its length (1 MB at the most) and whether the location holds bodies back anyway (`$cfm_body_buffered`); a PUT or PATCH by type and length; any other method with a length, the same. One that is not read goes on as a stream | `cfm_flow::body::read`, the same answer for the same words: CFM's own Lua writes `tests/body_cfm.tsv` |
+| **Reading it** | `ngx.req.read_body()`: nginx's own, into memory up to `client_body_buffer_size`, else a file; `Expect: 100-continue`, 408, 413, 400 are nginx's | the same call with the same three bits (`request.c`), so the site gets the same bytes the same way. While the client sends, no handler runs |
+| **The WAF** | the first 32 KB, `$cfm_waf_hits` and `$cfm_body_facts` (written while the body is read), the budget by its type | the same engine call; the budgets a worker's Lua tells at its first request (`cfm_waf_budgets_v1`) |
+| **An upload** | `cfm_upload_v1` hands it over and nobody waits; on a site in inline mode the Lua asks `/nginx/upload/scan` and the visitor waits 3 s at the most; no answer: it passes | the same function; the question goes over `cfm_ask`'s connections, 64 of a worker's 512 at the most |
+| **The login limit** | rule 501 for a client who has solved a challenge: 403; the one login that came back from the challenge passes, once in its window (`abrs\|`) | the same, and that "once" is one count for both sides (`cfm_waf_spare_v1`) |
+| **A challenge** | the POST is kept (`cfm_post`, step 4), 303 to the challenge with its token; what is no form, longer than 512 KB or without room gets the challenge's page | `post.rs` without the Lua |
+| **It comes back** (`cfm_rt=n…`) | the request becomes the POST again, and begins at the clearance; challenged once more it is refused (`block_replayed`) | the same, in the same handler |
+
+In doses, each of use alone:
+
+| | What |
+|---|---|
+| a | **The comparison** (`on`, `all` and `compare`; whatever `cfm.lua` still does): at the engine's call for a request with a body cfm-edge makes the whole question itself and holds it against the Lua's, the fact that a body was read among it; what an upload is handed over as; what is told of a hit (5.5 d) for requests with a body too; the end (5.3) has them already. `body_same`, `body_differ`, and a line with the names of what differs. The engine is asked once, so this costs the making of a question |
+| b | **Doing it** (`get.rs`): what can be known without the body is known before it is read, so a request that is left to `cfm.lua` is left untouched as a rule. One that is left later has its body read, which `cfm.lua` finds |
+| c | **The forms**: kept, and put back |
+| d | **The wait for ClamAV** |
+
+**What stays `cfm.lua`'s**: a form that it kept itself (a token without the `n`), and every body of a host whose `$cfm_post_mode` is not `on`; what 5.5 leaves. A form that came back cannot be left any more once it is a POST again: all that could leave it is
+asked before, and where the engine then has no verdict it passes, as with `cfm.lua`.
+
 ## Step 6: around it
 
 **HTTP/3's header** (`modules/ngx_cfm/src/http3.rs`): `cfm_http3` has the daemon's list of the sites that offer it, `cfm_alt_svc on;` in the HTTPS server adds the header for them. It decides

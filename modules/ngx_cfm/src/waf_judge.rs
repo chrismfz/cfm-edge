@@ -228,11 +228,11 @@ pub struct Decision {
 
 impl Decide {
     /// `skip` and `count_as` have to live as long as this is used.
-    pub(crate) fn of(critical: bool, skip: &[u32], count_as: &[u8], wide: usize, (after_challenge, after_high_risk): (u32, u32)) -> Decide {
+    pub(crate) fn of(critical: bool, skip: &[u32], count_as: &[u8], wide: usize, (after_challenge, after_high_risk): (u32, u32), line: Option<&[u8]>) -> Decide {
         Decide {
             size: size_of::<Decide>() as u32,
             flags: if critical { CRITICAL_ONLY } else { 0 },
-            line: Str::none(),
+            line: line.map_or(Str::none(), Str::of),
             skip: skip.as_ptr(),
             skips: skip.len(),
             count_as: Str::of(count_as),
@@ -241,6 +241,39 @@ impl Decide {
             after_high_risk,
         }
     }
+
+    /// What is not the same in another's.
+    ///
+    /// # Safety
+    /// Both point to what they say.
+    unsafe fn differ(&self, o: &Decide) -> Vec<&'static str> {
+        // SAFETY: as above
+        unsafe {
+            let same = |a: Str, b: Str| a.get().unwrap_or_default() == b.get().unwrap_or_default();
+            let skips = |d: &Decide| {
+                let mut all = if d.skips == 0 || !listed(d.skip, d.skips) { Vec::new() } else { core::slice::from_raw_parts(d.skip, d.skips).to_vec() };
+                all.sort_unstable();
+                all
+            };
+            [
+                ("site", self.flags == o.flags),
+                ("line", same(self.line, o.line)),
+                ("skip", skips(self) == skips(o)),
+                ("count_as", same(self.count_as, o.count_as)),
+                ("wide", self.wide == o.wide),
+                ("after", (self.after_challenge, self.after_high_risk) == (o.after_challenge, o.after_high_risk)),
+            ]
+            .into_iter()
+            .filter(|(_, same)| !same)
+            .map(|(name, _)| name)
+            .collect()
+        }
+    }
+}
+
+/// How long the window is in which rule 501 counts a client's logins, for a worker's own node.
+pub(crate) fn logins_secs() -> u32 {
+    NODE.with_borrow(|n| n.limit(501)).map_or(20, |(secs, _)| secs)
 }
 
 impl Decision {
@@ -256,14 +289,14 @@ impl Decision {
 }
 
 /// The last verdict, as the judge made it, if it is this request's and there is nothing about it that only the Lua counts: a rule that could not say, a
-/// login that could not be counted, a judge that fell over.
+/// login that could not be counted, a judge that fell over. `any`: with these too, for a request that cannot be the Lua's any more.
 ///
 /// # Safety
 /// `r` is live.
-pub(crate) unsafe fn held(r: *mut ngx_http_request_t) -> Option<(Verdict, Option<Cleared>)> {
+pub(crate) unsafe fn held(r: *mut ngx_http_request_t, any: bool) -> Option<(Verdict, Option<Cleared>)> {
     // SAFETY: as above
     let of = unsafe { crate::verdict::name(r) };
-    HELD.with_borrow(|h| (h.of == of && !h.failed && h.uncounted == 0 && h.silent.is_empty()).then(|| (h.verdict.clone(), h.cleared)))
+    HELD.with_borrow(|h| (h.of == of && (any || !h.failed && h.uncounted == 0 && h.silent.is_empty())).then(|| (h.verdict.clone(), h.cleared)))
 }
 
 /// How often the judge fell over in this worker, and how many times that is a line of its own.
@@ -379,6 +412,11 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
             HELD.with_borrow(|h| h.say(&mut *out));
             return 0;
         }
+        crate::verdict::compare(r, |ours, as_| {
+            let mut all = ours.differ(&*input);
+            all.extend(as_.differ(how));
+            all
+        });
         let after = |n: u32| [Mode::Logonly, Mode::Block].into_iter().find(|m| *m as u32 == n);
         let (Some(challenge), Some(high_risk)) = (after(how.after_challenge), after(how.after_high_risk)) else {
             return BAD_CALL;
