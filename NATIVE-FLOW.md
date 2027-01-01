@@ -86,7 +86,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 4 | **A POST through a challenge**: keeping it and putting it back. *Built, compared by default: "Step 4" below* | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
 | 6 | **Around it**: the origin's connections (*built, "Step 6" below*), the header filter (HTTP/3's header: *built, there too*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
-| 7 | **The panel ports**, and the tunnel for account transfers | all | 5 |
+| 7 | **The panel ports**, and the tunnel for account transfers: a plan of its own, `NATIVE-PANEL.md` | all | 5 |
 | 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
 
 1, 2, 3 and 6 do not touch the WAF's files.

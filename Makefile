@@ -158,7 +158,7 @@ stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=target --exclude=modules/cfm_body/fuzz \
 	    --exclude=modules/cfm_certs/fuzz --exclude=modules/cfm_certs/tools --exclude=modules/cfm_certs/examples \
 	    --exclude=modules/cfm_waf/fuzz --exclude=modules/cfm_geo/fuzz --exclude=modules/cfm_fp/fuzz --exclude=modules/cfm_clear/fuzz --exclude=modules/cfm_tables/fuzz --exclude=modules/cfm_log/fuzz --exclude=modules/cfm_cache/fuzz \
-	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_cache modules/cfm_certs modules/cfm_clear modules/cfm_flow modules/cfm_fp modules/cfm_geo modules/cfm_log modules/cfm_tables modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
+	    -cf - modules/ngx_cfm modules/cfm_body modules/cfm_cache modules/cfm_certs modules/cfm_clear modules/cfm_flow modules/cfm_fp modules/cfm_geo modules/cfm_log modules/cfm_tables modules/cfm_tunnel modules/cfm_waf | gzip -n > $(TOPDIR)/SOURCES/cfm-edge-modules.tar.gz
 
 rpm: stage ## Build the rpm on THIS host (an EL with rpm-build)
 	rpmbuild -ba $(RPM_DEFINES) $(TOPDIR)/SPECS/cfm-edge.spec

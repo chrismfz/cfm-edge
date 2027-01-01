@@ -26,8 +26,8 @@ run_image() {   # run_image <8|deb> <image> <log, without .log>: its exit code g
     # shellcheck disable=SC2064  # this run's pid, now
     trap "kill $pid 2>/dev/null; wait $pid; exit 130" TERM
     wait "$pid" || rc=$?
-    # both tests said so themselves, or it is no pass
-    if [ "$rc" = 0 ] && ! { grep -q '^SMOKE OK' "$3.log" && grep -q '^CFM CONF OK' "$3.log"; }; then rc=1; fi
+    # all three said so themselves, or it is no pass
+    if [ "$rc" = 0 ] && ! { grep -q '^SMOKE OK' "$3.log" && grep -q '^CFM CONF OK' "$3.log" && grep -q '^PANEL CONF OK' "$3.log"; }; then rc=1; fi
     echo "$rc" >"$3.rc"
     if [ "$rc" = 0 ]; then
         echo "  ok    $2: smoke + cfm-conf, $(grep -c '^  ok ' "$3.log") checks ($((SECONDS - t0)) s)"
