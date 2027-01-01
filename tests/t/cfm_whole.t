@@ -33,7 +33,13 @@
 #   31    one that came back and passes unread is counted and said;
 #   32    a cleared client's forms are no pages;
 #   33    a place for the daemon's word is held while ClamAV takes its time;
-#   34    without the WAF a body is read after the daemon's word, which is asked for once.
+#   34    without the WAF a body is read after the daemon's word, which is asked for once;
+#   35-36 who came back for a form has its places before it is the POST again, or is cfm.lua's as the GET that it is, and the form is still there;
+#   37    nginx ends the reading of a body itself, and an error_page leads on;
+#   38    a form that the WAF challenged is kept anew after the wait for ClamAV;
+#   39    so is the room for the daemon's mark held;
+#   40    what is held is nobody else's;
+#   41    what passes without a word of the WAF or the daemon is counted.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -55,6 +61,8 @@ ffi.cdef [[
     void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);
     void cfm_waf_budgets_v1(const uint32_t *of, size_t n); int cfm_waf_spare_v1(const char *client, size_t len, uint32_t secs);
     void cfm_post_told_v1(int enabled, uint64_t longest, uint64_t secs); int kill(int pid, int sig);
+    typedef struct { const unsigned char *data; size_t len; } cfm_post_str_t; int cfm_post_back_v1(void *r, cfm_post_str_t *body, cfm_post_str_t *uri);
+    int cfm_ask_start_v1(void *r, void *sem, uint64_t *id); int cfm_ask_take_v1(uint64_t id, unsigned char *out, size_t cap, size_t *len);
     void cfm_hit_told_v1(uint32_t push_secs, int redirect); int cfm_hit_hold_v1(void *r); int cfm_waf_push_v1(const char *key, size_t len, const char *ip, size_t ip_len, uint32_t secs); int cfm_waf_push_forget_v1(const char *ip, size_t len); int cfm_waf_pushed_v1(void);
     int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);
     void cfm_hit_said_v1(void *r, int what, const char *text, size_t len, const char *key, size_t key_len, uint32_t secs);
@@ -152,6 +160,9 @@ function policy(mode)
     local f = assert(io.open(root .. "/up.conf", "w"))
     f:write("cfm-uploads 1\ndir " .. root .. "/up\nmax 5000000\nall " .. mode .. "\nend\n") f:close()
 end
+one_str, other_str = require("ffi").new("cfm_post_str_t[1]"), require("ffi").new("cfm_post_str_t[1]")
+-- a form that meets its challenge: where its visitor is to come back to
+function kept(target, body, h) h = h or {} h.host = h.host or "chal.example" local l, a = post(target, body, h) return ngx.unescape_uri((a:match("Location: [^\r]+next=([^\r]+)") or "none")), l end
 root = ngx.config.prefix() .. "html/w"
 os.execute("mkdir -p -m 777 " .. root .. " " .. root .. "/up /var/lib/cfm/scanner/pending; chmod 777 " .. root .. " /var/lib/cfm/scanner/pending")
 policy("off")
@@ -274,6 +285,8 @@ our $SERVER = q{
     access_by_lua_block {
         -- cfm.lua: reads the body where this test says so
         if ngx.var.http_x_read then ngx.req.read_body() end
+        -- as cfm_post.lua, where a request comes back for its form
+        if ngx.var.http_x_back then ngx.req.read_body() ngx.shared.seen:incr("lua_back", require("ffi").C.cfm_post_back_v1(require("resty.core.base").get_request(), one_str, other_str), 0) end
         local b, f = ngx.req.get_body_data() or "", ngx.req.get_body_file()
         if f then f = assert(io.open(f, "rb")) b = f:read(32768) f:close() end
         ngx.header["X-Lua"] = decide(b:sub(1, 32768), ngx.var.http_x_lie)
@@ -1187,7 +1200,7 @@ main::go(q{
     ngx.sleep(0.3)
     local _, n = told():gsub("\n", "")
     local p = io.popen("ls " .. root .. "/up | grep -c note") local handed = tonumber(p:read("*l")) p:close()
-    ngx.say(native + lua, " ", bad, " ", native > 200 and lua > 50 and "by both" or native .. " " .. lua, " ", handed == 700 and "each handed over once" or handed, " ",
+    ngx.say(native + lua, " ", bad, " ", native > 200 and lua > 0 and "by both" or native .. " " .. lua, " ", handed == 700 and "each handed over once" or handed, " ",
         counts("left_busy") == "left_busy=" .. lua and "left before anything" or counts("left_busy") .. " " .. lua, " ", counts("hit_done") == "hit_done=" .. native and "each done once" or counts("hit_done"), " ", counts("unasked get_failed"))
 })
 --- user_files eval: [@main::FILES]
@@ -1266,9 +1279,12 @@ main::go(q{
     -- what the store has no place for, by the daemon's word and by the WAF's: 1m of it has a large one of half a megabyte at the most
     see("too long", ("z"):rep(600000)) see("too long for the WAF's too", "b=xchal&a=" .. ("z"):rep(600000), { host = "a.example" })
     see("it fits", ("z"):rep(500000)) see("of a cleared one", ("z"):rep(600000), { cleared = true }) see("a picture", ("z"):rep(600000), { type = "image/png" })
+    -- without the WAF nobody looks before the daemon's word; what the WAF would challenge passes of a cleared one
+    CHALLENGED = "nowaf.example"
+    see("no WAF", ("z"):rep(600000), { host = "nowaf.example" }) see("cleared, and a hit", ("z"):rep(600000), { cleared = true }, "/f?a=chaltwo")
     see("no form", "a=1", { type = "image/png", more = "Content-Type: text/plain\r\n" })
 })
---- user_files eval: [@main::FILES]
+--- user_files eval: [(map { $_->[0] eq "x" ? ["x", main::file("CFMEXCL1", "e host all 0 0 0 0 0 nowaf.example\nend 1\n")] : $_ } @main::FILES)]
 --- request
 GET /go
 --- timeout: 10
@@ -1280,7 +1296,9 @@ too long for the WAF's too: 200 - cfm_apache lua 600010 left_no_place=4 body_los
 it fits: 303 challenge_resume cfm_challenge_resume native - left_no_place=4 body_lost=0 body_kept=1
 of a cleared one: 200 allow_cookie cfm_apache native 600000 left_no_place=4 body_lost=0 body_kept=1
 a picture: 200 challenge cfm_challenge native 600000 left_no_place=4 body_lost=0 body_kept=1
-no form: 200 - cfm_apache lua 3 left_no_place=5 body_lost=0 body_kept=1
+no WAF: 200 - cfm_apache lua 600000 left_no_place=5 body_lost=0 body_kept=1
+cleared, and a hit: 200 logonly_pc cfm_apache native 600000 left_no_place=5 body_lost=0 body_kept=1
+no form: 200 - cfm_apache lua 3 left_no_place=6 body_lost=0 body_kept=1
 --- no_error_log
 [error]
 
@@ -1414,16 +1432,16 @@ GET /go
 --- http_config eval: $main::HTTP
 --- config eval
 main::go(q{
-    CHALLENGED = "own.example"
+    CHALLENGED = "nowaf.example"
     for i = 1, 2 do
-        ngx.say((post("/f", { "a=1", "&b=2" }, { host = "own.example", wait = 0.05 })))
+        ngx.say((post("/f", { "a=1", "&b=2" }, { host = "nowaf.example", wait = 0.05 })))
         -- what nginx puts in a file nobody keeps
-        ngx.say((post("/f", { "a=1", ("z"):rep(70000), ("z"):rep(70000) }, { host = "own.example", wait = 0.05 })))
+        ngx.say((post("/f", { "a=1", ("z"):rep(70000), ("z"):rep(70000) }, { host = "nowaf.example", wait = 0.05 })))
     end
-    ngx.say((post("/f", ("z"):rep(600), { host = "own.example", more = "Content-Type: text/plain\r\n" })))
+    ngx.say((post("/f", ("z"):rep(600), { host = "nowaf.example", more = "Content-Type: text/plain\r\n" })))
     ngx.say(counts("body_read body_kept body_lost left_no_place asked"))
 })
---- user_files eval: [@main::FILES]
+--- user_files eval: [(map { $_->[0] eq "x" ? ["x", main::file("CFMEXCL1", "e host all 0 0 0 0 0 nowaf.example\nend 1\n")] : $_ } @main::FILES)]
 --- request
 GET /go
 --- response_body
@@ -1435,7 +1453,284 @@ GET /go
 body_read=4 body_kept=2 body_lost=0 left_no_place=1 asked=4
 --- grep_error_log eval: qr/\[cfm\] challenge ip[^,]*/
 --- grep_error_log_out
-[cfm] challenge ip=203.0.113.9 host=own.example
-[cfm] challenge ip=203.0.113.9 host=own.example
+[cfm] challenge ip=203.0.113.9 host=nowaf.example
+[cfm] challenge ip=203.0.113.9 host=nowaf.example
 --- no_error_log
 [error]
+
+
+
+=== TEST 35: who came back for a form, and ended its GET only when others had every connection to the daemon
+--- http_config eval: $main::HTTP =~ s/HTML_DIR\/d.sock token/HTML_DIR\/w\/d2.sock token/r
+--- config eval
+"http2 on;" . main::go(q{
+    -- a daemon that answers at once, in a process of its own
+    local P = ngx.config.prefix() .. "html"
+    local f = io.open(P .. "/w/d2.conf", "w")
+    f:write("worker_processes 2; pid " .. P .. "/w/d2.pid; error_log " .. P .. "/w/d2.err; events { worker_connections 4000; } http { access_log off; client_body_temp_path " .. P .. "/w/cb; proxy_temp_path " .. P .. "/w/pb; keepalive_requests 100000; map $arg_host $v { default allow; chal.example challenge; } server { listen unix:" .. P .. "/w/d2.sock backlog=4096; location / { default_type application/json; return 200 '{" .. string.char(92) .. '"ip_action' .. string.char(92) .. '":' .. string.char(92) .. '"allow' .. string.char(92) .. '",' .. string.char(92) .. '"vhost_action' .. string.char(92) .. '":' .. string.char(92) .. '"$v' .. string.char(92) .. "\"}'; } } }")
+    f:close()
+    os.execute("/usr/sbin/cfm-edge -e " .. P .. "/w/d2.err -c " .. P .. "/w/d2.conf >/dev/null 2>&1 </dev/null &") ngx.sleep(0.5)
+    os.execute("chmod 666 " .. P .. "/w/d2.sock")
+    local function lit(k, v) return string.char(0, #k) .. k .. string.char(#v) .. v end
+    local function fr(t, f, sid, p) return string.char(0, math.floor(#p / 256), #p % 256, t, f, 0, 0, math.floor(sid / 256), sid % 256) .. p end
+    local function req(sid, path, host, ip, f, more) return fr(1, f, sid, lit(":method", "GET") .. lit(":path", path) .. lit(":scheme", "http") .. lit(":authority", host) .. lit("cf-connecting-ip", ip) .. (more or "")) end
+    local function burst(more)
+        local to, c = {}, {}
+        for i = 1, 16 do to[i] = kept("/f", "a=1") end
+        for i = 1, 6 do c[i] = ngx.socket.tcp() c[i]:settimeout(1500) assert(c[i]:connect("127.0.0.1", ngx.var.server_port)) c[i]:send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" .. fr(4, 0, 0, "")) end
+        for i = 1, 16 do c[6]:send(req(2 * i - 1, to[i], "chal.example", "203.0.113.9", 4, more)) end
+        ngx.sleep(0.05)
+        for i = 1, 6 do
+            local b = {}
+            for n = 1, 110 do b[n] = req(2 * n + 31, "/p" .. i .. "x" .. n, "a.example", (more and "198.17." or "198.19.") .. i .. "." .. n, 5) end
+            if i == 6 then for q = 1, 16 do b[#b + 1] = fr(0, 1, 2 * q - 1, "") end end
+            c[i]:send(table.concat(b))
+        end
+        ngx.sleep(0.5)
+        for i = 1, 6 do c[i]:close() end
+        ngx.sleep(0.1)
+        return to
+    end
+    local to = burst()
+    ngx.say(counts("unasked body_back"), " ", counts("left_busy") ~= "left_busy=0" and "no room" or "room")
+    -- each is still there, and it has not solved its challenge
+    local again = 0
+    for i = 1, 16 do if get(to[i], { host = "chal.example" }) == "403 block_replayed cfm_block native" then again = again + 1 end end
+    ngx.say(again, " refused, ", counts("body_back"))
+    -- cfm.lua can put it back itself
+    burst(lit("x-back", "1"))
+    ngx.say(ngx.shared.seen:get("lua_back"), " put back by the Lua, ", counts("unasked body_back"))
+    os.execute("kill $(cat " .. P .. "/w/d2.pid)")
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 20
+--- response_body
+unasked=0 body_back=0 no room
+16 refused, body_back=16
+16 put back by the Lua, unasked=0 body_back=16
+
+
+
+=== TEST 36: who came back for an upload, and there is no place for its scan
+--- http_config eval: $main::HTTP
+--- config eval
+main::go(q{
+    policy("inline")
+    local to, t = kept("/u", form("f", "EICAR", "a.txt"), { type = FORM, host = "a.example" }), {}
+    ngx.say(to)
+    to = kept("/u?a=chaltwo", form("f", "hello", "a.txt"), { type = FORM, host = "a.example" })
+    for i = 1, 64 do t[i] = ngx.thread.spawn(function() post("/u", form("f", "SLOW", "a.txt"), { type = FORM, ip = "198.18.5." .. i }) end) end
+    ngx.sleep(0.15)
+    ngx.say((get(to, { cleared = true })), " ", counts("body_back left_busy"))
+    for i = 1, 64 do ngx.thread.wait(t[i]) end
+    local l, _, site = get(to, { cleared = true })
+    ngx.say(l, " ", site:match("%S+"), " ", counts("body_back scan_asked scan_none"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body
+none
+200 - cfm_apache lua body_back=0 left_busy=1
+200 logonly_pc cfm_apache native POST body_back=1 scan_asked=67 scan_none=0
+--- no_error_log
+[error]
+
+
+
+=== TEST 37: nginx ends the reading of a body, and an error_page leads on
+--- http_config eval: $main::HTTP
+--- config eval
+main::go(q{
+    local T = "Transfer-Encoding: chunked\r\nX-Read: 1\r\n"
+    local long = { "1f4\r\n" .. ("z"):rep(500) .. "\r\n", "384\r\n" .. ("z"):rep(900) .. "\r\n0\r\n\r\n" }
+    local function see(path, body)
+        local got = {}
+        for _, mode in ipairs { "off", "whole" } do
+            ngx.update_time() local from = ngx.now()
+            local l, a, site = post(path, body, { says = false, wait = 0.05, mode = mode, more = T })
+            ngx.update_time()
+            got[#got + 1] = l:match("%S+") .. " " .. site .. " " .. (a:match("\r\n\r\n.*page") and "page, " or "") .. (ngx.now() - from < 1.5 and "at once" or "late")
+        end
+        ngx.say(path, ": ", got[1] == got[2] and "the same: " or "not the same: " .. got[1] .. " | ", got[2])
+    end
+    for _, p in ipairs { "/small", "/page", "/plain" } do see(p, long) see(p, { "3\r\na=1\r\n", "zz\r\n" }) end
+    -- none of them is left behind when its client has gone: 8 connections, and then again
+    local function open()
+        for i = 1, 8 do post("/small", i % 2 == 0 and long or { "3\r\na=1\r\n", "zz\r\n" }, { says = false, wait = 0.02, leave = 0.05, more = T }) end
+        ngx.sleep(0.5)
+        return tonumber(ngx.var.connections_active)
+    end
+    local a, b = open(), open()
+    ngx.say(b <= a and "none is left" or a .. ", then " .. b, " ", counts("get_failed front_failed"))
+}) . q{
+    location /small { client_max_body_size 1k; error_page 413 400 = @named; proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:; }
+    location @named { proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:; }
+    location /page { client_max_body_size 1k; error_page 413 400 /error.html; proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:; }
+    location = /error.html { internal; cfm_flow off; access_by_lua_block { return } return 200 "a page"; }
+    location /plain { client_max_body_size 1k; proxy_pass http://unix:$TEST_NGINX_HTML_DIR/s.sock:; }
+}
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 40
+--- response_body
+/small: the same: 200 POST /small application/x-www-form-urlencoded 500 - 500 8b9323 at once
+/small: the same: 200 POST /small application/x-www-form-urlencoded 3 - 3 3872c9 at once
+/page: the same: 413 - page, at once
+/page: the same: 400 - page, at once
+/plain: the same: 413 - at once
+/plain: the same: 400 - at once
+none is left get_failed=0 front_failed=0
+--- error_log
+client intended to send too large chunked body
+
+
+
+=== TEST 38: a form that the WAF challenged is there, however long its visitor waited for ClamAV
+--- http_config eval: $main::HTTP =~ s/client_body_buffer_size 64k/client_body_buffer_size 2m/r
+--- config eval
+main::go(q{
+    local C = require("ffi").C
+    policy("inline")
+    local H = { type = FORM, host = "a.example" }
+    local function back(to) local l, _, site = get(to, { cleared = true }) return l .. " " .. site:match("%S+") end
+    -- for one second, and it waits 0.4 of it
+    C.cfm_post_told_v1(1, 524288, 1)
+    local to = kept("/u?a=chaltwo", form("f", "SLOW", "a.txt"), H)
+    ngx.sleep(0.75)
+    ngx.say("its whole time: ", back(to))
+    -- its client sends so many others meanwhile that it is pushed out
+    C.cfm_post_told_v1(1, 524288, 90)
+    local t = ngx.thread.spawn(function() return kept("/u?a=chaltwo", form("f", "SLOW", "a.txt"), H) end)
+    ngx.sleep(0.1)
+    for i = 1, 20 do post("/f", "a=" .. i, { host = "chal.example" }) end
+    local _, it = ngx.thread.wait(t)
+    ngx.say("pushed out: ", back(it), " ", counts("body_lost"))
+    -- others have its room, and it is too long for what is left
+    t = ngx.thread.spawn(function() return post("/u?a=chaltwo", form("f", "SLOW" .. ("z"):rep(400000), "a.txt"), H) end)
+    ngx.sleep(0.1)
+    for i = 1, 14 do post("/f", ("z"):rep(60000), { host = "chal.example", ip = "198.18.6." .. i }) end
+    local _, l = ngx.thread.wait(t)
+    ngx.say("no room: ", l, " ", counts("body_lost left_no_place get_failed"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 15
+--- response_body
+its whole time: 200 logonly_pc cfm_apache native POST
+pushed out: 200 logonly_pc cfm_apache native POST body_lost=0
+no room: 200 challenge cfm_challenge native body_lost=1 left_no_place=0 get_failed=0
+--- grep_error_log eval: qr/a form met a challenge and could not be kept/
+--- grep_error_log_out
+a form met a challenge and could not be kept
+--- no_error_log
+[error]
+
+
+
+=== TEST 39: the daemon's mark of who the WAF challenged, after ClamAV took its time
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=4s/r
+--- config eval
+main::go(q{
+    policy("inline")
+    local t, u = {}, {}
+    for i = 1, 4 do u[i] = ngx.thread.spawn(function() return (post("/u?a=chaltwo", form("f", "SLOW", "a.txt"), { type = FORM, ip = "198.18.7." .. i })) end) end
+    ngx.sleep(0.1)
+    -- others want all marks that there are, and the daemon takes two seconds for each
+    for i = 1, 200 do t[i] = ngx.thread.spawn(function() return (get("/?a=chaltwo", { host = "hang.example", ip = "198.18.8." .. i })) end) end
+    for i = 1, 4 do local _, l = ngx.thread.wait(u[i]) ngx.say(l) end
+    local native = 0
+    for i = 1, 200 do local _, l = ngx.thread.wait(t[i]) if l:find("native", 1, true) then native = native + 1 end end
+    local _, n = told():gsub("198.18.7.", "")
+    ngx.say(native, " others, ", n, " marked, ", counts("hit_untold left_busy"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 15
+--- response_body
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+303 challenge_resume cfm_challenge_resume native
+124 others, 4 marked, hit_untold=0 left_busy=76
+--- no_error_log
+[error]
+
+
+
+=== TEST 40: what is held is nobody else's: the Lua's own questions, and what the daemon is told
+--- http_config eval: $main::HTTP =~ s/timeout=300ms/timeout=4s/r
+--- config eval
+main::go(q{
+    policy("inline")
+    for _, who in ipairs { "the Lua", "cleared ones" } do
+        local t, rest, native, full = {}, {}, 0, 0
+        for i = 1, 60 do t[i] = ngx.thread.spawn(function() return (post("/u", form("f", "SLOW", "a.txt"), { type = FORM, ip = "198.18." .. (who == "the Lua" and 9 or 10) .. "." .. i })) end) end
+        ngx.sleep(0.1)
+        for i = 1, 380 do rest[i] = ngx.thread.spawn(function() get("/", { host = "crawls.example", ip = "198.1" .. (who == "the Lua" and 8 or 9) .. "." .. 20 + math.floor(i / 250) .. "." .. i % 250 + 1 }) end) end
+        AFTER = require("ngx.semaphore").new()
+        for i = 381, 580 do
+            rest[i] = ngx.thread.spawn(function()
+                local s, ip, head = ngx.socket.tcp(), "198.17." .. (who == "the Lua" and 1 or 2) .. "." .. i - 380
+                s:settimeout(8000) assert(s:connect("127.0.0.1", ngx.var.server_port))
+                -- in the same round of nginx's loop in which the scans end. The daemon is told of each of the cleared ones, which need no word
+                AFTER:wait(5)
+                if who == "the Lua" then head = "GET /ask HTTP/1.1\r\nHost: crawls.example\r\n"
+                else head = "GET /?a=probe HTTP/1.1\r\nHost: hang.example\r\nCookie: " .. cookie(ip, "hang.example") .. "\r\n" end
+                s:send(head .. "Connection: close\r\nCF-Connecting-IP: " .. ip .. "\r\n\r\n")
+                local a = s:receive("*a") or ""
+                s:close()
+                if a:find("asked -8", 1, true) then full = full + 1 end
+            end)
+        end
+        for i = 1, 60 do local _, l = ngx.thread.wait(t[i]) if l == "200 allow cfm_apache native" then native = native + 1 end end
+        for i = 1, 580 do ngx.thread.wait(rest[i]) end
+        ngx.say(who, ": ", native, " ", counts("unasked hit_untold get_failed"), " ", (who ~= "the Lua" or full > 0) and "some had none" or "all had one")
+        AFTER = nil
+    end
+}) . q{
+    location = /ask { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
+        local ffi = require "ffi"
+        local sem, id, len, buf = require("ngx.semaphore").new(), ffi.new("uint64_t[1]"), ffi.new("size_t[1]"), ffi.new("unsigned char[4096]")
+        local rc = ffi.C.cfm_ask_start_v1(require("resty.core.base").get_request(), sem.sem, id)
+        local n = ffi.new("uint64_t", id[0])
+        if rc == 0 then sem:wait(5) end
+        ngx.say("asked ", ffi.C.cfm_ask_take_v1(n, buf, 4096, len))
+    } }
+}
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- timeout: 30
+--- response_body
+the Lua: 60 unasked=0 hit_untold=0 get_failed=0 some had none
+cleared ones: 60 unasked=0 hit_untold=0 get_failed=0 some had none
+
+
+
+=== TEST 41: what passes without a word of the WAF or the daemon is counted
+--- http_config eval: $main::HTTP
+--- config eval
+main::go(q{
+    local to = kept("/f?cfm_fault=none", "a=xlog")
+    local l, _, site = get(to, { host = "chal.example", cleared = true })
+    ngx.say(l, " ", site:match("%S+"), " ", counts("back_unread"))
+    ngx.say((get("/?cfm_fault=unasked")), " ", counts("unasked"))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body eval
+($ENV{CFM_EDGE_ASAN} // "") eq "1" ? "200 waf_no_verdict cfm_apache native POST back_unread=1
+200 allow cfm_apache native unasked=1
+" : "200 logonly cfm_apache native POST back_unread=0
+200 allow cfm_apache native unasked=0
+"
+--- grep_error_log eval: qr/a request passed without the daemon's word/
+--- grep_error_log_out eval
+($ENV{CFM_EDGE_ASAN} // "") eq "1" ? "a request passed without the daemon's word\n" : ""

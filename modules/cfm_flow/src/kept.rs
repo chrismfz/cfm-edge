@@ -556,6 +556,8 @@ mod tests {
         for (ms, last) in [(5_000, 5_000), (600_000, 600_000), (LONGEST_MS * 2, LONGEST_MS), (0, 1)] {
             let mut m = Mem::new(8, 64);
             let (at, _) = m.s().keep(&p, id(1), 1000, ms).unwrap();
+            // there from the first moment, however long it is to stay
+            assert_eq!(m.s().count(1000), 1);
             assert!(m.s().take(at, &id(1), p.ip, p.host, 1000 + last, |_| true).is_err());
             assert!(m.s().take(at, &id(1), p.ip, p.host, 1000 + last - 1, |_| true).is_ok());
         }

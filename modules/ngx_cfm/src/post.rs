@@ -213,8 +213,8 @@ unsafe fn body<'a>(r: *mut ngx_http_request_t) -> Option<Cow<'a, [u8]>> {
 }
 
 /// # Safety
-/// As [`body`]'s.
-unsafe fn keep(r: *mut ngx_http_request_t) -> Option<String> {
+/// As [`body`]'s. `anew`: it was kept a moment ago, and counted.
+unsafe fn keep(r: *mut ngx_http_request_t, anew: bool) -> Option<String> {
     // SAFETY: as above; nginx's own strings
     unsafe {
         if (*r).method != NGX_HTTP_POST as usize {
@@ -240,7 +240,7 @@ unsafe fn keep(r: *mut ngx_http_request_t) -> Option<String> {
             count(REFUSED, 1);
             return None;
         };
-        count(KEPT, 1);
+        count(KEPT, u64::from(!anew));
         count(PUSHED_OUT, gone as u64);
         Some(kept::token(at, &id))
     }
@@ -464,7 +464,23 @@ pub unsafe fn forget(r: *mut ngx_http_request_t, token: &str) {
 /// `r` is live, its body read, in its worker's thread.
 pub unsafe fn kept(r: *mut ngx_http_request_t) -> Option<String> {
     // SAFETY: as above
-    catch_unwind(AssertUnwindSafe(|| unsafe { keep(r) })).unwrap_or_else(|_| {
+    catch_unwind(AssertUnwindSafe(|| unsafe { keep(r, false) })).unwrap_or_else(|_| {
+        count(FAILED, 1);
+        None
+    })
+}
+
+/// It was kept before its visitor waited for something: now it is kept anew, for its whole time, and whether it is still there or not. Its token.
+///
+/// # Safety
+/// As [`kept`]'s.
+pub unsafe fn kept_anew(r: *mut ngx_http_request_t, token: &str) -> Option<String> {
+    // SAFETY: as above
+    catch_unwind(AssertUnwindSafe(|| unsafe {
+        forget(r, token);
+        keep(r, true)
+    }))
+    .unwrap_or_else(|_| {
         count(FAILED, 1);
         None
     })
@@ -498,7 +514,7 @@ pub unsafe extern "C" fn cfm_post_keep_v1(r: *mut c_void, token: *mut u8) -> c_i
         return -1;
     }
     // SAFETY: as above
-    match catch_unwind(AssertUnwindSafe(|| unsafe { keep(r as *mut ngx_http_request_t) })) {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { keep(r as *mut ngx_http_request_t, false) })) {
         Ok(Some(t)) if t.len() == kept::TOKEN => {
             // SAFETY: the caller's room
             unsafe { ptr::copy_nonoverlapping(t.as_ptr(), token, t.len()) };

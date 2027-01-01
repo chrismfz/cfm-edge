@@ -307,20 +307,26 @@ In doses, each of use alone:
 | d | **The wait for ClamAV** |
 
 **Nothing twice.** What counts, tells or writes (the verdict counts logins) comes after the last thing that takes the client's time: an upload that is to be scanned is read before the verdict, also where the WAF gets none of it (`cfm.lua` reads that one after it, so an upload that is
-refused for its address is read to its end here). Before the verdict the request takes a place for its question to the daemon (`ask::hold`), and another is looked for where its visitor will wait for ClamAV. From the verdict on it is never left to `cfm.lua`.
+refused for its address is read to its end here). Before the verdict the request takes a place for its question to the daemon (`ask::hold`) and, where its visitor will wait for ClamAV, one for the scan; with the verdict it takes what its hit has to tell the daemon, a mark above all.
+What is held nobody else gets: not the Lua's own questions, not what the daemon is told. Without them the request is `cfm.lua`'s (`left_busy`). From the verdict on it is never left to `cfm.lua`.
+
+**Who comes back for a form has its places before it is the POST again.** The GET may take its time to end (HTTP/2, HTTP/3), and a GET it still is: without its places it is `cfm.lua`'s, and the form stays kept until that puts it back. So no form whose visitor has not solved the challenge passes because cfm-edge's
+connections are taken.
+
+**Nginx can end the reading of a body itself** (too long, not as it has to be). With an `error_page` that leads on to a location, the request there is a new one, as where the body was refused before it was read.
 
 **No form is lost that `cfm.lua` would keep.** Where `cfm_post` could not keep this one, should it meet a challenge, the request is `cfm.lua`'s before anything is done (`left_no_place`): its type comes twice, its address is a whole URL without a path, it is longer than 512 KB where the node lets it be
-(`CFM_POST_RESUME_MAX_LEN`), or there is no room for it. One that the WAF challenges is kept first, before its hit is told. What the node sets is honoured: whether a form is kept at all, the longest, and for how long (an hour at the most), also for a form that `cfm.lua` gives cfm-edge to keep.
+(`CFM_POST_RESUME_MAX_LEN`), or there is no room for it. One that the WAF challenges is kept first, before its hit is told, and anew once its visitor has waited for ClamAV or the daemon: for its whole time, wherever others took its room meanwhile. What the node sets is honoured: whether a form is kept at all, the longest, and for how long (an hour at the most), also for a form that `cfm.lua` gives cfm-edge to keep.
 
 **What stays `cfm.lua`'s**: those; a form that it kept itself (a token without the `n`, `left_form`); every body of a host whose `$cfm_post_mode` is not `on` (`left_body`); a worker that was not told the budgets or the settings of the forms yet (`left_waf_settings`: an older CFM, or its first request); one
 more visitor than may wait for a scan, or no connection for the question (`left_busy`); and what 5.5 leaves.
 
 **What can still go wrong**, each counted, said once a minute in the error log, and a warning of `edge_health`:
 
-- `body_lost`: a challenged form that is not kept after all and has to be filled in again. Between the look whether it fits and the keeping others may have taken the room (by the daemon's word it can be 300 ms and a scan later), or there was no randomness or memory for it. (One whose body nginx had to put in a file is kept by neither side, and not counted here. A form that
+- `body_lost`: a challenged form that is not kept after all and has to be filled in again. Between the look whether it fits and the keeping others may have taken the room (by the daemon's word it can be 300 ms and a scan later; a long one may not find room a second time after a scan), or there was no randomness or memory for it. (One whose body nginx had to put in a file is kept by neither side, and not counted here. A form that
   waits can also be pushed out by newer ones, `pushed_out` in `edge_health` `native-post`, or come back too late: as with `cfm.lua`.)
 - `back_unread`: a form that came back, once it is a POST again, is nobody else's. All that could leave it is asked before; where the engine then has no verdict, a rule fell over or the rules on its body say nothing, it passes on what is known, as with `cfm.lua`.
-- `unasked`: a request passed without the daemon's word. It had a place, but nginx had no connection or no memory for it.
+- `unasked`: a request passed without the daemon's word. It had its place, but nginx itself had no connection or no memory for the question. It passes, as where the daemon does not answer [decided 2026-12-31].
 
 **The client is gone**: while it sends, nginx ends the request (400, 408) as it did. While ClamAV or the daemon is waited for, what came whole is delivered all the same, as by `cfm.lua`: an order is an order. It waits no longer than any other (the daemon's `timeout`, `CLAM_INLINE_TIMEOUT`, and a
 second). A GET ends at once. **A fault of ours** passes, as in 5.4, but for a request that the WAF has refused already; where the verdict itself fails, `cfm.lua` has the request, its body read.

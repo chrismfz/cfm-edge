@@ -218,12 +218,12 @@ impl Doing {
         self.hit.is().map_or(Waf::Clean, Waf::Hit)
     }
 
-    /// Is there a connection for what it has to tell? A client without the daemon's mark would be let off with less at the challenge.
-    pub fn room(&self) -> bool {
+    /// What it has to tell the daemon, for `ask::hold_told`: a mark, and how much. A client without the mark would be let off with less at the challenge.
+    pub fn tells(&self) -> (bool, usize) {
         match self.hit.is().map(|h| h.act) {
-            None => true,
-            Some(WafAct::Challenge) if self.back.is_none() => crate::ask::can_mark(),
-            Some(_) => crate::ask::can_tell(2),
+            None => (false, 0),
+            Some(WafAct::Challenge) if self.back.is_none() => (true, 1),
+            Some(_) => (false, 2),
         }
     }
 

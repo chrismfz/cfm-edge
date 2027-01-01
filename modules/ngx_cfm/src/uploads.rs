@@ -365,6 +365,17 @@ pub unsafe fn due(r: *mut ngx_http_request_t) -> Option<bool> {
         if !matches!((*r).method as u32, NGX_HTTP_POST | NGX_HTTP_PUT) || !is_form(r) {
             return None;
         }
+        here(r)
+    }
+}
+
+/// The same for whatever upload there may be, at this address of this site.
+///
+/// # Safety
+/// As [`due`]'s.
+pub unsafe fn here(r: *mut ngx_http_request_t) -> Option<bool> {
+    // SAFETY: as above
+    unsafe {
         let set = Module::main_conf(&*r).map(|c| str_of(&c.uploads)).filter(|p| !p.is_empty());
         let text = read_policy(Path::new(OsStr::from_bytes(set.unwrap_or(POLICY.as_bytes()))))?;
         match policy(&text, str_of(&(*r).headers_in.server))?.0 {

@@ -363,6 +363,9 @@ struct Worker {
     scans: usize,
     /// places that requests hold for a question that they will ask later: nobody else has one of the last so many
     held: usize,
+    /// of these, for what the daemon is to be told, and for a mark that is waited for
+    held_tells: usize,
+    held_marks: usize,
     untold_at: i64,
 }
 
@@ -400,6 +403,8 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
             marks: 0,
             scans: 0,
             held: 0,
+            held_tells: 0,
+            held_marks: 0,
             untold_at: 0,
         };
         WORKER.set(Box::into_raw(Box::new(w)));
@@ -1015,6 +1020,27 @@ pub fn let_go() {
     }
 }
 
+/// The same for so much that the daemon is to be told, or for one mark: false, there is no room. [`let_go_told`] with the same, just before it is told.
+pub fn hold_told(mark: bool, more: usize) -> bool {
+    if !(if mark { can_mark() } else { can_tell(more) }) {
+        return false;
+    }
+    if let Some(w) = worker() {
+        w.held += more;
+        w.held_tells += more;
+        w.held_marks += usize::from(mark);
+    }
+    true
+}
+
+pub fn let_go_told(mark: bool, more: usize) {
+    if let Some(w) = worker() {
+        w.held = w.held.saturating_sub(more);
+        w.held_tells = w.held_tells.saturating_sub(more);
+        w.held_marks = w.held_marks.saturating_sub(usize::from(mark));
+    }
+}
+
 /// How long a request waits at the most, should its answer be lost: longer than any question takes.
 pub fn patience() -> ngx_msec_t {
     worker().map_or(TIMEOUT, |w| w.timeout) + 1_000
@@ -1125,12 +1151,12 @@ pub fn tell(path: &[u8], body: &[u8]) -> bool {
 /// Can it be told that much more, with nobody waiting for it?
 pub fn can_tell(more: usize) -> bool {
     // SAFETY: the worker's own, for its whole life
-    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.room() >= more + w.held)
+    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + w.held_tells + more <= MOST / 2 && w.room() >= more + w.held)
 }
 
 /// May one more request wait for that ([`tell_first`])? Half of the connections stay for questions, as for what nobody waits for.
 pub fn can_mark() -> bool {
-    worker().is_some_and(|w| w.marks < MARKS) && can_tell(1)
+    worker().is_some_and(|w| w.marks + w.held_marks < MARKS) && can_tell(1)
 }
 
 /// The daemon is told something that the client's next request needs it to know: `r` waits until it has heard, `ev` runs then, as in [`ask`]. The
@@ -1317,7 +1343,7 @@ fn told(path: &[u8], body: &[u8], most: usize) -> bool {
     // SAFETY: the worker's own
     let told = catch_unwind(AssertUnwindSafe(|| unsafe {
         // (half of the connections stay for questions; and where there is no token yet, the caller has its own way)
-        let w = worker().filter(|w| (*w.token).held().is_some() && w.tells < MOST / 2)?;
+        let w = worker().filter(|w| (*w.token).held().is_some() && w.tells + w.held_tells < MOST / 2)?;
         if body.len() > most || !path.starts_with(b"/nginx/") || !path.iter().all(u8::is_ascii_graphic) {
             return None;
         }

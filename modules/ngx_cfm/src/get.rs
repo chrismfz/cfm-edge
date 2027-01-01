@@ -94,15 +94,46 @@ struct State {
     kept: bool,
     /// its visitor waits for the scan of its upload
     inline: bool,
-    /// it has a place for its question to the daemon (`ask::hold`)
+    /// it has a place for its question to the daemon (`ask::hold`), one for the scan of its upload, and room for what its hit tells
     held: bool,
+    held_scan: bool,
+    held_told: Option<(bool, usize)>,
+    /// it waited for something after its form was kept
+    slept: bool,
 }
 
 impl State {
-    /// Its place is free again.
+    /// A place for its question, and for a scan that its visitor waits for: what it does after this cannot be done twice, and it waits meanwhile, where others take what
+    /// is free. False: there is none.
+    fn hold(&mut self, scan: bool) -> bool {
+        let asks = !self.known.sure_to_pass();
+        self.held = self.held || asks && crate::ask::hold();
+        self.held_scan = self.held_scan || scan && crate::ask::can_scan() && crate::ask::hold();
+        (self.held || !asks) && (self.held_scan || !scan)
+    }
+
+    /// Its places are free again.
     fn let_go(&mut self) {
+        self.let_go_ask();
+        self.let_go_scan();
+        self.let_go_told();
+    }
+
+    fn let_go_ask(&mut self) {
         if core::mem::take(&mut self.held) {
             crate::ask::let_go();
+        }
+    }
+
+    fn let_go_scan(&mut self) {
+        if core::mem::take(&mut self.held_scan) {
+            crate::ask::let_go();
+        }
+    }
+
+    fn let_go_told(&mut self) {
+        if let Some((mark, more)) = self.held_told.take() {
+            crate::ask::let_go_told(mark, more);
         }
     }
 }
@@ -158,8 +189,15 @@ pub unsafe fn again(r: *mut ngx_http_request_t) -> Option<ngx_int_t> {
         if s.is_null() || (*s).at == At::Over {
             return None;
         }
-        if (*s).waits || (*s).reading == Reading::Waits {
+        if (*s).waits {
             return Some(NGX_AGAIN as ngx_int_t);
+        }
+        // While a body is read nginx runs no phases, and `has_read` says when it is there. It ended the reading itself (too long, not as it has to be), and an
+        // `error_page` leads on to here: this is another request now, as where the body was refused before it was read.
+        if (*s).reading == Reading::Waits {
+            ((*s).reading, (*s).at) = (Reading::No, At::Over);
+            (*s).let_go();
+            return None;
         }
         Some(guarded(r, || on(s)))
     }
@@ -213,6 +251,9 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, vars: &flow::Vars, floor: bool, 
                 kept: false,
                 inline: false,
                 held: false,
+                held_scan: false,
+                held_told: None,
+                slept: false,
             },
         );
         (*s).ev.data = s.cast();
@@ -402,6 +443,13 @@ unsafe fn wrong(r: *mut ngx_http_request_t, what: usize, text: &str) {
     }
 }
 
+/// # Safety
+/// As [`wrong`]'s.
+unsafe fn lost(r: *mut ngx_http_request_t) {
+    // SAFETY: as above
+    unsafe { wrong(r, flow::BODY_LOST, "a form met a challenge and could not be kept: its visitor has to fill it in again") }
+}
+
 /// A POST that came back is not read whole by the WAF.
 ///
 /// # Safety
@@ -465,14 +513,8 @@ unsafe fn look(s: *mut State) -> Result<(), Left> {
     unsafe {
         let (r, known) = ((*s).r, &mut (*s).known);
         let Some(runs) = (*s).runs.as_ref() else { return Ok(()) };
-        // (a body may have taken its time.) From here on it has its place: what follows cannot be done twice
-        if !known.sure_to_pass() && !(*s).held {
-            (*s).held = crate::ask::hold();
-            if !(*s).held && !known.back {
-                return Err(Left::Busy);
-            }
-        }
-        if !known.back && (*s).inline && !crate::ask::can_scan() {
+        // (a body may have taken its time.) From here on it has its places: what follows cannot be done twice. One that came back has them since before it was a POST.
+        if !(*s).hold((*s).inline && !known.back) && !known.back {
             return Err(Left::Busy);
         }
         #[cfg(feature = "faults")]
@@ -500,7 +542,11 @@ unsafe fn look(s: *mut State) -> Result<(), Left> {
             unread(r);
         }
         let mut out = Decision::empty();
-        known.waf = Some(match verdict(r, runs, &body, &mut out)? {
+        #[cfg(feature = "faults")]
+        let none = known.back && var(r, "arg_cfm_fault") == b"none";
+        #[cfg(not(feature = "faults"))]
+        let none = false;
+        known.waf = Some(match if none { Said::None } else { verdict(r, runs, &body, &mut out)? } {
             Said::Clean => {
                 flow::seen(var(r, "host"));
                 Waf::Clean
@@ -512,8 +558,10 @@ unsafe fn look(s: *mut State) -> Result<(), Left> {
                     known.back.then(|| unread(r))?;
                     Doing::of(r, known.cleared, true, true)
                 });
+                // (its visitor may wait for ClamAV before the daemon is told)
+                (*s).held_told = h.as_ref().map(Doing::tells).filter(|&(mark, more)| crate::ask::hold_told(mark, more));
                 match h {
-                    Some(h) if known.back || h.room() => {
+                    Some(h) if known.back || (*s).held_told.is_some() => {
                         // A form that is challenged is kept first: where that fails, nothing was done yet, and `cfm.lua` has the same verdict.
                         if !known.back && matches!(h.waf(), Waf::Hit(h) if h.act == WafAct::Challenge) {
                             let keep = crate::post::may_keep(r) && crate::body::memory(r).is_some();
@@ -572,6 +620,7 @@ unsafe fn scan(s: *mut State) -> Option<ngx_int_t> {
             }
             return None;
         }
+        (*s).let_go_scan();
         let due = match (*s).known.waf {
             None | Some(Waf::Off | Waf::Excluded | Waf::Headers) => false,
             Some(Waf::Hit(h)) => h.act != WafAct::Block && !(h.act == WafAct::Challenge && (*s).known.back),
@@ -651,7 +700,7 @@ unsafe fn wait_for(s: *mut State, id: u64, most: ngx_msec_t) -> ngx_int_t {
     // SAFETY: as above
     unsafe {
         let r = (*s).r;
-        ((*s).id, (*s).waits) = (id, true);
+        ((*s).id, (*s).waits, (*s).slept) = (id, true, true);
         // its own time too: it keeps a worker that is to end until it is through, and none waits for good
         ngx_add_timer(&raw mut (*s).ev, most);
         // A client that goes away meanwhile is noticed, but for what it sent: an order is delivered, as by the Lua, though nobody waits for the answer. (It waits no longer
@@ -678,6 +727,11 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
             // (it has none, and nginx says so at once)
             if let Some(rc) = read(s) {
                 return rc;
+            }
+            // Its places first, while it is the GET that it came as: that may have taken its time to end, and others the connections that were free. Without them it is
+            // `cfm.lua`'s, and what it came for still kept. As the POST it is nobody else's, and must not pass because of us.
+            if !(*s).hold(crate::uploads::here(r) == Some(true)) {
+                return leave(s, Some(Left::Busy));
             }
             if crate::post::is_back(r) {
                 (*s).known.back = true;
@@ -740,6 +794,7 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
         }
         // first what follows from a hit, whatever the end is
         if (*s).at == At::Hit {
+            (*s).let_go_told();
             if let Some(h) = (*s).hit.as_mut() {
                 // (it waited for the daemon to have the mark)
                 if (*s).id != 0 && !crate::ask::heard((*s).id) {
@@ -751,6 +806,14 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                 (*s).id = 0;
             }
             (*s).at = At::End;
+        }
+        // It is kept for its whole time from now on, however long its visitor waited, and whoever took its room meanwhile.
+        if core::mem::take(&mut (*s).slept) && !(&(*s).token).is_empty() {
+            (*s).token = crate::post::kept_anew(r, &(*s).token).unwrap_or_default();
+            if (&(*s).token).is_empty() {
+                (*s).known.kept = Some(false);
+                lost(r);
+            }
         }
         loop {
             let ask = match next(&(*s).known) {
@@ -765,8 +828,12 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                 Ask::Decision => {
                     if (*s).id == 0 {
                         let sure = (*s).held;
-                        (*s).let_go();
-                        match crate::ask::ask(r, &raw mut (*s).ev, sure) {
+                        (*s).let_go_ask();
+                        #[cfg(feature = "faults")]
+                        let fault = var(r, "arg_cfm_fault") == b"unasked";
+                        #[cfg(not(feature = "faults"))]
+                        let fault = false;
+                        match if fault { None } else { crate::ask::ask(r, &raw mut (*s).ev, sure) } {
                             Some((id, true)) => (*s).id = id,
                             Some((id, false)) => return waits(s, id),
                             // (no memory)
@@ -798,7 +865,7 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                         }
                         (*s).token = crate::post::kept(r).unwrap_or_default();
                         if (&(*s).token).is_empty() && crate::body::memory(r).is_some() {
-                            wrong(r, flow::BODY_LOST, "a form met a challenge and could not be kept: its visitor has to fill it in again");
+                            lost(r);
                         }
                     }
                     (*s).known.kept = Some(!(&(*s).token).is_empty());
