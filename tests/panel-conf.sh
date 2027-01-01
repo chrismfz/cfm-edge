@@ -114,7 +114,15 @@ http {
 }
 EOF
 # ── the daemon's ── its answer is by the client's address, its page by the port it is asked for
-daemon_up() {
+daemon_up() {   # (with "no page": its other listener does not run)
+    rm -f "$R/daemon/page.conf"
+    [ -n "${1:-}" ] || cat >"$R/daemon/page.conf" <<'EOF'
+server {
+    listen 127.0.0.1:9098;
+    location = /__cfm_challenge { return 200 "challenge $http_x_cfm_panel_port $http_x_forwarded_for $host\n"; }
+    location = /__cfm_verify { return 200 "verify $http_x_cfm_panel_port $http_x_cfm_tls\n"; }
+}
+EOF
     cat >"$R/daemon/nginx.conf" <<EOF
 user nobody $NOBODY_GROUP;
 worker_processes 1;
@@ -132,11 +140,7 @@ http {
         203.0.113.69 '{"ip_action":';
     }
     server { listen unix:$DAEMON; default_type application/json; location = /nginx/decision { return 200 \$said; } location / { return 200 '{}'; } }
-    server {
-        listen 127.0.0.1:9098;
-        location = /__cfm_challenge { return 200 "challenge \$http_x_cfm_panel_port \$http_x_forwarded_for \$host\n"; }
-        location = /__cfm_verify { return 200 "verify \$http_x_cfm_panel_port \$http_x_cfm_tls\n"; }
-    }
+    include $R/daemon/page.con[f];
 }
 EOF
     "$BIN" -p "$R/daemon/" -c "$R/daemon/nginx.conf"
@@ -156,7 +160,7 @@ ask() {
     local port="$1" who="$2" path="$3"; shift 3
     : >"$R/h"; : >"$R/b"
     local st n; n="$(wc -l <"$R/edge/logs/access-panel.log")"
-    st="$(curl -sk -o "$R/b" -D "$R/h" -w '%{http_code}' --max-time 10 --path-as-is --interface 127.0.0.77 --resolve "srv.example.com:1$port:127.0.0.1" \
+    st="$(curl -gsk -o "$R/b" -D "$R/h" -w '%{http_code}' --max-time 10 --path-as-is --interface 127.0.0.77 --resolve "srv.example.com:1$port:127.0.0.1" \
         -H "CF-Connecting-IP: $who" -H "Host: srv.example.com:$port" "$@" "$(scheme "$port")://srv.example.com:1$port$path" || true)"
     for _ in $(seq 1 30); do [ "$(wc -l <"$R/edge/logs/access-panel.log")" -gt "$n" ] && break; sleep 0.05; done
     echo "$st $(tail -n 1 "$R/edge/logs/access-panel.log" | grep -oE ' up=[^ ]*' | cut -d= -f2)"
@@ -296,6 +300,8 @@ transfers() {   # $1: who carries them
     is "a transfer, $1: cPanel waits for the client" "$(grep -a '^heard ' "$R/x")" "heard hello"
 }
 transfers "the Lua"
+slow() { XFER_THEN='sleep 1; echo more; sleep 1; echo more' XFER_READS='{ sleep 2.5; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=3000000' 0; back; }
+echo "  (a slow client that still writes has $(slow) of 3000000 bytes by the Lua)"
 for p in 2083 2087 2096; do echo "cfm_tunnel https://127.0.0.1:$p;" >"$R/edge/cfm-tunnel-$p.conf"; done
 if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -t 2>"$R/t.out" || { bad "-t with cfm_tunnel"; cat "$R/t.out"; }
@@ -303,8 +309,7 @@ if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     n_lua="$(grep -c 'cfm_panel_tunnel] start' "$R/edge/logs/error.log" || true)"
     transfers "cfm-edge"
     # the end, with a client that is slow to read and still says something: nothing of it may be lost
-    XFER_THEN='sleep 1; echo more; sleep 1; echo more' XFER_READS='{ sleep 2.5; cat; }' xfer 2087 '/acctxferrsync/acct?n=0&back=3000000' 0
-    is "a transfer, cfm-edge: a slow client has all of it" "$(back)" 3000000
+    is "a transfer, cfm-edge: a slow client has all of it" "$(slow)" 3000000
     # a reload in the middle: the old worker carries it to its end
     { sleep 1; "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -s reload; } &
     XFER_THEN='sleep 2.5; head -c 1000 /dev/zero | tr "\0" B' xfer 2087 '/acctxferrsync/acct?n=1000&back=100000' 0; wait $!
@@ -333,6 +338,23 @@ check "no daemon: the log says why" grep -q 'the daemon does not answer' "$R/edg
 daemon_up
 a=""; for _ in $(seq 1 20); do a="$(ask 2083 203.0.113.9 "/?back=$RANDOM" -A "$MOZ")"; [ "${a%% *}" = 307 ] && break; sleep 0.5; done
 is "it is back: so is the challenge" "$a" "307 cfm_panel_2083"
+
+# ── Its decisions come, its challenge page does not ── (another listener of the daemon's)
+quit "$R/daemon"; rm -f "$DAEMON"; daemon_up "no page"
+# go PORT PATH: a browser that follows where it is sent: the status it ends with, the steps, and who answers
+go() { curl -gskL --max-redirs 6 -o "$R/b" -w '%{http_code} %{num_redirects}' --max-time 10 --interface 127.0.0.77 --resolve "srv.example.com:1$1:127.0.0.1" -H "CF-Connecting-IP: 203.0.113.10" -A "$MOZ" "https://srv.example.com:1$1$2" || true; echo " $(head -1 "$R/b")"; }
+is "nobody serves the page: the first browser is sent there and back, and has the login" "$(go 2083 /login/)" "200 2 cpsrvd 2083"
+is "  the next ones go straight to it, on any port" "$(go 2087 /) $(go 2096 /)" "200 0 cpsrvd 2087 200 0 cpsrvd 2096"
+is "  a blocked one does not" "$(ask 2083 203.0.113.66 / -A "$MOZ")" "403 cfm_panel_2083"
+quit "$R/daemon"; rm -f "$DAEMON"; daemon_up
+# the daemon's own question leaves no line in the logs of the visitors, and nobody else's can look like it
+n_was="$(wc -l <"$R/edge/logs/access-panel.log")"
+for ua in 'cfm-panel-front-door/1' 'Mozilla/5.0 (X11; Linux x86_64) cfm-panel-front-door/1'; do
+    curl -sk -o /dev/null --max-time 5 -A "$ua" https://127.0.0.1:12083/
+    curl -sk -o /dev/null --max-time 5 -A "$ua" --interface 127.0.0.77 -H "CF-Connecting-IP: 203.0.113.10" https://127.0.0.1:12083/
+done
+sleep 0.3
+is "the daemon's own question is in no log, another's that looks like it is" "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was))" 2
 
 # ── The daemon's secret is not there ── (an edge that starts without it)
 quit "$R/edge"; rm -f "$R/lib/lua/cfm_bridge_token.lua"

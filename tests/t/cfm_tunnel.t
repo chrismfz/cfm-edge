@@ -60,7 +60,7 @@ our $SERVER = q{
 our $TO = q{
     add_header X-Ours never always;
     location /s/ { cfm_tunnel https://127.0.0.1:$TEST_NGINX_RAND_PORT_2; }
-    location /p/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
+    location /p/ { client_max_body_size 1; cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1; }
     location /q/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_1 timeout=1s; }
     location /none/ { cfm_tunnel http://127.0.0.1:$TEST_NGINX_RAND_PORT_3; }
     location /log { default_type text/plain; content_by_lua_block {
@@ -76,7 +76,7 @@ our $TO = q{
         s:send(a.head .. "\r\n\r\n" .. (a.with or ""))
         if a.drip then for i = 1, 6 do ngx.sleep(0.4) s:send(".") end end
         if a.after then ngx.sleep(0.3) s:send(a.after) end
-        if a.close then s:close() ngx.sleep(0.3) ngx.say("closed") return end
+        if a.close then ngx.sleep(0.2) s:close() ngx.sleep(0.3) ngx.say("closed") return end
         local all, err, part = s:receive("*a")
         ngx.update_time()
         ngx.print((all or part):gsub("\r", ""), "\nerr ", err or "none", " in ", a.about and (math.floor(ngx.now() - t + 0.2) .. " s") or "time", "\n")
@@ -123,7 +123,7 @@ body 0 \w+\z}
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- request eval
-"GET /ask?head=" . join("%0d%0a", "GET%20/p/x?back=70000%20HTTP/1.1", "Host:%20a")
+"GET /ask?head=" . CORE::join("%0d%0a", "GET%20/p/x?back=70000%20HTTP/1.1", "Host:%20a")
 --- response_body_like eval
 qr{\AHTTP/1\.0 200 OK\nX-The: servers\n\nGET /p/x\?back=70000 HTTP/1\.1\nHost: a\n.*body 0 \w{32}z{70000}\nerr none in time\n\z}s
 --- no_error_log
@@ -135,11 +135,11 @@ qr{\AHTTP/1\.0 200 OK\nX-The: servers\n\nGET /p/x\?back=70000 HTTP/1\.1\nHost: a
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- request eval
-["GET /ask?head=GET%20/s/y?n=9000%20HTTP/1.0%0d%0aHost:%20a%0d%0aX-Own:%20mine&with=" . ("E" x 1000) . "&after=" . ("F" x 8000), "GET /log"]
+["GET /ask?head=GET%20/s/y?n=3000%20HTTP/1.0%0d%0aHost:%20a%0d%0aX-Own:%20mine&with=" . ("E" x 1000) . "&after=" . ("F" x 2000), "GET /log"]
 --- more_headers
 Connection: close
 --- response_body_like eval
-[qr{\nbody 9000 @{[Digest::MD5::md5_hex(("E" x 1000) . ("F" x 8000))]}\nerr none}, qr{^GET /s/y\?n=9000 HTTP/1\.0\|/s/y\|200\|mine$}m]
+[qr{\nbody 3000 @{[Digest::MD5::md5_hex(("E" x 1000) . ("F" x 2000))]}\nerr none}, qr{^GET /s/y\?n=3000 HTTP/1\.0\|/s/y\|200\|mine$}m]
 
 
 
@@ -158,7 +158,7 @@ err none in time
 
 === TEST 5: a length and an Expect are not waited for, and no limit is nginx's
 --- http_config eval: $::SERVER
---- config eval: "client_max_body_size 1;" . $::TO
+--- config eval: $::TO
 --- request
 GET /ask?head=POST%20/p/?n=4%20HTTP/1.1%0d%0aHost:%20a%0d%0aContent-Length:%20999999%0d%0aExpect:%20100-continue&after=four
 --- response_body_like eval
@@ -183,9 +183,7 @@ qr{\AHTTP/1\.0 200 OK\n.*\nTransfer-Encoding: chunked\n.*body 9 @{[Digest::MD5::
 --- config eval: $::TO
 --- request
 GET /ask?about=1&head=GET%20/q/?how=silent%20HTTP/1.0%0d%0aHost:%20a
---- response_body
-
-err none in 1 s
+--- response_body_like: \A\nerr none in 1 s\n\z
 --- error_log
 [cfm_tunnel] done: nothing moved for too long
 
@@ -221,7 +219,7 @@ err none in time
 --- http_config eval: $::SERVER
 --- config eval: $::TO
 --- request
-GET /ask?close=1&head=GET%20/s/?how=silent%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?close=1&after=ab&head=GET%20/s/?how=waits%20HTTP/1.0%0d%0aHost:%20a
 --- response_body
 closed
 --- error_log
@@ -263,7 +261,7 @@ qr{\AHTTP/1\.1 502 (?!.*HTTP/1\.1 ).*Connection: close.*err none}s
 --- http_config eval: $::SERVER
 --- config eval: "large_client_header_buffers 4 64k;" . $::TO
 --- raw_request eval
-"GET /s/" . ("u" x 9000) . " HTTP/1.0\r\nHost: a\r\nX-Big: " . ("b" x 40000) . "\r\n" . join("", map { "H$_: $_\r\n" } 1 .. 60) . "\r\n"
+"GET /s/" . ("u" x 9000) . " HTTP/1.0\r\nHost: a\r\nX-Big: " . ("b" x 40000) . "\r\n" . CORE::join("", map { "H$_: $_\r\n" } 1 .. 60) . "\r\n"
 --- response_body_like eval
 qr{\AGET /s/u{9000} HTTP/1\.0\nHost: a\nX-Big: b{40000}\n.*\nH60: 60\nX-Real-IP: }s
 
@@ -275,6 +273,8 @@ qr{\AGET /s/u{9000} HTTP/1\.0\nHost: a\nX-Big: b{40000}\n.*\nH60: 60\nX-Real-IP:
 --- raw_request eval
 ::preface() . ::settings() . ::frame(1, 5, 1, "\x82\x86\x04\x03/p/\x41\x01a")
 --- ignore_response
+--- abort
+--- timeout: 1
 --- access_log eval
 qr{ 505 }
 

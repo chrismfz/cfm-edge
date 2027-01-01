@@ -73,12 +73,13 @@ operator sees must be what it was, but for what "Decided" names.
 
 ## Nobody is locked out
 
-It is the one thing that must not go wrong, so it comes first. Five ways to be locked out, all possible today:
+It is the one thing that must not go wrong, so it comes first. Six ways to be locked out, all possible before 2027-01-01:
 
 | | Today | Then |
 |---|---|---|
 | **Our code does not run** (a file that does not load) | 500 for all of cPanel | a port that is `on` (P3) does not meet the Lua at all. **The address of cpsrvd is written into the configuration**, where the Lua sets it in a variable today. A step can only refuse or challenge, so one that does not run, fails or panics leaves a request that goes to cpsrvd |
 | **The daemon is down** | the decision is skipped, but a browser goes to the challenge, whose page is the daemon's: 502, or up to 300 s of waiting when it hangs. Seen 13 times in the week. The fail-safe that would switch the DNAT off is in the daemon too | the daemon is asked at the front door anyway (7). When it gave no answer, or is being left alone for that, nobody is sent to the challenge (decision 1; the Lua does so already). That is known of the node and not of one visitor's failed page: what a visitor can bring about must not open the door |
+| **Its decisions come, its challenge page does not** (another listener of the daemon's) | 502 | where nobody takes the connection, the browser goes back to the front door, and for 30 s nobody is sent to the challenge (in the Lua already) |
 | **The daemon's secret cannot be read** | no cookie is ever good: a browser solves the challenge and gets it again, for ever | no secret: no challenge, and an alarm |
 | **A challenge was solved, and the cookie is not good** (the edge has an old secret, a browser that keeps no cookie) | the same, for ever | the edge remembers for 60 s that this address solved the one of this port. It comes back with no good cookie: it goes in, with a line in the log |
 | **The edge is there, and refuses everybody** | nobody notices: the daemon's fail-safe asks whether the ports can be connected to, and the web's health | it asks the way a visitor does, and past the edge (below) |
@@ -87,7 +88,7 @@ cpsrvd has a login of its own, so an open front door is a smaller harm than a cl
 missing; cPHulk does where it is switched on. That is not so on the web's ports, and
 nothing here is to be taken over to them.
 
-**The fail-safe's question.** Every port, twice: as a program (cpsrvd has to answer as it does directly) and as a browser (307, then the challenge's page with 200).
+**The fail-safe's question** (CFM's `internal/dnat/panel_front_door.go`), once a minute: every port as a browser (307, then the challenge's page with 200), and one of them, in turn, as a program through to cpsrvd.
 
 - It comes from the node itself, which the WAF and the policies leave alone. So it does not see a WAF that refuses everybody. For that `edge_health` watches what real visitors get: the
   share of 403 and 5xx inside sessions and at the front door, against the day before. That only warns.
@@ -159,7 +160,8 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 3. **An hour of silence is normal**, while the source reads its disk. Three limits say so, not one: for cpsrvd's answer, for what it takes (600 s today) and for what the client takes (300 s).
 4. **The client's HTTP version stays** (1.0), and nginx adds nothing: no header, no chunk at the end.
 5. **Nothing is lost at the end.** `lingering_close off`, which the Lua's location has, closes at once: if the client still sent something, the kernel throws away what it has not read yet. In the experiment 188 of the
-   last 200 KB were lost, over TLS all of them; with `always` none, and the client heard of the end as soon. The Lua was not tried, but its location has `off` too.
+   last 200 KB were lost, over TLS all of them; with `always` none, and the client heard of the end as soon. The Lua does lose it: of 3 MB, 60 KB arrived at such a client (`tests/panel-conf.sh`
+   prints it at each run).
 6. **Bytes that come with the headers** reach cpsrvd, and are copied out first: nginx's pump uses the buffer that they came in, and writes the next ones over the request's own line. The log then has rsync in the place of the address.
 7. **A length or an `Expect` in the request is not waited for**, as the Lua does not.
 8. **A 502 before the pump closes the connection**, so that no byte of rsync is read as a request.
