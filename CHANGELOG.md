@@ -16,6 +16,10 @@ Fixed / Hardened / Security / Removed**.
 - `cfm_waf_excludes`: an entry on a path counts only for a request whose path is as the client sent it; for any other, one with a doubled slash
   among them, the rules run.
 
+### Fixed
+- Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
+  less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
+
 ### Added
 - **A GET or HEAD without a body can be cfm-edge's from the first step to the last** (NATIVE-FLOW.md, step 5.4), on a host with `on` in `/etc/cfm-edge/cfm-middle.conf`: the clearance, the
   WAF, an armed deny, the daemon's decision and its rules, without the Lua. 12 to 16 % less CPU for a page, over 40 % less for one that is refused. No host has it unless it is put there; what stays
