@@ -87,7 +87,8 @@ edge() {
     echo "\"~.\" ${FRONT:-on};" >"$r/conf/cfm-flow.conf"
     # (step 2 and 3 decide everywhere since 2026-12-31: on on both sides, where the other knows them)
     echo "\"~.\" ${ASK:-on};" >"$r/conf/cfm-ask.conf"
-    [ "$1" != now ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
+    # (bodies are cfm-edge's only where the POSTs are kept here)
+    [ "$1" != now ] && [ "${MIDDLE_BEFORE:-}" != whole ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
     if [ "$1" = now ]; then echo "\"~.\" ${MIDDLE:-compare};"; else echo "\"~.\" ${MIDDLE_BEFORE:-compare};"; fi >"$r/conf/cfm-middle.conf"
     local rows about
     rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
