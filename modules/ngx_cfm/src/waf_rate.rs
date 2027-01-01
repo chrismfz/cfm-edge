@@ -30,6 +30,15 @@
 //! One more request of `who` (a client's key, or nothing: one budget for all) for `what` (the rule, the host).
 //! 0 it may pass, `limit` a window have not; more, the seconds until its window is over. Less than 0,
 //! not counted, as above: the caller lets it pass.
+//!
+//! A third, `cfm_waf_rules`'s too, has what the daemon was told of a client's hits lately, by cfm-edge itself (hit.rs) and by CFM's Lua: one
+//! for both, or a client whose requests go both ways would be told of twice:
+//!
+//! ```c
+//! int cfm_waf_push_v1(const unsigned char *key, size_t len, uint32_t secs);
+//! ```
+//!
+//! 1, `key` was not told in the last `secs` seconds (a day at the most), and is now; 0, it was. Less than 0: not known, as above.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
@@ -64,6 +73,9 @@ pub struct Counts(AtomicPtr<Store>, &'static [u8]);
 pub static WAF: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_waf_rates");
 /// `cfm_throttle`'s.
 pub static THROTTLE: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_throttle");
+
+/// What the daemon was told of hits.
+pub static PUSHED: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_waf_pushed");
 
 /// `cfm_throttle on|off;`
 ///
@@ -215,4 +227,33 @@ pub unsafe extern "C" fn cfm_throttle_v1(
         (core::slice::from_raw_parts(what, what_len), who, s.rates())
     };
     rates.throttle(what, who, limit, now, window_ms.into()).map_or(NO_ROOM, |n| n as c_int)
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `key` points to its bytes. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_push_v1(key: *const u8, len: usize, secs: u32) -> c_int {
+    if key.is_null() || len == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: as above
+    unsafe { first(core::slice::from_raw_parts(key, len), secs) }
+}
+
+/// The same for cfm-edge itself.
+///
+/// # Safety
+/// In a worker's own thread.
+pub unsafe fn first(key: &[u8], secs: u32) -> c_int {
+    let Some(s) = PUSHED.store() else {
+        return NO_STORE;
+    };
+    if secs == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: this thread's worker
+    let (rates, now) = unsafe { s.rates() };
+    rates.throttle(key, b"", 1, now, u64::from(secs) * 1000).map_or(NO_ROOM, |left| (left == 0).into())
 }

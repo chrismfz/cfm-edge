@@ -11,7 +11,7 @@
 //! after the last of them: is the WAF on, how many header lines are read, and how much of a body whose
 //! type is not named: the engine reads the query by it too.
 //!
-//! A verdict with a hit is `cfm.lua`'s request. It is not judged twice (a login would count twice): the next
+//! A verdict with a hit is `cfm.lua`'s request, but where `$mode` is `all` (hit.rs). It is not judged twice (a login would count twice): the next
 //! `cfm_waf_decide_v1` for the same request, with nothing of another between, is given this one ([`given`]).
 
 use core::ffi::{c_int, c_void};
@@ -39,7 +39,7 @@ pub enum Said {
     Off,
     Excluded,
     Clean,
-    /// something matched, or the engine has a line to log: `cfm.lua` has it from here
+    /// something matched, or the engine has a line to log: `cfm.lua` has it from here, or hit.rs
     Hit,
     /// it gave no verdict
     None,
@@ -66,7 +66,7 @@ pub extern "C" fn cfm_waf_told_v1(enabled: c_int, max_headers: u32, body_budget:
 
 /// # Safety
 /// `r` is live.
-unsafe fn name(r: *mut ngx_http_request_t) -> (usize, u64) {
+pub(crate) unsafe fn name(r: *mut ngx_http_request_t) -> (usize, u64) {
     // SAFETY: as above
     unsafe { (r as usize, (*(*r).connection).number as u64) }
 }

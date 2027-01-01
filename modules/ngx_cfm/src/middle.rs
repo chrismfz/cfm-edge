@@ -1,5 +1,7 @@
 //! `cfm_middle $mode;` (http block): at the end of a request, where cfm-edge would have sent it (`cfm_flow::middle`) next to where CFM's `cfm.lua` did
-//! (NATIVE-FLOW.md, step 5.3). It changes nothing for anybody. `$mode` is by host, from a `map`: `compare`, or anything else for no.
+//! (NATIVE-FLOW.md, step 5.3). It changes nothing for anybody. `$mode` is by host, from a `map`: `compare`; `on`, where a request without a body is cfm-edge's
+//! to its end (get.rs); `all`, where one with a hit of the WAF is too (hit.rs); anything else for no. What `cfm.lua` still does of an `on` or `all` host is compared.
+//! A cfm-edge from before `all` takes it for no: every request is `cfm.lua`'s, and nothing is compared.
 //!
 //! `$cfm_middle` is the configuration's (`set $cfm_middle "";`). [`begin`] puts there what needs no waiting to be known, for a request that goes on from
 //! `cfm_flow front`; `cfm.lua` puts what it learns behind it; the log phase reads it. It has no text of the client's, so the log line has it whole.
@@ -105,13 +107,40 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
-/// Is a request of this host cfm-edge's to its end, where it can be (`on`)?
-///
+/// Which requests of a host are cfm-edge's to their end, where they can be.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Whole {
+    No,
+    /// `on`: those without a body that the WAF has nothing against
+    Plain,
+    /// `all`: a hit of the WAF is done here too
+    Hits,
+}
+
 /// # Safety
 /// `r` is live.
-pub unsafe fn whole(r: *mut ngx_http_request_t) -> bool {
+pub unsafe fn whole(r: *mut ngx_http_request_t) -> Whole {
     // SAFETY: as above
-    unsafe { Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is).is_some_and(|c| flow::indexed(r, c.mode) == b"on") }
+    unsafe {
+        match Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is).map(|c| flow::indexed(r, c.mode)) {
+            Some(b"on") => Whole::Plain,
+            Some(b"all") => Whole::Hits,
+            _ => Whole::No,
+        }
+    }
+}
+
+/// `$cfm_middle`, where this request is compared.
+///
+/// # Safety
+/// `r` is live, its configuration this one; what it gives is used while it lives.
+pub unsafe fn noted<'a>(r: *mut ngx_http_request_t) -> Option<&'a [u8]> {
+    // SAFETY: as above
+    unsafe {
+        let c = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is)?;
+        let v = (*r).variables.add(c.at as usize);
+        if (*v).valid() == 0 { None } else { Some(flow::text(v)).filter(|t| !t.is_empty()) }
+    }
 }
 
 /// The front is through with a request, and it goes on to `cfm.lua`.
@@ -122,7 +151,7 @@ pub unsafe fn begin(r: *mut ngx_http_request_t, floor: bool) {
     // SAFETY: as above
     unsafe {
         let Some(c) = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is) else { return };
-        if !matches!(flow::indexed(r, c.mode), b"compare" | b"on") {
+        if !matches!(flow::indexed(r, c.mode), b"compare" | b"on" | b"all") {
             return;
         }
         // (a panic here is nobody's trouble: there is nothing to compare then)
@@ -195,15 +224,10 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: nginx calls it with a request that is over, its memory still there
     unsafe {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let Some(c) = Module::main_conf(&*r).map(|m| m.middle).filter(Conf::is) else { return };
             // (its slot: nginx warns of one that was never set, as on the panel's ports or for a line it cannot read)
-            let v = (*r).variables.add(c.at as usize);
-            if (*v).valid() == 0 {
-                return;
-            }
-            let text = flow::text(v);
+            let Some(text) = noted(r) else { return };
             let status = (*r).headers_out.status as u16;
-            if text.is_empty() || status == GONE || r != (*r).main {
+            if status == GONE || r != (*r).main {
                 return;
             }
             let (action, up) = (sent(r, b"X-CFM-Action"), var(r, "cfm_upstream"));
@@ -212,6 +236,7 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
                 return;
             }
             flow::held(&held);
+            crate::hit::ended(r, text, (action, up, status));
             if held == Some(Held::Same) {
                 return;
             }

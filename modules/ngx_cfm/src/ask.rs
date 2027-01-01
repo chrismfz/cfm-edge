@@ -511,7 +511,8 @@ fn send(i: usize, new: bool) {
     let Some(w) = worker() else { return };
     let Some(ask) = w.asks[i].ask.as_mut() else { return };
     let waited = ms().saturating_sub(ask.since) as ngx_msec_t;
-    let most = if ask.tell.is_some() { TELL } else { w.timeout };
+    // (somebody may wait for what it is told, too)
+    let most = if ask.tell.is_some() && ask.waits == Waits::No { TELL } else { w.timeout };
     if waited >= most {
         return done(i, Err(No::Timeout));
     }
@@ -735,8 +736,16 @@ fn done(i: usize, got: Result<reply::Reply, No>) {
     }
     let waits = ask.waits;
     ask.state = state;
+    if waits == Waits::No {
+        w.forget(i);
+    }
+    wake(waits);
+}
+
+/// Whoever waits goes on, in the same round of nginx's loop.
+fn wake(waits: Waits) {
     match waits {
-        Waits::No => w.forget(i),
+        Waits::No => (),
         // SAFETY: the semaphore of a request that waits, or is about to: `gone` takes it out of here when that ends
         Waits::Lua(sem) => unsafe { _ = ngx_http_lua_ffi_sema_post(sem, 1) },
         // SAFETY: the same of its event; its owner takes the timer back when the request ends
@@ -771,7 +780,9 @@ impl Worker {
             self.untold_at = now;
             ngx_log_error!(NGX_LOG_WARN, self.log, "[cfm] the daemon was not told: {} {:?} (said once a minute)", safe(&ask.target), no);
         }
+        let waits = self.asks[i].ask.as_ref().map_or(Waits::No, |a| a.waits);
         self.forget(i);
+        wake(waits);
     }
 
     fn forget(&mut self, i: usize) {
@@ -1039,8 +1050,61 @@ pub unsafe extern "C" fn cfm_ask_take_v1(id: u64, out: *mut u8, cap: usize, len:
 
 /// The daemon is told something, by cfm-edge itself; false: not even begun.
 pub fn tell(path: &[u8], body: &[u8]) -> bool {
-    // SAFETY: the bytes of two slices, in a worker's own thread
-    unsafe { cfm_ask_tell_v1(path.as_ptr(), path.len(), body.as_ptr(), body.len()) == 0 }
+    told(path, body, usize::MAX)
+}
+
+/// Can it be told that much more, with nobody waiting for it?
+pub fn can_tell(more: usize) -> bool {
+    // SAFETY: the worker's own, for its whole life
+    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.idle.len() + (MOST - w.conns.len()) >= more)
+}
+
+/// The daemon is told something that the client's next request needs it to know: `r` waits until it has heard, `ev` runs then, as in [`ask`]. The
+/// id, and whether that is over already. None: no `cfm_ask`, or no memory: it was not told.
+///
+/// # Safety
+/// As [`ask`]'s.
+pub unsafe fn tell_first(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path: &[u8], body: Vec<u8>) -> Option<(u64, bool)> {
+    let w = worker()?;
+    let (i, id) = w.add(Ask {
+        target: path.to_vec(),
+        tell: Some(body),
+        hash: [0; 16],
+        since: ms(),
+        waits: Waits::Request(ev),
+        state: State::Waiting,
+        token: 0,
+        new_token: false,
+    });
+    // SAFETY: as above; the pool runs it when the request ends
+    unsafe {
+        let cleanup = ngx_pool_cleanup_add((*r).pool, size_of::<u64>());
+        if cleanup.is_null() {
+            w.forget(i);
+            return None;
+        }
+        ptr::write((*cleanup).data as *mut u64, id);
+        (*cleanup).handler = Some(gone);
+        send(i, false);
+        let over = there(id).is_none();
+        if over && (*ev).timer_set() != 0 {
+            ngx_del_timer(ev);
+        }
+        Some((id, over))
+    }
+}
+
+fn there(id: u64) -> Option<usize> {
+    worker()?.of(id)
+}
+
+/// The request waited long enough for [`tell_first`], and goes on. True: the daemon had heard, or it is known that it did not.
+pub fn let_go(id: u64) -> bool {
+    let Some(i) = there(id) else { return true };
+    if let Some(a) = worker().and_then(|w| w.asks[i].ask.as_mut()) {
+        a.waits = Waits::No;
+    }
+    false
 }
 
 /// See the module's text.
@@ -1097,22 +1161,28 @@ pub unsafe extern "C" fn cfm_ask_compare_v1(
 /// `path` and `body` point to their bytes. In the worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body: *const u8, body_len: usize) -> c_int {
-    // SAFETY: the worker's own; the caller's bytes, copied in this call
+    if path.is_null() || body.is_null() {
+        return -1;
+    }
+    // SAFETY: the caller's bytes, copied in this call
+    let (path, body) = unsafe { (core::slice::from_raw_parts(path, path_len), core::slice::from_raw_parts(body, body_len)) };
+    if told(path, body, TOLD_MOST) { 0 } else { -1 }
+}
+
+/// Nobody waits for it. False: it is not on its way, and has to be told another way.
+fn told(path: &[u8], body: &[u8], most: usize) -> bool {
+    // SAFETY: the worker's own
     let told = catch_unwind(AssertUnwindSafe(|| unsafe {
         // (half of the connections stay for questions; and where there is no token yet, the caller has its own way)
         let w = worker().filter(|w| (*w.token).held().is_some() && w.tells < MOST / 2)?;
-        if path.is_null() || body.is_null() || body_len > TOLD_MOST {
+        if body.len() > most || !path.starts_with(b"/nginx/") || !path.iter().all(u8::is_ascii_graphic) {
             return None;
         }
-        let target = core::slice::from_raw_parts(path, path_len).to_vec();
-        if !target.starts_with(b"/nginx/") || !target.iter().all(u8::is_ascii_graphic) {
-            return None;
-        }
-        let tell = Some(core::slice::from_raw_parts(body, body_len).to_vec());
+        let (target, tell) = (path.to_vec(), Some(body.to_vec()));
         let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
         send(i, false);
         // it is over already: it never went out, and the caller tells it its way
-        if worker()?.of(id).is_none() {
+        if there(id).is_none() {
             if let Some(s) = shared() {
                 s.counts[UNTOLD].fetch_sub(1, Relaxed);
             }
@@ -1121,11 +1191,10 @@ pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body:
         Some(())
     }));
     match told {
-        Ok(Some(())) => 0,
-        Ok(None) => -1,
+        Ok(t) => t.is_some(),
         Err(_) => {
             count(FAILED);
-            -1
+            false
         }
     }
 }

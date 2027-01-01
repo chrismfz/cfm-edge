@@ -112,6 +112,8 @@ struct Held {
     cleared: Option<Cleared>,
     uncounted: u32,
     failed: bool,
+    /// whose it is: the request's address, and its connection's number
+    of: (usize, u64),
 }
 
 impl Held {
@@ -251,6 +253,17 @@ impl Decision {
     pub(crate) fn quiet(&self) -> bool {
         self.hits == 0 && self.notes == 0 && self.silents == 0 && self.uncounted == 0 && self.failed == 0
     }
+}
+
+/// The last verdict, as the judge made it, if it is this request's and there is nothing about it that only the Lua counts: a rule that could not say, a
+/// login that could not be counted, a judge that fell over.
+///
+/// # Safety
+/// `r` is live.
+pub(crate) unsafe fn held(r: *mut ngx_http_request_t) -> Option<(Verdict, Option<Cleared>)> {
+    // SAFETY: as above
+    let of = unsafe { crate::verdict::name(r) };
+    HELD.with_borrow(|h| (h.of == of && !h.failed && h.uncounted == 0 && h.silent.is_empty()).then(|| (h.verdict.clone(), h.cleared)))
 }
 
 /// How often the judge fell over in this worker, and how many times that is a line of its own.
@@ -444,6 +457,7 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         HELD.with_borrow_mut(|h| {
             h.hold(said.verdict);
             (h.silent, h.cleared, h.uncounted, h.failed) = (said.silent, said.cleared, said.uncounted, said.failed);
+            h.of = crate::verdict::name(r);
             h.say(&mut *out);
         });
         0

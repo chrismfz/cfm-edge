@@ -3,6 +3,8 @@
 //!
 //! [`read`] has the whole decision, as CFM's `cfm.lua` and `cfm_rules.lua` read it.
 
+use std::collections::BTreeMap;
+
 use crate::middle::{Act, Decision};
 
 const DEEP: usize = 16;
@@ -19,6 +21,7 @@ enum Value {
     Number(f64),
     Yes,
     No,
+    List(Vec<Value>),
     Other,
 }
 
@@ -92,15 +95,17 @@ impl Json<'_> {
                     return None;
                 }
                 self.at += 1;
+                let mut all = Vec::new();
                 if self.take(b']').is_none() {
                     loop {
-                        self.value(deep - 1)?;
+                        all.push(self.value(deep - 1)?);
                         if self.take(b',').is_none() {
                             break;
                         }
                     }
                     self.take(b']')?;
                 }
+                return Some(Value::List(all));
             }
             b't' => {
                 self.word(b"true")?;
@@ -149,6 +154,22 @@ pub fn may_keep(body: &[u8]) -> Option<bool> {
     })?;
     j.space();
     (j.at == body.len()).then_some(ip && vhost && !rule)
+}
+
+/// The names of the members that two JSON objects differ in, in whatever order they have them. For the log: none of what they say. None: one is no object.
+pub fn fields_differ(a: &[u8], b: &[u8]) -> Option<Vec<String>> {
+    let all = |body: &[u8]| {
+        let (mut j, mut l) = (Json { b: body, at: 0 }, BTreeMap::new());
+        j.object(DEEP, |name, v| _ = l.insert(name.to_vec(), v))?;
+        j.space();
+        (j.at == body.len()).then_some(l)
+    };
+    let (a, b) = (all(a)?, all(b)?);
+    let mut names: Vec<&Vec<u8>> = a.keys().chain(b.keys()).filter(|n| a.get(*n) != b.get(*n)).collect();
+    names.sort_unstable();
+    names.dedup();
+    let show = |n: &Vec<u8>| n.iter().map(|&c| char::from(c)).filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect();
+    Some(names.into_iter().map(show).collect())
 }
 
 /// A rule's throttle: what is counted, and how many may pass in [`WINDOW`] seconds.
@@ -237,7 +258,17 @@ pub fn read(body: &[u8], host: &[u8], kept: bool) -> Option<Whole> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Act, Throttle, may_keep, read};
+    use super::{Act, Throttle, fields_differ, may_keep, read};
+
+    #[test]
+    fn what_differs() {
+        let of = |a: &str, b: &str| fields_differ(a.as_bytes(), b.as_bytes()).map(|l| l.join(","));
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(of(r#"{"a":1,"b":"x\/y","c":[1,2]}"#, r#"{ "c":[1,2], "b":"x/y", "a":1.0 }"#), some(""));
+        assert_eq!(of(r#"{"a":1,"b":"x","c":[1,2],"d_e":1}"#, r#"{"c":[2,1],"b":"X","a":"1","f":null}"#), some("a,b,c,d_e,f"));
+        assert_eq!(of(r#"{"a":"\u0001é"}"#, r#"{"a":"\u0002é"}"#), some("a"));
+        assert_eq!((of("{}", "{"), of("[]", "{}"), of("{}", "{}x")), (None, None, None));
+    }
 
     #[test]
     fn the_whole_of_it() {

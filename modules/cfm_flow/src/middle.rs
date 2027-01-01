@@ -386,6 +386,11 @@ pub enum Held {
 }
 
 impl Learnt {
+    /// Has the client solved a challenge, as far as cfm-edge knows? None: it does not.
+    pub fn cleared(&self) -> Option<bool> {
+        if self.cookie? { Some(!self.back?) } else { Some(false) }
+    }
+
     /// `action` and `up` are the request's (`X-CFM-Action`, `$cfm_upstream`), and so is `status`.
     pub fn hold(&self, action: &[u8], up: &[u8], status: u16) -> Held {
         let k = &self.known;
