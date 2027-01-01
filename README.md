@@ -41,6 +41,8 @@ All pins live in **`versions.env`**, and nothing else repeats a version.
   reading gets the same names today through lua-nginx-module's internal FFI,
   which is not a public API: CFM compares the two in shadow first, then moves
   to the variable. CFM's Lua keeps the hash and the names it skips.
+- `patches/nginx/0010`: a hook where the TLS of a client's connection ends, for `cfm_stats`
+  (NATIVE-STATUS.md).
 - `patches/nginx/0009`: an expired copy with a stale-while-revalidate of its own is given at once and
   fetched again behind, where `proxy_cache_background_update` is off (CFM's page cache).
 - `patches/nginx/0008`: a hook with each TLS ClientHello, for `ngx_cfm`'s

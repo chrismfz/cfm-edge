@@ -187,6 +187,8 @@ pub struct MainConf {
     pub post: *mut ngx::ffi::ngx_shm_zone_t,
     /// `cfm_log` (log.rs)
     pub log: crate::log::Conf,
+    /// `cfm_stats` (stats.rs)
+    pub stats: crate::stats::Conf,
     /// `cfm_geo_table` (geo.rs owns it)
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
@@ -241,6 +243,7 @@ impl Default for MainConf {
             middle: Default::default(),
             post: ptr::null_mut(),
             log: Default::default(),
+            stats: Default::default(),
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),

@@ -1,0 +1,45 @@
+From: cfm-edge
+Subject: [PATCH] ssl: a hook where the TLS of a client's connection ends
+
+ngx_cfm counts the TLS connections that ended without a request, and those
+whose handshake was never done (its stats.rs, NATIVE-STATUS.md): no request,
+so no log line says of them. Only ngx_ssl_shutdown() sees each one's end with
+its SSL object still there.
+
+The hook returns nothing and cannot hold up the end of a connection. nginx
+calls ngx_ssl_shutdown() again where the shutdown has to wait for the client,
+and so the hook: it marks what it has counted. QUIC is left out, its streams (they
+return before it) and its connections, whose requests are counted elsewhere. NULL, the default, changes nothing; ngx_cfm does not link without this
+patch.
+
+--- a/src/event/ngx_event_openssl.c	2027-01-01 01:47:26.126073835 +0000
++++ b/src/event/ngx_event_openssl.c	2027-01-01 01:47:26.128160326 +0000
+@@ -3939,6 +3939,13 @@
+ }
+ 
+ 
++/* cfm-edge: called where the TLS of a client's connection ends, when set (by
++ * ngx_cfm's status), and again if its shutdown has to wait. ok: the handshake
++ * was done. It answers nothing. */
++void (*ngx_ssl_cfm_end_hook)(ngx_connection_t *c, ngx_ssl_conn_t *ssl_conn,
++    ngx_uint_t ok, ngx_uint_t requests) = NULL;
++
++
+ ngx_int_t
+ ngx_ssl_shutdown(ngx_connection_t *c)
+ {
+@@ -3954,6 +3961,14 @@
+     }
+ #endif
+ 
++    /* (a connection to an upstream has no listening socket) */
++    if (ngx_ssl_cfm_end_hook != NULL && c->listening != NULL
++        && c->type != SOCK_DGRAM)
++    {
++        ngx_ssl_cfm_end_hook(c, c->ssl->connection,
++                             c->ssl->handshaked, c->requests);
++    }
++
+     rc = NGX_OK;
+ 
+     ngx_ssl_ocsp_cleanup(c);

@@ -645,6 +645,27 @@ if [ -n "${GEO:-}" ]; then
         bash -c 'grep -o "\"geo_decides\":{[^}]*}" <<<"$1" | grep -q "\"by\":\"native\""' _ "$geo_st"
     check "native geo: and not without the token" \
         test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/cfm-admin/native-stats || true)" = 403
+    # What the edge does now, by CFM's own location (NATIVE-STATUS.md); a CFM from before it has none
+    if grep -qE '^[[:space:]]*cfm_stats;' "$CONF_SRC"; then
+        st_get() { curl -s -m 5 -w ' %{http_code}' -H "X-CFM-Token: $1" 'http://127.0.0.1:9080/cfm-admin/edge-stats?doing' || true; }
+        # (a request whose body does not come: it is there to be seen)
+        (exec 9<>/dev/tcp/127.0.0.1/9080; printf 'POST /held?secret=1 HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9\r\n\r\n' >&9; sleep 14) &
+        st_held=$!
+        for _ in $(seq 1 60); do
+            st_now="$(st_get "$geo_tok")"
+            [[ "$st_now" == *' 200' && "$st_now" == *'"path":"/held"'* ]] && break
+            sleep 0.2
+        done
+        kill "$st_held" 2>/dev/null || true; wait "$st_held" 2>/dev/null || true
+        cut -c1-300 <<<"  now   $st_now"
+        check "edge stats: the connections, the workers, a request being answered, and not its query" \
+            bash -c 'grep -q "\"conn\":{\"active\":[1-9]" <<<"$1" && grep -q "\"counted\":true" <<<"$1" && grep -q "\"pid\":[1-9]" <<<"$1" && grep -q "\"path\":\"/held\"" <<<"$1" && ! grep -q secret <<<"$1"' _ "$st_now"
+        check "edge stats: not with another token" test "$(st_get x | tail -c 3)" = 403
+        check "edge stats: nor for another client" \
+            test "$(curl -s -m 5 -o /dev/null -w '%{http_code}' --interface 127.0.0.77 -H 'CF-Connecting-IP: 198.51.100.7' -H "X-CFM-Token: $geo_tok" http://127.0.0.1:9080/cfm-admin/edge-stats || true)" = 403
+    else
+        echo "  CFM's config has no cfm_stats: what the edge does now is not asked"
+    fi
     rm -f "$R/lib/lua/cfm_bridge_token.lua"   # the rest runs without a bridge, as before
 fi
 
