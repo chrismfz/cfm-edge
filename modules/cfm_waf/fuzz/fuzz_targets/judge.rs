@@ -34,7 +34,7 @@ const MODES: [Mode; 6] = [Mode::Disabled, Mode::Logonly, Mode::Challenge, Mode::
 
 /// By a tag, and by words that only the caller makes whole: a file's name, what a second look finds, another method's rules.
 const MODES_BY_WORD: &str = r#""SHELL": "logonly", "X": "block", "UPLOAD_FNAME:php": "logonly", "UPLOAD_FNAME:php:a.php": "block",
-    "UPLOAD_PHP_TAG_DEEP:php": "block", "WIDE": "block", "DELETE": "logonly", "DELETE:301": "block", "XSS:REAL": "logonly""#;
+    "UPLOAD_PHP_TAG_DEEP:-": "logonly", "WIDE": "block", "DELETE": "logonly", "DELETE:301": "block", "XSS:REAL": "logonly""#;
 
 struct Caller {
     bits: u8,

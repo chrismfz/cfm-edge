@@ -1680,6 +1680,8 @@ fn a_mode_by_what_only_the_caller_knows() {
     let short = Page { body: 3, ..long };
     let wide = read(427, "logonly", &[("WIDE", "block")]);
     let none_or_wide = |page: &Page, site: &[u32], critical: bool| both(&wide, page, None, None, &any, site, critical).1;
+    let off = Node { modes: [(427, Mode::Disabled)].into(), ..Node::default() };
+    assert_eq!(both(&wide, &long, None, None, &off, none, false).1, "-");
     assert_eq!(none_or_wide(&long, none, false), "block");
     assert_eq!(none_or_wide(&long, &[Site::entry(427, Mode::Challenge)], false), "challenge");
     for (page, site, critical) in [(&short, none, false), (&long, &[427][..], false), (&long, none, true), (&Page { headers: &[], ..long }, none, false)] {
@@ -1723,7 +1725,8 @@ fn a_mode_by_what_only_the_caller_knows() {
                             for site in [&[][..], &[Site::entry(id, Mode::ChallengeV2)]] {
                                 let (said, _) = both(&judge, page, h, name, &node, site, false);
                                 n += 1;
-                                if Mode::of(said).is_some_and(|m| m > Mode::of(mode).unwrap() && *mode != "disabled") {
+                                // more than the file and the node have for the rule: a mode of a word's
+                                if Mode::of(said).is_some_and(|m| m > Mode::of(mode).unwrap().max(Mode::of(own).unwrap())) {
                                     raised.insert(id);
                                 }
                             }
@@ -1734,5 +1737,5 @@ fn a_mode_by_what_only_the_caller_knows() {
         }
     }
     println!("{n} cases");
-    assert_eq!(raised, BTreeSet::from([401, 414, 415, 427, 428, 448, 511]), "each rule has to hit, above its mode in the file");
+    assert_eq!(raised, BTreeSet::from([401, 414, 415, 427, 428, 448, 511]), "each rule has to hit, by a mode of its word");
 }

@@ -728,8 +728,8 @@ impl Judge {
 
     /// For a request that the judge fell over: the most that one of its hits does, by the modes, here and
     /// for a client who has solved a challenge. Never less than the judge would have said (`tests/judge.rs`,
-    /// `never_less_when_it_falls_over`), but for a login over its limit, whose hit is every login's: a sender must
-    /// not get through by it. It is 614's hit, a rule that bans nobody by itself, and none of the rules that hit
+    /// `never_less_when_it_falls_over`): a sender must not get through by it. Left out are the rules on logins that count
+    /// (`COUNTS`), 502's hits that need no count too, and 614's own hit. It is 614's, which bans nobody by itself, and no rule that hit
     /// is named: which of them it was is what could not be said.
     /// It asks nobody: where the file has modes by a word that only the caller could make whole ([`Run::words`]), it takes
     /// the most that one of them says, and where a second look at a longer body would do more than log, that it found something.
