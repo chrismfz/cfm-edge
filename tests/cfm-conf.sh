@@ -1060,7 +1060,7 @@ EOF
         test "$(ak_n "$ak_now" differ)" = 0 -a "$(ak_n "$ak_now" failed)" = 0 -a "$(ak_n "$ak_now" same)" -ge "$(($(ak_n "$ak_before" same) + 28))"
     check "the daemon asked: answers are kept ($(ak_n "$ak_now" copies))" test "$(ak_n "$ak_now" copies)" -ge 2
     # what it is only told: refusals, hits that are logged, and a challenge's mark, by the Lua and by cfm-edge
-    : >"$R/akd/logs/t.log"
+    sleep 0.5; : >"$R/akd/logs/t.log"
     ak_told0="$(ak_n "$(ak_st)" told)"   # (a cleared client's sign of life, above)
     for h in off on; do
         # (each its own: a client's same hit is not told twice in some seconds)
@@ -1070,11 +1070,13 @@ EOF
         ak_ask $h.example.com http://$h.example.com:9080 ${ak_c}5 'a?q=<script>alert(1)</script>' -g >/dev/null
     done
     sleep 0.5
-    ak_t() { grep -aF "\"$1.example.com\"" "$R/akd/logs/t.log" | sed -E "s/$1\.example/H.example/g; s/203\.0\.113\.[34]([345])/CLIENT\1/g" | while IFS= read -r l; do
+    # (the WAF's count of requests goes out once a minute, by the request that is there then: it is no part of this)
+    ak_count=' /nginx/waf/stats '
+    ak_t() { grep -avF "$ak_count" "$R/akd/logs/t.log" | grep -aF "\"$1.example.com\"" | sed -E "s/$1\.example/H.example/g; s/203\.0\.113\.[34]([345])/CLIENT\1/g" | while IFS= read -r l; do
         # (the order of an object's fields is nobody's)
         printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | LC_ALL=C sort | paste -sd, -)"; done | LC_ALL=C sort; }
     ak_t off >"$R/ak.toff"; ak_t on >"$R/ak.ton"
-    ak_told="$(ak_n "$(ak_st)" told)"; ak_told=$((${ak_told:-0} - ${ak_told0:-0}))
+    ak_told="$(ak_n "$(ak_st)" told)"; ak_told=$((${ak_told:-0} - ${ak_told0:-0} - $(grep -acF "$ak_count" "$R/akd/logs/t.log" || true)))
     if [ "$ak_whole" = 1 ]; then
         ak_q all >"$R/ak.all"
         check "a GET by cfm-edge from the first step to the last: the same questions ($(wc -l <"$R/ak.all"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ]' _ "$R/ak.off" "$R/ak.all"
@@ -1097,8 +1099,10 @@ EOF
     ak_gone=""; for i in 1 2 3 4 5; do ak_gone="$ak_gone $(ak_ask on.example.com http://on.example.com:9080 203.0.113.32 "gone$i")"; done
     ak_lua="$(ak_ask off.example.com http://off.example.com:9080 203.0.113.32 gone)"
     ak_now="$(ak_st)"
-    check "the daemon asked: it is away, and is left alone after three ($ak_gone)" \
-        test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "$(ak_n "$ak_now" connect)" = 3 -a "$(ak_n "$ak_now" left_alone)" = 2
+    ak_con="$(ak_n "$ak_now" connect)"; ak_left="$(ak_n "$ak_now" left_alone)"
+    # (3 and 2; more by two at the most where the WAF's count of requests, two messages, goes out just then)
+    check "the daemon asked: it is away, and is left alone after three ($ak_gone, $ak_con tried, $ak_left not)" \
+        test "$ak_gone" = " $ak_lua $ak_lua $ak_lua $ak_lua $ak_lua" -a "${ak_con:-0}" -ge 3 -a "${ak_left:-0}" -ge 2 -a "$((${ak_con:-0} + ${ak_left:-0}))" -le 7
     mid_check "the daemon asked" 100
     cp "$R/ak.conf" "$R/conf/nginx.conf"
     rm -f "$R/conf/cfm-middle.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy" "$R/conf/cfm-flow.conf" "$R/conf/cfm-ask.conf" "$R/lib/lua/cfm_bridge_token.lua"
