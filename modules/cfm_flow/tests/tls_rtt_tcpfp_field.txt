@@ -1,0 +1,57 @@
+# cfm_tlsfp fields 11 (tls_rtt, $cfm_tls_rtt) and 12 (tcpfp, $cfm_syn):
+# kind <TAB> raw nginx value <TAB> the field value ("" = dropped).
+# Read by scripts/tests/cfm_tlsfp_test.lua (the edge) and
+# internal/tlsfp (the daemon's parse): both must agree on every line.
+rtt	4842/3953/1142/0	4842/3953/1142/0
+rtt	180000/15000/2000/3	180000/15000/2000/3
+rtt	4842/-/-/-	4842/-/-/-
+rtt	0/0/0/0	0/0/0/0
+rtt	4842/3953/1142	
+rtt	4842/3953/1142/0/9	
+rtt	4842/-/1142/0	
+rtt	a/b/c/d	
+rtt	-/-/-/-	
+rtt	4842 /3953/1142/0	
+rtt	12345678901/1/1/1	
+rtt	4294967295/4294967295/4294967295/4294967295	4294967295/4294967295/4294967295/4294967295
+tcp	mstnw/64240/1460/7/57/d	mstnw/64240/1460/7/57/d
+tcp	mstnw/29200/1460/7/52/de	mstnw/29200/1460/7/52/de
+tcp	mstnw/28800/1440/7/57/-	mstnw/28800/1440/7/57/-
+tcp	mnwnns/64240/1452/8/123/d	mnwnns/64240/1452/8/123/d
+tcp	mnwnns/64240/1452/8/123/e	mnwnns/64240/1452/8/123/e
+tcp	mnnsnw/64240/1460/8/118/d	mnnsnw/64240/1460/8/118/d
+tcp	mnwnntszz/65535/1460/6/54/d	mnwnntszz/65535/1460/6/54/d
+tcp	mnwnnszz/65535/1460/14/64/e	mnwnnszz/65535/1460/14/64/e
+tcp	mnwst/65535/1460/6/250/-	mnwst/65535/1460/6/250/-
+tcp	mstnwx34nn/64240/1460/7/57/d	mstnwx34nn/64240/1460/7/57/d
+tcp	mx254tnw/65535/1460/7/57/d	mx254tnw/65535/1460/7/57/d
+tcp	m/8192/1460/-/110/d	m/8192/1460/-/110/d
+tcp	-/1024/-/-/240/-	-/1024/-/-/240/-
+tcp	mw/0/0/0/0/-	mw/0/0/0/0/-
+tcp	x5x19z/65535/-/-/255/de	x5x19z/65535/-/-/255/de
+tcp	nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn/65535/-/-/128/d	nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn/65535/-/-/128/d
+tcp	mstnw	
+tcp	mstnw/64240/1460/7/57	
+tcp	mstnw/64240/1460/7/57/d/9	
+tcp	mstnw/64240/1460/7/57/	
+tcp	mstnw/64240/1460/7/57/x	
+tcp	mstnw/64240/1460/7/57/ed	
+tcp	mstnw/64240/1460/7/57/dd	
+tcp	mstnwq/64240/1460/7/57/d	
+tcp	mstnwx/64240/1460/7/57/d	
+tcp	x1000/64240/1460/7/57/d	
+tcp	/64240/1460/7/57/d	
+tcp	-m/64240/1460/7/57/d	
+tcp	--/64240/1460/7/57/d	
+tcp	m/640000/1460/7/57/d	
+tcp	m/-/1460/7/57/d	
+tcp	m/64240/146000/7/57/d	
+tcp	m/64240/1460/7000/57/d	
+tcp	m/64240/14-60/7/57/d	
+tcp	m/64240/--/7/57/d	
+tcp	m/64240/1460/7/-/d	
+tcp	m/64240/1460/7/1234/d	
+tcp	M/64240/1460/7/57/d	
+tcp	mstnw/64240/1460/7/57/d-	
+tcp	64240_2-4-8-1-3_1460_7/57/d	
+tcp	64240_2-4-8-1-3_1460_7|57|d	

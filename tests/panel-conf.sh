@@ -236,6 +236,13 @@ ask 2096 $V '/__cfm_challenge?next=%2F' -A "$MOZ" >/dev/null
 is "the page comes, for this port and visitor" "$(cat "$R/b")" "challenge 2096 $V srv.example.com"
 ask 2087 $V /__cfm_verify -A "$MOZ" -H 'X-CFM-TLS: forged' -H 'X-CFM-Panel-Port: 2083' -d a=1 >/dev/null
 is "and its check, without what the visitor says of himself (relayed: no fingerprint)" "$(sed 's/ *$//' "$R/b")" "verify 2087"
+# a visitor of his own: what his connection says of him, by cfm-edge, and not what he does. On the web's port too
+for u in https://127.0.0.1:12087 https://127.0.0.1:9043; do
+    curl -sk --max-time 5 --http1.1 -H 'X-CFM-TLS: forged' -d a=1 "$u/__cfm_verify" >"$R/b" || true
+    check "  and with it, where there is one, from $u" grep -qE '^verify (2087)? ?1\|TLSv1\.3\|TLS_[A-Za-z0-9_:-]+\|[A-Za-z0-9_:-]+\|[a-z0-9/.]*\|HTTP/1\.1\|[.r]\|t13' "$R/b"
+done
+curl -s --max-time 5 -H 'X-CFM-TLS: forged' -d a=1 http://127.0.0.1:9080/__cfm_verify >"$R/b" || true
+is "  and none without TLS" "$(sed 's/ *$//' "$R/b")" "verify"
 # a clearance as the daemon makes it, for one port
 clear() {
     local exp mac; exp=$(($(date +%s) + 600))

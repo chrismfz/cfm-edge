@@ -347,7 +347,8 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cmp modules/cfm_tables/tests/wellknown.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/wellknown_exempt.txt"
 	cd modules/cfm_tables && cargo test --locked --release
 	cd modules/cfm_log && cargo test --locked --release
-	cd modules/cfm_flow && cargo test --locked --release
+	for f in h2fp_field.txt tls_rtt_tcpfp_field.txt; do cmp "modules/cfm_flow/tests/$$f" "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/$$f" || exit 1; done
+	cd modules/cfm_flow && CFM_FLOW_LUA=1 cargo test --locked --release
 	cmp modules/cfm_cache/tests/cases.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache_cases.txt"
 	cmp modules/cfm_cache/tests/site_cache.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.policy"
 	cmp modules/cfm_cache/tests/site_cache.hosts "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.hosts"

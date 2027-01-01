@@ -60,7 +60,7 @@ pub enum Asn {
     Is { asn: u32, build: u64, decides: bool },
 }
 
-const TUPLE_MAX: usize = 2048;
+pub(crate) const TUPLE_MAX: usize = 2048;
 
 /// All but letters, digits and `-._~!'()*` as `%XX` (lua-nginx-module's `ngx.escape_uri`).
 fn escape(o: &mut Vec<u8>, s: &[u8]) {
@@ -78,13 +78,13 @@ fn digits(s: &[u8], most: usize) -> bool {
 }
 
 /// `rtt/var/min/ms`, the last three numbers or all `-` (cfm-edge's patch 0003).
-fn rtt(s: &[u8]) -> bool {
+pub(crate) fn rtt(s: &[u8]) -> bool {
     let f: Vec<&[u8]> = s.split(|&c| c == b'/').collect();
     s.len() <= 64 && f.len() == 4 && digits(f[0], 10) && (f[1..].iter().all(|x| digits(x, 10)) || f[1..].iter().all(|x| *x == b"-"))
 }
 
 /// `options/window/mss/scale/ttl/flags` (patch 0004).
-fn syn(s: &[u8]) -> bool {
+pub(crate) fn syn(s: &[u8]) -> bool {
     let f: Vec<&[u8]> = s.split(|&c| c == b'/').collect();
     let &[opts, win, mss, scale, ttl, flags] = &f[..] else { return false };
     let mut o = opts;

@@ -15,3 +15,4 @@ pub mod middle;
 pub mod question;
 pub mod reply;
 pub mod seen;
+pub mod stamp;

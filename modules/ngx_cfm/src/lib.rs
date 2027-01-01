@@ -82,6 +82,7 @@ mod middle;
 mod node;
 mod origin;
 mod shared;
+mod stamp;
 mod stats;
 mod status;
 mod uploads;
@@ -259,7 +260,7 @@ impl HttpModule for Module {
         ) -> ngx_int_t;
         // they always exist, so a configuration that names them works
         // whether the module is on or not ("not found" when off)
-        let vars: [(ngx_str_t, Get, usize); 10] = [
+        let vars: [(ngx_str_t, Get, usize); 11] = [
             (ngx_string!("cfm_body_facts"), facts_variable, 0),
             (ngx_string!("cfm_waf_hits"), hits_variable, 0),
             (ngx_string!("cfm_geo_cc"), geo::variable, 0),
@@ -268,6 +269,7 @@ impl HttpModule for Module {
             (ngx_string!("cfm_ja4n"), fp::variable, 1),
             (ngx_string!("cfm_qtp"), fp::variable, 2),
             (ngx_string!("cfm_tls_tuple"), fp::variable, 3),
+            (ngx_string!("cfm_tls_stamp"), stamp::variable, 0),
             (ngx_string!("cfm_cache_wrote"), cache::variable, 0),
             (ngx_string!("cfm_cache_cookie"), cache::cookie_variable, 0),
         ];
