@@ -341,7 +341,7 @@ GET /p/x%0Aforged:%20line
 --- error_log
 [cfm_tunnel] start: to port
 --- no_error_log eval
-qr/^forged/
+[qr/^forged/]
 
 
 
