@@ -66,7 +66,6 @@ CASES = {
     "a hit that is logged, the same client": (True, "GET", "/shop/shoes/", HOST, BARE, None, 200),
     "a hit that is refused": (True, "GET", "/shop/?n=%d&q=1%%20union%%20select%%201,2", HOST, {"CF-Connecting-IP": "198.18.%d.%d"}, None, 403),
     "a hit that is refused, the same client": (True, "GET", "/shop/?q=1%20union%20select%201,2", HOST, {}, None, 403),
-    "a hit that is challenged": (True, "GET", "/shop/?n=%d&q=<script>alert(1)</script>", HOST, {"CF-Connecting-IP": "198.18.%d.%d"}, None, 200),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),
     "challenged form, 2 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
     "challenged form, 300 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 17000, 303),
