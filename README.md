@@ -164,6 +164,9 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   - `require`s every `configs/lua` module inside a real nginx.
 
   When CFM adds something the edge lacks, this test fails rather than a node.
+- **`tests/panel-conf.sh CFM_DIR`** (run with `cfm-conf`, or alone as `panel-conf`): CFM's real listeners of cPanel's
+  ports, between a visitor and a stand-in for cPanel: every end a request has there, what cPanel gets of it, a terminal, an
+  account transfer, and CFM's daemon away.
 - **`tests/t/*.t`** (Test::Nginx, `make test-nginx`) checks each patch's
   variable case by case, with the inputs curl cannot send. Examples: an
   HTTP/2 preface written byte by byte, a PROXY protocol listener, nginx's own

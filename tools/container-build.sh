@@ -31,7 +31,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|test-nginx|waf-verdict|waf-speed|waf-corpus|flow-speed>..."
+usage="usage: $0 <8|9|10> build | $0 <8|9|10|deb> <smoke|cfm-conf|panel-conf|test-nginx|waf-verdict|waf-speed|waf-corpus|flow-speed>..."
 EL="${1:?$usage}"
 MODE="${2:?$usage}"
 shift
@@ -116,7 +116,7 @@ extra=""   # packages a test needs besides the common ones
 for t in "$@"; do
     case "$EL:$t" in
     *:smoke) ;;
-    *:cfm-conf|deb:flow-speed|deb:waf-speed|deb:waf-verdict|deb:waf-corpus)
+    *:cfm-conf|*:panel-conf|deb:flow-speed|deb:waf-speed|deb:waf-verdict|deb:waf-corpus)
         # CFM_DIR: a cfm checkout (default ../cfm next to this repo).
         CFM_DIR="${CFM_DIR:-$(cd "$REPO_DIR/.." && pwd)/cfm}"
         [ -f "$CFM_DIR/configs/cfm-edge.conf" ] || [ -f "$CFM_DIR/configs/openresty.conf" ] || { echo "CFM_DIR=$CFM_DIR is not a cfm checkout" >&2; exit 2; }
@@ -183,7 +183,10 @@ for t in "$@"; do
     own=(--rm --network none "${args[@]}")
     case "$t" in
     smoke)      run "${own[@]}" -e "CFM_EDGE_PKG=$PKG" "$installed" bash /src/tests/smoke.sh || rc=1 ;;
-    cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1 ;;
+    cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1
+                # cPanel's ports, whose listeners need the real ones: a container of its own
+                run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/panel-conf.sh /cfm || rc=1 ;;
+    panel-conf) run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/panel-conf.sh /cfm || rc=1 ;;
     waf-*)      base=()
                 [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
                 base+=(-e "NOW_JUDGE=${NOW_JUDGE:-}" -e "BASE_JUDGE=${BASE_JUDGE:-}")

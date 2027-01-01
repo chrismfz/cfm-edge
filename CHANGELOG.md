@@ -28,6 +28,9 @@ Fixed / Hardened / Security / Removed**.
 - **A hit of the WAF on a request without a body can be cfm-edge's too** (NATIVE-FLOW.md, step 5.5), on a host with `all` in `/etc/cfm-edge/cfm-middle.conf`: telling the daemon, the refusal, the challenge with its mark, the
   crawler's redirect, without the Lua. No host has it unless it is put there. Where a host is `on`, as all are now, nothing changes: a hit is `cfm.lua`'s, and with the next CFM it is compared with what cfm-edge would have told and
   done (`hit_same`, `hit_differ`). **Put `all` only where this cfm-edge runs**: an older one takes the word for off. What a client was told of lately is one count now, for cfm-edge and the Lua (720 KB of shared memory); an unblock ends it.
+- **`cfm_tunnel https://127.0.0.1:2087;`** (a location; `modules/cfm_tunnel`, C): a cPanel account transfer, which is rsync behind the headers of a GET, carried by nginx's own pump in the place of CFM's Lua (NATIVE-PANEL.md, P1).
+  In no configuration by itself: CFM's listeners take it by port from `/etc/cfm-edge/cfm-tunnel-<port>.conf`. The end of an answer is not lost on a slow client that still writes, which `lingering_close off` in the Lua's location can do.
+- `tests/panel-conf.sh`, with `cfm-conf` on every image: CFM's real panel listeners between a visitor and a stand-in for cPanel (NATIVE-PANEL.md, P0). It needs the CFM of 2027-01-01.
 - **`cfm_stats;`: what the edge does right now** (NATIVE-STATUS.md), for CFM's page "Live", its API and its MCP: connections, TLS connections that asked nothing (and whose), the load of
   each worker, the requests being answered. JSON, only for who has the daemon's token; nothing is decided from it. `stub_status` is in the build again, for nginx's own counters.
   **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
