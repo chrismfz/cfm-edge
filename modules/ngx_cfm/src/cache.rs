@@ -24,6 +24,7 @@
 //! int cfm_cache_keep_v1(void *r, int64_t secs);
 //! int cfm_cache_old_v1(void *r, int64_t secs);
 //! int cfm_cache_drop_v1(void *r);
+//! int cfm_cache_marked_v1(void *r, unsigned char *out, size_t cap);
 //! ```
 //!
 //! -1 not reported; 0 no, `why` says why; 1 yes; 2 the host has no policy. `answer` is for a request
@@ -45,6 +46,11 @@
 //! `proxy_cache_background_update` is off for the others). `drop`: the old copy this fetch was to
 //! replace is gone, for the page may not be stored any more; else nginx would go on giving it to whoever
 //! comes while it is fetched again, for as long as someone does.
+//!
+//! **The pages that cannot be stored** are remembered (`cfm_cache::marks`): at the end of a request that the page cache fetched
+//! for, this module's log handler writes why its answer was not one to store (what `answer` said last), for all workers, in
+//! 2 MB of shared memory that `cfm_cache_policy` has made. `marked` asks: the length of why this page is remembered
+//! (`uncacheable:setcookie:PHPSESSID`), written to `out`; 0, it is not; -1, nothing is remembered here.
 
 //!
 //! `$cfm_cache_cookie`: the request's cookies as they are to go to the site for a page that is stored: with
@@ -59,17 +65,20 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, Ordering};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cfm_cache::{Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Request, Why, Wrote, lifetime};
+use cfm_cache::{marks, Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Request, Why, Wrote, lifetime};
 use ngx::ffi::{
     NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_HIT, NGX_HTTP_CACHE_MISS, NGX_HTTP_CACHE_REVALIDATED, NGX_HTTP_CACHE_STALE,
     NGX_HTTP_CACHE_UPDATING, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
-    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_cleanup_t, ngx_str_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
+    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_cleanup_t, ngx_str_t, ngx_array_push, ngx_http_handler_pt, ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_variable_t, ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
 };
 use ngx::core::Status;
+use ngx::http::{HttpModuleMainConf, NgxHttpCoreModule};
 
 use crate::certs::MainConf;
+use crate::flow::{self, var};
 use crate::shared::{sha256, str_of};
 use crate::watch::{self, Conf, Held, Watch};
 
@@ -84,7 +93,15 @@ const NO_POLICY: c_int = 2;
 /// nginx calls it with the configuration being parsed and this module's main conf.
 pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t, conf: *mut c_void) -> *mut c_char {
     // SAFETY: as above
-    unsafe { watch::directive(cf, &mut (*(conf as *mut MainConf)).cache) }
+    unsafe {
+        let m = &mut *(conf as *mut MainConf);
+        m.cache_marks = ngx_shared_memory_add(cf, &mut ngx::ngx_string!("cfm_cache_marks"), ZONE, &raw mut crate::ngx_http_cfm_module as *mut c_void);
+        if m.cache_marks.is_null() {
+            return c"has no memory".as_ptr() as *mut c_char;
+        }
+        (*m.cache_marks).init = Some(init_zone);
+        watch::directive(cf, &mut m.cache)
+    }
 }
 
 impl Held for Policies {
@@ -132,9 +149,19 @@ pub fn hides() -> bool {
 
 /// # Safety
 /// A new worker with its live cycle.
-pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
+pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf, marks: *mut ngx_shm_zone_t) {
     // SAFETY: as above
-    unsafe { WORKER = Watch::start(cycle, c) };
+    unsafe {
+        WORKER = Watch::start(cycle, c);
+        MARKS.store(if marks.is_null() { ptr::null_mut() } else { (*marks).data as *mut Marks }, Ordering::Relaxed);
+        if let Some(core) = NgxHttpCoreModule::main_conf(&*cycle) {
+            let named = core::slice::from_raw_parts(core.variables.elts as *const ngx_http_variable_t, core.variables.nelts);
+            for (at, name) in VARS.iter().zip(VAR_NAMES) {
+                let i = named.iter().position(|v| str_of(&*(&raw const v.name)) == name.as_bytes());
+                at.store(i.map_or(-1, |i| i as isize), Ordering::Relaxed);
+            }
+        }
+    }
     ON.store(true, Ordering::Relaxed);
 }
 
@@ -242,14 +269,27 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
     let Some(ps) = worker().and_then(Watch::held).filter(|_| !r.is_null() && !out.is_null()) else {
         return NOT_REPORTED;
     };
-    let r = r as *mut ngx_http_request_t;
+    // SAFETY: as above
+    unsafe {
+        match asked(ps, r as *mut ngx_http_request_t) {
+            Some((p, version, what)) => say(out, p, version, (0, 0), what),
+            None => NO_POLICY,
+        }
+    }
+}
+
+/// What the site's policy says of this request as a page, and the version it says it by; None: it has no policy.
+///
+/// # Safety
+/// `r` is live, in the worker's own thread.
+unsafe fn asked(ps: &Policies, r: *mut ngx_http_request_t) -> Option<(&Policy, u64, Result<(), Why>)> {
     // SAFETY: the request's own strings and headers, used only in this call
     unsafe {
         let host = str_of(&(*r).headers_in.server);
-        let Some(p) = ps.of(host) else { return NO_POLICY };
+        let p = ps.of(host)?;
         let version = p.page_version_of(str_of(&(*r).uri));
         if p.page.is_none() {
-            return say(out, p, version, (0, 0), Err("unarmed".into()));
+            return Some((p, version, Err("unarmed".into())));
         }
         let all = lines(&raw const (*r).headers_in.headers.part);
         let text = |name, between: &[u8]| value(&all, name, between).unwrap_or_default();
@@ -269,7 +309,7 @@ pub unsafe extern "C" fn cfm_cache_page_v1(r: *mut c_void, out: *mut Out) -> c_i
             credential: any(&CREDENTIAL),
             hidden: hides(),
         };
-        say(out, p, version, (0, 0), cfm_cache::page(p, &q))
+        Some((p, version, cfm_cache::page(p, &q)))
     }
 }
 
@@ -634,4 +674,223 @@ pub unsafe fn unstorable<'a>(r: *mut ngx_http_request_t) -> Option<&'a [u8]> {
         let why = (!cln.is_null()).then(|| *((*cln).data as *const ngx_str_t))?;
         (!why.data.is_null()).then(|| core::slice::from_raw_parts(why.data, why.len))
     }
+}
+
+/// The remembered pages, in shared memory.
+#[repr(C)]
+pub struct Marks {
+    magic: u64,
+    pool: *mut ngx_slab_pool_t,
+    places: *mut marks::Place,
+}
+
+const MAGIC: u64 = 0x4346_4d4d_4152_4b31; // "CFMMARK1"
+const PLACES: usize = 32_768;
+/// An eighth more for the pool's own pages.
+const ZONE: usize = PLACES * size_of::<marks::Place>() / 8 * 9;
+static MARKS: AtomicPtr<Marks> = AtomicPtr::new(ptr::null_mut());
+
+/// In the master; `data` is ours when a reload keeps the zone. It never fails: without it nothing is remembered.
+unsafe extern "C" fn init_zone(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
+    // SAFETY: nginx's zone, mapped; `data` is ours, from an earlier call of this
+    unsafe {
+        let mut m = data as *mut Marks;
+        if m.is_null() || (*m).magic != MAGIC {
+            let pool = (*zone).shm.addr as *mut ngx_slab_pool_t;
+            m = ngx_slab_calloc(pool, size_of::<Marks>()) as *mut Marks;
+            let places = ngx_slab_calloc(pool, PLACES * size_of::<marks::Place>()) as *mut marks::Place;
+            if m.is_null() || places.is_null() {
+                m = ptr::null_mut();
+            } else {
+                m.write(Marks { magic: MAGIC, pool, places });
+            }
+        }
+        (*zone).data = m as *mut c_void;
+    }
+    Status::NGX_OK.into()
+}
+
+/// The places, alone, and nginx's clock.
+fn locked<T>(f: impl FnOnce(&mut [marks::Place], u64) -> T) -> Option<T> {
+    let m = MARKS.load(Ordering::Relaxed);
+    if m.is_null() {
+        return None;
+    }
+    // SAFETY: the zone's own, mapped where the master made it; the lock makes them this process's alone, and nothing in `f` comes
+    // back here. The master lets go of the lock of a worker that dies with it
+    unsafe {
+        let lock = &raw mut (*(*m).pool).mutex;
+        ngx_shmtx_lock(lock);
+        let got = f(core::slice::from_raw_parts_mut((*m).places, PLACES), crate::ask::ms());
+        ngx_shmtx_unlock(lock);
+        Some(got)
+    }
+}
+
+/// What a page is stored under, but for its version: a purge does not change what the site sends.
+///
+/// # Safety
+/// `r` is live, in the worker's own thread.
+unsafe fn mark_of(r: *mut ngx_http_request_t) -> Option<marks::Hash> {
+    // SAFETY: as above
+    unsafe {
+        let host = var(r, "host");
+        let all = [var(r, "server_addr"), b"|", var(r, "scheme"), b"|", var(r, "cf_xfp"), b"://", host, str_of(&(*r).unparsed_uri)].concat();
+        sha256(&all)?.first_chunk().copied()
+    }
+}
+
+/// Why this page is remembered as one that cannot be stored.
+///
+/// # Safety
+/// As [`mark_of`]'s.
+unsafe fn marked(r: *mut ngx_http_request_t) -> Option<Vec<u8>> {
+    // SAFETY: as above
+    let h = unsafe { mark_of(r) }?;
+    locked(|places, now| marks::get(places, &h, now))?
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `r` is null or the live request the caller runs for; `out` has room for `cap` bytes. In the worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_cache_marked_v1(r: *mut c_void, out: *mut u8, cap: usize) -> c_int {
+    if r.is_null() || out.is_null() || MARKS.load(Ordering::Relaxed).is_null() {
+        return NOT_REPORTED;
+    }
+    // SAFETY: as above
+    unsafe {
+        let Some(why) = marked(r as *mut ngx_http_request_t) else { return 0 };
+        let n = why.len().min(cap);
+        ptr::copy_nonoverlapping(why.as_ptr(), out, n);
+        n as c_int
+    }
+}
+
+/// The log handler, where the configuration has the directive. False: no memory.
+///
+/// # Safety
+/// `cf` is the http block being finished.
+pub unsafe fn install(cf: *mut ngx_conf_t) -> bool {
+    // SAFETY: as above
+    unsafe {
+        let Some(core) = NgxHttpCoreModule::main_conf_mut(&*cf) else { return false };
+        let h = ngx_array_push(&mut core.phases[ngx_http_phases_NGX_HTTP_LOG_PHASE as usize].handlers) as *mut ngx_http_handler_pt;
+        if h.is_null() {
+            return false;
+        }
+        *h = Some(log_phase);
+    }
+    true
+}
+
+/// A page that was fetched and could not be stored is remembered. One that could have been and was not (its wait for the lock
+/// timed out) is not, nor one that nothing was said of.
+unsafe extern "C" fn log_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
+    // SAFETY: nginx calls it with a request that is over, its memory still there
+    unsafe {
+        let u = (*r).upstream;
+        let expired = match if u.is_null() { 0 } else { (*u).cache_status() as u32 } {
+            NGX_HTTP_CACHE_MISS => false,
+            NGX_HTTP_CACHE_EXPIRED => true,
+            _ => return Status::NGX_DECLINED.into(),
+        };
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if (*r).main != r || var(r, "cfm_upstream") != PAGES {
+                return;
+            }
+            let Some(why) = unstorable(r).filter(|w| *w != b"not-reported") else { return };
+            // `$upstream_status`, whose last is the answer
+            let status = (*r).upstream_states.as_ref().filter(|t| t.nelts > 0).map_or(0, |t| (*(t.elts as *const ngx_http_upstream_state_t).add(t.nelts - 1)).status as u16);
+            if let (Some(lasts), Some(h)) = (marks::lasts(status, expired), mark_of(r)) {
+                locked(|places, now| marks::put(places, &h, why, now, lasts));
+            }
+        }));
+    }
+    Status::NGX_DECLINED.into()
+}
+
+/// `$cfm_upstream` in a location of the page cache.
+const PAGES: &[u8] = b"cfm_apache_micro";
+
+/// The configuration's variables that a page's way to the cache sets or reads; where one is not there, `cfm.lua` has the
+/// request.
+const VAR_NAMES: [&str; 7] = ["cfm_cache_skip", "cfm_cache_gen", "cfm_micro_why", "cfm_micro_conf", "cfm_micro_max", "cfm_sc_unsafe", "cfm_edge_sc"];
+static VARS: [AtomicIsize; 7] = [const { AtomicIsize::new(-1) }; 7];
+const SKIP: usize = 0;
+const GEN: usize = 1;
+const WHY: usize = 2;
+
+/// Can a page of a site that has them go its way here?
+pub fn ready() -> bool {
+    !MARKS.load(Ordering::Relaxed).is_null() && VARS.iter().all(|v| v.load(Ordering::Relaxed) >= 0)
+}
+
+/// The configuration's locations of the page cache, by the most seconds that a copy is there, its time as an old one included:
+/// `cfm_cache.lua`'s MICRO_BUCKETS.
+const TIERS: [(u64, &str); 4] = [(60, "@cfm_micro_60s"), (300, "@cfm_micro_300s"), (3600, "@cfm_micro_3600s"), (86400, "@cfm_micro_86400s")];
+const LARGEST: &[u8] = b"86400";
+
+/// In front of the version in a page's key: `cfm_cache.lua`'s MICRO_KEY_MARK, and its reason.
+const KEY_MARK: &[u8] = b"t2";
+
+/// A request that passes goes to its site: from the page cache? The location to go on in, its variables set; or None, and why
+/// not is in the log line where the site has the page cache on. As `cfm.lua`'s `micro_cache_target`. One that nginx
+/// sent here by another URI (an X-Accel-Redirect, an `error_page`) never: what it would be stored under says the first one.
+///
+/// # Safety
+/// `r` is live, in this module's access handler, on its way to the site.
+pub unsafe fn way(r: *mut ngx_http_request_t, cleared: bool) -> Option<&'static str> {
+    // SAFETY: as above; what is set is static, or in the request's pool
+    unsafe {
+        let node = crate::node::held().and_then(|n| n.whole()).filter(|n| n.cache)?;
+        let at = |i: usize| VARS[i].load(Ordering::Relaxed) as ngx_int_t;
+        if !ready() {
+            return None;
+        }
+        let (p, version, what) = asked(worker()?.held()?, r)?;
+        p.page?;
+        let say = |why: &[u8]| {
+            let why: Vec<u8> = why.iter().take(80).map(|&c| if c.is_ascii_alphanumeric() || b"_.:-".contains(&c) { c } else { b'_' }).collect();
+            if let Some(why) = flow::keep(r, &[&why]) {
+                flow::set(r, at(WHY), why);
+            }
+            None
+        };
+        // (a handshake stays in its location: those of the page cache do not carry it on)
+        if var(r, "cfm_ws_upgrade") == b"websocket" {
+            return say(b"websocket");
+        }
+        if !node.pages || var(r, "scheme") != b"https" || var(r, "cfm_micro_conf") != b"1" || var(r, "cfm_micro_max") != LARGEST || came_back(r) {
+            return None;
+        }
+        let what = what.and_then(|()| marked(r).map_or(Ok(()), |w| Err(String::from_utf8_lossy(&w).into_owned())));
+        let gen_ = flow::keep(r, &[KEY_MARK, version.to_string().as_bytes()])?;
+        if let Err(why) = what {
+            if why == "trial" {
+                // (for the header filter, which asks whether the answer could have been stored; no copy is asked for)
+                flow::set(r, at(GEN), gen_);
+            }
+            return say(why.as_bytes());
+        }
+        // its new cookie is not among the edge's own lines (`cfm_clear_guard off`): no copy may have it
+        if cleared && var(r, "cfm_edge_sc").is_empty() {
+            return say(b"clearance");
+        }
+        flow::set(r, at(SKIP), b"0");
+        flow::set(r, at(GEN), gen_);
+        let secs = p.page.map_or(0, lifetime) + p.old;
+        Some(TIERS.iter().find(|t| secs <= t.0).unwrap_or(&TIERS[3]).1)
+    }
+}
+
+/// Is it here by an internal redirect? nginx's own bit for it is not to be read through the bindings, whose bits of a request
+/// are two off: an answer that sends it elsewhere has an upstream, an `error_page` the error.
+///
+/// # Safety
+/// `r` is live.
+unsafe fn came_back(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe { !(*r).upstream.is_null() || (*r).err_status != 0 }
 }

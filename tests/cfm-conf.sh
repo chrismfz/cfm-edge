@@ -1355,6 +1355,105 @@ EOF
         sc_viewed="$sc_viewed/$(sc_get /product/2 -o /dev/null -D - | grep -ic '^set-cookie:' || true)"
         sc_viewed="$sc_viewed/$(sc_two /product/2 "${sc_saw[@]}" -H 'Cookie: woocommerce_items_in_cart=1')"
         sc_st="$(sc_seen)"
+        # The pages of a site by cfm-edge from the first step to the last (NATIVE-FLOW.md, step 5.4), next to those of one that cfm.lua does: the same
+        # requests of both, and every header, which answer came from a copy, and the log's line have to be the same.
+        pg_all=0; pg_live=/var/run/cfm/cfm_nginx.sock
+        if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf" && [ -e "$pg_live" ]; then bad "pages by cfm-edge: $pg_live is there: a live node?"
+        elif grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then
+            mkdir -p "$R/pgd" "$(dirname "$pg_live")"
+            cat >"$R/pgd/nginx.conf" <<EOF
+user nobody $NOBODY_GROUP;
+pid $R/pgd/nginx.pid;
+error_log $R/pgd/error.log;
+events {}
+http { access_log off; default_type application/json; server { listen unix:$pg_live; location / { return 200 '{}'; }
+    location = /nginx/decision { return 200 '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}'; } } }
+EOF
+            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf"
+            echo "nat.example.com on;" >"$R/conf/cfm-middle.conf"; echo "nattry.example.com on;" >>"$R/conf/cfm-middle.conf"; echo '"~." on;' >"$R/conf/cfm-flow.conf"
+            pg_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"; pg_about="3 $(date +%s)"
+            printf 'CFMNODE1 %s %s\n%s\n' "$pg_about" "$(printf '%s\n%s\n' "$pg_about" "$pg_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$pg_rows" >"$R/lib/edge-node.policy"; chmod 0644 "$R/lib/edge-node.policy"
+            tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"; wx_put 12 "end 0"
+            pg_rows="$(printf 'h %s 1758585600100 1 60 0\n' lua.example.com nat.example.com; printf 'h %s 1758585600101 1 3600 0\nm 1\n' luatry.example.com nattry.example.com; echo 'end 4')"; pg_about="9 $(date +%s)"
+            printf 'CFMCACHE1 %s %s\n%s\n' "$pg_about" "$(printf '%s\n%s\n' "$pg_about" "$pg_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$pg_rows" >"$R/lib/site-cache.new"; chmod 0644 "$R/lib/site-cache.new"; mv "$R/lib/site-cache.new" "$R/lib/site-cache.policy"
+            "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 2.5
+            pg_ask() { # host, client, scheme:port, path, more: status and headers, then the answer
+                curl -sk -i --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $2" -H 'Accept-Encoding: gzip' "${@:5}" "${3%:*}://$1:${3#*:}$4" | tr -d '\r' \
+                    | sed -E "1s/^HTTP.* ([0-9]{3}).*/\1/; /^[Dd]ate:/d; s/${1%%.*}\.example/H.example/g; s/cfm_clearance=[A-Za-z0-9_-]{100,}/cfm_clearance=ANOTHER/" \
+                    | awk 'b { print "= " $0; next } /^$/ { b = 1; next } NR == 1 { print; next } { print | "sort"; } END { close("sort") }' | paste -sd'|' || true
+            }
+            # (each worker's Lua has to have said what the node sets for its WAF)
+            for _ in $(seq 60); do pg_ask warm.example.com 203.0.113.95 http:9080 / -o /dev/null >/dev/null; done
+            pg_n() { curl -s -m 5 -H "X-CFM-Token: $sc_tok" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"flow":{[^}]*}' | grep -oE "\"$1\":[0-9]+" | cut -d: -f2 || true; }
+            pg_page0="$(pg_n get_page)"; pg_left0="$(pg_n left_pages)"; pg_lines="$(wc -l <"$R/logs/access.log")"
+            pg_run() { # host's first label, its site on trial
+                local h="$1.example.com" t="$2.example.com" s=https:9043 c="$sc_tok" e m k
+                e=$(($(date +%s) + 600)); m="$(printf '1|%s|203.0.113.97|%s|web|bm9uY2U' "$e" "$h" | openssl dgst -sha256 -hmac "$c" -r | cut -d' ' -f1)"
+                k="$(printf '{"v":"1","exp":%s,"ip":"203.0.113.97","host":"%s","scope":"web","nonce":"bm9uY2U","hmac":"%s"}' "$e" "$h" "$m" | base64 -w0 | tr '+/' '-_' | tr -d =)"
+                while read -r who where path more; do
+                    case $who in '' | '#'*) continue ;; esac
+                    case $where in try) at=$t ;; *) at=$h ;; esac
+                    [ "$where" = http ] && s=http:9080 || s=https:9043
+                    args=(); case $more in
+                        cleared) args=(-H "Cookie: a=b; cfm_clearance=$k") ;;
+                        '') ;;
+                        -I | -X*) read -ra args <<<"$more" ;;
+                        *) args=(-H "$more") ;;
+                    esac
+                    printf '%s %s %s [%s] ' "$who" "$where" "$path" "$more"; pg_ask "$at" "203.0.113.$who" "$s" "$path" "${args[@]}"
+                    sleep 0.05
+                done <<'LIST' | awk '{ while (match($0, /[0-9a-f]{32}/)) { i = substr($0, RSTART, 32); if (!(i in n)) n[i] = ++k; $0 = substr($0, 1, RSTART - 1) "answer" n[i] substr($0, RSTART + 32) } print }'
+96 - /page
+96 - /page
+98 - /page
+96 - /page -I
+96 - /head -I
+96 - /head
+97 - /page cleared
+97 - /page cleared
+97 - /first cleared
+96 - /first
+97 - /own/c cleared
+96 - /ad
+96 - /ad
+96 - /own
+96 - /own
+98 - /own
+96 - /private
+96 - /private
+96 - /page Cookie: wordpress_logged_in_x=1
+96 - /page Authorization: Basic eDp5
+96 - /page Range: bytes=0-3
+96 - /page X-Requested-With: XMLHttpRequest
+96 - /page Upgrade: websocket
+96 - /told Cookie: a=1; cmplz_marketing=allow
+96 - /told Cookie: a=1; cmplz_marketing=allow
+96 - /product
+96 - /product
+96 - /wp-admin/x
+96 - /x.php
+96 - /x.php
+96 - /a.css
+96 - /page?a=1
+96 - /page?a=1
+96 http /page
+96 http /page
+96 - /page -X POST
+96 - /page
+96 try /page
+96 try /page
+96 try /own
+96 try /page Cookie: PHPSESSID=1
+99 - /page?q=<script>alert(1)</script>
+LIST
+            }
+            pg_run lua luatry >"$R/pg.lua"; pg_run nat nattry >"$R/pg.nat"; sleep 0.3
+            pg_log() { tail -n "+$((pg_lines + 1))" "$R/logs/access.log" | grep -aE " host=$1(try)?\.example\.com " | grep -oaE ' (method|uri|status|up|pass|mwhy|ucache|sch|xfp_out)=("[^"]*"|[^ ]*)' | paste -sd' ' | sed 's/  method=/\n method=/g'; }
+            pg_log lua >"$R/pg.llua"; pg_log nat >"$R/pg.lnat"
+            pg_all="$(wc -l <"$R/pg.lua")"; pg_page="$(($(pg_n get_page) - ${pg_page0:-0}))"; pg_left="$(($(pg_n left_pages) - ${pg_left0:-0}))"
+            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf" -s stop 2>/dev/null || true; rm -f "$pg_live"
+            rm -f "$R/conf/cfm-middle.conf" "$R/conf/cfm-flow.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy"
+        fi
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
         rm -f "$R/lib/lua/cfm_bridge_config.lua"
         [ ! -e "$R/bridge_config.before" ] || mv "$R/bridge_config.before" "$R/lib/lua/cfm_bridge_config.lua"
@@ -1382,6 +1481,14 @@ EOF
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
+    if [ "${pg_all:-0}" -gt 0 ]; then
+        check "pages by cfm-edge from the first step to the last: every answer is the one cfm.lua's site has ($pg_all requests, $(grep -c 'X-CFM-Action\|x-cfm-action' "$R/pg.nat" || true) with an action)" \
+            bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 42 ] && grep -q "ANOTHER.*answer1$" "$1"' _ "$R/pg.lua" "$R/pg.nat"
+        diff "$R/pg.lua" "$R/pg.nat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
+        check "pages by cfm-edge: the log has the same of them ($(wc -l <"$R/pg.llua") lines)" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 41 ]' _ "$R/pg.llua" "$R/pg.lnat"
+        diff "$R/pg.llua" "$R/pg.lnat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
+        check "pages by cfm-edge: it did them itself ($pg_page asked of the cache, $pg_left left)" test "$pg_page" -ge 15 -a "$pg_left" = 0
+    elif grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then bad "pages by cfm-edge: not tried"; fi
     # (the sites of an address belong to different people: no connection serves two requests)
     for p in 80 443; do
         [ "$p" = 80 ] && said="$or_80" || said="$or_443"

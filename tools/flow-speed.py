@@ -29,7 +29,7 @@ def files(fixture, to):
     b[40:72] = bytes(32)
     b[40:72] = hashlib.sha256(b).digest()
     open(to + "/edge-tables.bin", "wb").write(b)
-    rows = f"h cached.example.gr 3 1 - 0\nend 1\n"
+    rows = "h cached.example.gr 3 1 - 0\nh pages.example.gr 4 1 300 0\nend 2\n"
     about = f"1 {int(time.time())}"
     sum_ = hashlib.sha256(f"{about}\n{rows}".encode()).hexdigest()
     open(to + "/site-cache.policy", "w").write(f"CFMCACHE1 {about} {sum_}\n{rows}")
@@ -58,6 +58,8 @@ CASES = {
     "page, no TLS, the daemon's answer kept": (False, "GET", "/shop/shoes/", HOST, {}, None, 200),
     "page, a banned client": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": BANNED}, None, 403),
     "page, refused by the daemon": (True, "GET", "/shop/?n=%d", "refused.example.gr", {}, None, 403),
+    "cached page, a copy": (True, "GET", "/shop/shoes/", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
+    "cached page, a client with a session": (True, "GET", "/shop/shoes/", "pages.example.gr", {}, None, 200),
     "form, 2 KB": (True, "POST", "/contact-us/", HOST, FORM, b"content=" + b"lorem+ipsum+dolor+" * 113, 200),
     "challenged form, 2 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 113, 303),
     "challenged form, 300 KB": (True, "POST", "/contact-form/?n=%d", HOST, {**FORM, **NEW}, b"content=" + b"lorem+ipsum+dolor+" * 17000, 303),

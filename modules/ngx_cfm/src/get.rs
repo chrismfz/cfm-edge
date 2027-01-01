@@ -4,7 +4,7 @@
 //!
 //! Left to `cfm.lua`, whole, and before anything is counted: a form that comes back (`cfm_rt`), a crawler that a lockdown holds, a client
 //! whose clearance was taken back, a cleared one while there may be a deny that is not known here, a WAF test address, a host of cPanel's
-//! own services, one with pages in the Site Cache, and every request while a list or a switch is not there. And one with a hit of the WAF,
+//! own services, and every request while a list or a switch is not there. And one with a hit of the WAF,
 //! with its verdict (verdict.rs).
 //!
 //! While the daemon is asked the handler has returned `NGX_AGAIN`; its answer runs the request's phases on, which come back here ([`again`]).
@@ -168,7 +168,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> 
         if !var(r, "arg_cfm_rt").is_empty() {
             return Err(Left::Form);
         }
-        if crate::cache::pages(str_of(&(*r).headers_in.server)) {
+        if crate::cache::pages(str_of(&(*r).headers_in.server)) && !crate::cache::ready() {
             return Err(Left::Pages);
         }
         let (node, addr) = (crate::node::held().ok_or(Left::Switches)?, str_of(&(*(*r).connection).addr_text));
@@ -361,7 +361,13 @@ unsafe fn end(s: *mut State, e: &End, said: &Whole, kept: bool) -> ngx_int_t {
                 if !flow::to_site(r, vars) {
                     return Status::NGX_ERROR.into();
                 }
-                flow::end_phase(r)
+                match crate::cache::way(r, e.refresh) {
+                    Some(to) => {
+                        flow::get(flow::GET_PAGE);
+                        flow::go_on_in(r, to)
+                    }
+                    None => flow::end_phase(r),
+                }
             }
             Where::Challenge => {
                 flow::header(r, action.0, action.2, action.1);
