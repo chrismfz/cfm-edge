@@ -171,6 +171,7 @@ Most general rules read not the request but a text made from it once:
 | `scan_body` | `get_norm_body` | the body alone, the same way | 330 |
 | `scan_marks` | `get_scan_ua`, `get_body_lc` | `scan_query`, and the first 2 KB of the body, lowercase, not decoded | 322 to 325, 327 |
 | `sql_query`, `sql_post`, each also `_ws` | `get_sqli_ua`, `_ab` | `scan_query` and `scan_all` without SQL comments, two forms each; the query is stripped by other rules than the body | 301, 309, 319, 334 |
+| `sql_fields` (engine 25) | none | the path and each field alone, with and without SQL comments; empty where there is none | 454 |
 
 320 also reads the query with `+` as a space, 332 each parameter by itself,
 605 and 606 the raw bytes, 702 a longer query. Those are their checks' own.

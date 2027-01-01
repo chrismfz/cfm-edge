@@ -902,3 +902,34 @@ time to the answer in the first run.
 | page, a crawler of the bypass list (the same on both sides) | 1158 µs | 1139 µs | +2 % | -1 % | -1 % |
 
 **What it does not show:** a node. A page is TLS, compression and nginx's proxy as well, so what is saved is the same 170 to 230 µs whatever the site does.
+
+## 2026-12-31, night: CFM's rules read 32 KB of every body
+
+A form was read to 8 KB, multipart and XML to 16, everything else to 2, and what stood behind was asked about in a second question, for the log only ("a long body asked about
+twice"). With `body_scan_budget` at 32 KB for every type there is one question. `make bench-waf` on a cloud machine with 4 CPUs and nothing else running, one worker, the
+same cfm-edge (256 groups) and the same 156 rules both times. Not on a node when this was written.
+
+| Request | 32 KB, once | as before |
+|---|---:|---:|
+| GET | 16 µs | 17 µs |
+| form, 2 KB | 90 µs | 91 µs |
+| form, 36 KB | 764 µs | 2.08 ms |
+| form, 1000 fields | 347 µs | 1.14 ms |
+| form, 32 KB base64 | 2.35 ms | 4.56 ms |
+| JSON, 38 KB | 868 µs | 938 µs |
+| multipart, 300 parts | 556 µs | 962 µs |
+| photo, 200 KB | 904 µs | 1.22 ms |
+| photo, 3 MB | 1.02 ms | 1.31 ms |
+
+**The verdicts:** of 80,037 requests on a running edge (seeds 1 and 7) 98 differ, all of long bodies: what was logged acts, more rules are named, or another block stands first. Six lose a line in the log, on a
+site that excluded the rule. Of the labelled corpora four differ, all attacks behind 8 or 16 KB of padding, refused or challenged now.
+
+**What it does not show:** how often a page, a script or SQL that somebody saves through a form is refused now where it was only logged. Those requests are not among these; the
+log of the nodes tells it.
+
+## 2027-01-01, night: rule 454 and every field alone (engine 25)
+
+`make bench-waf` on a cloud machine with 4 CPUs and nothing else running, one worker: engine 25 with CFM's 157 rules, and engine 24 with the 156 before them, both reading 32 KB of every body.
+27 of 29 requests are within ±5 %, a page view the same (16 µs). A post of 30 KB of HTML, which has comments in it, costs 446 µs instead of 329; a form of 36 KB 684 instead of 749 µs, in one run.
+
+Of the labelled corpora, 10 attacks that nothing said a word about are logged now, and no request that is none.
