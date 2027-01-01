@@ -457,14 +457,19 @@ const HIDES: [u32; 6] = [431, 434, 436, 437, 438, 439];
 /// The rules on a body that an installer's page does not switch off.
 const ON_INSTALLER: [u32; 5] = [405, 412, 416, 437, 438];
 const UNANSWERED: u32 = 614;
-/// Rules that count, whose hit alone says nothing.
+/// Rules that count, whose hit alone says nothing but for some of 502's ([`only_counts`]).
 const COUNTS: [u32; 3] = [501, 502, 512];
+/// 502's tag that it counts, where nothing else speaks against the request.
+const LOGIN_HEAD: &str = "AUTH_WP_LOGIN_HEAD";
 /// The rules that also go by what was found past the part that the others read.
 const READ_FURTHER: [u32; 6] = [426, 427, 428, 441, 442, 443];
 
 /// The rules that do less than their mode for some of what they find, or on some pages, and not only where they block
 /// (404 and 10045 do that). `tests/judge.rs` finds one that is missing here, on the pages it tries.
 const DOES_LESS: [u32; 10] = [333, 416, 418, 438, 510, 605, 10011, 10028, 10036, 10042];
+
+/// The word of 427 and 428 for what a second look at a longer body found; its rules stand behind it.
+const WIDE: &[u8] = b"WIDE";
 
 /// What waits, in the order it is recorded.
 #[derive(Default)]
@@ -725,53 +730,70 @@ impl Judge {
 
     /// For a request that the judge fell over: the most that one of its hits does, by the modes, here and
     /// for a client who has solved a challenge. Never less than the judge would have said (`tests/judge.rs`,
-    /// `never_less_when_it_falls_over`), but for a login over its limit, whose hit is every login's: a sender must
-    /// not get through by it. It is 614's hit, a rule that bans nobody by itself, and none of the rules that hit
-    /// is named: which of them it was is what could not be said.
-    /// It asks nobody, so a mode in the file by a word that the judge has and this has not is not seen right: with an uploaded
-    /// file's name in it or behind it (401, 414, 415), 427 and 428's `WIDE`, 448's rules, 511's `:REAL`. CFM's file has none.
+    /// `never_less_when_it_falls_over`): a sender must not get through by it. Left out are a login that is only
+    /// counted ([`only_counts`]), for that hit alone says nothing, and 614's own. It is 614's hit, a rule that bans nobody by itself, and
+    /// none of the rules that hit is named: which of them it was is what could not be said.
+    /// It asks nobody: where the file has modes by a word that only the caller could make whole ([`Run::words`]), it takes
+    /// the most that one of them says, and where a second look at a longer body would do more than log, that it found something.
     pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
         let after = after.safe();
         let mut nobody = Nobody;
         let mut run = self.run(case, None, &mut nobody);
         let (mut most, mut most_cleared, mut would) = (Mode::Disabled, Mode::Disabled, Mode::Disabled);
+        let mut count = |rule: &Judged, word: &[u8], reason: &[u8], mode: Mode, elsewhere: Mode| {
+            let set = case.site.most(rule.id);
+            would = would.max(Run::at_most(rule, word, elsewhere));
+            let does = Run::at_most(rule, word, mode);
+            let does = set.map_or(does, |m| does.min(m));
+            most = most.max(does);
+            most_cleared = most_cleared.max(match does {
+                m if !m.challenges() => m,
+                _ if set.is_some() => Mode::Logonly,
+                _ if high_risk(reason) => after.high_risk,
+                _ => after.challenge,
+            });
+        };
         let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
         for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
-            let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
+            let Some(rule) = self.rule(h.id).filter(|_| (of_body || !only_counts(h)) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
                 continue;
             };
-            let mode = case.site.mode(h.id, case.node.modes.get(&h.id).copied().unwrap_or(rule.mode));
+            let elsewhere = run.own(h.id);
+            let mode = run.mode(h.id);
             if mode == Mode::Disabled || (case.critical_only && !KEPT_FAMILIES.contains(&&rule.family[..])) {
                 continue;
             }
             // as the judge reads it; where that is what fell over, by its bare tag
             let said = catch_unwind(AssertUnwindSafe(|| {
                 let word = match of_body {
+                    false if h.id == 502 => h.tag.as_bytes().to_vec(),
+                    false if h.id == 511 => without_real(&run.word(h)?).to_vec(),
                     false => run.word(h)?.into_owned(),
                     true if h.past => format!("{}_PAST", h.tag).into_bytes(),
                     true if h.id == 416 => format!("{}_{}", h.tag, run.body_class()).into_bytes(),
                     true => run.body_word(h.id, &h.tag, h.offset),
                 };
-                let reason = run.reason(h.id, &word);
-                Some((word, reason))
+                let words = Run::words(rule, word).into_iter();
+                Some(words.map(|w| (run.reason(h.id, &w), w)).collect::<Vec<_>>())
             }));
-            let (word, reason) = match said {
-                Ok(Some(s)) => s,
-                Ok(None) => continue,
-                Err(_) => (h.tag.as_bytes().to_vec(), [rule.family.as_bytes(), b":", h.tag.as_bytes()].concat()),
-            };
-            let set = case.site.most(h.id);
-            let elsewhere = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
-            would = would.max(Run::at_most(rule, &word, elsewhere));
-            let does = Run::at_most(rule, &word, mode);
-            let does = set.map_or(does, |m| does.min(m));
-            most = most.max(does);
-            most_cleared = most_cleared.max(match does {
-                m if !m.challenges() => m,
-                _ if set.is_some() => Mode::Logonly,
-                _ if high_risk(&reason) => after.high_risk,
-                _ => after.challenge,
-            });
+            match said {
+                Ok(None) => {}
+                Ok(Some(all)) => all.iter().for_each(|(reason, word)| count(rule, word, reason, mode, elsewhere)),
+                Err(_) => {
+                    let reason = [rule.family.as_bytes(), b":", h.tag.as_bytes()].concat();
+                    count(rule, h.tag.as_bytes(), &reason, mode, elsewhere);
+                }
+            }
+        }
+        // the second look only logs, but for what the file has for its word
+        let longer = case.asked.body.is_some_and(|b| b.len() > case.asked.body_budget);
+        let id = run.looks_wider();
+        if let Some(rule) = self.rule(id).filter(|_| longer && !case.critical_only && !run.off(id) && !run.skipped(id)) {
+            for word in Run::words(rule, WIDE.to_vec()) {
+                if Run::at_most(rule, &word, Mode::Logonly) > Mode::Logonly {
+                    count(rule, &word, b"WAF_PADDED:WIDE", Mode::Logonly, Mode::Logonly);
+                }
+            }
         }
         if most == Mode::Disabled {
             return Default::default();
@@ -871,6 +893,20 @@ impl Host for Nobody {
 /// is, that is what it is told.
 fn stands_behind(id: u32, mode: Mode, head: Mode, reason: &[u8]) -> bool {
     id == UNANSWERED && mode < Mode::Block && head.challenges() && high_risk(reason)
+}
+
+/// A hit on a request that says nothing until the caller has counted it. 502 has others: what no browser sends is challenged
+/// at once. (A hit on a body is never counted.)
+fn only_counts(h: &Hit) -> bool {
+    match h.id {
+        502 => h.tag == LOGIN_HEAD && h.number == 0,
+        id => COUNTS.contains(&id),
+    }
+}
+
+/// 511's tag: what is behind it says whose call it is.
+fn without_real(word: &[u8]) -> &[u8] {
+    word.strip_suffix(b":REAL").unwrap_or(word)
 }
 
 /// Of 201's word.
@@ -1358,6 +1394,24 @@ impl Run<'_, '_> {
         does.max(Self::does(rule, word, rule.mode))
     }
 
+    /// The words that a hit may have for the modes of the file. Most have the one. The others go on with what nobody was asked
+    /// for, a file's name (401, 414), its ending (415) or rules (448, `WIDE`): any that the file names, or one that it does not.
+    fn words(rule: &Judged, word: Vec<u8>) -> Vec<Vec<u8>> {
+        let open = match rule.id {
+            401 | 414 | 448 => &word[..],
+            415 => word.strip_suffix(b":-").unwrap_or(&word),
+            427 | 428 if word == WIDE => &word[..],
+            _ => return vec![word],
+        };
+        let open = [open, b":"].concat();
+        let named = rule.modes.iter().map(|(t, _)| t.as_bytes()).filter(|t| t.starts_with(&open));
+        let mut all: Vec<Vec<u8>> = named.map(<[u8]>::to_vec).collect();
+        // (no text of the file's has this byte)
+        all.push([&open[..], b"\xff"].concat());
+        all.push(word);
+        all
+    }
+
     /// Does it end the check?
     fn record(&mut self, id: u32, mode: Mode, ttl: u32, word: &[u8], reason: Vec<u8>) -> bool {
         let (mut mode, mut ttl) = (mode, ttl);
@@ -1611,7 +1665,7 @@ impl Run<'_, '_> {
 
     fn login_checks(&mut self, mode: Mode, tag: &str, word: &[u8]) -> bool {
         let mut ttl = self.case.node.no_ua_ttl;
-        if tag == "AUTH_WP_LOGIN_HEAD" {
+        if tag == LOGIN_HEAD {
             ttl = self.case.node.head_ttl;
             let over = !self.case.critical_only && self.over(502, tag);
             if !over && word.ends_with(b":COUNTS") {
@@ -1638,7 +1692,7 @@ impl Run<'_, '_> {
     }
 
     fn pingback(&mut self, mode: Mode, word: &[u8]) -> bool {
-        let tag = word.strip_suffix(b":REAL").unwrap_or(word);
+        let tag = without_real(word);
         let excluded = self.case.critical_only || self.skipped(511);
         let mut ttl = self.case.node.pingback_ttl;
         // the call WordPress makes: a short ban, and 512 does not count it
@@ -1842,13 +1896,18 @@ impl Run<'_, '_> {
         false
     }
 
+    /// The rule that the second look is logged as.
+    fn looks_wider(&self) -> u32 {
+        let ct = lower(self.header("content-type"));
+        if has(&ct, "urlencoded") || has(&ct, "multipart") { 427 } else { 428 }
+    }
+
     /// The rules on a request, asked once more with more of its body. For the log.
     fn wider(&mut self) -> bool {
         if self.top == Mode::Block || self.case.critical_only {
             return false;
         }
-        let ct = lower(self.header("content-type"));
-        let id = if has(&ct, "urlencoded") || has(&ct, "multipart") { 427 } else { 428 };
+        let id = self.looks_wider();
         if self.off(id) || self.skipped(id) {
             return false;
         }
@@ -1863,9 +1922,9 @@ impl Run<'_, '_> {
             let tags: Vec<String> = found.iter().map(|h| format!("{}:{}", h.id, h.tag)).collect();
             self.log(id, format!("wide={} len={}", tags.join(","), self.body_len()));
             let ids: Vec<u32> = found.iter().take(8).map(|h| h.id).collect();
-            let word = format!("WIDE:{}", join(&ids));
-            let reason = [&b"WAF_PADDED:"[..], word.as_bytes()].concat();
-            self.record(id, Mode::Logonly, self.case.node.default_ttl, word.as_bytes(), reason);
+            let word = [WIDE, b":", join(&ids).as_bytes()].concat();
+            let reason = [&b"WAF_PADDED:"[..], &word].concat();
+            self.record(id, Mode::Logonly, self.case.node.default_ttl, &word, reason);
         }
         false
     }

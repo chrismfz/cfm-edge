@@ -19,6 +19,10 @@ Fixed / Hardened / Security / Removed**.
 ### Fixed
 - Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
+  So it is for a mode that the file has for what an uploaded file is called (401, 414, 415), for what a second look at a longer body finds (427, 428), for the rules of
+  another method's body (448) or for 511's own word: it takes the most that applies. CFM's file has none of these either.
+- There it also said nothing of a request to WordPress's login as no browser sends it (rule 502, where it needs no count), which the verdict challenges: now it
+  challenges too. This one is with CFM's own rules.
 
 ### Added
 - **A hit of the WAF on a request without a body can be cfm-edge's too** (NATIVE-FLOW.md, step 5.5), on a host with `all` in `/etc/cfm-edge/cfm-middle.conf`: telling the daemon, the refusal, the challenge with its mark, the
