@@ -89,7 +89,7 @@ server {
         ngx.say(require("cfm_tlsfp").ja4() or "none", " ", ngx.var.cfm_ja4 or "none")
     } }
     # as the rendered ones read the tls_fp tuple
-    location = /__cfm_verify { content_by_lua_block { require("cfm_tlsfp").stamp() ngx.say(ngx.req.get_headers()["x-cfm-tls"] or "none") } }
+    location = /__cfm_verify { content_by_lua_block { require("cfm_tlsfp").stamp() require("cfm_tlsfp").value() ngx.say(ngx.req.get_headers()["x-cfm-tls"] or "none") } }
 }
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cfm-edge-selftest" \
@@ -1610,25 +1610,23 @@ if [ "$NGX_CFM" = 1 ]; then
     check "native fingerprints: the panel ports counted" grep -q '"panel":1[,}]' <<<"$fp_con"
     check "native fingerprints: no connection without" \
         bash -c 'for k in none panel_none q_none; do grep -q "\"$k\":0[,}]" <<<"$1" || exit 1; done' _ "$fp_con"
-    # The tls_fp tuple ($cfm_tls_tuple), which CFM's Lua reads and counts. This
-    # client is the node itself, which the policies skip: /__cfm_verify reads it
-    # for everyone. A worker counts 16 at once
+    # The tls_fp tuple ($cfm_tls_tuple), which CFM's Lua reads and counts, here by
+    # the listener above: the client is the node itself, which the web's policies
+    # skip. A worker counts 16 at once
     fp_tup="$(curl -sk --max-time 5 --http1.1 -H 'X-CFM-TLS: 1|mine' https://127.0.0.1:12083/__cfm_verify || true)"
     check "native tls_fp tuple: the header CFM sends its daemon (${fp_tup:0:60})" \
         grep -qE '^1\|TLSv1\.3\|TLS_[A-Za-z0-9_:-]+\|[A-Za-z0-9_:-]+\|[a-z0-9/.]*\|HTTP/1\.1\|\.\|t13i' <<<"$fp_tup"
     for _ in $(seq 1 12); do
         for i in $(seq 1 24); do
-            case $((i % 4)) in 0) v=(--http1.1) ;; 1) v=(--tls-max 1.2) ;; *) v=(--http2) ;; esac
-            curl -sk -o /dev/null --max-time 5 "${v[@]}" --resolve example.com:9043:127.0.0.1 https://example.com:9043/__cfm_verify || true
             curl -sk -o /dev/null --max-time 5 --http1.1 https://127.0.0.1:12083/__cfm_verify || true
         done
         fp_ask
-        grep -q '"tuple":{[^}]*"seen":[1-9]' <<<"$fp_st" && grep -q '"panel_seen":[1-9]' <<<"$fp_st" && break
+        grep -q '"panel_seen":[1-9]' <<<"$fp_st" && break
     done
-    check "native tls_fp tuple: read by CFM's Lua, web and panel, never missing (${fp_st:-no fp_seen})" \
+    check "native tls_fp tuple: read by CFM's Lua, never missing (${fp_st:-no fp_seen})" \
         bash -c 't="$(grep -o "\"tuple\":{[^}]*}" <<<"$1")"
                  for k in none none_at panel_none; do grep -q "\"$k\":0[,}]" <<<"$t" || exit 1; done
-                 grep -q "\"seen\":[1-9]" <<<"$t" && grep -q "\"panel_seen\":[1-9]" <<<"$t"' _ "$fp_st"
+                 grep -q "\"panel_seen\":[1-9]" <<<"$t"' _ "$fp_st"
     if [ -n "$fp_h3" ]; then
         check "native fingerprints: HTTP/3's qtp too" grep -q '"q_seen":[1-9]' <<<"$fp_st"
     else
@@ -1868,6 +1866,35 @@ grep -hE "module '[^']+' not found|failed to load|error loading module|attempt t
 check "no Lua load errors in the edge's error logs" test ! -s "$R/loaderr"
 [ -s "$R/loaderr" ] && sed 's/^/        /' "$R/loaderr"
 echo "  (expected without a daemon:) $(cat "$R"/logs/*.log 2>/dev/null | grep -c 'connect() to unix:' || true) unix-socket connect failures"
+
+# A cfm.lua that does not run is a 500 on every site that needs it, and CFM's DNAT failsafe takes the edge out of the way by what /__ssl_debug says. So the
+# probe has to go through cfm.lua, also where cfm-edge takes the first steps itself and the node's own requests need no Lua (every node, since 2026-12-31).
+# One that stops later, on a visitor's request, lets it pass without WAF and challenge: the probe does not hear of that, CFM's edge_health reads it in the log.
+if [ "$NGX_CFM" = 1 ]; then
+    echo '"~." on;' >"$R/conf/cfm-flow.conf"; echo '"~." on;' >"$R/conf/cfm-middle.conf"
+    cp -p "$R/lib/lua/cfm.lua" "$R/cfm.lua.whole"
+    # what the probe says on both ports with the cfm.lua that is there now; $1: what it should say, waited for
+    probe_with() {
+        local got=""
+        "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 0.5
+        for _ in $(seq 1 40); do got="$(dbg_both)"; [ "$got" != "$1" ] || break; sleep 0.25; done
+        echo "$got"
+    }
+    well="$(probe_with "200 200")"
+    echo 'error("a broken cfm.lua")' >"$R/lib/lua/cfm.lua"
+    broken="$(probe_with "500 500")"
+    check "the failsafe's probe hears of a cfm.lua that does not run: $broken, and with a whole one $well" test "$broken $well" = "500 500 200 200"
+    sed 's/^local function main()$/local function main() error("a fault behind the first steps")/' "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"
+    later="$(probe_with "200 200")"
+    curl -s -o /dev/null --max-time 5 --interface 127.0.0.77 -H 'CF-Connecting-IP: 203.0.113.9' -H 'Host: later.example.com' -d a=1 http://127.0.0.1:9080/ || true
+    # the same words as in CFM's internal/apiserver/edge_health_lua.go
+    at='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} \[error\] [0-9]+#[0-9]+: (\*[0-9]+ )?'
+    check "one that stops on a visitor's request: not the probe's to hear ($later), the log says it as edge_health reads it" \
+        bash -c 'test "$1" = "200 200" && grep -qE "$2"'"'"'\[lua\] ([^ ]+ ){1,2}\[cfm\] request_failure .* stack=([^ ]*/)?cfm[a-z_]*\.lua:[0-9]+: a fault behind'"'"' "$3"' _ "$later" "$at" "$R/logs/error.log"
+    check "  and one that does not run" grep -qE "${at}(lua entry thread aborted: |failed to (load external Lua file|run access_by_lua)).*a broken cfm\.lua" "$R/logs/error.log"
+    cat "$R/cfm.lua.whole" >"$R/lib/lua/cfm.lua"; rm -f "$R/cfm.lua.whole" "$R/conf/cfm-flow.conf" "$R/conf/cfm-middle.conf"
+    probe_with "200 200" >/dev/null
+fi
 
 stop_all
 asan_check || fail=1; ASAN_DIR=""   # the EXIT trap checks only what was not

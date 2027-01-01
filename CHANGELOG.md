@@ -25,6 +25,8 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **`$cfm_tls_stamp`: what the client's connection says of it, in one text**, for the header that CFM's daemon reads with a solved challenge (NATIVE-FLOW.md, step 6). CFM's Lua made it. Empty without TLS, with `cfm_fp off;` and
+  behind a trusted proxy. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **`cfm_tunnel https://127.0.0.1:2087;`** (a location; `modules/cfm_tunnel`, C): a cPanel account transfer, which is rsync behind the headers of a GET, carried by nginx's own pump in the place of CFM's Lua (NATIVE-PANEL.md, P1).
   In no configuration by itself: CFM's listeners take it by port from `/etc/cfm-edge/cfm-tunnel-<port>.conf`. The end of an answer is not lost on a slow client that still writes, which `lingering_close off` in the Lua's location can do.
 - `tests/panel-conf.sh`, with `cfm-conf` on every image: CFM's real panel listeners between a visitor and a stand-in for cPanel (NATIVE-PANEL.md, P0). It needs the CFM of 2027-01-01.
