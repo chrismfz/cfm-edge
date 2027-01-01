@@ -945,12 +945,12 @@ unsafe fn question<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
 
 /// # Safety
 /// As [`question`]'s; who waits lives as long as the request does.
-unsafe fn start(r: *mut ngx_http_request_t, waits: Waits, sure: bool) -> Option<(u64, bool)> {
+unsafe fn start(r: *mut ngx_http_request_t, waits: Waits, sure: bool, anew: bool) -> Option<(u64, bool)> {
     let w = worker()?;
     // SAFETY: as above
     let hash: Hash = sha256(&unsafe { known(r) }.key())?[..16].try_into().ok()?;
     let now = ms();
-    let (kept, open) = locked(|b, places| (copies::get(places, &hash, now), b.is_open(now)))?;
+    let (kept, open) = locked(|b, places| (if anew { None } else { copies::get(places, &hash, now) }, b.is_open(now)))?;
     let state = match kept {
         Some(body) => {
             count(COPY);
@@ -984,13 +984,14 @@ unsafe fn start(r: *mut ngx_http_request_t, waits: Waits, sure: bool) -> Option<
 }
 
 /// The same question for cfm-edge itself (NATIVE-FLOW.md, step 5.4 c). Its id, and whether [`answer`] has something at once; else `ev`
-/// runs when it has. None: no `cfm_ask`, or no memory. `sure`: it had its place held, and let go of it just now.
+/// runs when it has. None: no `cfm_ask`, or no memory. `sure`: it had its place held, and let go of it just now. `anew`: an answer that is
+/// kept will not do.
 ///
 /// # Safety
 /// `r` is live, in its worker's thread; `ev` lives as long as `r`, and its timer is taken back when that ends.
-pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, sure: bool) -> Option<(u64, bool)> {
+pub unsafe fn ask(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, sure: bool, anew: bool) -> Option<(u64, bool)> {
     // SAFETY: as above
-    let (id, ready) = unsafe { start(r, Waits::Request(ev), sure) }?;
+    let (id, ready) = unsafe { start(r, Waits::Request(ev), sure, anew) }?;
     // (no place, no daemon: it was over before it began, and the event is on its way for nothing)
     let over = !ready && worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
     if over {
@@ -1082,7 +1083,7 @@ pub unsafe extern "C" fn cfm_ask_start_v1(r: *mut c_void, sem: *mut c_void, id: 
         return -1;
     }
     // SAFETY: as above
-    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, Waits::Lua(sem), false) })) {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { start(r as *mut ngx_http_request_t, Waits::Lua(sem), false, false) })) {
         Ok(Some((n, ready))) => {
             // SAFETY: the caller's
             unsafe { *id = n };

@@ -324,7 +324,7 @@ connections are taken.
 | how the forms are kept | at the challenge | at the challenge |
 | the WAF's rules, its settings, the count of logins | after the body | after the body |
 | the uploads' policy, how long a visitor waits | after the verdict | before it (whether to read, a place) and after it |
-| **an armed deny** | after the body, the WAF, the scan and the mark | the same; at the head too, where the daemon would have to be asked about one who is cleared (`left_deny`). Where that comes up only later, the daemon is asked here |
+| **an armed deny** | after the body, the WAF, the scan and the mark | the same; at the head too, where the daemon would have to be asked about one who is cleared (`left_deny`). Where that comes up only later, the daemon is asked here, and no answer of it that was kept will do; it is the whole question (`/nginx/decision`), of which only the deny counts |
 | the daemon's decision, a throttle, the page cache | last | last |
 
 **Nginx can end the reading of a body itself** (too long, not as it has to be). With an `error_page` that leads on to a location, the request there is a new one, as where the body was refused before it was read.

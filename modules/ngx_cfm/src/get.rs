@@ -861,7 +861,8 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
                         let fault = var(r, "arg_cfm_fault") == b"unasked";
                         #[cfg(not(feature = "faults"))]
                         let fault = false;
-                        match if fault { None } else { crate::ask::ask(r, &raw mut (*s).ev, sure) } {
+                        // (a kept answer may be from before the deny)
+                        match if fault { None } else { crate::ask::ask(r, &raw mut (*s).ev, sure, ask == Ask::Denied) } {
                             Some((id, true)) => (*s).id = id,
                             Some((id, false)) => return waits(s, id),
                             // (no memory)

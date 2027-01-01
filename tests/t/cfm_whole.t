@@ -42,7 +42,8 @@
 #   41    what passes without a word of the WAF or the daemon is counted;
 #   42-43 what is armed, taken back or over while a request waits is looked at where cfm.lua looks: a deny after the body and the scan; for who comes back for a form its
 #         clearance too, after its GET has ended;
-#   44    what is held for a mark no telling takes; the last two places are enough for an upload.
+#   44    what is held for a mark no telling takes; the last two places are enough for an upload;
+#   45    an answer of the daemon that is kept says nothing of a deny that is newer.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -268,6 +269,7 @@ our $HTTP = q{
         end
         d:incr("n", 1, 0)
         if ngx.var.arg_host == "slowly.example" then ngx.sleep(0.15) elseif ngx.var.arg_host == "crawls.example" then ngx.sleep(1.5) end
+        if ngx.var.arg_host == "turns.example" and TURNED then local b = '{"ip_action":"block","vhost_action":"allow","policy_deny":true}' ngx.header["Content-Length"] = #b return ngx.print(b) end
         if ngx.var.arg_host == "policy.example" then local b = '{"ip_action":"block","vhost_action":"allow","policy_deny":true}' ngx.header["Content-Length"] = #b return ngx.print(b) end
         if ngx.var.arg_host == "held.example" then while not RELEASED do ngx.sleep(0.02) end end
         local b = '{"ip_action":"allow","vhost_action":"allow"}'
@@ -1885,3 +1887,37 @@ GET /go
 303 challenge_resume cfm_challenge_resume native
 252 told by the Lua, hit_untold=0
 403 clam_block cfm_apache native scan_none=0 left_busy=0
+
+
+
+=== TEST 45: a deny that only the daemon can tell of is not answered by a word of it that was kept before
+--- http_config eval: $main::H2
+--- config eval
+main::go(q{
+    policy("inline")
+    local function up(path, cleared)
+        return ngx.thread.spawn(function() return (post(path, form("f", cleared and "LONG" or "x", "a.txt"), { type = FORM, host = "turns.example", cleared = cleared })) end)
+    end
+    local _, l = ngx.thread.wait(up("/u"))
+    ngx.say("before: ", l)
+    local same, other = up("/u", true), up("/u2", true)
+    ngx.sleep(0.2)
+    TURNED = true
+    table_is("t.cc")
+    _, l = ngx.thread.wait(same)
+    ngx.say("kept: ", l)
+    _, l = ngx.thread.wait(other)
+    ngx.say("not kept: ", l)
+    ngx.say(counts("get_failed unasked left_deny"))
+})
+--- user_files eval: [@main::TF]
+--- request
+GET /go
+--- timeout: 50
+--- response_body
+before: 200 allow cfm_apache native
+kept: 403 policy_deny cfm_block_policy native
+not kept: 403 policy_deny cfm_block_policy native
+get_failed=0 unasked=0 left_deny=0
+--- no_error_log
+[error]
