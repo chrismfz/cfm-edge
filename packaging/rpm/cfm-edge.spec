@@ -75,7 +75,8 @@ Source24:       elf-hardening-check.sh
 Source25:       cfm-edge.tmpfiles
 # rust.org's toolchain (sha256 + PGP verified by fetch-sources), the crates
 # vendored from modules/ngx_cfm/Cargo.lock, and modules/ (ngx_cfm, cfm_body,
-# cfm_certs, cfm_clear, cfm_flow, cfm_fp, cfm_geo, cfm_log, cfm_tables, cfm_waf).
+# cfm_certs, cfm_clear, cfm_flow, cfm_fp, cfm_geo, cfm_log, cfm_tables, cfm_waf;
+# and cfm_tunnel, a module of its own, in C).
 Source30:       rust-%{rust_version}-x86_64-unknown-linux-gnu.tar.xz
 Source31:       ngx_cfm-vendor.tar.gz
 Source32:       cfm-edge-modules.tar.gz
@@ -305,6 +306,7 @@ cd nginx-%{nginx_version}
     --with-openssl-opt="-fPIC $ossl_harden no-weak-ssl-ciphers no-tests no-docs --openssldir=%{edge_libdir}/ssl" \
     --add-module="$top/ngx_devel_kit-%{ndk_version}" \
     --add-module="$top/lua-nginx-module-%{lua_nginx_module_version}" \
+    --add-module="$top/modules/cfm_tunnel" \
     --add-module="$top/modules/ngx_cfm" \
     --with-cc-opt="%{optflags} -DNGX_LUA_ABORT_AT_PANIC $asan_cc" \
     --with-ld-opt="%{build_ldflags} -Wl,-rpath,%{luajit_prefix}/lib -static-libgcc $asan_ld"
@@ -361,6 +363,7 @@ grep -q "nginx/%{nginx_version}" version.txt
 grep -q "OpenSSL %{openssl_version}" version.txt
 grep -q -- "--add-module=.*lua-nginx-module" version.txt
 grep -q -- "--add-module=.*modules/ngx_cfm" version.txt
+grep -q -- "--add-module=.*modules/cfm_tunnel" version.txt
 nm -D --defined-only "$bin" | grep -qw ngx_http_cfm_module
 # the certificate store's exported names, which CFM's health endpoint and its
 # guards ask for (NATIVE-CERTS.md)

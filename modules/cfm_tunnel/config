@@ -1,0 +1,12 @@
+# ngx_http_cfm_tunnel_module (C): an account transfer of cPanel's through the edge (NATIVE-PANEL.md).
+# A filter, and after nginx's own: its header filter has to come before the one that would chunk the answer.
+ngx_addon_name=ngx_http_cfm_tunnel_module
+ngx_module_type=HTTP_AUX_FILTER
+ngx_module_name=ngx_http_cfm_tunnel_module
+ngx_module_incs=
+ngx_module_deps=
+ngx_module_libs=
+ngx_module_srcs="$ngx_addon_dir/ngx_http_cfm_tunnel_module.c"
+ngx_module_order=
+
+. auto/module

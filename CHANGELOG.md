@@ -25,6 +25,9 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **`cfm_tunnel https://127.0.0.1:2087;`** (a location; `modules/cfm_tunnel`, C): a cPanel account transfer, which is rsync behind the headers of a GET, carried by nginx's own pump in the place of CFM's Lua (NATIVE-PANEL.md, P1).
+  In no configuration by itself: CFM's listeners take it by port from `/etc/cfm-edge/cfm-tunnel-<port>.conf`. The end of an answer is not lost on a slow client that still writes, which `lingering_close off` in the Lua's location can do.
+- `tests/panel-conf.sh`, with `cfm-conf` on every image: CFM's real panel listeners between a visitor and a stand-in for cPanel (NATIVE-PANEL.md, P0). It needs the CFM of 2027-01-01.
 - **`cfm_stats;`: what the edge does right now** (NATIVE-STATUS.md), for CFM's page "Live", its API and its MCP: connections, TLS connections that asked nothing (and whose), the load of
   each worker, the requests being answered. JSON, only for who has the daemon's token; nothing is decided from it. `stub_status` is in the build again, for nginx's own counters.
   **The next CFM's config has it and needs this cfm-edge**: upgrade it first.

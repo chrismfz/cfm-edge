@@ -126,6 +126,9 @@ a canary**.
   needs no `libgcc_s`). Anything placed in nginx's pool is at most
   8-aligned: `Pool::allocate` does not check, and a 16-aligned type killed
   workers.
+- **cPanel's ports: whatever breaks on our side, cPanel's own login answers** (operator, 2027-01-01; NATIVE-PANEL.md). Nothing of that goes to the web's ports. `modules/cfm_tunnel` (C, made after nginx's
+  `ngx_http_tunnel_module.c`) carries the account transfers: an nginx bump compares the two again, for it lives on `ignore_input` and `ngx_http_upstream_process_upgraded`, and no transfer may come by for
+  weeks to show a mistake. A change to it runs `tests/t/cfm_tunnel.t`, `tests/panel-conf.sh` and the ASan build, and a real transfer before it is on for a port.
 - **Never read or set a request's bits through the Rust bindings** (`(*r).discard_body()`, `.keepalive()`, `.internal()`, …).
   bindgen places the bits of `ngx_http_request_s` two off from C's: they begin in the middle of a 32-bit word, behind `port`.
   `discard_body()` answered `keepalive`, and every upload on a kept connection was left out (2026-12-29; found by
@@ -205,7 +208,7 @@ a canary**.
   system" later. `MemoryDenyWriteExecute` stays out while LuaJIT's JIT is on.
   Changes go into `CHANGELOG.md` `[Unreleased]` (a **Hardened** section for
   these).
-- **A test that cannot run must fail.** `cfm-conf.sh` fails when CFM's
+- **A test that cannot run must fail.** `cfm-conf.sh` (and `panel-conf.sh`, its second half: CFM's panel listeners) fails when CFM's
   checkout is missing. Its only skips are written-down environment limits:
   the resty.openssl mTLS WARN (also present on OpenResty nodes), and the
   `setrlimit` alert only when the hard nofile really is below what CFM asks
