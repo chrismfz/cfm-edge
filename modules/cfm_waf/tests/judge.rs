@@ -367,7 +367,7 @@ fn names(page: &Page) -> Names {
 }
 
 /// What stands in for a verdict lets nobody through that the judge would have stopped, with a solved
-/// challenge or without one. Not of a login over its limit, for which nobody was asked.
+/// challenge or without one. Not of a login over its limit, for which nobody was asked: 502 has hits that need no count.
 fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
     for high in [Mode::Block, Mode::Logonly] {
         let after = After { challenge: Mode::Logonly, high_risk: high };
@@ -375,7 +375,8 @@ fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
         let said = instead.headline().map_or(Mode::Disabled, |h| h.action);
         let for_cleared = cleared.map_or(Mode::Disabled, |c| c.action);
         // 614's own hit is of rules that said nothing here
-        let mut left = v.hits.iter().filter(|h| ![501, 502, 512, 614].contains(&h.id));
+        let counted = case.request.iter().any(|h| (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0));
+        let mut left = v.hits.iter().filter(|h| ![501, 512, 614].contains(&h.id) && !(h.id == 502 && counted));
         assert!(left.clone().all(|h| h.action <= said.max(Mode::Logonly)), "{:?} {v:?} {instead:?}", case.request);
         let of = |h: &Recorded| match h.action {
             Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if h.was.is_some() => Mode::Logonly,
@@ -1435,6 +1436,7 @@ fn when_it_falls_over() {
     ];
     let judge = Judge::read(&json::parse(format!("[{}]", file.join(",")).as_bytes(), json::Limits::default()).unwrap());
     let hit = |id: u32, tag: &'static str| Asks::found(&One { id, tag, value: b"", number: 9, body: false, key: None, past: false });
+    let head = |number: u32| Hit { number, ..hit(502, "AUTH_WP_LOGIN_HEAD") };
     // the hits on the request and on its body; the action, the time, and what is left of it after a challenge
     let most = |hits: &[Hit], body: &[Hit], skip: &[u32], critical_only: bool, node: &Node| {
         let case = Case {
@@ -1454,7 +1456,7 @@ fn when_it_falls_over() {
         v.headline().zip(cleared).map(|(h, c)| (h.action.name(), h.ttl, c.action.name(), c.converted))
     };
     let node = Node::default();
-    let all = [hit(612, "X"), hit(302, "X"), hit(104, "X"), hit(410, "X"), hit(501, "X"), hit(502, "X"), hit(512, "X"), hit(614, "X"), hit(999, "X")];
+    let all = [hit(612, "X"), hit(302, "X"), hit(104, "X"), hit(410, "X"), hit(501, "X"), head(0), hit(512, "X"), hit(614, "X"), hit(999, "X")];
     let block = Some(("block", 10, "block", false));
     let soft = Some(("challenge_v2", 600, "logonly", true));
     assert_eq!(most(&all, &[], &[], false, &node), block);
@@ -1465,6 +1467,13 @@ fn when_it_falls_over() {
     assert_eq!(most(&[hit(104, "SOFT")], &[], &[], false, &node), Some(("logonly", 600, "logonly", false)));
     // a login is no attack, nor what 614 says of others
     assert_eq!(most(&all[4..], &[], &[], false, &node), None);
+    // but for what no browser sends, which 502 does not count
+    for probe in [head(1), hit(502, "AUTH_WP_LOGIN_NO_UA_REF"), Hit { number: 0, ..hit(502, "AUTH_WP_LOGIN_NO_UA_REF") }] {
+        let one = std::slice::from_ref(&probe);
+        assert_eq!(most(one, &[], &[], false, &node), soft);
+        assert_eq!(most(one, &[], &[502], false, &node), None);
+        assert_eq!(most(one, &[], &[], true, &node), None, "where the owner switched the WAF off");
+    }
     let off = Node { modes: [(302, Mode::Disabled)].into(), ..Node::default() };
     assert_eq!(most(&all[1..2], &[], &[], false, &off), None);
     // the body's count too, but not what was found past what the rules read

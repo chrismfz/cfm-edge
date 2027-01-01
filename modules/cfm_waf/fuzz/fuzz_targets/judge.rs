@@ -181,7 +181,8 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(stands.is_some(), instead.head.is_some());
     // never less than what it stands for, but for what counts and what 614 says
     let least = instead.headline().map_or(Mode::Logonly, |h| h.action.max(Mode::Logonly));
-    assert!(v.hits.iter().all(|h| h.action <= least || [501, 502, 512, 614].contains(&h.id)), "{v:?} {instead:?}");
+    let counted = request.iter().any(|h| (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0));
+    assert!(v.hits.iter().all(|h| h.action <= least || [501, 512, 614].contains(&h.id) || (h.id == 502 && counted)), "{v:?} {instead:?}");
     let silent = judge().silent(case.request_nr, Some((header, uri.len() % 4)));
     assert!(silent.iter().all(|id| case.request_nr.contains(id)));
     let cleared = judge().cleared(&v, after);

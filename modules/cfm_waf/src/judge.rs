@@ -457,8 +457,10 @@ const HIDES: [u32; 6] = [431, 434, 436, 437, 438, 439];
 /// The rules on a body that an installer's page does not switch off.
 const ON_INSTALLER: [u32; 5] = [405, 412, 416, 437, 438];
 const UNANSWERED: u32 = 614;
-/// Rules that count, whose hit alone says nothing.
+/// Rules that count, whose hit alone says nothing but for some of 502's ([`only_counts`]).
 const COUNTS: [u32; 3] = [501, 502, 512];
+/// 502's tag that it counts, where nothing else speaks against the request.
+const LOGIN_HEAD: &str = "AUTH_WP_LOGIN_HEAD";
 /// The rules that also go by what was found past the part that the others read.
 const READ_FURTHER: [u32; 6] = [426, 427, 428, 441, 442, 443];
 
@@ -728,9 +730,9 @@ impl Judge {
 
     /// For a request that the judge fell over: the most that one of its hits does, by the modes, here and
     /// for a client who has solved a challenge. Never less than the judge would have said (`tests/judge.rs`,
-    /// `never_less_when_it_falls_over`): a sender must not get through by it. Left out are the rules on logins that count
-    /// (`COUNTS`), 502's hits that need no count too, and 614's own hit. It is 614's, which bans nobody by itself, and no rule that hit
-    /// is named: which of them it was is what could not be said.
+    /// `never_less_when_it_falls_over`): a sender must not get through by it. Left out are a login that is only
+    /// counted ([`only_counts`]), for that hit is every login's, and 614's own. It is 614's hit, a rule that bans nobody by itself, and
+    /// none of the rules that hit is named: which of them it was is what could not be said.
     /// It asks nobody: where the file has modes by a word that only the caller could make whole ([`Run::words`]), it takes
     /// the most that one of them says, and where a second look at a longer body would do more than log, that it found something.
     pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
@@ -753,7 +755,7 @@ impl Judge {
         };
         let of_body = case.body.iter().filter(|h| !h.past || READ_FURTHER.contains(&h.id)).map(|h| (h, true));
         for (h, of_body) in case.request.iter().map(|h| (h, false)).chain(of_body) {
-            let Some(rule) = self.rule(h.id).filter(|_| !COUNTS.contains(&h.id) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
+            let Some(rule) = self.rule(h.id).filter(|_| !only_counts(h) && h.id != UNANSWERED && !case.site.excludes(h.id)) else {
                 continue;
             };
             let elsewhere = run.own(h.id);
@@ -764,6 +766,7 @@ impl Judge {
             // as the judge reads it; where that is what fell over, by its bare tag
             let said = catch_unwind(AssertUnwindSafe(|| {
                 let word = match of_body {
+                    false if h.id == 502 => h.tag.as_bytes().to_vec(),
                     false if h.id == 511 => without_real(&run.word(h)?).to_vec(),
                     false => run.word(h)?.into_owned(),
                     true if h.past => format!("{}_PAST", h.tag).into_bytes(),
@@ -890,6 +893,14 @@ impl Host for Nobody {
 /// is, that is what it is told.
 fn stands_behind(id: u32, mode: Mode, head: Mode, reason: &[u8]) -> bool {
     id == UNANSWERED && mode < Mode::Block && head.challenges() && high_risk(reason)
+}
+
+/// A hit that says nothing until the caller has counted it. 502 has others: what no browser sends is challenged at once.
+fn only_counts(h: &Hit) -> bool {
+    match h.id {
+        502 => h.tag == LOGIN_HEAD && h.number == 0,
+        id => COUNTS.contains(&id),
+    }
 }
 
 /// 511's tag: what is behind it says whose call it is.
@@ -1653,7 +1664,7 @@ impl Run<'_, '_> {
 
     fn login_checks(&mut self, mode: Mode, tag: &str, word: &[u8]) -> bool {
         let mut ttl = self.case.node.no_ua_ttl;
-        if tag == "AUTH_WP_LOGIN_HEAD" {
+        if tag == LOGIN_HEAD {
             ttl = self.case.node.head_ttl;
             let over = !self.case.critical_only && self.over(502, tag);
             if !over && word.ends_with(b":COUNTS") {
