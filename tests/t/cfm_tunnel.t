@@ -94,6 +94,8 @@ our $SERVER = q{
         } }
     }
 };
+# /p/gone/: one that is gone once it has said what it had to, and does not listen for more, as nginx would
+$SERVER =~ s{location / (\{ )(content_by_lua_block .*?\n        \} \})}{location / $1$2\n        location /p/gone/ $1lingering_close off; $2}s or die "no location";
 our $SHOWS = q{
     # a server that says what it was sent, whether it makes sense or not
     server {
@@ -372,6 +374,7 @@ err none in 0 s
 --- config eval: "send_timeout 100s;" . $::TO
 --- request
 GET /ask?takes=1&head=GET%20/q/?how=much%20HTTP/1.0%0d%0aHost:%20a
+--- timeout: 10
 --- response_body
 took nothing
 --- error_log
@@ -419,7 +422,7 @@ bytes is too long
 --- http_config eval: $::SERVER . $::NARROW
 --- config eval: $::TO
 --- request
-GET /ask?narrow=1&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?narrow=1&writes=3&head=GET%20/p/gone/?how=tail%26n=200000%20HTTP/1.0%0d%0aHost:%20a
 --- response_body_like eval: qr/\AT{200000}\nerr none/
 --- timeout: 10
 --- error_log
@@ -431,7 +434,7 @@ GET /ask?narrow=1&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHo
 --- http_config eval: $::SERVER . $::NARROW
 --- config eval: $::TO
 --- request
-GET /ask?tls=1&writes=14&over=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?tls=1&writes=14&over=1&head=GET%20/p/gone/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
 --- timeout: 12
 --- response_body
 over while it still wrote: true
