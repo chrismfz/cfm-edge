@@ -350,14 +350,22 @@ is "nobody serves the page: the first browser is sent there and back, and has th
 is "  the next ones go straight to it, on any port" "$(go 2087 /) $(go 2096 /)" "200 0 cpsrvd 2087 200 0 cpsrvd 2096"
 is "  a blocked one does not" "$(ask 2083 203.0.113.66 / -A "$MOZ")" "403 cfm_panel_2083"
 quit "$R/daemon"; rm -f "$DAEMON"; daemon_up
-# the daemon's own question leaves no line in the logs of the visitors, and nobody else's can look like it
-n_was="$(wc -l <"$R/edge/logs/access-panel.log")"
+# the daemon's own question leaves no line in the logs of the visitors. Nobody else's can look like it, and a process of this machine hides nothing else
+n_was="$(wc -l <"$R/edge/logs/access-panel.log")" all_was="$(wc -l <"$R/edge/logs/access.log")"
 for ua in 'cfm-panel-front-door/1' 'Mozilla/5.0 (X11; Linux x86_64) cfm-panel-front-door/1'; do
     curl -sk -o /dev/null --max-time 5 -A "$ua" https://127.0.0.1:12083/
-    curl -sk -o /dev/null --max-time 5 -A "$ua" --interface 127.0.0.77 -H "CF-Connecting-IP: 203.0.113.10" https://127.0.0.1:12083/
+    curl -sk -o /dev/null --max-time 5 -A "$ua" 'https://127.0.0.1:12083/__cfm_challenge?next=%2F'
 done
 sleep 0.3
-is "the daemon's own question is in no log, another's that looks like it is" "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was))" 2
+is "the daemon's own question is in no log" "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was)) $(($(wc -l <"$R/edge/logs/access.log") - all_was))" "0 0"
+ua='cfm-panel-front-door/1'
+curl -sk -o /dev/null --max-time 5 -A "$ua" --interface 127.0.0.77 -H "CF-Connecting-IP: 203.0.113.10" https://127.0.0.1:12083/
+curl -sk -o /dev/null --max-time 5 -A "$ua" -d a=1 https://127.0.0.1:12083/
+curl -sk -o /dev/null --max-time 5 -A "$ua" https://127.0.0.1:12083/login/
+curl -s -o /dev/null --max-time 5 -A "$ua" -H "Host: site.example" http://127.0.0.1:9080/
+sleep 0.3
+is "  what only looks like it is: another address, a POST, another page; and a site's" \
+    "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was)) $(($(wc -l <"$R/edge/logs/access.log") - all_was))" "3 4"
 
 # ── The daemon's secret is not there ── (an edge that starts without it)
 quit "$R/edge"; rm -f "$R/lib/lua/cfm_bridge_token.lua"
