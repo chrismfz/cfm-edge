@@ -32,10 +32,16 @@ const TAGS: &[&str] = &[
 ];
 const MODES: [Mode; 6] = [Mode::Disabled, Mode::Logonly, Mode::Challenge, Mode::ChallengeV2, Mode::ChallengeClick, Mode::Block];
 
+/// By a tag, and by words that only the caller makes whole: a file's name, what a second look finds, another method's rules.
+const MODES_BY_WORD: &str = r#""SHELL": "logonly", "X": "block", "UPLOAD_FNAME:php": "logonly", "UPLOAD_FNAME:php:a.php": "block",
+    "UPLOAD_PHP_TAG_DEEP:php": "block", "WIDE": "block", "DELETE": "logonly", "DELETE:301": "block", "XSS:REAL": "logonly""#;
+
 struct Caller {
     bits: u8,
     counted: HashSet<u32>,
     wide: Vec<Hit>,
+    /// is there a body to look at once more?
+    longer: bool,
 }
 
 impl Host for Caller {
@@ -44,7 +50,7 @@ impl Host for Caller {
         self.bits & 1 == 1
     }
     fn wider(&mut self) -> Vec<Hit> {
-        std::mem::take(&mut self.wide)
+        if self.longer { std::mem::take(&mut self.wide) } else { Vec::new() }
     }
     fn as_post(&mut self) -> (Vec<Hit>, Vec<Hit>) {
         self.wide.iter().cloned().partition(|h| h.offset % 2 == 0)
@@ -65,7 +71,7 @@ fn judge() -> &'static Judge {
             let mode = ["block", "challenge_v2", "logonly", "block"][i % 4];
             let family = ["WAF_CVE", "WAF_RCE", "WAF_X"][i % 3];
             let place = if i % 7 == 0 { String::new() } else { format!(r#", "cfm": {{"pos": {}, "say": {{"X": "{family}", "*": "{family}:{{tag}}!"}}}}"#, 1 + (i * 137) % 9998) };
-            format!(r#"{{"id": {id}, "mode": "{mode}", "modes": {{"SHELL": "logonly", "X": "block"}}, "hold": {}, "tags": ["{family}"]{place}}}"#, i % 3 == 0)
+            format!(r#"{{"id": {id}, "mode": "{mode}", "modes": {{{MODES_BY_WORD}}}, "hold": {}, "tags": ["{family}"]{place}}}"#, i % 3 == 0)
         };
         let all: Vec<String> = IDS.iter().enumerate().map(rule).collect();
         let v = json::parse(format!("[{}]", all.join(",")).as_bytes(), Limits::default()).unwrap();
@@ -154,7 +160,7 @@ fuzz_target!(|data: &[u8]| {
         critical_only,
         node: &node,
     };
-    let caller = || Caller { bits: *bits, counted: HashSet::new(), wide: wide.clone() };
+    let caller = || Caller { bits: *bits, counted: HashSet::new(), wide: wide.clone(), longer: !more.is_empty() };
     let v = judge().judge(&case, &mut caller());
     for h in &v.hits {
         // (333 is 329 with a login's cookie, and 613 goes with 604)
