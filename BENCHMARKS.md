@@ -920,3 +920,21 @@ log of the nodes tells it.
 27 of 29 requests are within ±5 %, a page view the same (16 µs). A post of 30 KB of HTML, which has comments in it, costs 446 µs instead of 329; a form of 36 KB 684 instead of 749 µs, in one run.
 
 Of the labelled corpora, 10 attacks that nothing said a word about are logged now, and no request that is none.
+
+## 2027-01-01, later: what the edge does now (`cfm_stats`)
+
+`make bench-flow` with CFM before and after its `cfm_stats;`, and the cfm-edge before it (main at `3f9d3ad`) against the one with it (`patches/nginx/0010`, `stub_status`'s counters). 24 rounds of 60
+requests each, the first quarter of the CPU's times:
+
+| Request | before | now |
+|---|---:|---:|
+| static file | 108 µs | 109 µs |
+| static file, TLS (a connection each) | 946 µs | 936 µs |
+| static file, from the cache | 76 µs | 71 µs |
+| page, a banned client | 63 µs | 62 µs |
+| page, the daemon asked | 1219 µs | 1210 µs |
+| page, refused by the daemon | 243 µs | 265 µs |
+| form, 2 KB | 1458 µs | 1430 µs |
+
+No cost that can be told from the noise. The one line that is slower was measured three times more: 270 and 263, 294 and 269, 282 and 280 µs. Nobody asked for the status while this ran; who does costs one
+answer of a few KB, and for 30 s each worker's list once a second.

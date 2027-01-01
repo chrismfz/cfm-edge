@@ -510,6 +510,11 @@ variable is `on`, and only says what it would do where it is `compare`; with any
 `$cfm_flow`, `$cfm_upstream`, `$cfm_pass`, `$cfm_lua_ms` and `$cfm_micro_why` in the configuration. Give every location that has an access block of its own
 `cfm_flow off;`. `NATIVE-FLOW.md`, "Step 2".
 
+## What the edge does now (`cfm_stats`)
+
+`cfm_stats;` (location): the connections, the TLS that asked nothing, each worker's load and the requests being answered, as JSON, for whoever has
+the daemon's token (`src/stats.rs`, `patches/nginx/0010`): `NATIVE-STATUS.md`. Without it in any location ngx_cfm counts nothing. Tests: `tests/t/cfm_stats.t`.
+
 ## `cfm_ask`
 
 `cfm_ask <socket> token=<file> [copies=<size>] [timeout=<time>];` (http block; off without it): how CFM's Lua has cfm-edge ask CFM's daemon about a request

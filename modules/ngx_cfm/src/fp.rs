@@ -31,11 +31,12 @@ use cfm_fp::{Fingerprint, Hello};
 use ngx::core::Status;
 use ngx::ffi::{
     NGX_LOG_ERR, NGX_LOG_INFO, ngx_connection_t, ngx_http_request_t, ngx_http_variable_value_t,
-    ngx_int_t, ngx_log_t, ngx_pnalloc, ngx_pool_t, ngx_str_t,
+    ngx_int_t, ngx_log_t, ngx_pnalloc, ngx_pool_t, ngx_str_t, ngx_uint_t,
 };
 use ngx::ngx_log_error;
 
 type Hook = unsafe extern "C" fn(*mut ngx_connection_t, *mut c_void);
+type End = unsafe extern "C" fn(*mut ngx_connection_t, *mut c_void, ngx_uint_t, ngx_uint_t);
 /// One of nginx's `$ssl_*`, as its own variables read them.
 type Get = unsafe extern "C" fn(*mut ngx_connection_t, *mut ngx_pool_t, *mut ngx_str_t) -> ngx_int_t;
 type ExFree =
@@ -45,6 +46,8 @@ unsafe extern "C" {
     /// `patches/nginx/0008`: null, or called at the start of nginx's
     /// ClientHello callback.
     static mut ngx_ssl_cfm_client_hello_hook: Option<Hook>;
+    /// `patches/nginx/0010`: null, or called where the TLS of a client's connection ends, and again if that takes a while.
+    static mut ngx_ssl_cfm_end_hook: Option<End>;
 
     fn ngx_ssl_get_ciphers(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
     fn ngx_ssl_get_curves(c: *mut ngx_connection_t, p: *mut ngx_pool_t, s: *mut ngx_str_t) -> ngx_int_t;
@@ -84,13 +87,16 @@ struct Kept {
     hello: Option<Fingerprint>,
     /// `None` until a request asks
     tls: Option<Tls>,
+    /// stats.rs has counted how it ended
+    ended: bool,
 }
 
 /// Before this process takes a connection.
 ///
 /// # Safety
 /// From `init_process`, `log` live.
-pub unsafe fn init(on: bool, log: *mut ngx_log_t) {
+/// `ends`: whether the configuration has `cfm_stats`.
+pub unsafe fn init(on: bool, ends: bool, log: *mut ngx_log_t) {
     // SAFETY: the process' only thread; an index lives as long as the process
     unsafe {
         let mut index = INDEX.load(Ordering::Relaxed);
@@ -112,6 +118,8 @@ pub unsafe fn init(on: bool, log: *mut ngx_log_t) {
         }
         INDEX.store(index, Ordering::Relaxed);
         ngx_ssl_cfm_client_hello_hook = if index > 0 { Some(hook) } else { None };
+        ngx_ssl_cfm_end_hook = if index > 0 && ends { Some(ended) } else { None };
+        crate::stats::counted(index > 0 && ends);
         match index {
             OFF => {
                 ngx_log_error!(NGX_LOG_INFO, log, "ngx_cfm: cfm_fp off: no fingerprints");
@@ -160,6 +168,19 @@ unsafe extern "C" fn free(
     }
 }
 
+/// The TLS of a client's connection ends: `ok`, with its handshake done.
+unsafe extern "C" fn ended(c: *mut ngx_connection_t, ssl: *mut c_void, ok: ngx_uint_t, requests: ngx_uint_t) {
+    // SAFETY: nginx's live connection and its SSL, and what `hook` hung on that
+    unsafe {
+        let kept = (SSL_get_ex_data(ssl, INDEX.load(Ordering::Relaxed)) as *mut Kept).as_mut();
+        // (without a hello there is no shutdown that waits, so this is the only call)
+        if kept.is_some_and(|k| core::mem::replace(&mut k.ended, true)) {
+            return;
+        }
+        crate::stats::tls_ended(c, ok != 0, requests);
+    }
+}
+
 unsafe extern "C" fn hook(c: *mut ngx_connection_t, ssl: *mut c_void) {
     let index = INDEX.load(Ordering::Relaxed);
     // SAFETY: nginx's ClientHello callback, with its live connection and SSL
@@ -167,7 +188,7 @@ unsafe extern "C" fn hook(c: *mut ngx_connection_t, ssl: *mut c_void) {
         if index <= 0 || !SSL_get_ex_data(ssl, index).is_null() {
             return;
         }
-        let kept = Box::into_raw(Box::new(Kept { hello: read(c, ssl), tls: None }));
+        let kept = Box::into_raw(Box::new(Kept { hello: read(c, ssl), tls: None, ended: false }));
         if SSL_set_ex_data(ssl, index, kept as *mut c_void) != 1 {
             drop(Box::from_raw(kept));
         }

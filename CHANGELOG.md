@@ -21,6 +21,9 @@ Fixed / Hardened / Security / Removed**.
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
 
 ### Added
+- **`cfm_stats;`: what the edge does right now** (NATIVE-STATUS.md), for CFM's page "Live", its API and its MCP: connections, TLS connections that asked nothing (and whose), the load of
+  each worker, the requests being answered. JSON, only for who has the daemon's token; nothing is decided from it. `stub_status` is in the build again, for nginx's own counters.
+  **The next CFM's config has it and needs this cfm-edge**: upgrade it first.
 - **A GET or HEAD without a body can be cfm-edge's from the first step to the last** (NATIVE-FLOW.md, step 5.4), on a host with `on` in `/etc/cfm-edge/cfm-middle.conf`: the clearance, the
   WAF, an armed deny, the daemon's decision and its rules, without the Lua. 12 to 16 % less CPU for a page, over 40 % less for one that is refused. No host has it unless it is put there; what stays
   `cfm.lua`'s is counted by its reason. `cfm_node <file>;` reads the node's switches. **The next CFM's config has it and needs this cfm-edge**: upgrade it first.

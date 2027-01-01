@@ -6,6 +6,7 @@
 //!
 //! CFM's `cfm_decision.lua` did it before; its texts are the daemon's to read, so they are the same byte for byte.
 
+pub mod tls_clients;
 pub mod answer;
 pub mod breaker;
 pub mod copies;
