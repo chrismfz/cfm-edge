@@ -9,6 +9,10 @@ description = "cfm-edge's nginx module: request-body facts (cfm_body), the Site 
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+# The ASan build's alone (packaging/rpm/cfm-edge.spec, which fails any other that has it): `cfm_fault=` in a query is a fault in get.rs, for its test.
+faults = []
+
 [dependencies]
 cfm_body = { path = "../cfm_body", package = "cfm-body" }
 cfm_cache = { path = "../cfm_cache", package = "cfm-cache" }

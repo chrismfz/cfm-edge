@@ -207,7 +207,7 @@ for t in "$@"; do
                     bash /src/tools/waf-bench.sh "${t#waf-}" /cfm ${BASE_DIR:+/base} || rc=1 ;;
     flow-speed) base=(); [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
                 [ -z "${BASE_BIN:-}" ] || base+=(-e BASE_BIN=/base-edge -v "${BASE_BIN}:/base-edge:ro${Z}")
-                run "${own[@]}" -e ONLY -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
+                run "${own[@]}" -e ONLY -e FRONT -e ASK -e POST -e MIDDLE -e MIDDLE_BEFORE -v "${CFM_DIR}:/cfm:ro${Z}" ${base[@]+"${base[@]}"} "$installed" \
                     bash /src/tools/flow-bench.sh /cfm ${BASE_DIR:+/base} || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
     esac

@@ -66,6 +66,8 @@ const IDLE: ngx_msec_t = 60_000;
 /// Connections of a worker: those that wait for a question, and all.
 const IDLE_MOST: usize = 64;
 const MOST: usize = 512;
+/// Of these, those that requests may wait on for the daemon to have heard something: with a daemon that hangs they would have all of them.
+const MARKS: usize = MOST / 4;
 const COPIES: usize = 8 << 20;
 const COPIES_MIN: usize = 64 << 10;
 const COPIES_MAX: usize = 256 << 20;
@@ -307,6 +309,8 @@ struct Ask {
     target: Vec<u8>,
     /// it is told this, and asked nothing
     tell: Option<Vec<u8>>,
+    /// ... and a request waited for that when it began
+    marks: bool,
     hash: Hash,
     since: u64,
     waits: Waits,
@@ -347,6 +351,8 @@ struct Worker {
     differ_at: i64,
     /// how many of `asks` only tell, and when it was last said that one did not get there
     tells: usize,
+    /// and how many of these are [`tell_first`]'s
+    marks: usize,
     untold_at: i64,
 }
 
@@ -381,6 +387,7 @@ pub unsafe fn init_worker(cycle: *mut ngx_cycle_t, c: &Conf) {
             conns: Vec::new(),
             differ_at: 0,
             tells: 0,
+            marks: 0,
             untold_at: 0,
         };
         WORKER.set(Box::into_raw(Box::new(w)));
@@ -511,7 +518,8 @@ fn send(i: usize, new: bool) {
     let Some(w) = worker() else { return };
     let Some(ask) = w.asks[i].ask.as_mut() else { return };
     let waited = ms().saturating_sub(ask.since) as ngx_msec_t;
-    let most = if ask.tell.is_some() { TELL } else { w.timeout };
+    // (somebody may wait for what it is told, too)
+    let most = if ask.tell.is_some() && ask.waits == Waits::No { TELL } else { w.timeout };
     if waited >= most {
         return done(i, Err(No::Timeout));
     }
@@ -735,8 +743,16 @@ fn done(i: usize, got: Result<reply::Reply, No>) {
     }
     let waits = ask.waits;
     ask.state = state;
+    if waits == Waits::No {
+        w.forget(i);
+    }
+    wake(waits);
+}
+
+/// Whoever waits goes on, in the same round of nginx's loop.
+fn wake(waits: Waits) {
     match waits {
-        Waits::No => w.forget(i),
+        Waits::No => (),
         // SAFETY: the semaphore of a request that waits, or is about to: `gone` takes it out of here when that ends
         Waits::Lua(sem) => unsafe { _ = ngx_http_lua_ffi_sema_post(sem, 1) },
         // SAFETY: the same of its event; its owner takes the timer back when the request ends
@@ -771,13 +787,22 @@ impl Worker {
             self.untold_at = now;
             ngx_log_error!(NGX_LOG_WARN, self.log, "[cfm] the daemon was not told: {} {:?} (said once a minute)", safe(&ask.target), no);
         }
-        self.forget(i);
+        // who waits for it takes its end with [`heard`]
+        let waits = self.asks[i].ask.as_ref().map_or(Waits::No, |a| a.waits);
+        if waits == Waits::No {
+            return self.forget(i);
+        }
+        if let Some(a) = &mut self.asks[i].ask {
+            a.state = got.map_or_else(State::Not, |()| State::Is { body: Vec::new(), kept: false });
+        }
+        wake(waits);
     }
 
     fn forget(&mut self, i: usize) {
         let s = &mut self.asks[i];
         if let Some(ask) = s.ask.take() {
             self.tells -= usize::from(ask.tell.is_some());
+            self.marks -= usize::from(ask.marks);
             s.used = s.used.wrapping_add(1);
             self.free.push(i);
         }
@@ -785,6 +810,7 @@ impl Worker {
 
     fn add(&mut self, ask: Ask) -> (usize, u64) {
         self.tells += usize::from(ask.tell.is_some());
+        self.marks += usize::from(ask.marks);
         let i = self.free.pop().unwrap_or_else(|| {
             self.asks.push(Slot { used: 1, ask: None });
             self.asks.len() - 1
@@ -896,7 +922,7 @@ unsafe fn start(r: *mut ngx_http_request_t, waits: Waits) -> Option<(u64, bool)>
     }
     // SAFETY: as above
     let target = if ready { Vec::new() } else { unsafe { question(r) }.target() };
-    let (i, id) = w.add(Ask { target, tell: None, hash, since: now, waits, state, token: 0, new_token: false });
+    let (i, id) = w.add(Ask { target, tell: None, marks: false, hash, since: now, waits, state, token: 0, new_token: false });
     // SAFETY: room for the id, in the pool
     unsafe {
         ptr::write((*cleanup).data as *mut u64, id);
@@ -1039,8 +1065,87 @@ pub unsafe extern "C" fn cfm_ask_take_v1(id: u64, out: *mut u8, cap: usize, len:
 
 /// The daemon is told something, by cfm-edge itself; false: not even begun.
 pub fn tell(path: &[u8], body: &[u8]) -> bool {
-    // SAFETY: the bytes of two slices, in a worker's own thread
-    unsafe { cfm_ask_tell_v1(path.as_ptr(), path.len(), body.as_ptr(), body.len()) == 0 }
+    told(path, body, usize::MAX)
+}
+
+/// Can it be told that much more, with nobody waiting for it?
+pub fn can_tell(more: usize) -> bool {
+    // SAFETY: the worker's own, for its whole life
+    worker().is_some_and(|w| unsafe { (*w.token).held().is_some() } && w.tells + more <= MOST / 2 && w.idle.len() + (MOST - w.conns.len()) >= more)
+}
+
+/// May one more request wait for that ([`tell_first`])? Half of the connections stay for questions, as for what nobody waits for.
+pub fn can_mark() -> bool {
+    worker().is_some_and(|w| w.marks < MARKS) && can_tell(1)
+}
+
+/// The daemon is told something that the client's next request needs it to know: `r` waits until it has heard, `ev` runs then, as in [`ask`]. The
+/// id, and whether that is over already; [`heard`] says how. None: no `cfm_ask`, no room or no memory: it was not told.
+///
+/// # Safety
+/// As [`ask`]'s.
+pub unsafe fn tell_first(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path: &[u8], body: Vec<u8>) -> Option<(u64, bool)> {
+    let w = worker().filter(|_| can_mark())?;
+    let (i, id) = w.add(Ask {
+        target: path.to_vec(),
+        tell: Some(body),
+        marks: true,
+        hash: [0; 16],
+        since: ms(),
+        waits: Waits::Request(ev),
+        state: State::Waiting,
+        token: 0,
+        new_token: false,
+    });
+    // SAFETY: as above; the pool runs it when the request ends
+    unsafe {
+        let cleanup = ngx_pool_cleanup_add((*r).pool, size_of::<u64>());
+        if cleanup.is_null() {
+            w.forget(i);
+            return None;
+        }
+        ptr::write((*cleanup).data as *mut u64, id);
+        (*cleanup).handler = Some(gone);
+        let _ = send_tell(i, id);
+        let over = worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
+        if over && (*ev).timer_set() != 0 {
+            ngx_del_timer(ev);
+        }
+        Some((id, over))
+    }
+}
+
+/// Sends what is only told. A fault in that is counted, and its place is given back where no connection has it, whose time would end it.
+fn send_tell(i: usize, id: u64) -> Result<(), ()> {
+    if catch_unwind(AssertUnwindSafe(|| send(i, false))).is_ok() {
+        return Ok(());
+    }
+    count(FAILED);
+    // SAFETY: the worker's own connections
+    if let Some(w) = worker().filter(|w| w.of(id).is_some() && !w.conns.iter().any(|c| unsafe { (**c).ask } == Some(i))) {
+        w.forget(i);
+    }
+    Err(())
+}
+
+fn there(id: u64) -> Option<usize> {
+    worker()?.of(id)
+}
+
+/// Has the daemon heard what [`tell_first`] had for it? Asked once; a request that waited long enough lets go of it with this.
+pub fn heard(id: u64) -> bool {
+    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return false };
+    match w.asks[i].ask.as_mut() {
+        Some(a) if matches!(a.state, State::Waiting) => {
+            a.waits = Waits::No;
+            false
+        }
+        a => {
+            let yes = a.is_some_and(|a| matches!(a.state, State::Is { .. }));
+            w.forget(i);
+            yes
+        }
+    }
 }
 
 /// See the module's text.
@@ -1097,22 +1202,31 @@ pub unsafe extern "C" fn cfm_ask_compare_v1(
 /// `path` and `body` point to their bytes. In the worker's own thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body: *const u8, body_len: usize) -> c_int {
-    // SAFETY: the worker's own; the caller's bytes, copied in this call
+    if path.is_null() || body.is_null() {
+        return -1;
+    }
+    // SAFETY: the caller's bytes, copied in this call
+    let (path, body) = unsafe { (core::slice::from_raw_parts(path, path_len), core::slice::from_raw_parts(body, body_len)) };
+    if told(path, body, TOLD_MOST) { 0 } else { -1 }
+}
+
+/// Nobody waits for it. False: it is not on its way, and has to be told another way.
+fn told(path: &[u8], body: &[u8], most: usize) -> bool {
+    // SAFETY: the worker's own
     let told = catch_unwind(AssertUnwindSafe(|| unsafe {
         // (half of the connections stay for questions; and where there is no token yet, the caller has its own way)
         let w = worker().filter(|w| (*w.token).held().is_some() && w.tells < MOST / 2)?;
-        if path.is_null() || body.is_null() || body_len > TOLD_MOST {
+        if body.len() > most || !path.starts_with(b"/nginx/") || !path.iter().all(u8::is_ascii_graphic) {
             return None;
         }
-        let target = core::slice::from_raw_parts(path, path_len).to_vec();
-        if !target.starts_with(b"/nginx/") || !target.iter().all(u8::is_ascii_graphic) {
-            return None;
+        let (target, tell) = (path.to_vec(), Some(body.to_vec()));
+        let (i, id) = w.add(Ask { target, tell, marks: false, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
+        if send_tell(i, id).is_err() {
+            // (nobody was told that it was not told)
+            return there(id).map(|_| ());
         }
-        let tell = Some(core::slice::from_raw_parts(body, body_len).to_vec());
-        let (i, id) = w.add(Ask { target, tell, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
-        send(i, false);
         // it is over already: it never went out, and the caller tells it its way
-        if worker()?.of(id).is_none() {
+        if there(id).is_none() {
             if let Some(s) = shared() {
                 s.counts[UNTOLD].fetch_sub(1, Relaxed);
             }
@@ -1121,11 +1235,10 @@ pub unsafe extern "C" fn cfm_ask_tell_v1(path: *const u8, path_len: usize, body:
         Some(())
     }));
     match told {
-        Ok(Some(())) => 0,
-        Ok(None) => -1,
+        Ok(t) => t.is_some(),
         Err(_) => {
             count(FAILED);
-            -1
+            false
         }
     }
 }

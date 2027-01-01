@@ -907,6 +907,22 @@ pub unsafe fn way(r: *mut ngx_http_request_t, cleared: bool) -> Option<&'static 
     }
 }
 
+/// The WAF has something against the request, which goes to its site: no copy is asked for and none is made, and the log line says why where the
+/// site has the page cache on. As `cfm.lua`'s `micro_skip("waf")`.
+///
+/// # Safety
+/// As [`way`]'s.
+pub unsafe fn flagged(r: *mut ngx_http_request_t) {
+    // SAFETY: as above
+    unsafe {
+        let on = crate::node::held().and_then(|n| n.whole()).is_some_and(|n| n.cache) && ready();
+        let page = || asked(worker()?.held()?, r)?.0.page;
+        if on && page().is_some() {
+            flow::set(r, VARS[WHY].load(Ordering::Relaxed) as ngx_int_t, b"waf");
+        }
+    }
+}
+
 unsafe extern "C" {
     /// `request.c`: nginx sent the request here by an internal redirect, or a `rewrite … last`. 0: no.
     fn cfm_request_internal(r: *mut ngx_http_request_t) -> ngx_uint_t;

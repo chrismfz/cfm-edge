@@ -112,16 +112,19 @@ first=t/cfm_certs_callback.t
 i=0
 dirs=()
 : >"$W/want"
+# 20 ports of its own for every case, never reused in a run, all below the
+# ephemeral ones (32768 on)
+base=11000
+all="$(cat t/*.t | grep -c '^=== ')"
+room=$(( (32740 - base) / 20 + 1 ))
+[ "$all" -le "$room" ] || { echo "FAIL  $all cases, and ports for $room: see base" >&2; exit 1; }
 for t in "$first" t/*.t; do
     [ "$t" != "$first" ] || [ "$i" = 0 ] || continue
     n="$(grep -c '^=== ' "$t")" || { echo "FAIL  $t has no case" >&2; exit 1; }
     sed -n 's/^=== *//p' "$t" | sed 's/ *$//' >>"$W/want"
     for ((k = 1; k <= n; k++)); do
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
-        # 20 ports of its own for every case, never reused in a run, all
-        # below the ephemeral ones (32768 on)
-        port=$((21000 + i * 20))
-        [ "$port" -le 32740 ] || { echo "FAIL  more cases than ports: see run_case's caller" >&2; exit 1; }
+        port=$((base + i * 20))
         i=$((i + 1))
         mkdir -m 755 "$W/c$i"
         dirs+=("$W/c$i")

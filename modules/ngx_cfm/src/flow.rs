@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5741; // "CFMFLOWA"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5742; // "CFMFLOWB"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -145,6 +145,10 @@ struct Counts {
     middle_at: AtomicU64,
     get: [AtomicU64; GET.len()],
     get_failed_at: AtomicU64,
+    hits: [AtomicU64; HIT.len()],
+    /// when last a hit was not what it would have been here, and when one could not be told
+    hit_differ_at: AtomicU64,
+    hit_untold_at: AtomicU64,
     left_for: [AtomicU64; LEFT.len()],
     /// of these, how many because something was not there, and when last
     lacked: AtomicU64,
@@ -180,19 +184,43 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
 }
 
 /// The whole way (`get.rs`): to the site, to the challenge, refused; failed.
-const GET: [&str; 5] = ["get_site", "get_challenge", "get_refused", "get_failed", "get_page"];
+const GET: [&str; 6] = ["get_site", "get_challenge", "get_refused", "get_failed", "get_page", "get_failed_refused"];
 pub const GET_SITE: usize = 0;
 pub const GET_CHALLENGE: usize = 1;
 pub const GET_REFUSED: usize = 2;
 pub const GET_FAILED: usize = 3;
 /// of those to the site, how many asked the page cache
 pub const GET_PAGE: usize = 4;
+/// of those that failed, how many were to be refused already, and were
+pub const GET_FAILED_REFUSED: usize = 5;
 
 pub fn get(what: usize) {
     if let Some(n) = counts() {
         n.get[what].fetch_add(1, Relaxed);
         if what == GET_FAILED {
             n.get_failed_at.store(now() as u64, Relaxed);
+        }
+    }
+}
+
+/// Hits of the WAF (hit.rs): done here; the daemon to be told of it, or not, for it had heard of this client lately; what of that did not get there (nobody took it, or no answer
+/// to a challenge's mark); those of `cfm.lua`,
+/// compared.
+const HIT: [&str; 6] = ["hit_done", "hit_told", "hit_quiet", "hit_untold", "hit_same", "hit_differ"];
+pub const HIT_DONE: usize = 0;
+pub const HIT_TOLD: usize = 1;
+pub const HIT_QUIET: usize = 2;
+pub const HIT_UNTOLD: usize = 3;
+pub const HIT_SAME: usize = 4;
+pub const HIT_DIFFER: usize = 5;
+
+pub fn hit(what: usize) {
+    if let Some(n) = counts() {
+        n.hits[what].fetch_add(1, Relaxed);
+        match what {
+            HIT_DIFFER => n.hit_differ_at.store(now() as u64, Relaxed),
+            HIT_UNTOLD => n.hit_untold_at.store(now() as u64, Relaxed),
+            _ => (),
         }
     }
 }
@@ -254,7 +282,7 @@ pub enum Left {
     Revoked,
     /// cleared, and there may be a deny that is not known here
     Deny,
-    /// the WAF has a hit
+    /// the WAF has a hit, and the mode is not `all`; or there is something about it that only the Lua counts, or the Lua has not said what the node sets
     Hit,
     /// not there: the node's switches, the edge's lists, the daemon's token, what the node sets for its WAF, what is excluded from it, its verdict
     Switches,
@@ -447,6 +475,11 @@ pub fn status(o: &mut String) {
                 for (name, a) in GET.iter().zip(&c.get) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));
                 }
+                for (name, a) in HIT.iter().zip(&c.hits) {
+                    let _ = write!(o, r#","{name}":{}"#, n(a));
+                }
+                let lost = crate::waf_rate::PUSHED.lost().unwrap_or(0);
+                let _ = write!(o, r#","hit_differ_at":{},"hit_untold_at":{},"hit_lost":{lost}"#, n(&c.hit_differ_at), n(&c.hit_untold_at));
                 for (name, a) in LEFT.iter().zip(&c.left_for) {
                     let _ = write!(o, r#","left_{name}":{}"#, n(a));
                 }
@@ -619,8 +652,9 @@ unsafe fn first_steps(r: *mut ngx_http_request_t, mode: ngx_int_t, vars: &Vars) 
             Front::Leave => declined,
             Front::On { held, .. } => {
                 set(r, vars[FLOW], what.word().as_bytes());
-                if !held && crate::middle::whole(r) {
-                    if let Some(rc) = crate::get::begin(r, vars, what.word().contains("challenge")) {
+                let whole = crate::middle::whole(r);
+                if !held && whole != crate::middle::Whole::No {
+                    if let Some(rc) = crate::get::begin(r, vars, what.word().contains("challenge"), whole == crate::middle::Whole::Hits) {
                         return rc;
                     }
                 }

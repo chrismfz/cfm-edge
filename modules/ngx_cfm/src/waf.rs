@@ -104,6 +104,7 @@ pub unsafe extern "C" fn directive(
         (*cln).handler = Some(set_drop);
         mcf.waf = b;
         mcf.waf_rates = crate::waf_rate::add(cf, &crate::waf_rate::WAF);
+        mcf.waf_pushed = crate::waf_rate::add(cf, &crate::waf_rate::PUSHED);
         ANY.store(true, Ordering::Relaxed);
         ptr::null_mut()
     }
@@ -136,7 +137,10 @@ pub fn init_worker(mcf: Option<&crate::certs::MainConf>) {
     let p = mcf.map(|m| m.waf).unwrap_or(ptr::null_mut());
     WORKER_SET.store(p, Ordering::Relaxed);
     // SAFETY: the zone of this configuration, the worker's own
-    unsafe { crate::waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.waf_rates), &crate::waf_rate::WAF) };
+    unsafe {
+        crate::waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.waf_rates), &crate::waf_rate::WAF);
+        crate::waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.waf_pushed), &crate::waf_rate::PUSHED);
+    }
 }
 
 /// The status of a body for the `body_status` target.

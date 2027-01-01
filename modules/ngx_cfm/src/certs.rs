@@ -167,6 +167,8 @@ pub struct MainConf {
     pub waf: *mut cfm_waf::RuleSet,
     /// what its rules count (waf_rate.rs), with it; null: nothing is counted
     pub waf_rates: *mut ngx_shm_zone_t,
+    /// what the daemon was told of hits lately (waf_rate.rs)
+    pub waf_pushed: *mut ngx_shm_zone_t,
     /// `cfm_throttle on`: its counts' zone (waf_rate.rs); null without it
     pub throttle: *mut ngx_shm_zone_t,
     /// `cfm_throttle` was there
@@ -233,6 +235,7 @@ impl Default for MainConf {
             own: false,
             waf: ptr::null_mut(),
             waf_rates: ptr::null_mut(),
+            waf_pushed: ptr::null_mut(),
             throttle: ptr::null_mut(),
             flow: ptr::null_mut(),
             flow_front: false,

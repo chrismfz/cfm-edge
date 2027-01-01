@@ -13,7 +13,9 @@
 #   10    what one worker remembers the other knows; 11, and a reload does not forget;
 #   12    a page that had a copy: a 5xx is not remembered, a 404 is; a site in trouble only for 5 s;
 #   13    an old copy at once, and the new one fetched behind it;
-#   14    without the cookies' guard a cleared client passes the cache by.
+#   14    without the cookies' guard a cleared client passes the cache by;
+#   15    a configuration with other locations leaves the site to cfm.lua;
+#   16    a request that the WAF has something against (mode `all`, hit.rs): no copy, and the log says why.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -65,14 +67,14 @@ our $HTTP = q{
     cfm_throttle on;
     cfm_ask $TEST_NGINX_HTML_DIR/d.sock token=$TEST_NGINX_HTML_DIR/token.lua copies=64k timeout=300ms;
     map $http_x_front $front { default on; }
-    map $http_x_mode $middle { default on; }
+    map $http_x_mode $middle { default on; all all; }
     cfm_middle $middle;
     map $http_upgrade $cfm_ws_upgrade { default ""; websocket websocket; }
     proxy_cache_path $TEST_NGINX_HTML_DIR/../pages keys_zone=pages:1m;
     init_by_lua_block {
         ffi, base = require "ffi", require "resty.core.base"
         ffi.cdef [[
-            void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);
+            void cfm_hit_told_v1(uint32_t push_secs, int redirect); void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);
             typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t site; uint32_t why_len; unsigned char why[144]; uint32_t old; } cfm_cache_v1_t;
             int cfm_cache_answer_v1(void *r, int64_t version, const unsigned char *edge, size_t edge_len, int strip, cfm_cache_v1_t *out);
             int cfm_cache_keep_v1(void *r, int64_t secs); int cfm_cache_old_v1(void *r, int64_t secs); int kill(int pid, int sig);
@@ -125,7 +127,7 @@ our $HTTP = q{
             table.sort(l) return table.concat(l, " ")
         end
     }
-    init_worker_by_lua_block { ffi.C.cfm_waf_told_v1(1, 1000, 2048) }
+    init_worker_by_lua_block { ffi.C.cfm_waf_told_v1(1, 1000, 2048) ffi.C.cfm_hit_told_v1(60, 1) }
     server { listen unix:$TEST_NGINX_HTML_DIR/d.sock; location / { content_by_lua_block {
         local h = ngx.var.arg_host or ""
         if h == "slow.test" then ngx.sleep(0.1) end
@@ -162,7 +164,10 @@ sub t { my ($lua) = @_; 'set $tls_port $TEST_NGINX_RAND_PORT_1; location = /t { 
 
 add_block_preprocessor(sub {
     my $b = shift;
-    $b->set_value("http_config", $main::HTTP . ($b->tls // $main::TLS));
+    my $http = $main::HTTP;
+    # a case that is not about a daemon that is late, and asks so much at once that a busy machine's is: what it would refuse passes then
+    if (defined $b->patient) { $http =~ s/timeout=300ms/timeout=8s/ or die "no cfm_ask timeout to change" }
+    $b->set_value("http_config", $http . ($b->tls // $main::TLS));
     $b->set_value("user_files", [@main::FILES]) unless defined $b->user_files;
     $b->set_value("request", "GET /t") unless defined $b->request;
     $b->set_value("timeout", 15);
@@ -282,6 +287,7 @@ main::t(q{
 
 
 === TEST 6: many at once
+--- patient
 --- config eval
 main::t(q{
     local n, bad = 0, 0
@@ -302,7 +308,7 @@ main::t(q{
             local body = ""
             if chunked then repeat local c = tonumber(s:receive("*l"), 16) body = body .. s:receive(c + 2) until c == 0 else body = s:receive(len) end
             n = n + 1
-            if h == "block.test" and not line:find(" 403 ") or h ~= "block.test" and body:sub(1, #p) ~= p then bad = bad + 1 end
+            if h == "block.test" and not line:find(" 403 ") or h ~= "block.test" and body:sub(1, #p) ~= p then bad = bad + 1 ngx.say(h, p, ": ", line, " ", body:sub(1, 40)) end
         end
         s:close()
     end
@@ -493,5 +499,19 @@ main::t(q{ two("a.test", "/page") two("a.test", "/app/x") ngx.say(flow()) })
 /page site [cfm_apache - 0 - ran] [cfm_apache - 0 - ran]
 /app/x site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
 get_site=2 left_pages=2
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: what the WAF has something against comes from no copy, and makes none
+--- config eval
+main::t(q{
+    two("a.test", "/page?x=union", { "X-Mode: all\r\n" }) two("other.test", "/page?x=union", { "X-Mode: all\r\n" }) ngx.say(flow())
+})
+--- response_body
+/page?x=union site [cfm_apache - 0 waf logonly] [cfm_apache - 0 waf logonly]
+/page?x=union site [cfm_apache - 0 - logonly] [cfm_apache - 0 - logonly]
+get_site=4
 --- no_error_log
 [error]

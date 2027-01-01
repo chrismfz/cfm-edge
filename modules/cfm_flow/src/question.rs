@@ -37,6 +37,17 @@ pub struct Tls<'a> {
     pub syn: &'a [u8],
 }
 
+impl Tls<'_> {
+    /// As the daemon is told of it. None: there is none, or too much of it.
+    pub fn fingerprint(&self) -> Option<Vec<u8>> {
+        let mut fp = self.tuple.to_vec();
+        if !self.ja4.is_empty() && !self.ja4n.is_empty() && fp.len() + self.ja4.len() + self.ja4n.len() + 2 <= TUPLE_MAX {
+            fp = [&fp, self.ja4, self.ja4n].join(&b'|');
+        }
+        (!self.tuple.is_empty() && fp.len() <= TUPLE_MAX).then_some(fp)
+    }
+}
+
 /// The client's network, by cfm-edge's own table.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Asn {
@@ -132,11 +143,7 @@ impl Question<'_> {
             say("&px=1", b"");
         }
         if let Some(t) = self.tls.filter(|t| !self.proxied && !t.tuple.is_empty()) {
-            let mut fp = t.tuple.to_vec();
-            if !t.ja4.is_empty() && !t.ja4n.is_empty() && fp.len() + t.ja4.len() + t.ja4n.len() + 2 <= TUPLE_MAX {
-                fp = [&fp, t.ja4, t.ja4n].join(&b'|');
-            }
-            if fp.len() <= TUPLE_MAX {
+            if let Some(fp) = t.fingerprint() {
                 say("&fp=", &fp);
                 if rtt(t.rtt) {
                     say("&rtt=", t.rtt);

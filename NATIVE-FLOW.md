@@ -205,7 +205,7 @@ compared, then on by host:
 | 5.2 | **What only tells the daemon something** goes without a visitor who waits for it: a WAF hit that is no challenge, a refusal, a cleared client's sign of life, the WAF's counters. A challenged client's mark stays in front of the answer, for the challenge's page asks for it | *built* |
 | 5.3 | **The comparison**: `cfm.lua` says at its end what it knew and where the request went, and cfm-edge whether it would have gone there | *built* |
 | 5.4 | **A request without a body**, from the first step to the last, by cfm-edge: the cookie, the deny, the question, the pages that are kept. One with a hit of the WAF is `cfm.lua`'s at first | *built, off* |
-| 5.5 | **The WAF's hits**: telling the daemon, the crawler's redirect, the challenge | |
+| 5.5 | **The WAF's hits** on such a request: telling the daemon, the crawler's redirect, the login limit, the challenge and its mark | *built, off; compared* |
 | 5.6 | **A body**: reading it, the login limit, keeping a form (step 4), an upload that its visitor waits for | |
 | 5.7 | **More questions than connections**: a queue in place of `full`; `cfm.lua` asks them now | |
 
@@ -252,10 +252,35 @@ before that is clean on all nodes.
 **Left to `cfm.lua`, whole**, each counted by its reason (`left_…` in the status): a body, a form that comes back (`cfm_rt`), a hit of the WAF, a site with pages in the Site Cache where the configuration has not all of its variables or other locations, a host of
 cPanel's own services, a WAF test address, a client whose clearance was taken back, a cleared one while there may be a deny that is not known here or only logged, more header lines than the WAF reads, `FP_POLICY = 0`, and a question for which this worker has no
 connection left; and all while a list, a switch, the token, the
-WAF's settings or excludes are not there. Next, by what is counted most: a hit of the WAF (5.5).
+WAF's settings or excludes are not there.
+
+**5.5.** The same host's requests with a hit of the WAF, where its mode is `all` (`"~." all;` in `cfm-middle.conf`) and not `on`: `on` is in that file on every node, and a deploy must not turn
+this on. With `on` and `compare` a hit stays `cfm.lua`'s, and is compared. **A cfm-edge from before `all` takes the word for off**: it starts, every request is `cfm.lua`'s whole, and nothing is compared. So `all` is for a node whose *running* cfm-edge has it, and
+goes back to `on` before an older package is put on.
+
+| | What |
+|---|---|
+| a | **What follows from a verdict** (`modules/cfm_waf/src/told.rs`, without nginx): which hit is told and as what for a client who has solved a challenge, the JSON for `/nginx/ip` and `/nginx/observe`, the other rules and the site's modes in it, by which key a client is told of once and for how long, where a crawler is sent. CFM's own Lua writes `tests/told.tsv` (its `scripts/tests/cfm_waf_told_test.lua`), and both sides' tests go by it |
+| b | **Doing it** (`modules/ngx_cfm/src/hit.rs`, from get.rs): the steps in `cfm.lua`'s order, with its lines in the log, those of evidence too. What the daemon is told nobody waits for, but a challenge: its page asks for the mark, so the request waits until the daemon has it (`ask::tell_first`), or has not answered in `timeout`; then it goes on without, as in the Lua, and that is counted (`hit_untold`). At most 128 of a worker's 512 connections wait so: with a daemon that hangs the next challenge is `cfm.lua`'s, before anything of it is done. `modules/ngx_cfm/src/get.rs` has the ends: 403, the challenge, 301, or on to the site past the page cache |
+| c | **One window for both**: a client whose GETs are cfm-edge's and whose POSTs are `cfm.lua`'s is told of once. `cfm_waf_push_v1`, in shared memory next to the WAF's counts (`cfm_waf_rules`, 720 KB more); `cfm_waf.lua`'s `should_push` asks it, and goes by its dict on an older cfm-edge. It survives a reload, and begins anew with a restart or a hot upgrade. **An unblock ends it** (`cfm_waf_push_forget_v1`, from CFM's `cfm_purge.lua`): a number of its own for the client, an IPv6 one by its /64, goes into the key from then on, so its next hit is told, marked or banned as if it were the first. However many are unblocked at once, none gets an old window back; some other clients are told of once more |
+| d | **The comparison**: after the verdict `cfm.lua` says all that it tells and does of a hit, in its order (`cfm_hit_hold_v1`, `cfm_hit_said_v1`): the JSON, the key and window, that the daemon had heard of this client, the Location. cfm-edge makes its own of the same verdict and holds them against each other, the fields of an object in any order; at the end of the request the action, `$cfm_upstream` and status. `hit_same`, `hit_differ`, and a line a second and worker in the error log with the names of what differs, nothing of the visitor's |
+| e | **What the node sets** (`push_cooldown_sec`, `wc_cart_crawl_redirect`): a worker's Lua tells it at its first request (`cfm_hit_told_v1`). Without that, or with a window that is no whole number of seconds within a day, hits are `cfm.lua`'s |
+
+Still `cfm.lua`'s, counted as `left_hit`: a verdict that the judge fell over on, or with a rule that could not say or a login that could not be counted (`cfm.lua` counts and says those); a WAF test address; and every request with a body (5.6). One whose news for the daemon has no
+connection left, or that would be one more challenge than may wait, is `left_busy`. Rules 501, 502 and 512 count logins, which are POSTs; the limit for a cleared client is here all the same, for a verdict that has 501 in it.
+
+Not the same as `cfm.lua`, and accepted: where no connection is there for what nobody waits for, `cfm.lua` tells the daemon itself and its visitor waits; here such a request is left to it before anything is done, and only one that loses its connection in
+between is not told (`hit_untold`, `edge_health` warns). The once-a-minute lines of evidence are remembered by each side for itself.
+
+The proof before `all` is used anywhere: a day of `hit_same` on all nodes with no `hit_differ`. `tests/t/cfm_hit.t`, and `tests/cfm-conf.sh` ("the WAF's hits"): CFM's real configuration, rules and Lua by four hosts, each answer with its headers, each line in both logs and all that the
+daemon hears.
 
 **A fault in the flow itself lets the request pass, with an alarm** (decided 2026-12-31): counted, and a warning of `edge_health`. It is what `cfm.lua` does; else one fault of ours
 would take all sites of a node down.
+
+**But for a request that was already to be refused** (2027-01-01, with step 5.5; *not* part of the decision above, which speaks of letting requests pass: the operator can object, and then `guarded` in get.rs is the one place).
+Where the fault comes after it is known that the WAF refuses this request (a block, or a cleared client's login limit), or that an armed deny or the daemon does, it is refused all the same, as `middle::refused` says: 403, counted in `get_failed` and `get_failed_refused`, the same alarm.
+What was not done by then is not made up for: the daemon may not have been told of it. A challenge that was known passes, as anything else does. `tests/t/cfm_hit.t` TEST 13 has the fault, in the ASan build alone: its module has a cargo feature, `faults`, that the package's `%check` refuses in any other.
 
 ## Step 6: around it
 

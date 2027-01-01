@@ -952,3 +952,19 @@ requests each, the first quarter of the CPU's times:
 
 No cost that can be told from the noise. The one line that is slower was measured three times more: 270 and 263, 294 and 269, 282 and 280 µs. Nobody asked for the status while this ran; who does costs one
 answer of a few KB, and for 30 s each worker's list once a second.
+
+## 2027-01-01, later still: a hit of the WAF by cfm-edge from the first step to the last (NATIVE-FLOW.md step 5.5)
+
+**What:** `ONLY='a hit;page, the daemon' MIDDLE=all MIDDLE_BEFORE=on make bench-flow`: the first has hits by cfm-edge, the other is a CFM from before this with `on`, as on the nodes; both on the same cfm-edge, over TLS. Three runs; CPU of the worker, and the
+time until the answer, of the second. "The same client": the daemon had heard of it, so nothing is told.
+
+| Request | Now | Before | Three runs | Answer |
+|---|---:|---:|---:|---:|
+| a hit that is logged | 1078 µs | 1272 µs | -17, -15, -15 % | 2277 µs, was 2506 µs |
+| a hit that is logged, the same client | 1084 µs | 1249 µs | -14, -13, -15 % | 2315 µs, was 2511 µs |
+| a hit that is refused | 127 µs | 300 µs | -60, -58, -40 % | 175 µs, was 424 µs |
+| a hit that is refused, the same client | 112 µs | 260 µs | -50, -57, -61 % | 160 µs, was 358 µs |
+| page without a hit | 1077 µs | 1096 µs | +3, -2, +4 % | 2344 µs, was 2370 µs |
+
+**While hits are compared (`on`) each costs more**: 20 to 80 µs of CPU (+3 and +2 % where it is logged, +27 and +6 % where it is refused, two runs), for both sides are made. The whole fleet had about 12 such hits a second. A page
+without one costs what it did. Not measured: a hit that is challenged (the stand-ins have no challenge page).

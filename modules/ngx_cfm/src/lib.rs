@@ -75,6 +75,7 @@ mod fp;
 mod geo;
 mod get;
 mod guard;
+mod hit;
 mod http3;
 mod log;
 mod middle;

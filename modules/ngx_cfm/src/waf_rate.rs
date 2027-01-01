@@ -30,12 +30,26 @@
 //! One more request of `who` (a client's key, or nothing: one budget for all) for `what` (the rule, the host).
 //! 0 it may pass, `limit` a window have not; more, the seconds until its window is over. Less than 0,
 //! not counted, as above: the caller lets it pass.
+//!
+//! A third, `cfm_waf_rules`'s too, has what the daemon was told of a client's hits lately, by cfm-edge itself (hit.rs) and by CFM's Lua: one
+//! for both, or a client whose requests go both ways would be told of twice:
+//!
+//! ```c
+//! int cfm_waf_push_v1(const unsigned char *key, size_t len, const unsigned char *ip, size_t ip_len, uint32_t secs);
+//! int cfm_waf_push_forget_v1(const unsigned char *ip, size_t len);
+//! int cfm_waf_pushed_v1(void);
+//! ```
+//!
+//! 1, `key`, which is of the client `ip`, was not told in the last `secs` seconds (a day at the most), and is now; 0, it was. Less than 0: not known, as above.
+//! `forget`: an unblock; whatever the daemon was told of this client counts no more, and its next hit is told. An IPv6 client is its /64 here, for an unblock frees that. 1, the
+//! daemon had been told of it lately; 0, it had not. However many are forgiven, none gets an old window back (`cfm_waf::marks`); some others are told of once more. `pushed`: of how many clients it was told lately, 8,192 at the most.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
+use cfm_waf::marks::{Marks, client};
 use cfm_waf::rate::Rates;
 use ngx::core::Status;
 use ngx::ffi::{
@@ -47,14 +61,22 @@ const BAD_CALL: c_int = -2;
 const NO_ROOM: c_int = -3;
 
 const ENTRIES: usize = 65_536;
-const MAGIC: u64 = 0x4346_4d52_4154_4531; // "CFMRATE1"
+const MAGIC: u64 = 0x4346_4d52_4154_4532; // "CFMRATE2"
+/// The marks of clients behind a store's entries: two lists of so many.
+const MARKS: usize = 8192;
+const FORGIVEN: usize = 0;
+const HEARD: usize = 1;
 
 #[repr(C)]
 pub struct Store {
     magic: u64,
     secret: [u64; 2],
     lost: AtomicU64,
+    /// how often a client was forgiven
+    forgiven: AtomicU64,
     entries: *const AtomicU64,
+    /// null but in [`PUSHED`]
+    marks: *const AtomicU64,
 }
 
 /// A store of this worker's, from its own cycle, and its zone's name.
@@ -64,6 +86,9 @@ pub struct Counts(AtomicPtr<Store>, &'static [u8]);
 pub static WAF: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_waf_rates");
 /// `cfm_throttle`'s.
 pub static THROTTLE: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_throttle");
+
+/// What the daemon was told of hits.
+pub static PUSHED: Counts = Counts(AtomicPtr::new(ptr::null_mut()), b"cfm_waf_pushed");
 
 /// `cfm_throttle on|off;`
 ///
@@ -97,17 +122,31 @@ pub unsafe fn add(cf: *mut ngx_conf_t, of: &Counts) -> *mut ngx_shm_zone_t {
     let mut name = ngx_str_t { len: of.1.len(), data: of.1.as_ptr() as *mut u8 };
     // SAFETY: as above; the name is static. An eighth more for the pool's own pages
     unsafe {
-        let size = ENTRIES * size_of::<AtomicU64>() / 8 * 9;
+        let marks = if of.1 == PUSHED.1 { 2 * MARKS } else { 0 };
+        let size = (ENTRIES + marks) * size_of::<AtomicU64>() / 8 * 9;
         let zone = ngx_shared_memory_add(cf, &mut name, size, ptr::addr_of_mut!(crate::ngx_http_cfm_module) as *mut c_void);
         if !zone.is_null() {
-            (*zone).init = Some(init);
+            (*zone).init = Some(if marks > 0 { init_pushed } else { init });
         }
         zone
     }
 }
 
-/// In the master; `data` is the store when a reload keeps the zone. It never fails.
 unsafe extern "C" fn init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
+    // SAFETY: nginx's call
+    unsafe { make(zone, data, false) }
+}
+
+unsafe extern "C" fn init_pushed(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_int_t {
+    // SAFETY: nginx's call
+    unsafe { make(zone, data, true) }
+}
+
+/// In the master; `data` is the store when a reload keeps the zone. It never fails.
+///
+/// # Safety
+/// `zone` is nginx's, mapped; `data` is null or what an earlier call of this for that zone left.
+unsafe fn make(zone: *mut ngx_shm_zone_t, data: *mut c_void, with_marks: bool) -> ngx_int_t {
     // SAFETY: nginx's zone, mapped; `data` is ours, from an earlier call of this
     unsafe {
         if !data.is_null() && (*(data as *const Store)).magic == MAGIC {
@@ -118,10 +157,12 @@ unsafe extern "C" fn init(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> ngx_i
         let pool = (*zone).shm.addr as *mut ngx_slab_pool_t;
         let store = ngx_slab_calloc(pool, size_of::<Store>()) as *mut Store;
         let entries = ngx_slab_calloc(pool, ENTRIES * size_of::<AtomicU64>()) as *const AtomicU64;
-        if !store.is_null() && !entries.is_null() && store.is_aligned() && entries.is_aligned() {
+        let marks = if with_marks { ngx_slab_calloc(pool, 2 * MARKS * size_of::<AtomicU64>()) as *const AtomicU64 } else { ptr::null() };
+        let there = !store.is_null() && !entries.is_null() && marks.is_null() != with_marks;
+        if there && store.is_aligned() && entries.is_aligned() && marks.is_aligned() {
             // each with keys of its own, from the system
             let secret = [(); 2].map(|()| RandomState::new().hash_one(MAGIC));
-            ptr::write(store, Store { magic: MAGIC, secret, lost: AtomicU64::new(0), entries });
+            ptr::write(store, Store { magic: MAGIC, secret, lost: AtomicU64::new(0), forgiven: AtomicU64::new(0), entries, marks });
             (*zone).data = store as *mut c_void;
         }
         Status::NGX_OK.into()
@@ -152,6 +193,12 @@ impl Counts {
 }
 
 impl Store {
+    fn marks(&self, list: usize) -> Marks<'_> {
+        // SAFETY: the two lists `make` made, or there are none
+        let all = if self.marks.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(self.marks.add(list * MARKS), MARKS) } };
+        Marks { secret: self.secret, entries: all }
+    }
+
     /// Its counts, and nginx's clock.
     ///
     /// # Safety
@@ -215,4 +262,70 @@ pub unsafe extern "C" fn cfm_throttle_v1(
         (core::slice::from_raw_parts(what, what_len), who, s.rates())
     };
     rates.throttle(what, who, limit, now, window_ms.into()).map_or(NO_ROOM, |n| n as c_int)
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `key` and `ip` point to their bytes. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_push_v1(key: *const u8, len: usize, ip: *const u8, ip_len: usize, secs: u32) -> c_int {
+    if key.is_null() || len == 0 || ip.is_null() || ip_len == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: as above
+    unsafe { first(core::slice::from_raw_parts(key, len), core::slice::from_raw_parts(ip, ip_len), secs) }
+}
+
+/// The same for cfm-edge itself.
+///
+/// # Safety
+/// In a worker's own thread.
+pub unsafe fn first(key: &[u8], ip: &[u8], secs: u32) -> c_int {
+    let Some(s) = PUSHED.store() else {
+        return NO_STORE;
+    };
+    if secs == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: this thread's worker
+    let (rates, now) = unsafe { s.rates() };
+    let who = client(ip);
+    // a client that was forgiven since has other keys
+    let since = s.marks(FORGIVEN).since(&who).to_le_bytes();
+    let Some(left) = rates.throttle(key, &since, 1, now, u64::from(secs) * 1000) else { return NO_ROOM };
+    if left == 0 {
+        s.marks(HEARD).change(&who, |until| until.max(second(now).saturating_add(secs)));
+    }
+    (left == 0).into()
+}
+
+/// Never 0.
+fn second(ms: u64) -> u32 {
+    (ms / 1000) as u32 + 1
+}
+
+/// See the module's text.
+///
+/// # Safety
+/// `ip` points to its bytes. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_waf_push_forget_v1(ip: *const u8, len: usize) -> c_int {
+    let Some(s) = PUSHED.store() else {
+        return NO_STORE;
+    };
+    if ip.is_null() || len == 0 {
+        return BAD_CALL;
+    }
+    // SAFETY: as above
+    let (who, (_, now)) = unsafe { (client(core::slice::from_raw_parts(ip, len)), s.rates()) };
+    s.marks(FORGIVEN).forgive(&who, || s.forgiven.fetch_add(1, Ordering::Relaxed) as u32 + 1);
+    (s.marks(HEARD).change(&who, |_| 0) > second(now)).into()
+}
+
+/// See the module's text. To be called in a worker's own thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn cfm_waf_pushed_v1() -> c_int {
+    // SAFETY: this thread's worker
+    PUSHED.store().map_or(NO_STORE, |s| s.marks(HEARD).above(second(unsafe { s.rates() }.1)) as c_int)
 }

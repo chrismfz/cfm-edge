@@ -335,6 +335,7 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cd modules/cfm_geo && cargo test --locked --release
 	for f in waf_excludes.policy waf_excludes.asks waf_exclude_value.txt waf_exclude_scope.txt waf_exclude_client.txt; do \
 	  cmp "modules/cfm_waf/tests/excludes/$$f" "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/$$f" || exit 1; done
+	cmp modules/cfm_waf/tests/told.tsv "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/waf_told.tsv"
 	cmp modules/cfm_clear/tests/tokens.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_tokens.txt"
 	cmp modules/cfm_clear/tests/setcookies.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/clearance_setcookies.txt"
 	cd modules/cfm_clear && cargo test --locked --release
