@@ -276,7 +276,7 @@ What is left of this step is not for any time, as the table above says, but for 
 | Whether a page that is fetched may be stored, which cookies go from it, the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that may not | the three move together, and the mark is read at step 5's place |
 | `/cfm-admin/purge-ip` | what it takes away is what `cfm.lua` keeps in its shared dict. With step 5 that dict goes, and what is left is cfm-edge's own |
 | `/cfm-admin/native-stats`, `/cfm-admin/lua-stats` | half of each is counted by the Lua itself |
-| `/__ssl_debug`, the health probe of CFM's DNAT failsafe | **on purpose the last.** An edge whose Lua is broken answers the probe with an error, and CFM hands its sites to their own server. Natively it would say "well" while every site is a 500 |
+| `/__ssl_debug`, the health probe of CFM's DNAT failsafe | **on purpose the last.** With a `cfm.lua` that does not run, the probe has to fail, so that CFM hands the sites to their own server. Step 2 had broken that on every node (the node's own requests meet no Lua there): CFM's configuration has `cfm_flow off;` in that location since 2027-01-01, and `tests/cfm-conf.sh` breaks the file and looks |
 
 ## It must not get slower
 
