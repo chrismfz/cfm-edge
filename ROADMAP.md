@@ -334,7 +334,7 @@ Done (spec `--without-*`):
   rpm as the `/run` change). `compat` stays while a dynamic module (Brotli, §7) is possible.
   Win: small (less code). Risk: loud, since CFM's real config runs `-t` in
   `make test-all` (cfm-conf). CFM's Go, Lua, confs and scripts use none of
-  the three either (grep, 2026-11-22).
+  the three either (grep, 2026-11-22). `stub_status` is back since 2027-01-01: `cfm_stats` reads its counters (NATIVE-STATUS.md).
 
 - [x] **`ngx_cfm` (Rust, ngx-rust) in every build, off by default**
   (`modules/ngx_cfm/README.md`). First job: the whole request body through

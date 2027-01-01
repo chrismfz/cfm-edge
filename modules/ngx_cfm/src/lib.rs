@@ -81,6 +81,7 @@ mod middle;
 mod node;
 mod origin;
 mod shared;
+mod stats;
 mod status;
 mod uploads;
 mod cache;
@@ -104,7 +105,7 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_CONF_TAKE12, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE1, NGX_CONF_TAKE12, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_UPS_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
@@ -249,6 +250,7 @@ impl HttpModule for Module {
         guard::ANY.store(false, Ordering::Relaxed);
         flow::ANY.store(false, Ordering::Relaxed);
         http3::ANY.store(false, Ordering::Relaxed);
+        stats::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(
             *mut ngx_http_request_t,
             *mut ngx_http_variable_value_t,
@@ -324,6 +326,10 @@ impl HttpModule for Module {
             return Status::NGX_ERROR.into();
         }
         // SAFETY: as above
+        if !unsafe { stats::install(cf) } {
+            return Status::NGX_ERROR.into();
+        }
+        // SAFETY: as above
         if flow::ANY.load(Ordering::Relaxed) && !unsafe { flow::install(cf) } {
             return Status::NGX_ERROR.into();
         }
@@ -386,7 +392,7 @@ static NGX_HTTP_CFM_MODULE_CTX: ngx_http_module_t = ngx_http_module_t {
     merge_loc_conf: Some(Module::merge_loc_conf),
 };
 
-static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 24] = [
+static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 25] = [
     ngx_command_t {
         name: ngx_string!("cfm_body"),
         type_: (NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_FLAG)
@@ -576,6 +582,14 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 24] = [
         offset: 0,
         post: ptr::null_mut(),
     },
+    ngx_command_t {
+        name: ngx_string!("cfm_stats"),
+        type_: (NGX_HTTP_LOC_CONF | NGX_CONF_NOARGS) as ngx_uint_t,
+        set: Some(stats::directive),
+        conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
     ngx_command_t::empty(),
 ];
 
@@ -618,6 +632,7 @@ unsafe extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
     }
     log::exit_worker();
     ask::exit_worker();
+    stats::exit_worker();
 }
 
 /// One line per process (workers, the cache manager and loader, a single
@@ -770,7 +785,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     http3::start(mcf.is_some_and(|m| m.alt_svc), log);
     // on unless the configuration says off; without an http block, nothing
     // SAFETY: init_process, before any connection
-    unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), log) };
+    unsafe { fp::init(mcf.is_some_and(|m| m.fp != 0), mcf.is_some_and(|m| m.stats.on()), log) };
     guard::start(mcf.is_some_and(|m| m.guard), log);
     // SAFETY: init_process: the zone of this worker's own cycle
     unsafe { waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.throttle), &waf_rate::THROTTLE) };
@@ -782,6 +797,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
         // SAFETY: a worker with its live cycle
         unsafe {
             log::init_worker(cycle, &m.log);
+            stats::init_worker(cycle, &m.stats);
             ask::init_worker(cycle, &m.ask);
             post::init_worker(m.post);
             middle::init_worker(&m.middle);

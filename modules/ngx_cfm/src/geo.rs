@@ -52,6 +52,7 @@ use cfm_certs::readers::{self as rd, Readers};
 use cfm_geo::{Answer, Check, Field, HEADER, SUM, View};
 use ngx::core::Status;
 use ngx::ffi::{
+    ngx_connection_t,
     NGX_LOG_ERR, NGX_LOG_INFO, NGX_LOG_WARN, ngx_add_timer, ngx_command_t, ngx_conf_t, ngx_cycle_t,
     ngx_event_t, ngx_exiting, ngx_http_request_t, ngx_http_variable_value_t, ngx_int_t, ngx_log_t,
     ngx_msec_t, ngx_parse_size, ngx_parse_time, ngx_pool_cleanup_add, ngx_quit,
@@ -1085,6 +1086,26 @@ unsafe fn client(r: *mut ngx_http_request_t) -> Option<Address> {
         match u16::from_ne_bytes([b[0], b[1]]) {
             AF_INET => Some(Address::V4(b.get(4..8)?.try_into().ok()?)),
             AF_INET6 => Some(Address::V6(b.get(8..24)?.try_into().ok()?)),
+            _ => None,
+        }
+    }
+}
+
+/// The address of a connection's client, an IPv4 one as it is mapped into IPv6.
+///
+/// # Safety
+/// A live connection.
+pub unsafe fn peer(c: *mut ngx_connection_t) -> Option<core::net::Ipv6Addr> {
+    // SAFETY: as in `client`
+    unsafe {
+        let (c, v4) = (&*c, |b: [u8; 4]| core::net::Ipv4Addr::from(b).to_ipv6_mapped());
+        if c.sockaddr.is_null() || c.socklen < 2 {
+            return None;
+        }
+        let b = core::slice::from_raw_parts(c.sockaddr as *const u8, c.socklen as usize);
+        match u16::from_ne_bytes([b[0], b[1]]) {
+            AF_INET => Some(v4(b.get(4..8)?.try_into().ok()?)),
+            AF_INET6 => Some(<[u8; 16]>::try_from(b.get(8..24)?).ok()?.into()),
             _ => None,
         }
     }

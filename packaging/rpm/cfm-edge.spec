@@ -90,6 +90,7 @@ Patch6:         nginx-0006-udp-reuseport-no-reuseaddr.patch
 Patch7:         nginx-0007-header-names-variable.patch
 Patch8:         nginx-0008-client-hello-hook.patch
 Patch9:         nginx-0009-cache-background-by-copy.patch
+Patch10:        nginx-0010-tls-end-hook.patch
 Patch50:        lua-nginx-module-0001-shdict-incr-copy-key-before-insert.patch
 Patch200:       openssl-0001-client-hello-extensions-raw.patch
 Patch300:       ngx-rust-0001-pool-resize-without-pool-internals.patch
@@ -156,6 +157,7 @@ pushd nginx-%{nginx_version}
 %patch -P 7 -p1
 %patch -P 8 -p1
 %patch -P 9 -p1
+%patch -P 10 -p1
 %if %{with asan}
 %patch -P 5 -p1
 %endif
@@ -286,6 +288,7 @@ cd nginx-%{nginx_version}
     --with-http_v3_module \
     --with-http_realip_module \
     --with-http_auth_request_module \
+    --with-http_stub_status_module \
     --without-http_auth_basic_module \
     --without-http_fastcgi_module \
     --without-http_uwsgi_module \
