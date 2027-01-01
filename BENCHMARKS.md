@@ -986,3 +986,6 @@ Two runs; CPU of the worker, and the time until the answer, of the first. New ro
 
 **While they are compared (`on`)** they cost what they did, within the noise of one run: 0 % (a form), -1 % (a login), +3 % (JSON), +1 % (1 MB), +6 % (one that is refused, whose hit is compared too). A page without a body: -1 and +1 %. Not measured: an upload
 whose visitor waits for ClamAV (the stand-ins have none; there the wait is ClamAV's own).
+
+**Against the release before** (its own package, `on`; three runs, after the places that are held and the form that is kept anew): a form -12, -11, -12 %, a login -14, -13, -13 %, JSON -14, -13, -13 %, 1 MB -7, -8, -6 %, refused -40 to -45 %, a challenged form and back -17 to -20 %. A GET without a body, `on` in
+both, each side first as often as the other, six runs: the daemon asked +1.0 % (± 0.8), its answer kept -1.2 % (± 0.9), a crawler +0.6 % (± 0.5), from the page cache -0.5 % (± 1.6): the same.
