@@ -318,6 +318,10 @@ unsafe fn on(s: *mut State) -> ngx_int_t {
         let r = (*s).r;
         let mut said = Whole::default();
         let mut kept = false;
+        #[cfg(feature = "faults")]
+        if !var(r, "arg_cfm_fault").is_empty() {
+            panic!("a fault that was asked for");
+        }
         // first what follows from a hit, whatever the end is
         if let Some(h) = (*s).hit.as_mut().filter(|h| !h.done()) {
             // (it waited for the daemon to have the mark)

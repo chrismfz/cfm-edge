@@ -11,7 +11,8 @@
 #   9     whose hits are cfm.lua's: a mode that is not `all`, a worker that was not told what the node sets, a body, a test address;
 #   10    a rule that has something for the log: its line is there once a minute for a client;
 #   11    the comparison: cfm.lua did the same, or something else, or said it in another order, or not all of it;
-#   12    a daemon that hangs: the challenges that wait for it leave connections for questions, and what has no room is cfm.lua's.
+#   12    a daemon that hangs: the challenges that wait for it leave connections for questions, and what has no room is cfm.lua's;
+#   13    a fault of ours: one that was to be refused is, any other passes, both counted. Only the ASan build has a fault to ask for (`cfm_fault=`); in any other that is a word like others.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -129,7 +130,7 @@ our $HTTP = q{
         if u == "/nginx/ip" or u == "/nginx/observe" then
             ngx.req.read_body()
             local b = ngx.req.get_body_data()
-            if b:find("hang.example", 1, true) then d:incr("hang", 1, 0) ngx.sleep(1) end
+            if b:find("hang.example", 1, true) then d:incr("hang", 1, 0) ngx.sleep(2) end
             if b:find("slow.example", 1, true) then ngx.sleep(0.15) end
             d:set("told", (d:get("told") or "") .. u:sub(8) .. " " .. b .. "\n")
             d:set("heard", ngx.now())
@@ -532,7 +533,7 @@ main::go(q{
         local a = assert(s[i]:receive("*a"))
         if a:find("X-Lua", 1, true) then lua = lua + 1 elseif a:find("X-CFM-Action: challenge", 1, true) then native = native + 1 else bad = bad + 1 end
     end
-    ngx.say(l, " ", native + lua, " ", native >= 128 and "some wait" or native, " ", lua > 0 and "some are the Lua's" or "none is the Lua's", " ", bad)
+    ngx.say(l, " ", native + lua, " ", native >= 128 and native < 200 and "some wait" or native, " ", lua > 0 and "some are the Lua's" or "none is the Lua's", " ", bad)
     ngx.say(counts("left_busy") == "left_busy=" .. lua and "counted" or counts("left_busy") .. " " .. lua, " ", counts("hit_done") == "hit_done=" .. native and "once" or counts("hit_done"))
 })
 --- user_files eval: [@main::FILES]
@@ -544,3 +545,30 @@ counted once
 --- timeout: 20
 --- no_error_log
 [error]
+
+
+
+=== TEST 13: a fault
+--- http_config eval: $main::HTTP
+--- config eval
+main::go(q{
+    ngx.say((get("/?a=union&cfm_fault=1", {}))) ngx.say((get("/?a=probe&cfm_fault=1", { host = "own.example" }))) ngx.say((get("/?a=shell&cfm_fault=1", { cleared = true })))
+    ngx.say((get("/?cfm_fault=1", {}))) ngx.say((get("/?a=chaltwo&cfm_fault=1", {})))
+    ngx.say(counts("get_failed get_failed_refused"))
+    ngx.say((get("/", {})))
+})
+--- user_files eval: [@main::FILES]
+--- request
+GET /go
+--- response_body eval
+"403 block cfm_block native
+403 block cfm_block_rule native
+403 block_pc cfm_block native
+" . (($ENV{CFM_EDGE_ASAN} // "") eq "1" ? "200 - cfm_apache native
+200 - cfm_apache native
+get_failed=5 get_failed_refused=3
+" : "200 allow cfm_apache native
+200 challenge cfm_challenge native
+get_failed=0 get_failed_refused=0
+") . "200 allow cfm_apache native
+"

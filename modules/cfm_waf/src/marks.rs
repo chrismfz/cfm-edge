@@ -2,6 +2,9 @@
 //!
 //! An entry is one word, a part of the client's hash and the number, changed by compare-and-swap. A place without room gives up its lowest number: who was forgiven
 //! longest ago, whose time ends first.
+//!
+//! [`Marks::forgive`] and [`Marks::since`] lose nothing by that: the first word of a place is its floor, the highest number that it gave up, and a client's number is never
+//! below it. So a client whose own was given up has another number than before, never an old one: it is told of once more, and is never silent for a window from before.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,6 +62,35 @@ impl Marks<'_> {
         0
     }
 
+    /// The number that a client was forgiven with, or its place's floor; 0: nobody there ever was. It only grows.
+    pub fn since(&self, who: &[u8]) -> u32 {
+        let Some((place, tag)) = self.place(who) else { return 0 };
+        let own = place[1..].iter().map(|e| e.load(Ordering::Acquire)).filter(|e| e >> 32 == tag).map(|e| e as u32).max();
+        // (read after the entries: what one was given up for is there before it goes)
+        own.unwrap_or(0).max(place[0].load(Ordering::Acquire) as u32)
+    }
+
+    /// Forgives a client: its number is `next`'s from now on, which gives another and higher one each time. A list of its own, not one of [`Self::change`]'s.
+    pub fn forgive(&self, who: &[u8], next: impl Fn() -> u32) {
+        let Some((place, tag)) = self.place(who) else { return };
+        loop {
+            let to = next();
+            // it has to be above all that the client ever had
+            if to <= self.since(who) {
+                continue;
+            }
+            let all = || place[1..].iter().map(|e| (e, e.load(Ordering::Acquire)));
+            let same = all().find(|(_, e)| *e as u32 != 0 && e >> 32 == tag);
+            let Some((at, was)) = same.or_else(|| all().min_by_key(|(_, e)| *e as u32)) else { return };
+            if same.is_none() {
+                place[0].fetch_max(was & 0xffff_ffff, Ordering::AcqRel);
+            }
+            if at.compare_exchange(was, tag << 32 | u64::from(to), Ordering::AcqRel, Ordering::Acquire).is_ok() && self.since(who) == to {
+                return;
+            }
+        }
+    }
+
     /// How many have a number above this one.
     pub fn above(&self, n: u32) -> usize {
         self.entries.iter().filter(|e| e.load(Ordering::Relaxed) as u32 > n).count()
@@ -85,6 +117,62 @@ mod tests {
         assert_eq!((m.change(b"a", |_| 9), m.change(b"a", |_| 10), m.get(b"a"), m.above(0)), (0, 9, 10, 2));
         let none = Marks { secret: [1, 2], entries: &[] };
         assert_eq!((none.change(b"a", |_| 1), none.get(b"a")), (0, 0));
+    }
+
+    /// An operator unblocks many at once: none of them keeps a window from before, nor gets one back.
+    #[test]
+    fn many_are_forgiven() {
+        use std::cell::Cell;
+        use std::collections::HashSet;
+        let e = entries(8192);
+        let m = Marks { secret: [1, 2], entries: &e };
+        let seq = Cell::new(0);
+        let next = || {
+            seq.set(seq.get() + 1);
+            seq.get()
+        };
+        let who = |i: u32| i.to_le_bytes();
+        // what each was ever told under
+        let mut had: Vec<HashSet<u32>> = (0..20_000).map(|i| HashSet::from([m.since(&who(i))])).collect();
+        for _ in 0..2 {
+            for i in 0..20_000 {
+                m.forgive(&who(i), next);
+            }
+            let silent = (0..20_000).filter(|i| had[*i as usize].contains(&m.since(&who(*i)))).count();
+            assert_eq!(silent, 0);
+            for i in 0..20_000 {
+                had[i as usize].insert(m.since(&who(i)));
+            }
+        }
+        // one that was never forgiven is no worse off for its neighbours: a number of its own place, which only grows
+        let was = m.since(b"x");
+        (0..5_000).for_each(|i| m.forgive(&who(i), next));
+        assert!(m.since(b"x") >= was);
+        let none = Marks { secret: [1, 2], entries: &[] };
+        none.forgive(b"a", next);
+        assert_eq!(none.since(b"a"), 0);
+    }
+
+    #[test]
+    fn many_at_once() {
+        use std::sync::atomic::AtomicU32;
+        let e = entries(2 * WAYS);
+        let seq = AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for t in 0..4u32 {
+                let (e, seq) = (&e, &seq);
+                s.spawn(move || {
+                    let m = Marks { secret: [1, 2], entries: e };
+                    for i in 0..20_000u32 {
+                        // (of each thread some of its own)
+                        let who = [t.to_le_bytes(), (i % 9).to_le_bytes()].concat();
+                        let was = m.since(&who);
+                        m.forgive(&who, || seq.fetch_add(1, Ordering::Relaxed) + 1);
+                        assert!(m.since(&who) > was);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

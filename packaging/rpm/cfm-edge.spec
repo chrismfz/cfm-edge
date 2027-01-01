@@ -217,6 +217,8 @@ asan_ld=""
 luajit_xc="-DLUAJIT_USE_SYSMALLOC"
 asan_cc="-fsanitize=address -fno-omit-frame-pointer"
 asan_ld="-fsanitize=address -static-libasan"
+# a fault that a test asks for (modules/ngx_cfm/Cargo.toml, "faults")
+export CFM_EDGE_RUST_FEATURES=faults
 %endif
 
 # --- LuaJIT2: a private shared library under %%{luajit_prefix}. Built first
@@ -384,9 +386,11 @@ if readelf -d "$bin" | grep -q 'libgcc_s'; then echo "libgcc_s linked (no -stati
 # ASan in, statically (no libasan to install), and nginx without its pool
 grep -q "nginx/%{nginx_version} (no pool)" version.txt
 nm -D "$bin" | grep -q ' __asan_init$'
+grep -qaF "a fault that was asked for" "$bin"
 if readelf -d "$bin" | grep -q 'libasan'; then echo "libasan linked dynamically" >&2; exit 1; fi
 %else
 if grep -q -- "no pool" version.txt || nm -D "$bin" | grep -q ' __asan_init$'; then echo "ASan or no-pool without --with asan" >&2; exit 1; fi
+if grep -qaF "a fault that was asked for" "$bin"; then echo "the tests' faults (cargo feature \"faults\") without --with asan" >&2; exit 1; fi
 %endif
 # Link hardening on every ELF the package ships (non-executable stack, full
 # RELRO, PIE), enforced; plus a report of the static OpenSSL's compile

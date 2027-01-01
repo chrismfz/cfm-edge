@@ -1106,13 +1106,26 @@ pub unsafe fn tell_first(r: *mut ngx_http_request_t, ev: *mut ngx_event_t, path:
         }
         ptr::write((*cleanup).data as *mut u64, id);
         (*cleanup).handler = Some(gone);
-        send(i, false);
+        let _ = send_tell(i, id);
         let over = worker().and_then(|w| w.asks[w.of(id)?].ask.as_ref()).is_none_or(|a| !matches!(a.state, State::Waiting));
         if over && (*ev).timer_set() != 0 {
             ngx_del_timer(ev);
         }
         Some((id, over))
     }
+}
+
+/// Sends what is only told. A fault in that is counted, and its place is given back where no connection has it, whose time would end it.
+fn send_tell(i: usize, id: u64) -> Result<(), ()> {
+    if catch_unwind(AssertUnwindSafe(|| send(i, false))).is_ok() {
+        return Ok(());
+    }
+    count(FAILED);
+    // SAFETY: the worker's own connections
+    if let Some(w) = worker().filter(|w| w.of(id).is_some() && !w.conns.iter().any(|c| unsafe { (**c).ask } == Some(i))) {
+        w.forget(i);
+    }
+    Err(())
 }
 
 fn there(id: u64) -> Option<usize> {
@@ -1208,7 +1221,10 @@ fn told(path: &[u8], body: &[u8], most: usize) -> bool {
         }
         let (target, tell) = (path.to_vec(), Some(body.to_vec()));
         let (i, id) = w.add(Ask { target, tell, marks: false, hash: [0; 16], since: ms(), waits: Waits::No, state: State::Waiting, token: 0, new_token: false });
-        send(i, false);
+        if send_tell(i, id).is_err() {
+            // (nobody was told that it was not told)
+            return there(id).map(|_| ());
+        }
         // it is over already: it never went out, and the caller tells it its way
         if there(id).is_none() {
             if let Some(s) = shared() {

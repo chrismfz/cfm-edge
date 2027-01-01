@@ -42,7 +42,7 @@
 //!
 //! 1, `key`, which is of the client `ip`, was not told in the last `secs` seconds (a day at the most), and is now; 0, it was. Less than 0: not known, as above.
 //! `forget`: an unblock; whatever the daemon was told of this client counts no more, and its next hit is told. An IPv6 client is its /64 here, for an unblock frees that. 1, the
-//! daemon had been told of it lately; 0, it had not. `pushed`: of how many clients it was told lately, 8,192 at the most.
+//! daemon had been told of it lately; 0, it had not. However many are forgiven, none gets an old window back (`cfm_waf::marks`); some others are told of once more. `pushed`: of how many clients it was told lately, 8,192 at the most.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
@@ -292,7 +292,7 @@ pub unsafe fn first(key: &[u8], ip: &[u8], secs: u32) -> c_int {
     let (rates, now) = unsafe { s.rates() };
     let who = client(ip);
     // a client that was forgiven since has other keys
-    let since = s.marks(FORGIVEN).get(&who).to_le_bytes();
+    let since = s.marks(FORGIVEN).since(&who).to_le_bytes();
     let Some(left) = rates.throttle(key, &since, 1, now, u64::from(secs) * 1000) else { return NO_ROOM };
     if left == 0 {
         s.marks(HEARD).change(&who, |until| until.max(second(now).saturating_add(secs)));
@@ -319,8 +319,7 @@ pub unsafe extern "C" fn cfm_waf_push_forget_v1(ip: *const u8, len: usize) -> c_
     }
     // SAFETY: as above
     let (who, (_, now)) = unsafe { (client(core::slice::from_raw_parts(ip, len)), s.rates()) };
-    let n = s.forgiven.fetch_add(1, Ordering::Relaxed) as u32 + 1;
-    s.marks(FORGIVEN).change(&who, |_| n);
+    s.marks(FORGIVEN).forgive(&who, || s.forgiven.fetch_add(1, Ordering::Relaxed) as u32 + 1);
     (s.marks(HEARD).change(&who, |_| 0) > second(now)).into()
 }
 
