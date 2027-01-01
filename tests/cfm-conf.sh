@@ -1499,9 +1499,9 @@ LIST
     if [ "${pg_all:-0}" -gt 0 ]; then
         check "pages by cfm-edge from the first step to the last: every answer is the one cfm.lua's site has ($pg_all requests, $(grep -c 'X-CFM-Action\|x-cfm-action' "$R/pg.nat" || true) with an action)" \
             bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 48 ] && grep -q "ANOTHER.*answer1$" "$1"' _ "$R/pg.lua" "$R/pg.nat"
-        diff "$R/pg.lua" "$R/pg.nat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
+        paste -d'\n' "$R/pg.lua" "$R/pg.nat" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        cfm-edge " substr($0, 1, 400) }'
         check "pages by cfm-edge: the log has the same of them ($(wc -l <"$R/pg.llua") lines)" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 47 ] && [ "$(grep -c "mwhy=\"uncacheable:" "$1")" -ge 7 ]' _ "$R/pg.llua" "$R/pg.lnat"
-        diff "$R/pg.llua" "$R/pg.lnat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
+        paste -d'\n' "$R/pg.llua" "$R/pg.lnat" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        cfm-edge " substr($0, 1, 400) }'
         check "pages by cfm-edge: it did them itself ($pg_page asked of the cache, $pg_left left)" test "$pg_page" -ge 15 -a "$pg_left" = 0
     elif grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then bad "pages by cfm-edge: not tried"; fi
     # (the sites of an address belong to different people: no connection serves two requests)
