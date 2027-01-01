@@ -180,7 +180,7 @@ strings by tag, in either phase. On the texts made of a query (`scan_query`,
 `cfm_waf/src/query.rs` (`cmd_param`, `cmd_payload_*`, `path_no_data_uri`, `php_code_args`,
 `debug_toggles`, `oast_host`, `lfi_abs`). Of the body it has the target `body` (as it was
 sent), the texts `scan_args_all`, `scan_body`, `scan_all`, `scan_post`, `scan_marks` and,
-without SQL's comments, `sql_query`, `sql_query_ws`, `sql_post`, `sql_post_ws`, and the
+without SQL's comments, `sql_query`, `sql_query_ws`, `sql_post`, `sql_post_ws`, `sql_fields`, and the
 checks of `cfm_waf/src/body.rs` and `shell.rs` (`string_tautology`, `number_tautology`,
 `union_operand`, `superglobal_key`, `b64_injection`, `xxe`, `java_text`, `java_body`,
 `lookup_strong`, `lookup_weak`, `lookup_header_strong`, `lookup_header_weak`,

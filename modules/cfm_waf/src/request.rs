@@ -26,7 +26,7 @@ use crate::{Body, BodyStatus, Hit, Request, RuleSet};
 /// The work one request may cost these rules, as [`crate::BUDGET`] counts it: the
 /// longest request CFM's edge takes (eight lines of 64 KB) fits, with CFM's rules
 /// (`tests/heads.rs`, `the_budget`).
-pub const BUDGET: usize = 21 << 20;
+pub const BUDGET: usize = 24 << 20;
 /// How many times a rule may panic in one worker: then it is asked no more there, for what it does to every
 /// visitor's request is worse than its loss. What all of them share is always asked again: without it there is no
 /// rule at all, and a sender who found such a request would switch the WAF off with three of them.
