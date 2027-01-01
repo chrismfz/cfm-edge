@@ -57,7 +57,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5739; // "CFMFLOW9"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5741; // "CFMFLOWA"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -180,11 +180,13 @@ pub fn held(what: &Option<cfm_flow::middle::Held>) {
 }
 
 /// The whole way (`get.rs`): to the site, to the challenge, refused; failed.
-const GET: [&str; 4] = ["get_site", "get_challenge", "get_refused", "get_failed"];
+const GET: [&str; 5] = ["get_site", "get_challenge", "get_refused", "get_failed", "get_page"];
 pub const GET_SITE: usize = 0;
 pub const GET_CHALLENGE: usize = 1;
 pub const GET_REFUSED: usize = 2;
 pub const GET_FAILED: usize = 3;
+/// of those to the site, how many asked the page cache
+pub const GET_PAGE: usize = 4;
 
 pub fn get(what: usize) {
     if let Some(n) = counts() {
@@ -242,7 +244,7 @@ pub enum Left {
     Body,
     /// a form that comes back from a challenge
     Form,
-    /// its site has pages in the Site Cache
+    /// its site has pages in the Site Cache, and the configuration not what their way here takes
     Pages,
     /// a host of cPanel's own services
     Panel,
@@ -493,10 +495,7 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
             }
             Verdict::Writes => {
                 let mut to = c.writes;
-                ngx_http_named_location(r, &mut to);
-                // (its own count of the request, which may be gone after this)
-                ngx_http_finalize_request(r, Status::NGX_DONE.into());
-                Status::NGX_DONE.into()
+                named(r, &mut to)
             }
             Verdict::Serve(version) => {
                 if let Some(v) = version {
@@ -523,6 +522,27 @@ pub unsafe fn end_phase(r: *mut ngx_http_request_t) -> ngx_int_t {
         (*r).phase_handler = here.next as ngx_int_t - 1;
     }
     Status::NGX_OK.into()
+}
+
+/// The request goes on in this named location, as by the Lua's `ngx.exec`.
+///
+/// # Safety
+/// As [`end_phase`]'s. The request may be gone after this: the handler does nothing more with it.
+pub unsafe fn go_on_in(r: *mut ngx_http_request_t, to: &'static str) -> ngx_int_t {
+    // SAFETY: as above; nginx only reads the name
+    unsafe { named(r, &mut ngx_str_t { len: to.len(), data: to.as_ptr() as *mut u8 }) }
+}
+
+/// # Safety
+/// As [`go_on_in`]'s.
+unsafe fn named(r: *mut ngx_http_request_t, to: &mut ngx_str_t) -> ngx_int_t {
+    // SAFETY: as above
+    unsafe {
+        ngx_http_named_location(r, to);
+        // (its own count of the request, which may be gone after this)
+        ngx_http_finalize_request(r, Status::NGX_DONE.into());
+    }
+    Status::NGX_DONE.into()
 }
 
 /// A refusal of this client only: no cache in between may keep it for others.

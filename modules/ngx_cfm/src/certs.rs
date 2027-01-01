@@ -191,6 +191,8 @@ pub struct MainConf {
     pub geo: crate::geo::Conf,
     pub tables: crate::watch::Conf,
     pub cache: crate::watch::Conf,
+    /// its remembered pages
+    pub cache_marks: *mut ngx_shm_zone_t,
     pub waf_excludes: crate::watch::Conf,
     pub http3: crate::watch::Conf,
     /// `cfm_node` (node.rs)
@@ -242,6 +244,7 @@ impl Default for MainConf {
             geo: Default::default(),
             tables: Default::default(),
             cache: Default::default(),
+            cache_marks: ptr::null_mut(),
             waf_excludes: Default::default(),
             http3: Default::default(),
             node: Default::default(),
