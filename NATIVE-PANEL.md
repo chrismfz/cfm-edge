@@ -171,6 +171,9 @@ Not chosen: a pump of our own in Rust (TLS to a server, which `ngx_cfm` does now
 11. **The request fits into the socket at once** (64 KB at the most; else 500): with `ignore_input` anything from cpsrvd begins the pump, a TLS session ticket too, and what is not sent by then never is.
 12. **No limit of nginx's on a length** (`client_max_body_size`): found while it was built, a 413 before a byte went out.
 
+**Open, to decide before a port is switched on:** nothing limits how many tunnels one address holds (the Lua does not either), and a byte either way keeps one alive, where the Lua timed each side by itself. A `limit_conn` for each client in
+that location would do, above what WHM opens side by side: a real transfer shows how many that is.
+
 ```nginx
 cfm_tunnel https://127.0.0.1:2087 [timeout=1h];      # location; http:// too; only an address of 127.0.0.0/8, whose certificate is not looked at
 ```
