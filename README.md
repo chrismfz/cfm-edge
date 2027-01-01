@@ -111,7 +111,7 @@ and verifies sources and drives those containers:
 - `rpm2cpio`, `cpio` and `dpkg-deb` for `make deb` (EL: `dnf install cpio
   dpkg`, dpkg from EPEL).
 - Optional: `ssh` + `rsync` and a key for repo.nixpal.com (`make sync`).
-- About 3 GB of disk for images and the build tree.
+- About 5 GB of disk for images and the build tree.
 
 On a new VM, `make doctor` checks all of this and names what is missing.
 
@@ -140,6 +140,17 @@ statically (gcc-toolset-13 on EL8), LuaJIT on the system malloc, and
 `ngx_cfm` too (`patches/ngx-rust/0001`). The Test::Nginx
 suite and `cfm-conf` run on it and fail on any ASan report. Its Release ends in `.asan`,
 `make sync` refuses it, and it never goes on a node.
+
+**The builder image.** Every build compiles everything from the sources, in a
+fresh container. What it builds *with* (gcc, clang, the headers, the Rust
+toolchain) is kept in an image of the build host,
+`localhost/cfm-edge-builder`, because installing it took longer than the
+compiling. It is made again by itself when the `BuildRequires`, the pinned
+Rust or the base image is another, and each week for EL's updates; the earlier
+weeks' images are removed. `make package EDGE_BUILDER=0` builds without it, as
+CI does. No compiled file is kept between builds, on purpose: the modules are
+packed with mtime 0, and cargo, which goes by mtimes, would take yesterday's
+`target/` for current and ship the old code without a word.
 
 Containers are `quay.io/almalinuxorg/almalinux:<8|9|10>` (Docker Hub
 rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
@@ -175,9 +186,10 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   cases run side by side, 4 per CPU (`TEST_NGINX_JOBS=`; 1 = one after the
   other), because nearly all of their time is waiting.
 
-`make test-all` runs smoke and cfm-conf on every image side by side
-(`tools/test-images.sh`, 2 per CPU, `TEST_IMAGES_JOBS=`), then Test::Nginx. A
-pass is one line per image; the whole logs are in `build/test-logs`.
+`make test-all` runs smoke, cfm-conf and panel-conf on every image, and
+Test::Nginx, side by side (`tools/test-images.sh`, 2 runs per CPU,
+`TEST_IMAGES_JOBS=`). A pass is one line per run; the whole logs are in
+`build/test-logs`.
 
 On every PR, CI runs lint, builds the rpm once on EL8, then runs smoke and
 cfm-conf on that same rpm on EL8, EL9 and EL10, the same two on its .deb on

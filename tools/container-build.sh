@@ -16,11 +16,19 @@
 # cfm-edge binary to run it): waf-verdict (the WAF says what it said), waf-speed (what the check costs) and
 # waf-corpus (what it catches of labelled requests: CORPORA= their directories, OUT_DIR= one for the answers).
 #
+# A build compiles everything from the sources, in a fresh container, each
+# time. What it builds WITH (the BuildRequires and the Rust toolchain: 2-3
+# minutes of dnf and xz) is kept in an image of this host, cfm-edge-builder,
+# made again when one of them, the base image or the week (for EL's updates)
+# is another. EDGE_BUILDER=0 installs it all into the container instead, as CI
+# does, whose machines keep no image.
+#
 # The package is installed once, in a container on the host's network. Each
 # test then runs in a fresh container of the result with no network but its
 # own loopback: the tests listen on fixed ports, so on the host's network two
-# runs at once would take each other's (tools/test-images.sh runs every image
-# side by side). The installed image is removed at the end.
+# runs at once would take each other's (smoke, cfm-conf and panel-conf run side
+# by side, and tools/test-images.sh runs every image so). The installed image
+# is removed at the end.
 #
 # The repo is mounted read-only and copied inside, so the build never leaves
 # root-owned files in the checkout. Needs docker (or podman: ENGINE=podman).
@@ -64,9 +72,11 @@ args+=(-e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}")
 # container that much (EDGE_NOFILE=1048576); a sandbox that caps it lower
 # refuses to even start the container, so it is opt-in.
 [ -n "${EDGE_NOFILE:-}" ] && args+=(--ulimit "nofile=${EDGE_NOFILE}:${EDGE_NOFILE}")
+ca=()
 if [ -n "${EDGE_CA:-}" ]; then
-    args+=(-e HTTPS_PROXY -e https_proxy -e EDGE_CA=1
-           -v "${EDGE_CA}:/etc/pki/ca-trust/source/anchors/edge-ca.crt:ro")
+    ca=(-e HTTPS_PROXY -e https_proxy -e EDGE_CA=1
+        -v "${EDGE_CA}:/etc/pki/ca-trust/source/anchors/edge-ca.crt:ro")
+    args+=("${ca[@]}")
 fi
 
 # shellcheck disable=SC2016  # expanded inside the container
@@ -81,16 +91,34 @@ if [ -n "${EDGE_CA:-}" ]; then
 fi
 '
 
+name="cfm-edge-test-$$-$RANDOM"
+installed=""
+logs=""
+# shellcheck disable=SC2329  # the trap calls it
+cleanup() {
+    local n
+    # shellcheck disable=SC2046  # one word per job
+    kill $(jobs -rp) 2>/dev/null || true
+    for n in "$name" "$name-smoke" "$name-cfm-conf" "$name-panel-conf"; do "$ENGINE" rm -f "$n" >/dev/null 2>&1 || true; done
+    [ -z "$installed" ] || "$ENGINE" rmi -f "$installed" >/dev/null 2>&1 || true
+    [ -z "$logs" ] || rm -rf "$logs"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+# In the background and waited for: a signal then ends this script at once,
+# and cleanup takes the container with it.
+run() { "$ENGINE" run --name "$name" "$@" & wait "$!"; }
+
 if [ "$MODE" = build ]; then
     mkdir -p "$OUT"
     # Never leave an older build next to this one: smoke installs every
     # cfm-edge-<v>-<r>.x86_64.rpm it finds here.
     rm -f "$OUT"/cfm-edge*.rpm
-    # shellcheck disable=SC2016
-    "$ENGINE" run --rm --network host "${args[@]}" -v "${OUT}:/out${Z:+:z}" "$IMAGE" bash -c "$prologue"'
+    # What the build needs, into the container.
+    # shellcheck disable=SC2016  # expanded inside the container
+    needs='
         dnf -q -y install rpm-build make gcc git gnupg2 findutils binutils which xz >/dev/null
-        cp -a /src /work && cd /work && rm -rf build dist
-        . ./versions.env
+        . /src/versions.env
         # BuildRequires straight from the spec, with the same defines make uses.
         # EL8 rpmspec has no --with: define the bcond macro itself.
         bconds=(); [ "$CFM_EDGE_ASAN" = 1 ] && bconds=(--define "_with_asan 1")
@@ -101,9 +129,55 @@ if [ "$MODE" = build ]; then
             --define "lua_resty_lrucache_version x" --define "lua_cjson_version x" \
             --define "lua_resty_string_version x" --define "lua_resty_http_version x" \
             --define "rust_version x" "${bconds[@]}" \
-            --define "edge_changelog_date $(LC_ALL=C date -u "+%a %b %d %Y")" packaging/rpm/cfm-edge.spec)
+            --define "edge_changelog_date $(LC_ALL=C date -u "+%a %b %d %Y")" /src/packaging/rpm/cfm-edge.spec)
         # shellcheck disable=SC2086
         dnf -q -y install $reqs >/dev/null
+    '
+    # shellcheck disable=SC2016
+    toolchain='
+        t="/src/SOURCES/rust-$RUST_VERSION-x86_64-unknown-linux-gnu.tar.xz"
+        echo "$RUST_SHA256  $t" | sha256sum -c --quiet
+        sh /src/packaging/rpm/install-rust.sh "$t" /opt/cfm-edge-rust
+        dnf -q clean all
+    '
+    in="$IMAGE"
+    first="$needs"
+    if [ "${EDGE_BUILDER:-1}" != 0 ]; then
+        "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1 || "$ENGINE" pull "$IMAGE"
+        # shellcheck source=/dev/null
+        . "$REPO_DIR/versions.env"
+        week="$(date -u +%Gw%V)"
+        # Everything the image is made from. A BuildRequires it lacked would
+        # stop rpmbuild, and another toolchain the spec: neither goes unseen.
+        base="$("$ENGINE" image inspect --format '{{.Id}}' "$IMAGE")"
+        key="$({
+            echo "$base $week ${CFM_EDGE_ASAN:-0} ${EDGE_CA:+ca} $RUST_SHA256"
+            echo "$prologue$needs$toolchain"
+            grep -E '^(BuildRequires:|%if|%else|%endif|%bcond)' "$REPO_DIR/packaging/rpm/cfm-edge.spec"
+            cat "$REPO_DIR/packaging/rpm/install-rust.sh"
+        } | sha256sum | cut -c1-16)"
+        in="localhost/cfm-edge-builder:el$EL-$week-$key"
+        if "$ENGINE" image inspect "$in" >/dev/null 2>&1; then
+            echo "==> builder image: $in"
+        else
+            echo "==> builder image: making $in (the next builds of this week use it)"
+            # Not args: what -e sets stays in the image (a BUILD_STAMP would
+            # be the next build's).
+            run --network host "${ca[@]}" -e "CFM_EDGE_ASAN=${CFM_EDGE_ASAN:-0}" \
+                -v "${REPO_DIR}:/src:ro${Z}" "$IMAGE" bash -c "$prologue$needs$toolchain"
+            "$ENGINE" commit "$name" "$in" >/dev/null
+            "$ENGINE" rm "$name" >/dev/null
+            # the earlier weeks'
+            for old in $("$ENGINE" images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost/cfm-edge-builder:el' || true); do
+                case "$old" in *"-$week-"*) ;; *) "$ENGINE" rmi "$old" >/dev/null 2>&1 || true ;; esac
+            done
+        fi
+        first='export RUST_PREBUILT=/opt/cfm-edge-rust'
+    fi
+
+    # shellcheck disable=SC2016
+    run --rm --network host "${args[@]}" -v "${OUT}:/out${Z:+:z}" "$in" bash -c "$prologue$first"'
+        cp -a /src /work && cd /work && rm -rf build dist
         make rpm
         cp -p dist/*.rpm /out/
         chown -R --reference=/src /out
@@ -162,30 +236,16 @@ dnf -q -y install --allowerasing curl procps-ng openssl binutils logrotate /pkgs
 '
 fi
 
-name="cfm-edge-test-$$-$RANDOM"
-installed=""
-# shellcheck disable=SC2329  # the trap calls it
-cleanup() {
-    "$ENGINE" rm -f "$name" >/dev/null 2>&1 || true
-    [ -z "$installed" ] || "$ENGINE" rmi -f "$installed" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-# In the background and waited for: a signal then ends this script at once,
-# and cleanup takes the container with it.
-run() { "$ENGINE" run --name "$name" "$@" & wait "$!"; }
 run --network host "${args[@]}" -e "EXTRA_PKGS=$extra" -v "${OUT}:/pkgs:ro${Z}" "$IMAGE" bash -c "$install"
 installed="$("$ENGINE" commit "$name")"
 "$ENGINE" rm "$name" >/dev/null
 
-rc=0
-for t in "$@"; do
-    own=(--rm --network none "${args[@]}")
+# one <test>: in a container of its own
+one() {
+    local rc=0 t="$1" own=(--rm --network none "${args[@]}") base n d dirs
     case "$t" in
     smoke)      run "${own[@]}" -e "CFM_EDGE_PKG=$PKG" "$installed" bash /src/tests/smoke.sh || rc=1 ;;
-    cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1
-                # cPanel's ports, whose listeners need the real ones: a container of its own
-                run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/panel-conf.sh /cfm || rc=1 ;;
+    cfm-conf)   run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/cfm-conf.sh /cfm || rc=1 ;;
     panel-conf) run "${own[@]}" -v "${CFM_DIR}:/cfm:ro${Z}" "$installed" bash /src/tests/panel-conf.sh /cfm || rc=1 ;;
     waf-*)      base=()
                 [ -z "${BASE_DIR:-}" ] || base=(-v "${BASE_DIR}:/base:ro${Z}")
@@ -211,5 +271,34 @@ for t in "$@"; do
                     bash /src/tools/flow-bench.sh /cfm ${BASE_DIR:+/base} || rc=1 ;;
     test-nginx) run "${own[@]}" "$installed" bash /src/tests/test-nginx.sh || rc=1 ;;
     esac
+    return "$rc"
+}
+
+# smoke, cfm-conf and panel-conf side by side: nearly all of their time is
+# waiting. The rest after them, one by one: a measurement wants the machine.
+side=()
+alone=()
+for t in "$@"; do
+    case "$t" in
+    cfm-conf) side+=(cfm-conf panel-conf) ;;   # cPanel's ports: a container of its own
+    smoke|panel-conf) side+=("$t") ;;
+    *) alone+=("$t") ;;
+    esac
 done
+rc=0
+if [ "${#side[@]}" -gt 1 ]; then
+    logs="$(mktemp -d)"
+    pids=()
+    for i in "${!side[@]}"; do
+        ( name="$name-${side[$i]}"; one "${side[$i]}" ) >"$logs/$i" 2>&1 &
+        pids+=("$!")
+    done
+    for i in "${!side[@]}"; do
+        wait "${pids[$i]}" || rc=1
+        cat "$logs/$i"
+    done
+else
+    alone=(${side[@]+"${side[@]}"} ${alone[@]+"${alone[@]}"})
+fi
+for t in ${alone[@]+"${alone[@]}"}; do one "$t" || rc=1; done
 exit "$rc"

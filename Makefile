@@ -9,11 +9,13 @@
 #   make help         every target, one line each
 #   make doctor       does this host have what a build needs?
 #   make package      THE shipped rpm: built in AlmaLinux 8 -> dist/el8/
+#                     (always from the sources; what it builds WITH is kept in
+#                     an image, made again each week. EDGE_BUILDER=0: no image)
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
-#                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, then
-#                     the Test::Nginx suite (tests/t) on Debian 13; the
-#                     images side by side, their logs in build/test-logs
+#                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, and
+#                     the Test::Nginx suite (tests/t) on Debian 13; all
+#                     side by side, their logs in build/test-logs
 #   make sync         upload that rpm to repo.nixpal.com (only if test-all passed)
 #
 #   make check        report which pins are behind upstream (changes nothing)
@@ -96,12 +98,21 @@ export ENGINE
 ifneq ($(filter-out 1,$(CFM_EDGE_RUST)),)
 $(error CFM_EDGE_RUST=$(CFM_EDGE_RUST): ngx_cfm is in every build now, there is no build without it)
 endif
+# tools/container-build.sh: 0 = no builder image, everything a build needs is
+# installed for that one build.
+EDGE_BUILDER ?= 1
+export EDGE_BUILDER
 # AddressSanitizer + no pool (off unless CFM_EDGE_ASAN=1): the container build
 # and tests/test-nginx.sh read it from the environment too.
 CFM_EDGE_ASAN ?= 0
 export CFM_EDGE_ASAN
 ifeq ($(CFM_EDGE_ASAN),1)
 RPM_WITH += --define "_with_asan 1"
+endif
+# Where packaging/rpm/install-rust.sh has already put the pinned toolchain
+# (tools/container-build.sh's builder image); unset, the spec unpacks it.
+ifneq ($(RUST_PREBUILT),)
+RPM_WITH += --define "rust_prebuilt $(RUST_PREBUILT)"
 endif
 # SOURCE_DATE_EPOCH clamps file mtimes on EL10; use the build time, not a
 # changelog date (the lesson CFM's own spec learnt).
@@ -148,7 +159,7 @@ sources: ## Fetch + verify every pinned input into SOURCES/ (sha256, PGP, git pi
 stage: sources ## Lay out an rpmbuild tree in build/ (used by rpm / srpm)
 	rm -rf $(TOPDIR) && mkdir -p $(TOPDIR)/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 	cp -p SOURCES/*.tar.gz $(TOPDIR)/SOURCES/
-	cp -p packaging/rpm/cfm-edge.service packaging/rpm/cfm-edge.logrotate packaging/rpm/nginx.conf packaging/rpm/cfm-edge-upgrade-restart.sh packaging/rpm/elf-hardening-check.sh packaging/rpm/cfm-edge.tmpfiles $(TOPDIR)/SOURCES/
+	cp -p packaging/rpm/cfm-edge.service packaging/rpm/cfm-edge.logrotate packaging/rpm/nginx.conf packaging/rpm/cfm-edge-upgrade-restart.sh packaging/rpm/elf-hardening-check.sh packaging/rpm/cfm-edge.tmpfiles packaging/rpm/install-rust.sh $(TOPDIR)/SOURCES/
 	for p in patches/*/*.patch; do cp -p "$$p" "$(TOPDIR)/SOURCES/$$(basename $$(dirname $$p))-$$(basename $$p)"; done
 	cp -p packaging/rpm/cfm-edge.spec $(TOPDIR)/SPECS/
 	@# The Rust module: the toolchain, the vendored crates, and modules/ as
@@ -185,10 +196,9 @@ deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 22.04+) -> dist/
 test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04, + Test::Nginx (stamps .tested)
 	rm -f $(PKG_DIR)/.tested $(DEB_DIR)/.tested
 	tools/build-deb.sh
-	@# Side by side, TEST_IMAGES_JOBS= at a time (default 2 per CPU).
-	tools/test-images.sh $(EL_IMAGES:%=8=%) $(DEB_IMAGES:%=deb=%)
-	@# Test::Nginx (tests/t): once, on TEST_NGINX_IMAGE.
-	IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb test-nginx
+	@# Side by side, TEST_IMAGES_JOBS= at a time (default 2 per CPU);
+	@# Test::Nginx (tests/t) once, on TEST_NGINX_IMAGE.
+	tools/test-images.sh $(EL_IMAGES:%=8=%) $(DEB_IMAGES:%=deb=%) test-nginx=$(TEST_NGINX_IMAGE)
 	@# Stamp exactly the bytes that passed: sync refuses anything else.
 	cd $(PKG_DIR) && sha256sum cfm-edge-[0-9]*.x86_64.rpm > .tested
 	cd $(DEB_DIR) && sha256sum cfm-edge_*_amd64.deb > .tested
@@ -315,7 +325,7 @@ waf-corpus: ## BlazeHTTP's and GoTestWAF's labelled requests against CFM's WAF o
 	corpora="$$(tools/waf-corpora.sh $(CORPUS))" && \
 	  CORPORA="$$corpora" IMAGE=$(TEST_NGINX_IMAGE) tools/container-build.sh deb waf-corpus
 
-lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, waf-tolerance and check-deps tests
+lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, waf-tolerance, container-build and check-deps tests
 	for f in tools/*.sh tests/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm; do bash -n "$$f"; done
 	shellcheck -S warning tools/*.sh tests/*.sh packaging/rpm/*.sh packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
 	python3 -m py_compile tools/*.py
@@ -323,6 +333,7 @@ lint: ## bash -n + shellcheck + py_compile + the upgrade-restart, config-files, 
 	bash tests/upgrade-restart_test.sh
 	bash tests/config-files_test.sh
 	bash tests/waf-tolerance_test.sh
+	bash tests/container-build_test.sh
 	python3 tests/check-deps_test.py
 
 test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cfm_waf against CFM's Lua too, cfm_fp against the Lua it replaced), with the host's cargo, php and luajit (CFM_DIR=../cfm)
