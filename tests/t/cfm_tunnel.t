@@ -97,7 +97,7 @@ our $TO = q{
     location = /ask { default_type text/plain; content_by_lua_block {
         local a = ngx.req.get_uri_args()
         local s = ngx.socket.tcp() s:settimeouts(1000, 1000, 8000)
-        assert(s:connect("127.0.0.1", tonumber(a.to or ngx.var.server_port)))
+        assert(s:connect("127.0.0.1", tonumber(a.narrow and $TEST_NGINX_RAND_PORT_4 or ngx.var.server_port)))
         local t = ngx.now()
         s:send(a.head .. "\r\n\r\n" .. (a.with or ""))
         if a.drip then for i = 1, 6 do ngx.sleep(0.4) s:send(".") end end
@@ -381,7 +381,7 @@ bytes is too long
 --- http_config eval: $::SERVER . $::NARROW
 --- config eval: $::TO
 --- request
-GET /ask?to=$TEST_NGINX_RAND_PORT_4&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?narrow=1&writes=3&head=GET%20/p/?how=tail%26n=200000%20HTTP/1.0%0d%0aHost:%20a
 --- response_body_like eval: qr/\AT{200000}\nerr none/
 --- timeout: 10
 --- error_log
@@ -393,7 +393,7 @@ GET /ask?to=$TEST_NGINX_RAND_PORT_4&writes=3&head=GET%20/p/?how=tail%26n=200000%
 --- http_config eval: $::SERVER . $::NARROW
 --- config eval: $::TO
 --- request
-GET /ask?to=$TEST_NGINX_RAND_PORT_4&writes=16&takes=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
+GET /ask?narrow=1&writes=16&takes=1&head=GET%20/p/?how=tail%26n=400000%20HTTP/1.0%0d%0aHost:%20a
 --- timeout: 12
 --- response_body
 took nothing
