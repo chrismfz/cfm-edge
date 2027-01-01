@@ -876,6 +876,7 @@ that finds no room of its own is looked for less exactly, and rules ran that had
 
 A longer look at each text costs the multipart requests something (up to 20 µs on the small one, a tenth on five photos; +9 and +8 % in a second run), and no list there is told apart
 better for it.
+
 ## 2027-01-01: a page of the Site Cache by cfm-edge from the first step to the last
 
 **What:** `ONLY=page MIDDLE=on make bench-flow`, the first with the second dose of step 5.4 (`NATIVE-FLOW.md`), the other CFM's main with `cfm.lua`, both on the same cfm-edge. CPU of the worker, and the

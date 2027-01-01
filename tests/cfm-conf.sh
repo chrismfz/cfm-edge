@@ -1263,6 +1263,9 @@ http {
         location /who { return 200 "\$server_port:\$connection:\$connection_requests \$host\n"; }
         location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
+        location /missing { return 404; }
+        location /ill { return 503; }
+        location /longname { add_header Set-Cookie "a_session_by_a_name_that_is_cut_short=1; path=/"; return 200 "\$request_id\n"; }
         # answers a WebSocket handshake it can read, then says one thing through the tunnel
         location /ws { content_by_lua_block {
             if ngx.var.http_upgrade ~= "websocket" or ngx.var.http_connection ~= "upgrade" then
@@ -1376,6 +1379,8 @@ EOF
             tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"; wx_put 12 "end 0"
             pg_rows="$(printf 'h %s 1758585600100 1 60 0\n' lua.example.com nat.example.com; printf 'h %s 1758585600101 1 3600 0\nm 1\n' luatry.example.com nattry.example.com; echo 'end 4')"; pg_about="9 $(date +%s)"
             printf 'CFMCACHE1 %s %s\n%s\n' "$pg_about" "$(printf '%s\n%s\n' "$pg_about" "$pg_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$pg_rows" >"$R/lib/site-cache.new"; chmod 0644 "$R/lib/site-cache.new"; mv "$R/lib/site-cache.new" "$R/lib/site-cache.policy"
+            # cfm.lua's own way to remember what cannot be stored, its dict: else both sites ask cfm-edge, and a wrong answer is wrong for both
+            cp -p "$R/lib/lua/cfm_cache.lua" "$R/cfm_cache.before"; sed -i 's/cfm_cache_marked_v1/cfm_cache_not_there_v1/g' "$R/lib/lua/cfm_cache.lua"
             "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 2.5
             pg_ask() { # host, client, scheme:port, path, more: status and headers, then the answer
                 curl -sk -i --max-time 5 --interface 127.0.0.77 --resolve "$1:9080:127.0.0.1" --resolve "$1:9043:127.0.0.1" -H "CF-Connecting-IP: $2" -H 'Accept-Encoding: gzip' "${@:5}" "${3%:*}://$1:${3#*:}$4" | tr -d '\r' \
@@ -1419,6 +1424,12 @@ EOF
 96 - /own
 96 - /own
 98 - /own
+96 - /missing
+98 - /missing
+96 - /ill
+98 - /ill
+96 - /longname
+98 - /longname
 96 - /private
 96 - /private
 96 - /page Cookie: wordpress_logged_in_x=1
@@ -1451,7 +1462,7 @@ LIST
             pg_log() { tail -n "+$((pg_lines + 1))" "$R/logs/access.log" | grep -aE " host=$1(try)?\.example\.com " | grep -oaE ' (method|uri|status|up|pass|mwhy|ucache|sch|xfp_out)=("[^"]*"|[^ ]*)' | paste -sd' ' | sed 's/  method=/\n method=/g'; }
             pg_log lua >"$R/pg.llua"; pg_log nat >"$R/pg.lnat"
             pg_all="$(wc -l <"$R/pg.lua")"; pg_page="$(($(pg_n get_page) - ${pg_page0:-0}))"; pg_left="$(($(pg_n left_pages) - ${pg_left0:-0}))"
-            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf" -s stop 2>/dev/null || true; rm -f "$pg_live"
+            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf" -s stop 2>/dev/null || true; rm -f "$pg_live"; mv "$R/cfm_cache.before" "$R/lib/lua/cfm_cache.lua"
             rm -f "$R/conf/cfm-middle.conf" "$R/conf/cfm-flow.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy"
         fi
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
@@ -1481,11 +1492,15 @@ LIST
     fi
     check "site cache: nor for a visitor who is logged in, or has a password" test "$sc_in/$sc_auth" = site/site
     check "site cache: a static file does" test "$sc_css" = copy
+    pg_says="$(grep -o '"cache_pages":{[^}]*}' <<<"$sc_st" || true)"; pg_lua="$R/lib/lua/cfm_cache.lua"
+    pg_tiers="$(grep '^local MICRO_BUCKETS *=' "$pg_lua" | sed 's/--.*//' | grep -oE '[0-9]+' | paste -sd, || true)"; pg_mark="$(sed -n 's/^local MICRO_KEY_MARK = "\([^"]*\)".*/\1/p' "$pg_lua")"
+    check "pages by cfm-edge: the locations and the key are those of CFM's Lua (${pg_says:-nothing said}; $pg_tiers, $pg_mark)" \
+        bash -c '[ -n "$2" ] && [ -n "$3" ] && grep -qF "\"tiers\":[$2]" <<<"$1" && grep -qF "\"key_mark\":\"$3\"" <<<"$1" && grep -q "\"ready\":true" <<<"$1"' _ "$pg_says" "$pg_tiers" "$pg_mark"
     if [ "${pg_all:-0}" -gt 0 ]; then
         check "pages by cfm-edge from the first step to the last: every answer is the one cfm.lua's site has ($pg_all requests, $(grep -c 'X-CFM-Action\|x-cfm-action' "$R/pg.nat" || true) with an action)" \
-            bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 42 ] && grep -q "ANOTHER.*answer1$" "$1"' _ "$R/pg.lua" "$R/pg.nat"
+            bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 48 ] && grep -q "ANOTHER.*answer1$" "$1"' _ "$R/pg.lua" "$R/pg.nat"
         diff "$R/pg.lua" "$R/pg.nat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
-        check "pages by cfm-edge: the log has the same of them ($(wc -l <"$R/pg.llua") lines)" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 41 ]' _ "$R/pg.llua" "$R/pg.lnat"
+        check "pages by cfm-edge: the log has the same of them ($(wc -l <"$R/pg.llua") lines)" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 47 ] && [ "$(grep -c "mwhy=\"uncacheable:" "$1")" -ge 7 ]' _ "$R/pg.llua" "$R/pg.lnat"
         diff "$R/pg.llua" "$R/pg.lnat" | cut -c1-400 | head -20 | sed 's/^/        /' || true
         check "pages by cfm-edge: it did them itself ($pg_page asked of the cache, $pg_left left)" test "$pg_page" -ge 15 -a "$pg_left" = 0
     elif grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then bad "pages by cfm-edge: not tried"; fi

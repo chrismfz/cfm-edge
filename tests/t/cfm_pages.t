@@ -5,18 +5,22 @@
 #   2     after a wait for the daemon, and a refusal by it: no copy is given;
 #   3     a cleared client gets its own new cookie, with a copy too, and no copy has one;
 #   4     a hit of the WAF (one that is only logged too), a form that comes back: cfm.lua's;
-#   5     an answer that sends the request on inside (X-Accel-Redirect) is not stored as another page;
+#   5     a request that nginx sent on inside (X-Accel-Redirect, a rewrite, an error_page) is not stored as another page;
 #   6     many at once, on kept connections, every one answered and none left open;
 #   7     who asked is gone: in the wait, and while the site answers;
-#   8     a configuration without the page cache's variables: cfm.lua's;
-#   9     MICRO_CACHE_ENFORCE = 0.
+#   8     a configuration without the page cache's variables, or with other locations: cfm.lua's;
+#   9     MICRO_CACHE_ENFORCE = 0;
+#   10    what one worker remembers the other knows; 11, and a reload does not forget;
+#   12    a page that had a copy: a 5xx is not remembered, a 404 is; a site in trouble only for 5 s;
+#   13    an old copy at once, and the new one fetched behind it;
+#   14    without the cookies' guard a cleared client passes the cache by.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 master_on();
-workers(1);
+workers(2);
 worker_connections(4096);
 no_shuffle();
 no_root_location();
@@ -32,7 +36,7 @@ our @SWITCHES = ("s cookie_refresh 1", "s cookie_life 3600", "s cadence 0", "s p
 sub node { my @l = (@main::SWITCHES, @_); file("CFMNODE1", join("", map { "$_\n" } @l) . "end " . @l . "\n") }
 our $RULES = '{"version": 1, "window": 32768, "rules": [{"id": 301, "tag": "T301", "mode": "logonly", "tags": ["WAF_SQLI"], "cfm": {"pos": 60}, "phase": "request", '
     . '"where": [{"t": "query"}], "match": [{"op": "pm", "v": ["union"]}]}]}';
-our $SITES = "h a.test 11 1 60 0\nh slow.test 12 1 60 0\nh block.test 13 1 60 0\nh trial.test 14 1 3600 0\nm 1\nh long.test 15 1 3600 0\no 30\nend 5\n";
+our $SITES = "h a.test 11 1 60 0\nh slow.test 12 1 60 0\nh block.test 13 1 60 0\nh trial.test 14 1 3600 0\nm 1\nh long.test 15 1 3600 0\no 30\nh old.test 16 1 5 0\no 30\nend 6\n";
 our ($CRT, $KEY) = do { my $d = `mktemp -d`; chomp $d;
     system("openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=a.test -keyout $d/k -out $d/c >/dev/null 2>&1") == 0 or die "no certificate";
     my @f = map { local (@ARGV, $/) = ("$d/$_"); <> } "c", "k"; system("rm", "-rf", $d); @f };
@@ -44,7 +48,7 @@ our $MICRO = join "", map { qq{
         set \$cfm_upstream cfm_apache_micro; set \$tier $_;
         proxy_pass http://127.0.0.1:\$TEST_NGINX_RAND_PORT_2; proxy_http_version 1.1; proxy_set_header Connection ""; proxy_set_header Host \$host;
         proxy_cache pages; proxy_cache_bypass \$cfm_cache_skip; proxy_no_cache \$cfm_cache_skip \$cfm_sc_unsafe; proxy_ignore_headers Set-Cookie;
-        proxy_cache_valid 200 5s; proxy_cache_key "g\$cfm_cache_gen|\$host\$request_uri"; proxy_cache_lock on; } } } 60, 300, 3600, 86400;
+        proxy_cache_valid 200 2s; proxy_cache_use_stale updating; proxy_cache_key "g\$cfm_cache_gen|\$host\$request_uri"; proxy_cache_lock on; } } } 60, 300, 3600, 86400;
 our $VARS = q{
     set $cfm_upstream "cfm_apache"; set $cfm_pass "-"; set $cfm_lua_ms "-"; set $cfm_micro_why "-"; set $cfm_flow ""; set $cfm_origin_conf "1"; set $cfm_middle "";
     set $cfm_cache_skip "1"; set $cfm_cache_gen "0"; set $cfm_force_challenge ""; set $cfm_body_buffered "1"; set $cfm_edge_sc ""; set $cf_xfp $scheme; set $tier "-";
@@ -71,7 +75,7 @@ our $HTTP = q{
             void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget); int cfm_native_status_v1(unsigned char *out, size_t cap);
             typedef struct { int64_t version; int64_t ttl; uint32_t tracking; uint32_t site; uint32_t why_len; unsigned char why[144]; uint32_t old; } cfm_cache_v1_t;
             int cfm_cache_answer_v1(void *r, int64_t version, const unsigned char *edge, size_t edge_len, int strip, cfm_cache_v1_t *out);
-            int cfm_cache_marked_v1(void *r, unsigned char *out, size_t cap);
+            int cfm_cache_keep_v1(void *r, int64_t secs); int cfm_cache_old_v1(void *r, int64_t secs); int kill(int pid, int sig);
             int cfm_clear_mint_v1(const unsigned char *ip, size_t ip_len, const unsigned char *host, size_t host_len, const unsigned char *scope, size_t scope_len,
                 const unsigned char *secret, size_t secret_len, int64_t exp, unsigned char *out, size_t cap);
         ]]
@@ -81,7 +85,10 @@ our $HTTP = q{
             if v.cfm_upstream ~= "cfm_apache_micro" then return end
             v.cfm_sc_unsafe = "1"
             local edge = v.cfm_edge_sc
-            if ffi.C.cfm_cache_answer_v1(base.get_request(), tonumber(v.cfm_cache_gen:match("^t2(%d+)$")) or 0, edge, #edge, 1, o) >= 0 and o.site == 0 then v.cfm_sc_unsafe = "" end
+            local rc = ffi.C.cfm_cache_answer_v1(base.get_request(), tonumber(v.cfm_cache_gen:match("^t2(%d+)$")) or 0, edge, #edge, 1, o)
+            if rc >= 0 and o.site == 0 then v.cfm_sc_unsafe = "" end
+            -- (the others' copies are good for the location's 2 s)
+            if rc == 1 and v.host == "old.test" then ffi.C.cfm_cache_keep_v1(base.get_request(), o.ttl) ffi.C.cfm_cache_old_v1(base.get_request(), o.old) end
         end
         -- a request over TLS: status, body, what the headers say
         function ask(host, path, more, keep)
@@ -94,6 +101,11 @@ our $HTTP = q{
             local h, b = (assert(s:receive("*a"))):match("^(.-\r\n)\r\n(.*)$")
             s:close()
             return b:gsub("\n", ""), h:match("X%-Says: ([^\r]*)") or h:match("^HTTP/%S+ (%d+)"), h
+        end
+        -- what became of it in the cache, and what it says
+        function how(host, path)
+            local body, says, h = ask(host, path)
+            return (h:match("X%-Cache: ([^\r]*)") or "-") .. " " .. says, body, h:match("X%-Pid: (%d+)")
         end
         function two(host, path, more)
             local a, x = ask(host, path, more) local b, y = ask(host, path, more)
@@ -123,7 +135,8 @@ our $HTTP = q{
     # the site: every answer another one
     server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2; location / { content_by_lua_block {
         local u, d = ngx.var.uri, ngx.shared.seen
-        if u == "/own" then ngx.header["Set-Cookie"] = "PHPSESSID=1" elseif u == "/ad" then ngx.header["Set-Cookie"] = "_ga=1" elseif u == "/gone" then ngx.status = 404
+        if u == "/flip" and d:incr("flip" .. ngx.var.arg_s, 1, 0) > 1 then ngx.status = tonumber(ngx.var.arg_s)
+        elseif u:find("^/own") then ngx.header["Set-Cookie"] = "PHPSESSID=1" elseif u == "/ad" then ngx.header["Set-Cookie"] = "_ga=1" elseif u == "/gone" then ngx.status = 404
         elseif u == "/ill" then ngx.status = 503 elseif u == "/sent" then ngx.header["X-Accel-Redirect"] = "/other" elseif u == "/late" then ngx.sleep(0.3) end
         ngx.say(u, " ", d:incr("site", 1, 0))
     } } }
@@ -138,6 +151,9 @@ our $TLS = q~
         access_by_lua_block { ngx.header["X-Lua"] = "ran" }
         header_filter_by_lua_block { filter() }
         add_header X-Says "$cfm_upstream $tier $cfm_cache_gen $cfm_micro_why $sent_http_x_lua$sent_http_x_cfm_action" always;
+        add_header X-Cache "$upstream_cache_status" always; add_header X-Pid "$pid" always;
+        location /moved/ { rewrite ^/moved(/.*)$ $1 last; }
+        location = /denied { error_page 403 = /instead; return 403; }
         location / { set $cfm_micro_conf "1"; proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2; proxy_set_header Host $host; }
         location /app/ { proxy_pass http://127.0.0.1:$TEST_NGINX_RAND_PORT_2; proxy_set_header Host $host; }
 ~ . $MICRO . "}";
@@ -251,11 +267,15 @@ left_form=2 left_hit=2
 === TEST 5: sent on inside
 --- config eval
 main::t(q{
-    two("a.test", "/sent") two("a.test", "/other")
+    two("a.test", "/sent") two("a.test", "/other") two("a.test", "/moved/page") two("a.test", "/denied") two("a.test", "/page") two("a.test", "/instead")
 })
 --- response_body
 /sent site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
 /other copy [cfm_apache_micro 60 t211 - allow] [cfm_apache_micro 60 t211 - allow]
+/moved/page site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
+/denied site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
+/page copy [cfm_apache_micro 60 t211 - allow] [cfm_apache_micro 60 t211 - allow]
+/instead copy [cfm_apache_micro 60 t211 - allow] [cfm_apache_micro 60 t211 - allow]
 --- no_error_log
 [error]
 
@@ -346,5 +366,132 @@ main::t(q{ two("a.test", "/page") two("a.test", "/in", { "Cookie: PHPSESSID=1\r\
 /in site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
 /ws site [cfm_apache - 0 websocket allow] [cfm_apache - 0 websocket allow]
 get_site=6
+--- no_error_log
+[error]
+
+
+
+=== TEST 10: what one worker remembers the other knows
+--- config eval
+main::t(q{
+    ask("a.test", "/own/m")
+    local pids, workers, known, other = {}, 0, 0, 0
+    for _ = 1, 60 do
+        local s = {}
+        for i = 1, 20 do s[i] = ask("a.test", "/own/m", nil, true) end
+        for i = 1, 20 do
+            local a = assert(s[i]:receive("*a"))
+            s[i]:close()
+            local pid = a:match("X%-Pid: (%d+)")
+            if not pids[pid] then pids[pid], workers = true, workers + 1 end
+            if a:find("uncacheable:setcookie:PHPSESSID", 1, true) then known = known + 1 else other = other + 1 end
+        end
+        if workers > 1 then break end
+    end
+    ngx.say(workers, " workers, ", known > 0 and "known" or "not known", ", ", other, " not")
+})
+--- response_body
+2 workers, known, 0 not
+--- no_error_log
+[error]
+
+
+
+=== TEST 11: a reload does not forget
+--- config eval
+main::t(q{
+    local _, _, before = how("a.test", "/own")
+    local f = assert(io.open(ngx.config.prefix() .. "logs/nginx.pid"))
+    local master = tonumber(f:read("*l"))
+    f:close()
+    local old = {}
+    for _ = 1, 40 do local _, _, pid = how("a.test", "/app/x") old[pid] = true end
+    assert(ffi.C.kill(master, 1) == 0)
+    local says, pid
+    for _ = 1, 100 do
+        ngx.sleep(0.05)
+        says, _, pid = how("a.test", "/own")
+        if not old[pid] then break end
+    end
+    ngx.say(old[pid] and "the old worker" or "a new worker", ": ", says)
+})
+--- response_body
+a new worker: - cfm_apache - 0 uncacheable:setcookie:PHPSESSID allow
+--- no_error_log
+[error]
+
+
+
+=== TEST 12: a page that had a copy, and a site in trouble
+--- config eval
+main::t(q{
+    for _, s in ipairs { "503", "404" } do
+        local a = how("a.test", "/flip?s=" .. s)
+        ngx.sleep(2.3)
+        ngx.say(s, " [", a, "] [", (how("a.test", "/flip?s=" .. s)), "] [", (how("a.test", "/flip?s=" .. s)), "]")
+    end
+    how("a.test", "/ill") how("a.test", "/gone")
+    ngx.say((how("a.test", "/ill")), ", ", (how("a.test", "/gone")))
+    ngx.sleep(5.3)
+    ngx.say((how("a.test", "/ill")), ", ", (how("a.test", "/gone")))
+})
+--- response_body
+503 [MISS cfm_apache_micro 60 t211 - allow] [EXPIRED cfm_apache_micro 60 t211 - allow] [EXPIRED cfm_apache_micro 60 t211 - allow]
+404 [MISS cfm_apache_micro 60 t211 - allow] [EXPIRED cfm_apache_micro 60 t211 - allow] [- cfm_apache - 0 uncacheable:status:404 allow]
+- cfm_apache - 0 uncacheable:status:503 allow, - cfm_apache - 0 uncacheable:status:404 allow
+MISS cfm_apache_micro 60 t211 - allow, - cfm_apache - 0 uncacheable:status:404 allow
+--- no_error_log
+[error]
+
+
+
+=== TEST 13: an old copy, and the new one behind it
+--- config eval
+main::t(q{
+    local a, first = how("old.test", "/page")
+    ngx.sleep(6.2)
+    local b, old = how("old.test", "/page")
+    ngx.sleep(0.2)
+    local c, new = how("old.test", "/page")
+    ngx.say(a) ngx.say(b, " ", old == first and "the same" or "another") ngx.say(c, " ", new ~= first and "a new one" or "the same")
+    ngx.say(left())
+})
+--- response_body
+MISS cfm_apache_micro 60 t216 - allow
+STALE cfm_apache_micro 60 t216 - allow the same
+HIT cfm_apache_micro 60 t216 - allow a new one
+0 left
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: without the cookies' guard
+--- tls eval
+$main::TLS =~ s/cfm_clear_guard on;//r
+--- config eval
+main::t(q{
+    local key, b = "0123456789abcdef0123456789abcdef", ffi.new("unsigned char[4096]")
+    local ip = "203.0.113.9"
+    local n = ffi.C.cfm_clear_mint_v1(ip, #ip, "a.test", 6, "web", 3, key, #key, ngx.time() + 60, b, 4096)
+    two("a.test", "/page", { "Cookie: cfm_clearance=" .. ffi.string(b, n) .. "\r\n" }) two("a.test", "/page")
+})
+--- response_body
+/page site [cfm_apache - 0 clearance allow_cookie] [cfm_apache - 0 clearance allow_cookie]
+/page copy [cfm_apache_micro 60 t211 - allow] [cfm_apache_micro 60 t211 - allow]
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: other locations in the configuration
+--- tls eval
+$main::TLS =~ s/set \$cfm_micro_max "86400";/set \$cfm_micro_max "3600";/r
+--- config eval
+main::t(q{ two("a.test", "/page") two("a.test", "/app/x") ngx.say(flow()) })
+--- response_body
+/page site [cfm_apache - 0 - ran] [cfm_apache - 0 - ran]
+/app/x site [cfm_apache - 0 - allow] [cfm_apache - 0 - allow]
+get_site=2 left_pages=2
 --- no_error_log
 [error]

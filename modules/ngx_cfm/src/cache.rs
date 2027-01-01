@@ -66,13 +66,14 @@ use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, Ordering};
+use std::hash::{BuildHasher, RandomState};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cfm_cache::{marks, Answer, CREDENTIAL, Done, FRAGMENT, Line, Policies, Policy, Request, Why, Wrote, lifetime};
 use ngx::ffi::{
     NGX_HTTP_CACHE_EXPIRED, NGX_HTTP_CACHE_HIT, NGX_HTTP_CACHE_MISS, NGX_HTTP_CACHE_REVALIDATED, NGX_HTTP_CACHE_STALE,
     NGX_HTTP_CACHE_UPDATING, NGX_HTTP_GET, NGX_HTTP_HEAD, ngx_command_t, ngx_conf_t, ngx_cycle_t,
-    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_cleanup_t, ngx_str_t, ngx_array_push, ngx_http_handler_pt, ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_variable_t, ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time,
+    ngx_http_cache_t, ngx_http_request_t, ngx_http_upstream_state_t, ngx_http_variable_value_t, ngx_int_t, ngx_list_part_t, ngx_pnalloc, ngx_pool_cleanup_add, ngx_pool_cleanup_t, ngx_str_t, ngx_array_push, ngx_http_handler_pt, ngx_http_phases_NGX_HTTP_LOG_PHASE, ngx_http_variable_t, ngx_shared_memory_add, ngx_shm_zone_t, ngx_slab_calloc, ngx_slab_pool_t, ngx_shmtx_lock, ngx_shmtx_unlock, ngx_table_elt_t, ngx_time, ngx_uint_t,
 };
 use ngx::core::Status;
 use ngx::http::{HttpModuleMainConf, NgxHttpCoreModule};
@@ -177,6 +178,12 @@ pub fn status(o: &mut String) {
         None if ON.load(Ordering::Relaxed) => o.push_str(r#"{"state":"failed"}"#),
         None => o.push_str(r#"{"state":"off"}"#),
     }
+}
+
+/// What CFM's Lua has a copy of: the page cache's locations, and what is in front of a page's version in its key.
+pub fn pages_status(o: &mut String) {
+    let tiers: Vec<String> = TIERS.iter().map(|t| t.0.to_string()).collect();
+    let _ = write!(o, r#"{{"ready":{},"tiers":[{}],"key_mark":"{}"}}"#, ready(), tiers.join(","), String::from_utf8_lossy(KEY_MARK));
 }
 
 fn worker() -> Option<&'static Watch<Policies>> {
@@ -682,9 +689,11 @@ pub struct Marks {
     magic: u64,
     pool: *mut ngx_slab_pool_t,
     places: *mut marks::Place,
+    /// in front of what is hashed: nobody outside knows which places a page can be in, and so how to push its mark out
+    key: [u8; 16],
 }
 
-const MAGIC: u64 = 0x4346_4d4d_4152_4b31; // "CFMMARK1"
+const MAGIC: u64 = 0x4346_4d4d_4152_4b32; // "CFMMARK2"
 const PLACES: usize = 32_768;
 /// An eighth more for the pool's own pages.
 const ZONE: usize = PLACES * size_of::<marks::Place>() / 8 * 9;
@@ -702,7 +711,9 @@ unsafe extern "C" fn init_zone(zone: *mut ngx_shm_zone_t, data: *mut c_void) -> 
             if m.is_null() || places.is_null() {
                 m = ptr::null_mut();
             } else {
-                m.write(Marks { magic: MAGIC, pool, places });
+                // from the system; a reload keeps it with the places
+                let key = [(); 2].map(|()| RandomState::new().hash_one(MAGIC).to_ne_bytes()).concat();
+                m.write(Marks { magic: MAGIC, pool, places, key: key.try_into().unwrap_or_default() });
             }
         }
         (*zone).data = m as *mut c_void;
@@ -734,8 +745,9 @@ fn locked<T>(f: impl FnOnce(&mut [marks::Place], u64) -> T) -> Option<T> {
 unsafe fn mark_of(r: *mut ngx_http_request_t) -> Option<marks::Hash> {
     // SAFETY: as above
     unsafe {
+        let m = MARKS.load(Ordering::Relaxed).as_ref()?;
         let host = var(r, "host");
-        let all = [var(r, "server_addr"), b"|", var(r, "scheme"), b"|", var(r, "cf_xfp"), b"://", host, str_of(&(*r).unparsed_uri)].concat();
+        let all = [&m.key[..], var(r, "server_addr"), b"|", var(r, "scheme"), b"|", var(r, "cf_xfp"), b"://", host, str_of(&(*r).unparsed_uri)].concat();
         sha256(&all)?.first_chunk().copied()
     }
 }
@@ -823,12 +835,22 @@ const GEN: usize = 1;
 const WHY: usize = 2;
 
 /// Can a page of a site that has them go its way here?
-pub fn ready() -> bool {
+fn ready() -> bool {
     !MARKS.load(Ordering::Relaxed).is_null() && VARS.iter().all(|v| v.load(Ordering::Relaxed) >= 0)
 }
 
+/// A request of a site with pages, which this configuration has another way for than [`way`] knows: it is without a variable,
+/// or its page cache has other locations.
+///
+/// # Safety
+/// `r` is live, in this module's access handler.
+pub unsafe fn unknown(r: *mut ngx_http_request_t) -> bool {
+    // SAFETY: as above
+    unsafe { pages(str_of(&(*r).headers_in.server)) && (!ready() || var(r, "cfm_micro_conf") == b"1" && var(r, "cfm_micro_max") != LARGEST) }
+}
+
 /// The configuration's locations of the page cache, by the most seconds that a copy is there, its time as an old one included:
-/// `cfm_cache.lua`'s MICRO_BUCKETS.
+/// `cfm_cache.lua`'s MICRO_BUCKETS (`tests/cfm-conf.sh` holds the two to each other, by the status, and KEY_MARK).
 const TIERS: [(u64, &str); 4] = [(60, "@cfm_micro_60s"), (300, "@cfm_micro_300s"), (3600, "@cfm_micro_3600s"), (86400, "@cfm_micro_86400s")];
 const LARGEST: &[u8] = b"86400";
 
@@ -862,7 +884,7 @@ pub unsafe fn way(r: *mut ngx_http_request_t, cleared: bool) -> Option<&'static 
         if var(r, "cfm_ws_upgrade") == b"websocket" {
             return say(b"websocket");
         }
-        if !node.pages || var(r, "scheme") != b"https" || var(r, "cfm_micro_conf") != b"1" || var(r, "cfm_micro_max") != LARGEST || came_back(r) {
+        if !node.pages || var(r, "scheme") != b"https" || var(r, "cfm_micro_conf") != b"1" || var(r, "cfm_micro_max") != LARGEST || cfm_request_internal(r) != 0 {
             return None;
         }
         let what = what.and_then(|()| marked(r).map_or(Ok(()), |w| Err(String::from_utf8_lossy(&w).into_owned())));
@@ -885,12 +907,7 @@ pub unsafe fn way(r: *mut ngx_http_request_t, cleared: bool) -> Option<&'static 
     }
 }
 
-/// Is it here by an internal redirect? nginx's own bit for it is not to be read through the bindings, whose bits of a request
-/// are two off: an answer that sends it elsewhere has an upstream, an `error_page` the error.
-///
-/// # Safety
-/// `r` is live.
-unsafe fn came_back(r: *mut ngx_http_request_t) -> bool {
-    // SAFETY: as above
-    unsafe { !(*r).upstream.is_null() || (*r).err_status != 0 }
+unsafe extern "C" {
+    /// `request.c`: nginx sent the request here by an internal redirect, or a `rewrite … last`. 0: no.
+    fn cfm_request_internal(r: *mut ngx_http_request_t) -> ngx_uint_t;
 }

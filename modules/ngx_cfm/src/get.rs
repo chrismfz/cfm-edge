@@ -168,7 +168,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> Result<Known, Left> 
         if !var(r, "arg_cfm_rt").is_empty() {
             return Err(Left::Form);
         }
-        if crate::cache::pages(str_of(&(*r).headers_in.server)) && !crate::cache::ready() {
+        if crate::cache::unknown(r) {
             return Err(Left::Pages);
         }
         let (node, addr) = (crate::node::held().ok_or(Left::Switches)?, str_of(&(*(*r).connection).addr_text));
