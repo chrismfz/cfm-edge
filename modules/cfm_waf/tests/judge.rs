@@ -367,7 +367,7 @@ fn names(page: &Page) -> Names {
 }
 
 /// What stands in for a verdict lets nobody through that the judge would have stopped, with a solved
-/// challenge or without one. Not of a login over its limit, for which nobody was asked.
+/// challenge or without one. Not of a login over its limit, for which nobody was asked: 502 has hits that need no count.
 fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
     for high in [Mode::Block, Mode::Logonly] {
         let after = After { challenge: Mode::Logonly, high_risk: high };
@@ -375,7 +375,10 @@ fn never_less_when_it_falls_over(judge: &Judge, case: &Case, v: &Verdict) {
         let said = instead.headline().map_or(Mode::Disabled, |h| h.action);
         let for_cleared = cleared.map_or(Mode::Disabled, |c| c.action);
         // 614's own hit is of rules that said nothing here
-        let mut left = v.hits.iter().filter(|h| ![501, 502, 512, 614].contains(&h.id));
+        let only_counted = |h: &&Hit| [501, 512].contains(&h.id) || (h.id, &h.tag[..], h.number) == (502, "AUTH_WP_LOGIN_HEAD", 0);
+        let in_body = |id: u32| case.body.iter().any(|h| h.id == id && !h.past);
+        let counted: Vec<u32> = case.request.iter().filter(only_counted).map(|h| h.id).filter(|id| !in_body(*id)).collect();
+        let mut left = v.hits.iter().filter(|h| h.id != 614 && !counted.contains(&h.id));
         assert!(left.clone().all(|h| h.action <= said.max(Mode::Logonly)), "{:?} {v:?} {instead:?}", case.request);
         let of = |h: &Recorded| match h.action {
             Mode::Challenge | Mode::ChallengeV2 | Mode::ChallengeClick if h.was.is_some() => Mode::Logonly,
@@ -1435,6 +1438,7 @@ fn when_it_falls_over() {
     ];
     let judge = Judge::read(&json::parse(format!("[{}]", file.join(",")).as_bytes(), json::Limits::default()).unwrap());
     let hit = |id: u32, tag: &'static str| Asks::found(&One { id, tag, value: b"", number: 9, body: false, key: None, past: false });
+    let head = |number: u32| Hit { number, ..hit(502, "AUTH_WP_LOGIN_HEAD") };
     // the hits on the request and on its body; the action, the time, and what is left of it after a challenge
     let most = |hits: &[Hit], body: &[Hit], skip: &[u32], critical_only: bool, node: &Node| {
         let case = Case {
@@ -1454,7 +1458,7 @@ fn when_it_falls_over() {
         v.headline().zip(cleared).map(|(h, c)| (h.action.name(), h.ttl, c.action.name(), c.converted))
     };
     let node = Node::default();
-    let all = [hit(612, "X"), hit(302, "X"), hit(104, "X"), hit(410, "X"), hit(501, "X"), hit(502, "X"), hit(512, "X"), hit(614, "X"), hit(999, "X")];
+    let all = [hit(612, "X"), hit(302, "X"), hit(104, "X"), hit(410, "X"), hit(501, "X"), head(0), hit(512, "X"), hit(614, "X"), hit(999, "X")];
     let block = Some(("block", 10, "block", false));
     let soft = Some(("challenge_v2", 600, "logonly", true));
     assert_eq!(most(&all, &[], &[], false, &node), block);
@@ -1465,6 +1469,15 @@ fn when_it_falls_over() {
     assert_eq!(most(&[hit(104, "SOFT")], &[], &[], false, &node), Some(("logonly", 600, "logonly", false)));
     // a login is no attack, nor what 614 says of others
     assert_eq!(most(&all[4..], &[], &[], false, &node), None);
+    // but for what no browser sends, which 502 does not count
+    for probe in [head(1), hit(502, "AUTH_WP_LOGIN_NO_UA_REF"), Hit { number: 0, ..hit(502, "AUTH_WP_LOGIN_NO_UA_REF") }] {
+        let one = std::slice::from_ref(&probe);
+        assert_eq!(most(one, &[], &[], false, &node), soft);
+        assert_eq!(most(one, &[], &[502], false, &node), None);
+        assert_eq!(most(one, &[], &[], true, &node), None, "where the owner switched the WAF off");
+    }
+    // (on a body it is never counted)
+    assert_eq!(most(&[], &all[4..7], &[], false, &node), soft);
     let off = Node { modes: [(302, Mode::Disabled)].into(), ..Node::default() };
     assert_eq!(most(&all[1..2], &[], &[], false, &off), None);
     // the body's count too, but not what was found past what the rules read
@@ -1606,4 +1619,136 @@ fn a_tag_above_its_rule_is_known_when_it_falls_over() {
     println!("{n} cases");
     // `DOES_LESS`, with 201 and 607, which block whatever their mode, and 501, a login, which nothing stands in for
     assert_eq!(above, BTreeSet::from([201, 333, 416, 418, 438, 501, 510, 605, 607, 10011, 10028, 10036, 10042]));
+}
+
+/// The judge knows more of some words than what stands in for it, which asks nobody: what an uploaded file is called,
+/// what a second look finds, which rules another method's body would meet. Whatever mode the file has for such a word, or
+/// for the start of it, the stand-in does no less.
+#[test]
+fn a_mode_by_what_only_the_caller_knows() {
+    let hit = |id: u32, tag: &'static str, body: bool, number: u32| One { id, tag, value: b"", number, body, key: None, past: false };
+    let read = |id: u32, mode: &str, modes: &[(&str, &str)]| {
+        let modes: Vec<String> = modes.iter().map(|(t, m)| format!(r#""{t}": "{m}""#)).collect();
+        let file = format!(r#"[{{"id": {id}, "mode": "{mode}", "tags": ["WAF_X"], "modes": {{{}}}}}]"#, modes.join(","));
+        let judge = Judge::read(&json::parse(file.as_bytes(), json::Limits::default()).unwrap());
+        assert_eq!(judge.problems(), &[] as &[String]);
+        judge
+    };
+    let does = |v: &Verdict| v.headline().map_or("-", |h| h.action.name());
+    // a request of the page with this hit, or none, and a second look that finds 301: the verdict, and what stands in for it
+    let both = |judge: &Judge, page: &Page, h: Option<&One>, name: Option<&'static str>, node: &Node, site: &[u32], critical_only: bool| {
+        let body = vec![b'x'; page.body];
+        let headers: Vec<(&[u8], &[u8])> = page.headers.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())).collect();
+        let asked = Asked {
+            method: page.method.as_bytes(),
+            uri: Some(page.uri().as_bytes()),
+            query: Some(page.query().as_bytes()),
+            body: Some(&body),
+            body_budget: page.budget(),
+            client: Some(page.client.as_bytes()),
+            headers: &headers,
+            ..Asked::default()
+        };
+        let hits: Vec<Hit> = h.map(Asks::found).into_iter().collect();
+        let (request, of_body): (&[Hit], &[Hit]) = if h.is_some_and(|h| h.body) { (&[], &hits) } else { (&hits, &[]) };
+        let found = vec![hit(301, "SQLI", false, 0)];
+        let of = Asks { name, wide: found.clone(), posted: found, ..Asks::default() };
+        let case = Case {
+            asked: &asked,
+            names: Names::default(),
+            request,
+            request_nr: &[],
+            body: of_body,
+            body_nr: &[],
+            site: &Site::read(site),
+            critical_only,
+            node,
+        };
+        let v = judge.judge(&case, &mut Answers { of: &of, longer: page.longer(), asked: Vec::new() });
+        never_less_when_it_falls_over(judge, &case, &v);
+        let (instead, _) = judge.strongest(&case, After { challenge: Mode::Logonly, high_risk: Mode::Block });
+        (does(&v), does(&instead))
+    };
+    let (any, none) = (Node::default(), &[] as &[u32]);
+    let php = hit(401, "UPLOAD_FNAME_PHP", true, 0);
+    let deep = hit(415, "UPLOAD_PHP_TAG_DEEP", true, 0);
+    let ping = hit(511, "AUTH_WP_XMLRPC_PINGBACK", false, 1);
+    let delete = hit(448, "DELETE", false, 3);
+    let one = |id, mode, modes: &[(&str, &str)], h, name, node: &Node| both(&read(id, mode, modes), &PLAIN, Some(h), name, node, none, false);
+    // the file's name is behind what the mode is for, or is a part of it (415's has the byte behind it: `Answers::file_name`)
+    assert_eq!(one(401, "challenge_v2", &[("UPLOAD_FNAME:php", "logonly")], &php, Some("a.php"), &any), ("challenge_v2", "challenge_v2"));
+    assert_eq!(one(401, "challenge_v2", &[("UPLOAD_FNAME:php:a.php", "block")], &php, Some("a.php"), &any), ("block", "block"));
+    assert_eq!(one(401, "challenge_v2", &[("UPLOAD_FNAME", "logonly")], &php, Some("a.php"), &any), ("logonly", "logonly"));
+    assert_eq!(one(415, "challenge_v2", &[("UPLOAD_PHP_TAG_DEEP:php77", "block")], &deep, Some("a.php"), &any), ("block", "block"));
+    assert_eq!(one(415, "block", &[("UPLOAD_PHP_TAG_DEEP:-", "logonly")], &deep, Some("a.php"), &any), ("block", "block"));
+    assert_eq!(one(415, "block", &[("UPLOAD_PHP_TAG_DEEP", "logonly")], &deep, Some("a.php"), &any), ("logonly", "logonly"));
+    // another kind's mode is not this one's
+    assert_eq!(one(401, "challenge_v2", &[("UPLOAD_FNAME:phtml:a", "block")], &php, Some("a.php"), &any), ("challenge_v2", "challenge_v2"));
+    // the judge has no `:REAL` in its word
+    assert_eq!(one(511, "block", &[("AUTH_WP_XMLRPC_PINGBACK:REAL", "logonly")], &ping, None, &any), ("block", "block"));
+    assert_eq!(one(511, "block", &[("AUTH_WP_XMLRPC_PINGBACK", "logonly")], &ping, None, &any), ("logonly", "logonly"));
+
+    // the second look: only where there is more of the body than was read, and not where the rule is off
+    let long = Page { headers: &[FORM], body: 40_000, ..PLAIN };
+    let short = Page { body: 3, ..long };
+    let wide = read(427, "logonly", &[("WIDE", "block")]);
+    let none_or_wide = |page: &Page, site: &[u32], critical: bool| both(&wide, page, None, None, &any, site, critical).1;
+    let off = Node { modes: [(427, Mode::Disabled)].into(), ..Node::default() };
+    assert_eq!(both(&wide, &long, None, None, &off, none, false).1, "-");
+    assert_eq!(none_or_wide(&long, none, false), "block");
+    assert_eq!(none_or_wide(&long, &[Site::entry(427, Mode::Challenge)], false), "challenge");
+    for (page, site, critical) in [(&short, none, false), (&long, &[427][..], false), (&long, none, true), (&Page { headers: &[], ..long }, none, false)] {
+        assert_eq!(none_or_wide(page, site, critical), "-");
+    }
+    // (only to log it is no hit by itself, for it may have found nothing)
+    assert_eq!(both(&read(427, "logonly", &[]), &long, None, None, &any, none, false).1, "-");
+
+    // and each, with every two modes for its word, for the parts of it, and for words of others
+    let (mut n, mut raised) = (0, BTreeSet::new());
+    let cases: [(u32, Option<&One>, &[&str]); 7] = [
+        (401, Some(&php), &["UPLOAD_FNAME_PHP", "UPLOAD_FNAME", "UPLOAD_FNAME:php", "UPLOAD_FNAME:php:a.php", "UPLOAD_FNAME:php:b"]),
+        (414, Some(&hit(414, "ZIP_PHP", true, 0)), &["ZIP_PHP", "ZIP_PHP:a.php", "ZIP_PHP:b"]),
+        (415, Some(&deep), &["UPLOAD_PHP_TAG_DEEP", "UPLOAD_PHP_TAG_DEEP:php77", "UPLOAD_PHP_TAG_DEEP:-", "UPLOAD_PHP_TAG_DEEP:none"]),
+        (427, None, &["WIDE", "WIDE:301", "WIDE:302"]),
+        (428, None, &["WIDE", "WIDE:301", "WIDE:302"]),
+        (448, Some(&delete), &["DELETE", "DELETE:301", "DELETE:302"]),
+        (511, Some(&ping), &["AUTH_WP_XMLRPC_PINGBACK", "AUTH_WP_XMLRPC_PINGBACK:REAL"]),
+    ];
+    let asset = Page { raw: "/index.php?option=com_x&task=asset.upload", ..PLAIN };
+    let plain = Page { headers: &[("content-type", "text/plain")], ..long };
+    let deleted = Page { method: "DELETE", ..PLAIN };
+    for (id, h, keys) in cases {
+        let page = match id {
+            414 => &asset,
+            427 => &long,
+            428 => &plain,
+            448 => &deleted,
+            _ => &PLAIN,
+        };
+        for (mode, a, b) in MODES.iter().flat_map(|m| MODES[1..].iter().flat_map(move |a| MODES.iter().map(move |b| (m, a, b)))) {
+            for (i, first) in keys.iter().enumerate() {
+                // (a second of `disabled` is none)
+                for second in keys[i + 1..].iter().filter(|_| *b != "disabled").chain((*b == "disabled").then_some(first)) {
+                    let modes = if first == second { vec![(*first, *a)] } else { vec![(*first, *a), (*second, *b)] };
+                    let judge = read(id, mode, &modes);
+                    // (301 is what the second look finds: it has to be on)
+                    for own in MODES {
+                        let node = Node { modes: [(id, Mode::of(own).unwrap()), (301, Mode::Block)].into(), ..Node::default() };
+                        for name in [Some("a.php"), Some("c"), None] {
+                            for site in [&[][..], &[Site::entry(id, Mode::ChallengeV2)]] {
+                                let (said, _) = both(&judge, page, h, name, &node, site, false);
+                                n += 1;
+                                // more than the file and the node have for the rule: a mode of a word's
+                                if Mode::of(said).is_some_and(|m| m > Mode::of(mode).unwrap().max(Mode::of(own).unwrap())) {
+                                    raised.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{n} cases");
+    assert_eq!(raised, BTreeSet::from([401, 414, 415, 427, 428, 448, 511]), "each rule has to hit, by a mode of its word");
 }
