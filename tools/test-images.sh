@@ -6,7 +6,8 @@
 #
 # 8=<image>: the rpm of dist/el8 (built once, on the oldest EL, and tested on
 # each); deb=<image>: its .deb; test-nginx=<image>: the suite (tests/t) on the
-# .deb there. TEST_IMAGES_JOBS= images at a time. Each run's
+# .deb there, given last (it waits for the others on a host with less than 16
+# CPUs). TEST_IMAGES_JOBS= images at a time. Each run's
 # output goes to build/test-logs/<image>.log: a pass prints one line and what
 # the tests said they did not try (their notes), a failure its whole log at
 # the end.
@@ -49,6 +50,9 @@ for a in "$@"; do
     image="${a#*=}"
     log="$LOGS/$(tr -c 'A-Za-z0-9.\n' - <<<"${image##*/}")"
     [ "${a%%=*}" != test-nginx ] || log="$LOGS/test-nginx"
+    # Test::Nginx beside the images only where there is CPU to spare: on 4 CPUs
+    # a case that needs 1 s of it did not get it in 15 (2027-01-01).
+    [ "${a%%=*}" != test-nginx ] || [ "$(nproc)" -ge 16 ] || wait
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
     run_image "${a%%=*}" "$image" "$log" &
     logs+=("$log")

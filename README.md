@@ -187,9 +187,10 @@ rate-limits anonymous pulls). Behind an HTTPS-only egress proxy, set
   cases run side by side, 4 per CPU (`TEST_NGINX_JOBS=`; 1 = one after the
   other), because nearly all of their time is waiting.
 
-`make test-all` runs smoke, cfm-conf and panel-conf on every image, and
-Test::Nginx, side by side (`tools/test-images.sh`, 2 runs per CPU,
-`TEST_IMAGES_JOBS=`). A pass is one line per run; the whole logs are in
+`make test-all` runs smoke, cfm-conf and panel-conf on every image side by
+side (`tools/test-images.sh`, 2 images per CPU, `TEST_IMAGES_JOBS=`), and
+Test::Nginx beside them on a host with 16 CPUs or more, after them on a
+smaller one. A pass is one line per run; the whole logs are in
 `build/test-logs`.
 
 On every PR, CI runs lint, builds the rpm once on EL8, then runs smoke and

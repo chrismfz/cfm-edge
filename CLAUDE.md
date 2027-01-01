@@ -250,8 +250,8 @@ a canary**.
 make release      # = make lint package test-all: build on EL8 (its %check
                   #   enforces the ELF + OpenSSL hardening); smoke + cfm-conf
                   #   of the rpm on EL8/9/10 and of its .deb on Debian 12/13 +
-                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), Test::Nginx on
-                  #   Debian 13 beside them; all passed = both stamped
+                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), and Test::Nginx
+                  #   on Debian 13; all passed = both stamped
 ```
 
 - **Publish only what was tested.** `make sync` uploads the rpm and its .deb

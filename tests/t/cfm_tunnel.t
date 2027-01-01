@@ -498,7 +498,7 @@ location /p/ { cfm_tunnel https://127.0.0.1:2087 silence=1h; }
     } }
 --- request
 GET /race
---- timeout: 15
+--- timeout: 60
 --- response_body
 heard 20, forged 0
 --- error_log

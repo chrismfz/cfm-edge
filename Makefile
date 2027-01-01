@@ -14,8 +14,9 @@
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
 #                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, and
-#                     the Test::Nginx suite (tests/t) on Debian 13; all
-#                     side by side, their logs in build/test-logs
+#                     the Test::Nginx suite (tests/t) on Debian 13; the
+#                     images side by side, the suite beside them from 16 CPUs
+#                     up; their logs in build/test-logs
 #   make sync         upload that rpm to repo.nixpal.com (only if test-all passed)
 #
 #   make check        report which pins are behind upstream (changes nothing)

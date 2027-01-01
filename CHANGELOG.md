@@ -192,7 +192,7 @@ Fixed / Hardened / Security / Removed**.
 
 ### Changed
 - **`make release` is shorter.** What a build needs (EL8's packages, the Rust toolchain) is installed once a week into an image of the build host and not for every
-  build, and the tests of `make test-all` that waited for each other run side by side. The package is the same: each build still compiles everything from the sources, and no
+  build, and the tests of `make test-all` that waited for each other run side by side (Test::Nginx too, on a host with 16 CPUs or more). The package is the same: each build still compiles everything from the sources, and no
   test was taken out. `EDGE_BUILDER=0` builds without the image.
 - `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
