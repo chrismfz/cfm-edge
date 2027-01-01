@@ -462,6 +462,10 @@ const COUNTS: [u32; 3] = [501, 502, 512];
 /// The rules that also go by what was found past the part that the others read.
 const READ_FURTHER: [u32; 6] = [426, 427, 428, 441, 442, 443];
 
+/// The rules that do less than their mode for some of what they find, or on some pages, and not only where they block
+/// (404 and 10045 do that). `tests/judge.rs` finds one that is missing here, on the pages it tries.
+const DOES_LESS: [u32; 10] = [333, 416, 418, 438, 510, 605, 10011, 10028, 10036, 10042];
+
 /// What waits, in the order it is recorded.
 #[derive(Default)]
 struct Waiting {
@@ -711,6 +715,8 @@ impl Judge {
     /// `never_less_when_it_falls_over`), but for a login over its limit, whose hit is every login's: a sender must
     /// not get through by it. It is 614's hit, a rule that bans nobody by itself, and none of the rules that hit
     /// is named: which of them it was is what could not be said.
+    /// It asks nobody, so a mode in the file by a word that the judge has and this has not is not seen right: with an uploaded
+    /// file's name in it or behind it (401, 414, 415), 427 and 428's `WIDE`, 448's rules, 511's `:REAL`. CFM's file has none.
     pub fn strongest(&self, case: &Case, after: After) -> (Verdict, Option<Cleared>) {
         let after = after.safe();
         let mut nobody = Nobody;
@@ -743,8 +749,8 @@ impl Judge {
             };
             let set = case.site.most(h.id);
             let elsewhere = case.node.modes.get(&h.id).copied().unwrap_or(rule.mode);
-            would = would.max(Run::does(rule, &word, elsewhere));
-            let does = Run::does(rule, &word, mode);
+            would = would.max(Run::at_most(rule, &word, elsewhere));
+            let does = Run::at_most(rule, &word, mode);
             let does = set.map_or(does, |m| does.min(m));
             most = most.max(does);
             most_cleared = most_cleared.max(match does {
@@ -1327,6 +1333,16 @@ impl Run<'_, '_> {
             m if m > Mode::Logonly && (rule.id == 607 || (rule.id == 201 && (score(word).is_some_and(|n| n >= 99) || has(word, "URI_")))) => Mode::Block,
             m => m,
         }
+    }
+
+    /// The same, where the judge may hand on less than `mode` for what a rule found (`DOES_LESS`). Where that is the
+    /// mode the file has for the rule, a tag that the file has above it counts again.
+    fn at_most(rule: &Judged, word: &[u8], mode: Mode) -> Mode {
+        let does = Self::does(rule, word, mode);
+        if !DOES_LESS.contains(&rule.id) || rule.mode == Mode::Disabled || rule.mode >= mode {
+            return does;
+        }
+        does.max(Self::does(rule, word, rule.mode))
     }
 
     /// Does it end the check?
