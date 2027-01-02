@@ -992,3 +992,17 @@ both, each side first as often as the other, six runs: the daemon asked +1.0 % (
 
 **What the looks and the places after the reviews cost** (`MIDDLE_BEFORE=whole`, the build before them against the one with them, six pairs, each side first as often as the other): a form +0.8 % (± 0.9), a login -0.1 % (± 0.7), 1 MB -3.6 % (± 0.2), a challenged form and back +1.1 % (± 0.6). That an upload saves 7 % in one
 run above and 12 to 17 % in others is not the code's doing, as this pair shows; what of the machine it is was not looked into.
+
+## 2027-01-02: cPanel's ports, compared and by cfm-edge itself (`cfm_flow panel`, NATIVE-PANEL.md P2)
+
+**What:** CFM's real panel listeners (`tests/panel-conf.sh`'s edge, with its stand-ins for cPanel and the daemon) on one cfm-edge, by `$cfm_panel_mode`: `off` (`cfm_panel.lua` alone, as before), `compare` (what every node gets) and `on` (no Lua).
+6,000 requests of a browser on one plain connection to 12086, five times after one that does not count; CPU of the edge's workers, the middle one of the five. One run on 4 cores, no other load.
+
+| Request | The Lua alone | Compared | cfm-edge itself |
+|---|---:|---:|---:|
+| a login page at the front door, sent to the challenge (the daemon is asked) | 245 µs | 310 µs | 101 µs |
+| a page that is neither the front door nor a session's (the WAF looks at it) | 233 µs | 226 µs | 121 µs |
+| a page inside a session | 173 µs | 191 µs | 110 µs |
+| cPanel's API | 150 µs | 186 µs | 103 µs |
+
+Comparing costs 0 to 65 µs a request (the rows' own spread is 15 to 55 µs). These ports have some thousands of requests a day on a node, so it is not seen there. All 144,000 of `compare` ended the same. Not measured: TLS, a solved challenge, a body.
