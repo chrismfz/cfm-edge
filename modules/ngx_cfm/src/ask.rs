@@ -276,23 +276,6 @@ pub fn with_token(f: impl FnOnce(&[u8])) {
     }
 }
 
-/// How often this worker found another token.
-pub fn tokens() -> u64 {
-    // SAFETY: as above
-    worker().map_or(0, |w| unsafe { (*w.token).loads() })
-}
-
-/// Looks at the token's file now.
-///
-/// # Safety
-/// Not from within [`with_token`].
-pub unsafe fn look_now(log: *mut ngx_log_t) {
-    if let Some(w) = worker() {
-        // SAFETY: as above
-        unsafe { (*w.token).look_now(log) };
-    }
-}
-
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum No {
@@ -913,7 +896,7 @@ unsafe fn known<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
         let ip = s(&raw const (*(*r).connection).addr_text);
         let peer: &[u8] = var(r, "realip_remote_addr");
         let (path, args) = (s(&raw const (*r).uri), s(&raw const (*r).args));
-        // (on cPanel's ports it is one of these, as `cfm_panel.lua` asks: `panel:<port>`, and an IPv6 address for a host without its brackets)
+        // (on cPanel's ports it is one of these: `panel:<port>`, and an IPv6 address for a host without its brackets)
         let panel = flow::panel_of(r);
         let host: &[u8] = var(r, "host");
         Question {
@@ -953,7 +936,7 @@ unsafe fn question<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
         });
         let ua: &[u8] = var(r, "http_user_agent");
         Question {
-            // (there `cfm_panel.lua` has a word for one that sent none)
+            // (there is a word there for one that sent none, as CFM's Lua had)
             ua: if ua.is_empty() && panel && crate::panel::agent(r).is_none() { b"-" } else { ua },
             country: if country.len() == 2 && country.iter().all(u8::is_ascii_alphabetic) { country } else { b"" },
             tls,

@@ -222,10 +222,7 @@ struct Counts {
 /// cPanel's ports (panel.rs).
 #[repr(C)]
 struct PanelCounts {
-    /// compared: the same end, by what ended it; of the node's own addresses (the daemon's question, once a minute) all together
-    same: [AtomicU64; WHY.len()],
-    own: AtomicU64,
-    /// done here, by what ended it
+    /// by what ended it
     did: [AtomicU64; WHY.len()],
     /// [`PANEL`], and when last
     other: [(AtomicU64, AtomicU64); PANEL.len()],
@@ -243,18 +240,13 @@ const SOLVED: usize = 256;
 /// The row is counted to here.
 const ROW: usize = 8;
 
-/// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something, or the node's settings are new. It failed: where it
-/// decides, the request went to cPanel. Done here:
-/// a list, a rule or a switch was not there, and that step was left out; the daemon could not be asked, for no connection is left.
-const PANEL: [&str; 7] = ["differ", "short", "skipped", "failed", "lacked", "unasked", "let_in"];
-pub const PANEL_DIFFER: usize = 0;
-pub const PANEL_SHORT: usize = 1;
-pub const PANEL_SKIPPED: usize = 2;
-pub const PANEL_FAILED: usize = 3;
-pub const PANEL_LACKED: usize = 4;
-pub const PANEL_UNASKED: usize = 5;
-/// whoever decides: it solved the challenge, came back without a good cookie, and was let in
-pub const PANEL_LET_IN: usize = 6;
+/// It failed, and the request went to cPanel; a list, a rule or a switch was not there, and that step was left out; the daemon could not be asked, for no connection is left;
+/// it solved the challenge, came back without a good cookie, and was let in.
+const PANEL: [&str; 4] = ["failed", "lacked", "unasked", "let_in"];
+pub const PANEL_FAILED: usize = 0;
+pub const PANEL_LACKED: usize = 1;
+pub const PANEL_UNASKED: usize = 2;
+pub const PANEL_LET_IN: usize = 3;
 
 pub fn panel(what: usize) {
     if let Some(n) = counts() {
@@ -263,15 +255,10 @@ pub fn panel(what: usize) {
     }
 }
 
-/// What became of a request there. `own`: it is the node's.
-pub fn panel_end(why: Why, compared: bool, own: bool) {
+/// What became of a request there.
+pub fn panel_end(why: Why) {
     if let Some(n) = counts() {
-        let to = match (compared, own) {
-            (true, true) => &n.panel.own,
-            (true, false) => &n.panel.same[why as usize],
-            (false, _) => &n.panel.did[why as usize],
-        };
-        to.fetch_add(1, Relaxed);
+        n.panel.did[why as usize].fetch_add(1, Relaxed);
         if why == Why::Cleared && n.panel.row.load(Relaxed) != 0 {
             n.panel.row.store(0, Relaxed);
         }
@@ -302,7 +289,6 @@ pub fn panel_page_is_gone(secs: u64) -> bool {
     counts().is_some_and(|n| wall_ms().saturating_sub(n.panel.gone_at.load(Relaxed)) < secs * 1000)
 }
 
-/// As the Lua's `ngx.now()`, whose mark for the same is over to the ms.
 fn wall_ms() -> u64 {
     // SAFETY: nginx's cached time, written by this thread
     let t = unsafe { &*ngx_cached_time };
@@ -323,17 +309,11 @@ pub fn panel_has_solved(who: &str, secs: u32) -> bool {
 
 fn panel_status(n: &PanelCounts, o: &mut String) {
     use core::fmt::Write;
-    let all = |o: &mut String, name: &str, of: &[AtomicU64]| {
-        let _ = write!(o, r#""{name}":{{"#);
-        for (i, (why, a)) in WHY.iter().zip(of).filter(|(_, a)| a.load(Relaxed) > 0).enumerate() {
-            let _ = write!(o, r#"{}"{why}":{}"#, if i == 0 { "" } else { "," }, a.load(Relaxed));
-        }
-        o.push_str("},");
-    };
-    o.push_str(r#","panel":{"#);
-    all(o, "same", &n.same);
-    all(o, "did", &n.did);
-    let _ = write!(o, r#""own":{},"page_gone_at":{},"row":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed) / 1000, n.row.load(Relaxed));
+    o.push_str(r#","panel":{"did":{"#);
+    for (i, (why, a)) in WHY.iter().zip(&n.did).filter(|(_, a)| a.load(Relaxed) > 0).enumerate() {
+        let _ = write!(o, r#"{}"{why}":{}"#, if i == 0 { "" } else { "," }, a.load(Relaxed));
+    }
+    let _ = write!(o, r#"}},"page_gone_at":{},"row":{}"#, n.gone_at.load(Relaxed) / 1000, n.row.load(Relaxed));
     for (name, (a, at)) in PANEL.iter().zip(&n.other) {
         let _ = write!(o, r#","{name}":{},"{name}_at":{}"#, a.load(Relaxed), at.load(Relaxed));
     }

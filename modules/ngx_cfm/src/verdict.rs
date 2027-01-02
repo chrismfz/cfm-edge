@@ -262,7 +262,7 @@ pub fn is_off() -> Option<bool> {
 ///
 /// # Safety
 /// As [`before`]'s.
-pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, &Decide) -> T) -> Option<T> {
+unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, &Decide) -> T) -> Option<T> {
     let told = told()?;
     // SAFETY: as above; what is pointed to lives through the call
     unsafe {
@@ -291,11 +291,11 @@ pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, 
     }
 }
 
-/// The verdict there. `compared`: the Lua is to have the same one, whatever it is: what it counts is counted.
+/// The verdict there. What it counts (logins) is counted.
 ///
 /// # Safety
 /// As [`before`]'s.
-pub unsafe fn at_panel(r: *mut ngx_http_request_t, compared: bool, out: &mut Decision) -> Option<Panel> {
+pub unsafe fn at_panel(r: *mut ngx_http_request_t, out: &mut Decision) -> Option<Panel> {
     LAST.set((0, 0));
     let told = told()?;
     // SAFETY: as above
@@ -310,9 +310,6 @@ pub unsafe fn at_panel(r: *mut ngx_http_request_t, compared: bool, out: &mut Dec
         };
         if panel_question(r, ask)? != 0 {
             return Some(Panel { said: None, headers });
-        }
-        if compared {
-            hold(r);
         }
         Some(Panel { said: Some(if out.quiet() { Said::Clean } else { Said::Hit }), headers })
     }
@@ -331,11 +328,6 @@ unsafe fn hold(r: *mut ngx_http_request_t) {
             LAST.set(name(r));
         }
     }
-}
-
-/// Is what the engine is being asked just now cfm-edge's own question?
-pub fn asks_itself() -> bool {
-    ASKS.get()
 }
 
 /// The type that the request names, as the Lua reads it: the first line that is not empty.

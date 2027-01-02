@@ -513,8 +513,8 @@ variable is `on`, and only says what it would do where it is `compare`; with any
 `$cfm_flow`, `$cfm_upstream`, `$cfm_pass`, `$cfm_lua_ms` and `$cfm_micro_why` in the configuration. Give every location that has an access block of its own
 `cfm_flow off;`. `NATIVE-FLOW.md`, "Step 2".
 
-`cfm_flow panel <port> $mode;` (server, location; inherited the same way) is for a listener of cPanel's: `compare` holds what CFM's `cfm_panel.lua` did with a request against what cfm-edge would have, `on` decides here, with no Lua; anything else does nothing. `port`
-is cPanel's own, 2083 and not the listener's 12083: a clearance is for it. It needs `$cfm_upstream`, and a `proxy_pass` with cPanel's address in it: whatever fails goes there. The edge's own locations there have `cfm_flow off;`. `NATIVE-PANEL.md`, P2.
+`cfm_flow panel <port> $mode;` (server, location; inherited the same way) is for a listener of cPanel's: what becomes of each request there, with no Lua. With `off` nothing is done, and it goes on as if the directive were not there. `port`
+is cPanel's own, 2083 and not the listener's 12083: a clearance is for it. It needs `$cfm_upstream`, and a `proxy_pass` with cPanel's address in it: whatever fails goes there. The edge's own locations there have `cfm_flow off;`. `NATIVE-PANEL.md`.
 
 ## What the edge does now (`cfm_stats`)
 

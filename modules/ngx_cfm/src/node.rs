@@ -77,19 +77,6 @@ pub fn loads() -> u64 {
     worker().map_or(0, Watch::loads)
 }
 
-/// Looks at the file now.
-///
-/// # Safety
-/// In a worker's own thread, and nothing of what [`held`] gave is used after it.
-pub unsafe fn look_now(log: *mut ngx_log_t) {
-    // SAFETY: as above
-    unsafe {
-        if let Some(w) = ptr::addr_of!(WORKER).read().as_mut() {
-            w.look_now(log);
-        }
-    }
-}
-
 fn worker() -> Option<&'static Watch<Node>> {
     // SAFETY: as in tables.rs
     unsafe { ptr::addr_of!(WORKER).read().as_ref() }

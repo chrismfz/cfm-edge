@@ -2281,6 +2281,12 @@ elif [ "$NGX_CFM" = 1 ]; then
     echo "  skip  the log line (this CFM's Lua sends it)"
 fi
 
+# By a word in the binary CFM's packages know a cfm-edge that is too old for their configuration, and then put none in place. One that goes from here by mistake
+# would leave every node with its old one (2027-01-02, a function that nobody asked any more; found before it shipped).
+words="$(cat "$CFM/scripts/install-edge.sh" "$CFM/scripts/package-proxy-config-deploy.sh" | sed -nE "s/.*grep -qaF (\"([^\"]+)\"|'([^']+)'|([^ \"']+)) \"[$](EDGE_BIN|pe_bin)\".*/\\2\\3\\4/p" | sort -u)"
+lost="$(while IFS= read -r w; do [ -z "$w" ] || grep -qaF -- "$w" "$BIN" || echo "$w"; done <<<"$words")"
+if [ -n "$words" ] && [ -z "$lost" ]; then ok "the binary has every word by which CFM's packages know it ($(wc -l <<<"$words"))"; else bad "CFM's packages would take this cfm-edge for too old: [$lost] is not in the binary"; fi
+
 # Every CFM module, required inside a real nginx (same lua_package_path shape).
 # Only ENTRY scripts may fail at require time (they run request logic at load:
 # cfm.lua & co, named by a *_by_lua_file in the config, plus the panel ones the

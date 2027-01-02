@@ -1,8 +1,8 @@
 # The panel ports, natively
 
-**Status, 2027-01-02:** P0 and P1 are built and run on the nodes (the tests, the alarm, the tunnel, which is off); the operator has decided what was open (at the end). P2 is built (`modules/cfm_flow/src/panel.rs`, the order; `modules/ngx_cfm/src/panel.rs`, its place in nginx): with the next CFM `cfm_panel.lua` decides and cfm-edge says of every request whether it would have done the same. This is step 7 of `NATIVE-FLOW.md`.
+**Status, 2027-01-02:** cfm-edge decides on all of cPanel's ports, on all 8 nodes, since that day (P3), and CFM's `cfm_panel.lua` is gone with the release after it (P4; CFM's `edge-native/0028-panel-ports` has it). The account transfers still go by the Lua (`cfm_panel_tunnel.lua`): the tunnel (P1) is built and off, until a real transfer went through it. This is step 7 of `NATIVE-FLOW.md`.
 
-**In one line:** cPanel's, WHM's and webmail's ports go through the edge by two Lua files today. cfm-edge takes their place, and so that **whatever
+**In one line:** cPanel's, WHM's and webmail's ports went through the edge by two Lua files. cfm-edge takes their place, and so that **whatever
 breaks on our side, cPanel's own login answers**.
 
 ## What there is
@@ -102,7 +102,7 @@ alone (`iif lo accept`); an address in `cfm.dnat_cpanel_bypass`.
 ## How
 
 ```nginx
-map $server_port $cfm_panel_mode { default compare; include /etc/cfm-edge/cfm-panel.con[f]; }     # "12087 on;"
+map $server_port $cfm_panel_mode { default on; include /etc/cfm-edge/cfm-panel.con[f]; }     # "12087 off;": straight to cPanel
 
 server {
     listen 12083 ssl;
@@ -113,21 +113,14 @@ server {
 ```
 
 - **The order is a crate's, without nginx** (`modules/cfm_flow/src/panel.rs`, *built*): what is known goes in, what has to be asked next or the end comes out, as `middle.rs`. It has the paths too, the
-  check of a `Basic` login, who is a browser, where the challenge leads back to, the headers and the log's lines. All of it is compared with the real `cfm_panel.lua`, which runs inside cfm-edge for that
-  (`tests/panel_cfm.lua`), so that what it calls of nginx's is nginx's; what it is answered (the WAF, the daemon, the lists) is made up, and what it asks them with is looked at. `tests/panel-conf.sh` has the Lua do it again at every
-  run: **whoever changes `cfm_panel.lua` or its lists makes the files anew and `panel.rs` with them**, or cfm-edge's CI is red.
+  check of a `Basic` login, who is a browser, where the challenge leads back to, the headers and the log's lines. All of it was compared with the real `cfm_panel.lua`, which ran inside cfm-edge for that. What it did is frozen
+  (`modules/cfm_flow/tests/panel_cfm.tsv`, `panel_text.tsv`; the log's lines in `tests/panel.lines`): **what is to be otherwise from now on gets a test of its own, and its lines there are changed by hand in the same commit.**
   - **Left to the caller**, and only the Lua's side of it is held by those files: the cookie's text, what is done or logged only once in a while, with which scope the clearance and the daemon are asked. The head of `panel.rs` lists it.
   - **Left out**, because nothing goes by it: the lines `CFM_PANEL decision` (below the log's level), the cookie `cfm_vd_loop` with what reads it (without the daemon's secret everybody goes to cPanel with it and without it),
     `CFM_PANEL_FAIL_OPEN` (nginx does not hand it on, so the Lua always lets pass what it fails on), the 403 for a listener without cpsrvd's address (every one has it), and an answer of the daemon's that is JSON and no object.
   - **Not there yet:** `[cfm_panel_trace]`, which is to stay only for a cookie that is there and not good (below).
-- **Compared, as it is built** (`compare`, for every port that nothing else is said of): what needs no waiting is looked at before the Lua runs; the Lua is given the same verdict of the WAF, but only where its question is ours,
-  field by field (who asks another has an answer of its own, and that counts as a difference); what the daemon said, and whether it is taken for away, the Lua tells (`cfm_panel_said_v1`, `cfm_panel_away_v1`), so the daemon is asked once, and its question too is compared (`ask_differ`); and in the log phase the two ends are side by side:
-  where it went, `$cfm_upstream`, the three headers, the cookie, `Cache-Control`, the way to the challenge. `[cfm_panel] native_differ in=<what>` has no word of the client's until nginx adds its own (the request, its host and Referer). The status (`flow.panel`) counts the same ends by what ended
-  them, so that what was seen can be told from what was not, and the daemon's own question, once a minute on every port, apart (`own`).
-  - **The host's name says nothing there**, since 2027-01-02, in the Lua too: whether it is one of cPanel's proxy subdomains (`cpanel.X`) matters to rules on a session's pages, which are not looked at on these ports, and to a Web Disk, which has ports of its own.
-  - **Not compared** (`skipped`): what a worker gets before a request told it what the node sets for its WAF; and for 15 s after the daemon wrote other settings or another token, for the Lua looks at its copies every 10 s and this module every second.
-  - A fault here is counted there too (`failed`), though nobody notices: where a port is `on`, that request would have gone to cPanel as it is.
-- **Decided here** (`on`; no node has it): `tests/panel-conf.sh` runs all of CFM's real listeners a second time that way, with a `cfm_panel.lua` that answers 500 to whoever meets it, and holds the lines of the log against the Lua's.
+- **Compared on the nodes until 2027-01-02** (`compare`): the Lua decided, and at the end of a request the two ends were held side by side. Some thousands of requests, sixteen made kinds on six ports among them, and no difference. Not seen there: a refusal by the daemon or by a policy. That half is gone with the Lua.
+- **Decided here**: every port, unless its mode is `off`; then nothing is done here, and the request goes to cPanel as it is. `tests/panel-conf.sh` runs all of CFM's real listeners, with a `cfm_panel.lua` that answers 500 to whoever meets it.
 - **No connection left is not a daemon that is away.** A worker has 512 for its questions. Who takes them all would else open the front door without the challenge: such a request goes on as if the daemon had said nothing of it (`unasked`): a browser meets the challenge, and a program or a solved one goes in without the daemon's word, as with an answer that is none.
 - **What it asks is there**: the verdict (`verdict.rs`), the cookie and its mint (`cfm_clear` has a scope already), the daemon (`ask.rs`; its question has one too), the
   armed denies, the fingerprint and the node's own addresses (`cfm_tables`). It needs none of what 5.5 to 5.7 add: here a hit of the WAF is only logged or refused, no
@@ -146,7 +139,7 @@ server {
 - **A path in these lines has no blanks** (`\x20`), since 2027-01-02, in the Lua too: it could make up fields for who reads them. And it ends after 512 bytes, so that the rule behind it is in the line.
 - **The log lines stay byte for byte**: `[cfm_panel_waf]`, `[cfm_panel_decision]` and `[cfm_panel_fppolicy]` are what CFM's `waf_fp_hunt` reads. `$cfm_upstream` too, by which the 403 counters skip
   a policy's refusal. `[cfm_panel_trace]` has no reader: 58,000 lines in the week, all but some 360 for a visitor without any cookie. It stays for a cookie that is there and not good.
-- **A panic goes to cpsrvd**, not to the Lua, also while there is one.
+- **A panic goes to cpsrvd.**
 - **Without the daemon's lists, rules or switches** the step that needs them is skipped and counted, and `edge_health` warns. On the web such a request is `cfm.lua`'s; here there is a day when there is none.
 
 ### What the address in the configuration changes
@@ -216,16 +209,16 @@ the first transfer of a customer went through.
 |---|---|---|---|
 | **P0** *built* | **The tests and the alarm.** `tests/panel-conf.sh` (with `cfm-conf`, on every image) serves CFM's real listeners with a stand-in for cpsrvd: every end of the table above, the headers cpsrvd gets, a terminal, a large upload, a client that leaves, the daemon away. The fail-safe's question and the watch over real visitors, both only reporting | both | – |
 | **P1** *built, off* | **The tunnel** (`modules/cfm_tunnel`), by port: `/etc/cfm-edge/cfm-tunnel-<port>.conf`, the Lua's by default | both | P0 |
-| **P2** *built* | **The order, and the comparison.** The Lua decides. At the end of a request cfm-edge says what it would have done; a difference is counted and logged without anything of the client's. cpsrvd's address goes into the configuration | both | 5.4 on all nodes |
+| **P2** *done* | **The order, and the comparison.** The Lua decides. At the end of a request cfm-edge says what it would have done; a difference is counted and logged without anything of the client's. cpsrvd's address goes into the configuration | both | 5.4 on all nodes |
 | **P2, too** | CFM's own question to the panel ports (`panel_front_door.go`) has to go on meeting what decides. When step 2 took the node's own requests past the Lua on the web's ports, the DNAT failsafe's probe went deaf to a broken `cfm.lua`, and nobody saw it for a day | CFM | with P2 |
-| **P3** | **On**, by port and node: the three without TLS, then 2096, 2083 and 2087 on one node, then the others | configuration | P2 clean |
-| **P4** | **The Lua goes**, with its record in CFM's `edge-native/`. `cfm dnat cpanel status` and `edge_health` ask cfm-edge what it does, where they look for the Lua's file now | both | P3 on all for a release, a real transfer, the WAF's settings without Lua |
+| **P3** *done* | **On**, by port and node: the three without TLS, then 2096, 2083 and 2087 on one node, then the others | configuration | P2 clean |
+| **P4** *but for the tunnel* | **The Lua goes**, with its record in CFM's `edge-native/`. `cfm dnat cpanel status` and `edge_health` ask cfm-edge what it does, where they look for the Lua's file now | both | P3 on all for a release, a real transfer, the WAF's settings without Lua |
 
 - **P0 and P1 touch none of step 5's files**, so they can go beside it. P1 is a module in every node's binary all the same: ASan, and a canary. P2 on cannot go beside step 5.
 - **The gate of P3 is what was seen, not days**: on every node solved challenges and cleared visitors on 2083, 2087 and 2096, logins (a POST at the front door), a refusal by each of the WAF, a policy and the daemon,
   and no difference. What the week does not bring (one small node has eight requests in a session) the generator has.
 - **While P2 compares, no counter may count twice**: rule 512 fires here. The Lua's question is given cfm-edge's verdict, as in 5.4 b, here also where nothing hit: a login under the limit was counted too.
-- **A port is switched on** by a line in `/etc/cfm-edge/cfm-panel.conf` (`12087 on;`, the listener's port) and a reload, and off by taking it out again. No other file, and no restart.
+- **A port is taken out of the way** by a line in `/etc/cfm-edge/cfm-panel.conf` (`12087 off;`, the listener's port) and a reload: whoever comes goes straight to cPanel, without the WAF, a ban or the challenge. Back by taking the line out. What the nodes have there from P3 (`12087 on;`) says what is so without it.
 - **Each port's first hour is the operator's own**: WHM and a customer's cPanel, webmail, a file saved, an upload, a terminal, phpMyAdmin, a backup download, WHMCS's "log in to cPanel", an application's API token.
 
 ## What can go wrong
@@ -234,9 +227,9 @@ the first transfer of a customer went through.
 - **The cookie's scope.** A clearance of 2083 must be worth nothing on 2087. The port is an argument of the directive, and no header is asked.
 - **An answer that waits for a request that is gone**: a POST whose client leaves while the daemon is asked. ASan runs, as in 5.4 c.
 - **The Lua's file goes before its configuration does.** An upgrade takes the old Lua away, and if the new configuration does not pass its test the old one stays, which names it: 500 for all of cPanel. So for
-  one release P4 leaves a `cfm_panel.lua` that only hands the request to cpsrvd.
+  one release P4 leaves a `cfm_panel.lua` that only hands the request to cpsrvd. And this module decides whatever the map says, `off` apart, so that a configuration from before (`compare`) never gets to it.
 - **An edge that is older than the configuration** refuses `-t`. cfm-edge first, then CFM with the floor in its packages, as always.
-- **A downgrade of CFM** brings the Lua's listeners back, and cfm-edge still has Lua until step 8. After that there is no way back to them: P4 says so in its record.
+- **A downgrade of CFM** brings the Lua's listeners back. They do not reach the Lua: cfm-edge decides there all the same.
 
 ## Decided by the operator, 2027-01-01
 

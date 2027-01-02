@@ -1,4 +1,5 @@
-//! `panel.rs` next to what CFM's real `cfm_panel.lua` did inside cfm-edge (`panel_cfm.lua` made both files).
+//! `panel.rs` next to what CFM's real `cfm_panel.lua` did inside cfm-edge, the last time on 2027-01-02, before it went (CFM's `edge-native/0028-panel-ports`). Both files
+//! are frozen: what is to be otherwise from now on gets a test of its own here, and its lines there are changed by hand in the same commit.
 
 use cfm_flow::middle::{Act, Decision};
 use cfm_flow::panel::{self, Ask, Asks, Clearance, End, HEADER_LINES, Known, Mode, Next, Path, Policy, Said, Waf, Where, Why, Words, next};
@@ -197,7 +198,7 @@ fn ours(so: &str) -> (String, &'static str) {
     (line, why)
 }
 
-/// As `panel_cfm.lua` writes what is not plain.
+/// As the files have what is not plain.
 fn plain(b: &[u8]) -> String {
     b.iter().map(|&c| if c <= b' ' || c >= 127 || c == b'\\' { format!("\\x{c:02x}") } else { char::from(c).into() }).collect()
 }
@@ -323,48 +324,8 @@ fn a_path_in_the_log() {
     }
 }
 
-/// Next to a live `cfm_panel.lua`: what it learnt is taken for ours, and the end held against what it did.
+/// The status names them by their place.
 #[test]
-fn next_to_the_lua() {
-    use cfm_flow::panel::{Did, Learnt, differ, end_with};
-    let k = Known { path: Path::Door, browser: true, alone: Some(false), waf: Some(Waf::Nothing), policy: Some(Policy::None), clearance: Some(Clearance::None("expired")), denied: Some(false), ..Default::default() };
-    let allow = Some(Said::Decision(Decision::default()));
-    let of = |k: &Known, said, away| end_with(k, &Learnt { said, away, solved: Some(false) }).map(|e| e.why);
-    assert_eq!(of(&k, None, None), Err(Ask::Decision));
-    assert_eq!(of(&k, allow, None), Err(Ask::PageGone));
-    assert_eq!((of(&k, allow, Some(false)), of(&k, allow, Some(true)), of(&k, Some(Said::Away), None)), (Ok(Why::Challenge), Ok(Why::DaemonAway), Ok(Why::DaemonAway)));
-    assert_eq!(of(&Known { waf: None, ..k }, allow, None), Err(Ask::Waf));
-
-    let last = |away, solved| end_with(&k, &Learnt { said: allow, away: Some(away), solved }).map(|e| (e.why, e.to));
-    assert_eq!((last(false, None), last(true, None)), (Err(Ask::Solved), Ok((Why::DaemonAway, Where::Panel))));
-    assert_eq!(last(false, Some(true)), Ok((Why::Solved, Where::Panel)));
-
-    let e = end_with(&k, &Learnt { said: allow, away: Some(false), solved: Some(false) }).unwrap();
-    let did = Did { status: 307, up: b"cfm_panel_2083", scope: b"panel:2083", clearance: b"expired", action: b"", cache: b"no-store", location: b"/c", cookie: false };
-    let is = |e: &End, k: &Known, d: Did| differ(e, k, &d, b"panel:2083", b"/c").join(",");
-    assert_eq!(is(&e, &k, did), "");
-    for (d, want) in [
-        (Did { status: 302, ..did }, "end"),
-        (Did { up: b"cfm_panel_origin", ..did }, "end"),
-        (Did { up: b"cfm_block_policy", ..did }, "upstream"),
-        (Did { scope: b"panel:2087", ..did }, "door"),
-        (Did { clearance: b"missing", ..did }, "door"),
-        (Did { action: b"x", ..did }, "action"),
-        (Did { cookie: true, ..did }, "cookie"),
-        (Did { cache: b"", ..did }, "cache"),
-        (Did { location: b"/d", ..did }, "location"),
-        (Did { location: b"", cache: b"", ..did }, "cache,location"),
-    ] {
-        assert_eq!(is(&e, &k, d), want);
-    }
-    // one that goes to cPanel: whatever that answers
-    let own = Known { path: Path::Own, ..Default::default() };
-    let e = end_with(&own, &Learnt::default()).unwrap();
-    let did = Did { status: 403, up: b"cfm_panel_passthrough", cache: b"max-age=1", location: b"/x", ..Did::default() };
-    assert_eq!(is(&e, &own, did), "");
-    assert_eq!(is(&e, &own, Did { up: b"cfm_panel_origin", ..did }), "upstream");
-    assert_eq!(is(&e, &own, Did { up: b"cfm_panel_2083", ..did }), "end");
-    assert_eq!(is(&e, &own, Did { scope: b"panel:2083", ..did }), "door");
-    // the names are in the order of the ends
+fn the_names_are_in_the_order_of_the_ends() {
     assert_eq!((panel::WHY[Why::BadLogin as usize], panel::WHY[Why::DaemonAway as usize], panel::WHY[Why::Solved as usize], panel::WHY.len()), ("bad_login", "daemon_away", "solved", Why::Solved as usize + 1));
 }

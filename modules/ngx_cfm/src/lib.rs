@@ -357,7 +357,7 @@ impl HttpModule for Module {
             return Status::NGX_ERROR.into();
         }
         // SAFETY: as above
-        if panel::ANY.load(Ordering::Relaxed) && !unsafe { panel::install(cf) } {
+        if panel::SOLVED.load(Ordering::Relaxed) && !unsafe { panel::install(cf) } {
             return Status::NGX_ERROR.into();
         }
         // SAFETY: as above

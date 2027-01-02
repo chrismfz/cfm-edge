@@ -9,6 +9,8 @@ Fixed / Hardened / Security / Removed**.
 ## [Unreleased]
 
 ### Removed
+- **The comparison on cPanel's ports** (`compare`, `[cfm_panel] native_differ`, `same`, `own`, `differ`, `short` and `skipped` in `flow.panel`; `cfm_panel_said_v1`, `cfm_panel_away_v1`, `cfm_panel_solved_v1`): **cfm-edge decides there now, whatever
+  `$cfm_panel_mode` says**, but for `off`, which takes a port out of the way: whoever comes goes straight to cPanel. CFM's `cfm_panel.lua` is asked by nobody any more, an older CFM's neither. No order of upgrade.
 - `cfm_waf_judge_v1`, `cfm_waf_upload_v1`, `cfm_waf_fields_v1`: only a CFM from before 2026-12-31 asked them. **Upgrade CFM with it, or first**: with
   such a CFM, where its Lua still decides, WordPress's own media uploads can be refused and the WAF's log has no file names.
 

@@ -1,0 +1,12 @@
+[cfm_panel_decision] enforce=block scope=panel:2083 ip=203.0.113.66 host=srv.example.com uri=/ ip_action=block vhost_action=allow rule_action=- cached=0
+[cfm_panel_decision] enforce=block scope=panel:2087 ip=203.0.113.65 host=srv.example.com uri=/ ip_action=block vhost_action=allow rule_action=- cached=0 policy_deny=edge
+[cfm_panel_decision] enforce=block scope=panel:2087 ip=203.0.113.66 host=srv.example.com uri=/ ip_action=block vhost_action=allow rule_action=- cached=0
+[cfm_panel_decision] enforce=block scope=panel:2087 ip=203.0.113.66 host=srv.example.com uri=/login/ ip_action=block vhost_action=allow rule_action=- cached=0
+[cfm_panel_decision] enforce=block scope=panel:2087 ip=203.0.113.67 host=srv.example.com uri=/ ip_action=block vhost_action=allow rule_action=- cached=0
+[cfm_panel_decision] logonly=would_enforce scope=panel:2083 ip=203.0.113.68 host=srv.example.com uri=/ ip_action=challenge vhost_action=challenge rule_action=- cached=0
+[cfm_panel_waf] enforce=block scope=panel:2083 ip=203.0.113.5 host=srv.example.com uri=/.env method=GET reason=R rule_id=N ua=Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0
+[cfm_panel_waf] enforce=block scope=panel:2083 ip=203.0.113.5 host=srv.example.com uri=/x method=GET reason=R rule_id=N ua=Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0
+[cfm_panel_waf] enforce=block scope=panel:2087 ip=203.0.113.11 host=srv.example.com uri=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... method=GET reason=R rule_id=N ua=Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0
+[cfm_panel_waf] enforce=block scope=panel:2087 ip=203.0.113.12 host=srv.example.com uri=/a\x20rule_id=1\x20ip=8.8.8.8/.env method=GET reason=R rule_id=N ua=Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0
+[cfm_panel_waf] logonly=would_challenge_v2 scope=panel:2083 ip=203.0.113.10 host=127.0.0.1 uri=/ method=GET reason=R rule_id=N ua=cfm-panel-front-door/1
+[cfm_panel_waf] logonly=would_challenge_v2 scope=panel:2087 ip=203.0.113.5 host=srv.example.com uri=/cpsess1/c method=GET reason=R rule_id=N ua=Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0

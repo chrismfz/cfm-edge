@@ -1,4 +1,4 @@
-//! What becomes of a request on cPanel's ports (NATIVE-PANEL.md, P2), in the order of CFM's `cfm_panel.lua`. Without nginx: what is
+//! What becomes of a request on cPanel's ports (NATIVE-PANEL.md, P2), in the order that CFM's `cfm_panel.lua` had. Without nginx: what is
 //! known goes in, and out comes what has to be asked next, or the end, as in `middle`.
 //!
 //! **Whatever is not known lets the request through to cPanel**, whose own login answers then: a WAF without an answer, a policy that
@@ -6,13 +6,13 @@
 //! [`Said::Away`], and `Some(false)` for `denied`, `page_gone`, `left_alone` and `solved`. Never `None`: that is asked again, for ever. A request that it
 //! cannot bring to an end goes to [`Where::Panel`].
 //!
-//! **The caller's own**, as the Lua does it: the cookie's text (the old one goes out again, with a new life, where none can be made or
+//! **The caller's own**: the cookie's text (the old one goes out again, with a new life, where none can be made or
 //! `clearance_refresh` is off); that the daemon hears of a cleared client once in 120 s for each address, host and port, and the log of the
 //! same hit and address, and of a daemon that is away, once a minute; that the clearance and the daemon are asked about `panel:<cPanel's port>`,
 //! the configuration's and never a header's; that the engine is told of a body nobody read (`body_unread`).
 //!
-//! `tests/panel_cfm.tsv` (the order) and `tests/panel_text.tsv` (the paths, a login's header, where the challenge leads back to) are what
-//! the real `cfm_panel.lua` did in cfm-edge itself: `tests/panel_cfm.lua` makes them, and `tests/panel-conf.sh` looks that they are still so.
+//! `tests/panel_cfm.tsv` (the order) and `tests/panel_text.tsv` (the paths, a login's header, where the challenge leads back to) are what the real `cfm_panel.lua` did in
+//! cfm-edge itself before it went (`tests/panel.rs`).
 
 use crate::middle::{Act, Decision};
 
@@ -501,78 +501,6 @@ fn end(k: &Known) -> Result<End, Ask> {
 
 fn blocks(d: &Decision) -> bool {
     [d.ip, d.vhost, d.rule].contains(&Act::Block)
-}
-
-// ── next to a live `cfm_panel.lua` ──
-
-/// What the Lua learnt by asking, as it says it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Learnt {
-    pub said: Option<Said>,
-    /// does it take the daemon for away? It looks only for a browser that would meet the challenge
-    pub away: Option<bool>,
-    /// and whether the browser solved one before; asked last
-    pub solved: Option<bool>,
-}
-
-/// What a request's end shows of what the Lua did. Empty: no such header.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Did<'a> {
-    pub status: u16,
-    /// `$cfm_upstream`
-    pub up: &'a [u8],
-    /// `X-CFM-Panel-Scope`, `X-CFM-Panel-Clearance`, `X-CFM-Action`, `Cache-Control`, `Location`
-    pub scope: &'a [u8],
-    pub clearance: &'a [u8],
-    pub action: &'a [u8],
-    pub cache: &'a [u8],
-    pub location: &'a [u8],
-    /// this port's clearance is set anew
-    pub cookie: bool,
-}
-
-/// The end that cfm-edge would have come to, with what the Lua learnt. An error: something that is needed for it and that the Lua never asked.
-pub fn end_with(k: &Known, l: &Learnt) -> Result<End, Ask> {
-    let mut k = *k;
-    loop {
-        match next(&k) {
-            Next::End(e) => return Ok(e),
-            Next::Ask(Ask::Decision) if l.said.is_some() => k.said = l.said,
-            // (one word for the two of them: whatever it has it from)
-            Next::Ask(Ask::PageGone | Ask::LeftAlone) if l.away.is_some() => (k.page_gone, k.left_alone) = (l.away, l.away),
-            Next::Ask(Ask::Solved) if l.solved.is_some() => k.solved = l.solved,
-            Next::Ask(a) => return Err(a),
-        }
-    }
-}
-
-/// What the two do not have in common: words for the log, with nothing in them that a client sent. `scope` and `to` are the port's and [`challenge`]'s.
-pub fn differ(e: &End, k: &Known, d: &Did, scope: &[u8], to: &[u8]) -> Vec<&'static str> {
-    const UP: [&[u8]; 3] = [b"cfm_panel_origin", b"cfm_panel_passthrough", b"cfm_block_policy"];
-    let was = match d.status {
-        _ if UP[..2].contains(&d.up) => Some(Where::Panel),
-        307 => Some(Where::Challenge),
-        403 => Some(Where::Refused),
-        404 => Some(Where::Nowhere),
-        _ => None,
-    };
-    if was != Some(e.to) {
-        return vec!["end"];
-    }
-    let door = if e.door { (scope, k.clearance.map_or("", Clearance::word).as_bytes()) } else { Default::default() };
-    [
-        ("upstream", if e.up.is_empty() { !UP.contains(&d.up) } else { e.up.as_bytes() == d.up }),
-        ("door", (d.scope, d.clearance) == door),
-        ("action", d.action == e.action.as_bytes()),
-        ("cookie", d.cookie == e.refresh),
-        // (what cPanel itself says there is its own)
-        ("cache", e.to.cache().is_none_or(|c| d.cache == c.as_bytes())),
-        ("location", e.to != Where::Challenge || d.location == to),
-    ]
-    .into_iter()
-    .filter(|(_, same)| !same)
-    .map(|(name, _)| name)
-    .collect()
 }
 
 // ── the log's lines; CFM's `waf_fp_hunt` reads the WAF's and the decision's by their words ──

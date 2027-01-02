@@ -418,14 +418,7 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         }
         let how = &*how;
         // cfm-edge has asked about this request itself, just now (verdict.rs)
-        let given = crate::verdict::given(r);
-        let same = crate::panel::asked(r, |ours, as_| {
-            let mut all = ours.differ(&*input);
-            all.extend(as_.differ(how));
-            all
-        });
-        // (an answer to another question is none: this one is then answered anew)
-        if given && same {
+        if crate::verdict::given(r) {
             HELD.with_borrow(|h| h.say(&mut *out));
             return 0;
         }

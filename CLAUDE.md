@@ -129,7 +129,7 @@ a canary**.
   workers.
 - **cPanel's ports: whatever breaks on our side, cPanel's own login answers** (operator, 2027-01-01; NATIVE-PANEL.md). Nothing of that goes to the web's ports. `modules/cfm_tunnel` (C, made after nginx's
   `ngx_http_tunnel_module.c`) carries the account transfers: an nginx bump compares the two again, for it lives on `ignore_input` and `ngx_http_upstream_process_upgraded`, and no transfer may come by for
-  weeks to show a mistake. `cfm_flow panel` (`modules/cfm_flow/src/panel.rs`, `modules/ngx_cfm/src/panel.rs`) is held against the real `cfm_panel.lua` by `tests/panel-conf.sh`, twice: compared, and deciding itself. A change to either, or to the Lua, runs it; what a visitor can
+  weeks to show a mistake. `cfm_flow panel` (`modules/cfm_flow/src/panel.rs`, `modules/ngx_cfm/src/panel.rs`) decides there with no Lua behind it (since 2027-01-02, CFM's `edge-native/0028-panel-ports`): what CFM's Lua did is frozen in `modules/cfm_flow/tests/panel_*.tsv` and `tests/panel.lines`, and what is to be otherwise changes them by hand, with a test of its own. A change runs `tests/panel-conf.sh`; what a visitor can
   bring about (no connection left for a question, a page of his that failed) must not open the front door. A change to the tunnel runs `tests/t/cfm_tunnel.t`, `tests/panel-conf.sh` and the ASan build, and a real transfer before it is on for a port.
 - **Never read or set a request's bits through the Rust bindings** (`(*r).discard_body()`, `.keepalive()`, `.internal()`, …).
   bindgen places the bits of `ngx_http_request_s` two off from C's: they begin in the middle of a 32-bit word, behind `port`.

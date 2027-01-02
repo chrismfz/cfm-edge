@@ -93,7 +93,7 @@ from the Lua. Their plan is `NATIVE-WAF-EXCLUDES.md`.
 - **A ban that is not given, or given to a visitor.** Hence every hit is compared, not only the action.
 - **Counted twice**: the limits on logins would be reached at half. Only one side counts, always.
 - **A POST put back after a challenge**: its hits are in another place than the request's own. The judge is given them.
-- **The panel ports** ask without a body and without excludes, and they refuse. They are compared on their own.
+- **The panel ports** ask without a body and without excludes, and they refuse.
 - **Only a node's own settings that the Lua has and no node uses** may differ: `true` as a mode, a whole program as the settings' file. They go with
   the Lua. Networks for Jetpack and the times by rule are in the judge (`Node`).
 - **A rule that this engine cannot judge costs itself**, or its place, and is named (`Judge::problems`). A rule for a newer engine is none of its business,
