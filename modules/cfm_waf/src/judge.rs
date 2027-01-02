@@ -1845,8 +1845,10 @@ impl Run<'_, '_> {
             return false;
         };
         // a site where everything only logs is to hear of what would have acted
-        let mode = if self.case.site.named(id).is_some() { self.mode(id) } else { self.own(id) };
-        mode > Mode::Logonly || (mode == rule.mode && mode != Mode::Disabled && rule.modes.iter().any(|(_, m)| *m != Mode::Logonly))
+        let named = self.case.site.named(id).is_some();
+        let mode = if named { self.mode(id) } else { self.own(id) };
+        // (what the site says of a rule holds for its tags that do more, too)
+        mode > Mode::Logonly || (!named && mode == rule.mode && mode != Mode::Disabled && rule.modes.iter().any(|(_, m)| *m != Mode::Logonly))
     }
 
     /// The rules that could not say, if one of them counts here.

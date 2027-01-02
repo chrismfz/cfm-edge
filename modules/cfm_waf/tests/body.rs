@@ -453,6 +453,50 @@ fn by_hand() {
     }
 }
 
+/// 303 reads all that is held of a body (32 KB), whatever is read of its type, for the shapes an attack gives the word; the
+/// word alone, which a library that somebody saves has too, it looks for where it always did.
+#[test]
+fn past_what_the_others_read() {
+    let s = load(&[RULES[1].2]);
+    let boundary = "multipart/form-data; boundary=b";
+    let part = |name: &str, value: &str| format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+    let pad = part("p", &"y".repeat(20_000));
+    let script = |js: &str| format!("code={}&more=1", js.replace('&', "%26").replace('=', "%3D"));
+    for (kind, body, want) in [
+        // padded to stand behind 16 KB
+        (boundary, pad.clone() + &part("0", r#"{"then":"$1:__proto__:then"}"#), "DEEP"),
+        (boundary, pad.clone() + &part("__proto__[admin]", "1"), "DEEP"),
+        (boundary, pad.clone() + &part("a[__proto__][admin]", "1"), "DEEP"),
+        (boundary, pad.clone() + &part("0", r#"{"a":1,"__proto__":{"admin":1}}"#), "DEEP"),
+        (boundary, pad.clone() + &part("0", r#"{"__proto__":{"admin":1}}"#), "DEEP"),
+        // as Python and the printers of other languages write it
+        (boundary, pad.clone() + &part("0", r#"{"a": 1, "__proto__": {"x": 1}}"#), "DEEP"),
+        (boundary, pad.clone() + &part("0", "{\n\"__proto__\": {}}"), "DEEP"),
+        (boundary, pad.clone() + &part("0", "{\n\t\"__proto__\": {}}"), "DEEP"),
+        (boundary, pad.clone() + &part("0", r#"{"a":1,"__proto__" :{}}"#), "DEEP"),
+        (TYPES[0], format!("p={}&a=%7B%0A%20%20%22__proto__%22%3A+1%7D", "y".repeat(9000)), "DEEP"),
+        (boundary, part("0", "$1:__proto__:then") + &pad, "PROTO"),
+        // a form is read to 8 KB
+        (TYPES[0], format!("p={}&a%5B__proto__%5D%5Bx%5D=1", "y".repeat(9000)), "DEEP"),
+        (TYPES[0], format!("p={}&__proto__%5Bx%5D=1", "y".repeat(9000)), "DEEP"),
+        (TYPES[0], format!("p={}&a=%255B__proto__%255D", "y".repeat(9000)), "DEEP"),
+        // a type that is read to 2 KB, none at all, and JSON, which is read to the end as it is
+        ("text/plain;charset=UTF-8", format!("{}[{{\"__proto__\":1}}]", "y".repeat(3000)), "DEEP"),
+        ("", format!("{}[\"$1:__proto__:a\"]", "y".repeat(3000)), "DEEP"),
+        ("application/json", format!("{{\"p\":\"{}\",\"\\u005f_proto__\":1}}", "y".repeat(30_000)), "PROTO"),
+        // code that somebody saves, in a form and as a file
+        (TYPES[0], format!("p={}&{}", "y".repeat(9000), script(r#"if(k==="__proto__")return;a.__proto__=b;c&&d.__proto__;e?"__proto__":f"#)), ""),
+        (boundary, pad.clone() + &part("code", r#"var o=Object.create(null);if(!("__proto__"in o)){a.__proto__.b=1;q!=="__proto__":a"#), ""),
+        // and not behind what is held
+        (boundary, part("p", &"y".repeat(33_000))[..32_768].to_string(), ""),
+    ] {
+        let mut r = form("", &body);
+        r.headers = vec![("Content-Type", kind.into())];
+        let want = if want.is_empty() { String::new() } else { format!("303=WAF_JS_PROTO:JS_PROTO_{want}") };
+        assert_eq!(told(&ask(&s, &r)), want, "{kind} ...{}", &body[body.len() - 90..]);
+    }
+}
+
 /// What 701 asked as CFM shipped it for engine 10 still answers: an edge may be the newer one.
 #[test]
 fn an_address_of_engine_10() {
@@ -529,7 +573,14 @@ fn as_the_lua_says() {
     let q: Vec<(&str, Vec<u8>)> = said.iter().map(|(r, _)| ("step_c", sent(r))).collect();
     let Some(lua) = lua::ask(&q) else { return };
     let fix = |s: &str| if s == "nil" { String::new() } else { s.to_string() };
-    let wrong: Vec<_> = said.iter().zip(&lua).filter(|((r, t), l)| less(t, r) != less(&fix(l), r)).collect();
+    // what 303 finds behind the part that the Lua read (since its rev 2) is its own: `past_what_the_others_read`
+    let deep = |t: &str, r: &Req| t.contains("JS_PROTO_DEEP") && r.body.len() > budget(&r.headers);
+    let but = |s: String| s.split(' ').filter(|w| !w.starts_with("303=")).collect::<Vec<_>>().join(" ");
+    let same = |r: &Req, t: &str, l: &str| match deep(t, r) {
+        true => but(less(t, r)) == but(less(l, r)),
+        false => less(t, r) == less(l, r),
+    };
+    let wrong: Vec<_> = said.iter().zip(&lua).filter(|((r, t), l)| !same(r, t, &fix(l))).collect();
     for ((r, t), l) in wrong.iter().take(20) {
         let show = |v: &[u8]| String::from_utf8_lossy(&v[..v.len().min(300)]).into_owned();
         eprintln!("[{t}], the Lua [{l}]: {} {:?} ? {:?} body {:?} {:?}", r.method, show(&r.uri), show(&r.query), show(&r.body), r.headers);

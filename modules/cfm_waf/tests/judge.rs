@@ -1511,6 +1511,30 @@ fn when_it_falls_over() {
     assert_eq!(judge.silent(&[], None), [0; 0]);
 }
 
+/// A rule that only logs, but for one of its tags, and that could not be asked: 614 speaks for it, but not on a site that set
+/// it to log only.
+#[test]
+fn a_site_that_only_logs_a_rule_hears_nothing_of_its_tags() {
+    let file = r#"[{"id": 614, "mode": "challenge_v2", "tags": ["WAF_UNREAD"]},
+        {"id": 441, "mode": "logonly", "tags": ["WAF_X"], "modes": {"A": "challenge_v2"}},
+        {"id": 442, "mode": "logonly", "tags": ["WAF_X"]}]"#;
+    let judge = Judge::read(&json::parse(file.as_bytes(), json::Limits::default()).unwrap());
+    assert_eq!(judge.problems(), &[] as &[String]);
+    let asked = Asked { method: b"POST", body: Some(b"x"), ..Asked::default() };
+    let (node, of) = (Node::default(), Asks::default());
+    let does = |rule: u32, site: &[u32]| {
+        let hits = [Asks::found(&One { id: 614, tag: "BUDGET", value: rule.to_string().leak().as_bytes(), number: 1, body: false, key: None, past: false })];
+        let (site, nr) = (Site::read(site), [rule]);
+        let case = Case { asked: &asked, names: Names::default(), request: &hits, request_nr: &nr, body: &[], body_nr: &[], site: &site, critical_only: false, node: &node };
+        let v = judge.judge(&case, &mut Answers { of: &of, longer: false, asked: Vec::new() });
+        v.headline().map_or("-", |h| h.action.name())
+    };
+    assert_eq!(does(441, &[]), "challenge_v2");
+    assert_eq!(does(442, &[]), "-");
+    assert_eq!(does(441, &[Site::entry(441, Mode::Logonly)]), "-");
+    assert_eq!(does(441, &[Site::entry(441, Mode::ChallengeV2)]), "challenge_v2");
+}
+
 /// Some rules do less for some of what they find (418 only logs what it is not sure of). Where a node raised such a
 /// rule, that can be the mode the file has for it again, and then a tag that the file has above it counts: what stands
 /// in for the verdict has to know of it.
