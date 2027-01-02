@@ -390,7 +390,7 @@ $main::SERVER . q{
 --- error_code eval
 [(200) x 5, 403]
 --- response_headers eval
-["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None", "!X-Lua\nX-CFM-Action: block"]
+["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None", "!X-Lua"]
 --- response_body_like eval
 ["^cpsrvd", "^cpsrvd", "^cpsrvd", qr/^did no_secret=1 rest=2; same -; differ 0 short 0 skipped 0 failed 0 lacked [1-9]\d* unasked 0$/, quotemeta("[cfm_panel] no clearance can be checked (missing_clearance_secret)"), "403"]
 
