@@ -233,6 +233,8 @@ struct PanelCounts {
     gone_at: AtomicU64,
     /// who solved a challenge
     solved: [[AtomicU64; WAYS]; SOLVED],
+    /// so many of them were let in one after the other, and no good cookie came in between
+    row: AtomicU64,
 }
 
 /// Places for who solved a challenge on cPanel's ports. A node has some dozens an hour.
@@ -267,6 +269,16 @@ pub fn panel_end(why: Why, compared: bool, own: bool) {
             (false, _) => &n.panel.did[why as usize],
         };
         to.fetch_add(1, Relaxed);
+        if why == Why::Cleared && n.panel.row.load(Relaxed) != 0 {
+            n.panel.row.store(0, Relaxed);
+        }
+    }
+}
+
+/// One more browser without a good cookie was let in.
+pub fn panel_row() {
+    if let Some(n) = counts() {
+        n.panel.row.fetch_add(1, Relaxed);
     }
 }
 
@@ -312,7 +324,7 @@ fn panel_status(n: &PanelCounts, o: &mut String) {
     o.push_str(r#","panel":{"#);
     all(o, "same", &n.same);
     all(o, "did", &n.did);
-    let _ = write!(o, r#""own":{},"page_gone_at":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed) / 1000);
+    let _ = write!(o, r#""own":{},"page_gone_at":{},"row":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed) / 1000, n.row.load(Relaxed));
     for (name, (a, at)) in PANEL.iter().zip(&n.other) {
         let _ = write!(o, r#","{name}":{},"{name}_at":{}"#, a.load(Relaxed), at.load(Relaxed));
     }
@@ -548,6 +560,7 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
                     Ok(p) => FrontConf::Solved(p),
                     Err(why) => return no(why),
                 };
+                crate::panel::SOLVED.store(true, Relaxed);
                 crate::panel::ANY.store(true, Relaxed);
                 true
             }

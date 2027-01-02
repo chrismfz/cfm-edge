@@ -25,15 +25,16 @@
 //! block), 1 an answer that is none, 2 no answer. `away`: whether it takes the daemon for away: 0 no, 1 yes, 2 yes, for its
 //! own client leaves it alone, which nobody here knows. `gone`: the challenge's page did not come, for nobody took the connection.
 //!
-//! `solved` it asks: 1, this browser solved this port's challenge within [`SOLVED_SECS`], and is to go to cPanel's login. It has no good cookie (its own doing, or this edge has an old
-//! secret), and would meet the challenge for ever. Who solves one is noticed in the log phase of the locations that the cookie comes from (`cfm_flow solved <port>;`). By address, port and
-//! User-Agent: others behind the same address solve their own. What refuses a request comes before this.
+//! `solved` it asks: 1, this browser solved this port's challenge within [`SOLVED_SECS`], and is to go to cPanel's login. It has no good cookie (this edge has an old
+//! secret, the daemon has none, or the browser kept the page's cookie and not this one), and would meet the challenge for ever. Who solves one is noticed in the log phase of the
+//! locations that the cookie comes from (`cfm_flow solved <port>;`), by address, port, host and User-Agent: who has all four in common with them goes in, too. What refuses a request
+//! comes before this. A browser that keeps no cookie at all never solves one: the daemon wants the page's own.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
 use std::cell::{Cell, OnceCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use cfm_clear::{Bound, Verdict};
 use cfm_flow::answer;
@@ -63,6 +64,8 @@ use crate::waf_request::In;
 
 /// The configuration being read, or this process', has it.
 pub static ANY: AtomicBool = AtomicBool::new(false);
+/// And it says where a solved challenge's cookie comes from. Without that nothing is remembered, and a CFM from before it does not ask.
+pub static SOLVED: AtomicBool = AtomicBool::new(false);
 
 /// For so long nobody is sent to a challenge whose page did not come.
 const GONE_SECS: u64 = 30;
@@ -543,7 +546,7 @@ unsafe fn on(s: &mut State) -> ngx_int_t {
                     s.known.said = Some(said(s));
                 }
                 Err(Ask::PageGone) => s.known.page_gone = Some(flow::panel_page_is_gone(GONE_SECS)),
-                Err(Ask::Solved) => s.known.solved = Some(solved(r, s.port.scope)),
+                Err(Ask::Solved) => s.known.solved = Some(solved(r, s.port.scope, true)),
                 Err(_) => s.known.left_alone = Some(crate::ask::cfm_ask_open_v1() == 1),
             }
         }
@@ -556,14 +559,14 @@ unsafe fn on(s: &mut State) -> ngx_int_t {
 /// As [`state`]'s.
 unsafe fn who(r: *mut ngx_http_request_t, scope: &str) -> String {
     // SAFETY: as above
-    unsafe { format!("{scope}|{}|{}", String::from_utf8_lossy(str_of(&(*(*r).connection).addr_text)), var(r, "http_user_agent").escape_ascii()) }
+    unsafe { format!("{scope}|{}|{}|{}", String::from_utf8_lossy(str_of(&(*(*r).connection).addr_text)), host(var(r, "host")).escape_ascii(), var(r, "http_user_agent").escape_ascii()) }
 }
 
-/// Did this browser solve this port's challenge a short while ago? Then it is let in, and that is said.
+/// Did this browser solve this port's challenge a short while ago? Then it is let in, and that is said. `row`: whether a good cookie would be seen here, too.
 ///
 /// # Safety
 /// As [`way`]'s.
-unsafe fn solved(r: *mut ngx_http_request_t, scope: &str) -> bool {
+unsafe fn solved(r: *mut ngx_http_request_t, scope: &str, row: bool) -> bool {
     // SAFETY: as above
     unsafe {
         let who = who(r, scope);
@@ -571,11 +574,14 @@ unsafe fn solved(r: *mut ngx_http_request_t, scope: &str) -> bool {
             return false;
         }
         flow::panel(flow::PANEL_LET_IN);
-        if first(&format!("solved|{who}")) {
+        if flow::first_in(&format!("solved|{who}"), ngx_time() as u64, SOLVED_SECS) {
+            if row {
+                flow::panel_row();
+            }
             let ip = str_of(&(*(*r).connection).addr_text);
             ngx_log_error!(
                 NGX_LOG_WARN, (*(*r).connection).log,
-                "[cfm_panel] scope={} ip={} solved the challenge and came back without a good cookie: it reaches the panel's login; said once a minute of it", scope, safe(ip)
+                "[cfm_panel] scope={} ip={} solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it", scope, safe(ip)
             );
         }
         true
@@ -827,8 +833,9 @@ pub unsafe extern "C" fn cfm_panel_solved_v1(r: *mut c_void) -> c_int {
             return 0;
         }
         beside(r, || {
-            let yes = flow::panel_of(r).is_some_and(|p| solved(r, p.scope));
-            if let Some(s) = compared(r) {
+            let s = compared(r);
+            let yes = flow::panel_of(r).is_some_and(|p| solved(r, p.scope, s.is_some()));
+            if let Some(s) = s {
                 s.learnt.solved = Some(yes);
             }
             c_int::from(yes)
@@ -850,8 +857,8 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
     unsafe {
         beside(r, || {
             if let Some(p) = flow::solved_of(r) {
-                let begins = [&p.cookie.as_bytes()["cookie_".len()..], b"="].concat();
-                if sent(r, b"Set-Cookie", &begins).is_some_and(|c| c.get(begins.len()).is_some_and(|c| *c != b';')) {
+                // (an empty one is a daemon's that has no secret: solved all the same)
+                if sent(r, b"Set-Cookie", &[&p.cookie.as_bytes()["cookie_".len()..], b"="].concat()).is_some() {
                     flow::panel_solved(&who(r, p.scope));
                 }
                 return;
@@ -879,6 +886,9 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
             let mut names = core::mem::take(&mut s.names);
             if s.waf.0 != s.waf.1 {
                 names.push("waf");
+            }
+            if !SOLVED.load(Relaxed) {
+                s.learnt.solved = Some(false);
             }
             let end = end_with(&s.known, &s.learnt);
             match &end {
