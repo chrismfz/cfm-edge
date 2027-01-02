@@ -18,17 +18,23 @@
 //! void cfm_panel_said_v1(void *r, int what, int ip, int vhost, int rule, int policy);
 //! void cfm_panel_away_v1(void *r, int away);
 //! void cfm_panel_gone_v1(void);
+//! int cfm_panel_solved_v1(void *r);
 //! ```
 //!
 //! `said`: what became of its question: `what` 0, a decision (`ip`, `vhost`, `rule`: 0 none of these, 1 throttle, 2 challenge, 3 block; `policy`: only an armed policy wants the
 //! block), 1 an answer that is none, 2 no answer. `away`: whether it takes the daemon for away: 0 no, 1 yes, 2 yes, for its
 //! own client leaves it alone, which nobody here knows. `gone`: the challenge's page did not come, for nobody took the connection.
+//!
+//! `solved` it asks: 1, this browser solved this port's challenge within [`SOLVED_SECS`], and is to go to cPanel's login. It has no good cookie (this edge has an old
+//! secret, the daemon has none, or the browser kept the page's cookie and not this one), and would meet the challenge for ever. Who solves one is noticed in the log phase of the
+//! locations that the cookie comes from (`cfm_flow solved <port>;`), by address, port, host and User-Agent: who has all four in common with them goes in, too. What refuses a request
+//! comes before this. A browser that keeps no cookie at all never solves one: the daemon wants the page's own.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
 use std::cell::{Cell, OnceCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use cfm_clear::{Bound, Verdict};
 use cfm_flow::answer;
@@ -58,9 +64,13 @@ use crate::waf_request::In;
 
 /// The configuration being read, or this process', has it.
 pub static ANY: AtomicBool = AtomicBool::new(false);
+/// And it says where a solved challenge's cookie comes from. Without that nothing is remembered, and a CFM from before it does not ask.
+pub static SOLVED: AtomicBool = AtomicBool::new(false);
 
 /// For so long nobody is sent to a challenge whose page did not come.
 const GONE_SECS: u64 = 30;
+/// For so long it is remembered that a browser solved the challenge: time to log in.
+const SOLVED_SECS: u32 = 600;
 /// A clearance's life where the daemon does not say it, as `cfm_panel.lua`.
 const LIFE: u32 = 2700;
 /// For so long nothing is compared after the daemon wrote other settings or another token: the Lua looks at its own copies every 10 s, this module every second.
@@ -382,7 +392,7 @@ unsafe fn look(s: &mut State) -> Result<End, Ask> {
                         say(s.r, NGX_LOG_WARN, &denied_line(&asks(s.r, &s.port)));
                     }
                 }
-                Ask::Decision | Ask::PageGone | Ask::LeftAlone => return Err(ask),
+                Ask::Decision | Ask::PageGone | Ask::LeftAlone | Ask::Solved => return Err(ask),
             }
         }
     }
@@ -536,9 +546,45 @@ unsafe fn on(s: &mut State) -> ngx_int_t {
                     s.known.said = Some(said(s));
                 }
                 Err(Ask::PageGone) => s.known.page_gone = Some(flow::panel_page_is_gone(GONE_SECS)),
+                Err(Ask::Solved) => s.known.solved = Some(solved(r, s.port.scope, true)),
                 Err(_) => s.known.left_alone = Some(crate::ask::cfm_ask_open_v1() == 1),
             }
         }
+    }
+}
+
+/// Who it is, for [`solved`].
+///
+/// # Safety
+/// As [`state`]'s.
+unsafe fn who(r: *mut ngx_http_request_t, scope: &str) -> String {
+    // SAFETY: as above
+    unsafe { format!("{scope}|{}|{}|{}", String::from_utf8_lossy(str_of(&(*(*r).connection).addr_text)), host(var(r, "host")).escape_ascii(), var(r, "http_user_agent").escape_ascii()) }
+}
+
+/// Did this browser solve this port's challenge a short while ago? Then it is let in, and that is said. `row`: a good cookie would be seen here, too, and it is counted how many come without one.
+///
+/// # Safety
+/// As [`way`]'s.
+unsafe fn solved(r: *mut ngx_http_request_t, scope: &str, row: bool) -> bool {
+    // SAFETY: as above
+    unsafe {
+        let who = who(r, scope);
+        if !flow::panel_has_solved(&who, SOLVED_SECS) {
+            return false;
+        }
+        flow::panel(flow::PANEL_LET_IN);
+        if row {
+            flow::panel_row(&who);
+        }
+        if first(&format!("solved|{who}")) {
+            let ip = str_of(&(*(*r).connection).addr_text);
+            ngx_log_error!(
+                NGX_LOG_WARN, (*(*r).connection).log,
+                "[cfm_panel] scope={} ip={} solved the challenge and came back without a good cookie: it reaches the panel's login; said once a minute of it", scope, safe(ip)
+            );
+        }
+        true
     }
 }
 
@@ -774,6 +820,29 @@ pub extern "C" fn cfm_panel_gone_v1() {
     flow::panel_page_gone();
 }
 
+/// See the module's text.
+///
+/// # Safety
+/// As [`cfm_panel_said_v1`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cfm_panel_solved_v1(r: *mut c_void) -> c_int {
+    let r = r as *mut ngx_http_request_t;
+    // SAFETY: as above
+    unsafe {
+        if r.is_null() {
+            return 0;
+        }
+        beside(r, || {
+            let s = compared(r);
+            let yes = flow::panel_of(r).is_some_and(|p| solved(r, p.scope, s.as_ref().is_some_and(|s| !s.skipped)));
+            if let Some(s) = s {
+                s.learnt.solved = Some(yes);
+            }
+            c_int::from(yes)
+        })
+    }
+}
+
 /// The first header of the answer with this name and beginning: what was there before cPanel's own.
 ///
 /// # Safety
@@ -787,6 +856,13 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: nginx calls it with a request that is over, its memory still there
     unsafe {
         beside(r, || {
+            if let Some(p) = flow::solved_of(r) {
+                // (an empty one is a daemon's that has no secret: solved all the same)
+                if sent(r, b"Set-Cookie", &[&p.cookie.as_bytes()["cookie_".len()..], b"="].concat()).is_some() {
+                    flow::panel_solved(&who(r, p.scope));
+                }
+                return;
+            }
             let Some(s) = compared(r) else { return };
             let (status, port) = ((*r).headers_out.status as u16, s.port);
             s.over = true;
@@ -810,6 +886,9 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
             let mut names = core::mem::take(&mut s.names);
             if s.waf.0 != s.waf.1 {
                 names.push("waf");
+            }
+            if !SOLVED.load(Relaxed) {
+                s.learnt.solved.get_or_insert(false);
             }
             let end = end_with(&s.known, &s.learnt);
             match &end {

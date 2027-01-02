@@ -61,7 +61,7 @@ local stand_in = {
   cfm_native = { country = function() return "GR" end, asn = none },
   cfm_tables = { addr = function() if f.alone == "u" then return nil end return f.alone == "y" end, deny = function(ip, country, asn) ask("N") must(ip == "192.0.2.1" and country == "GR" and type(asn) == "function", "an armed deny is looked up for", country) return f.denied end,
     fp = function() ask("F") if f.fp == "raises" then error("x") end if f.fp ~= "-" then return f.fp, "f00d" end end },
-  cfm_ask = { open = function() ask("B") return f.ask_open end },
+  cfm_ask = { open = function() ask("B") return f.ask_open end, panel_said = none, panel_away = none, panel_solved = function() ask("S") return f.solved end },
   cfm_waf = { enabled = function() return f.waf_on end, check = function(c)
     ask("W")
     must(c.body == "" and c.body_unread == true and c.self_origin == false and c.ip == "192.0.2.1" and c.uri == var.uri and c.args == var.args and c.cookie == (var.http_cookie or "") and c.headers.here, "the WAF is asked with", tostring(c.body_unread))
@@ -115,13 +115,13 @@ end
 
 local function well()
   return { waf_mode = "enforce", fp_mode = "enforce", dec_mode = "enforce", policies = true, alone = "n", waf_on = true, refresh = true, mints = true, waf = "-", headers = "-", fp = "-", clear = "missing", secret = true,
-    denied = false, ip = "a", vhost = "a", rule = "a", err = "-", gone = false, breaker = false, ask_open = false }
+    denied = false, ip = "a", vhost = "a", rule = "a", err = "-", gone = false, breaker = false, ask_open = false, solved = false }
 end
 
 if WHAT == "order" then
   local PATHS = { internal = "/__cfm_verify", own = "/json-api/x", exempt = "/ping", session = "/cpsess12/x", door = "/login/", other = "/x y\n\127\195\169" }
   local FIELDS = { "path", "bad_login", "browser", "waf_mode", "fp_mode", "dec_mode", "policies", "alone", "test", "waf_on", "waf", "headers", "fp", "clear", "secret", "denied",
-    "ip", "vhost", "rule", "by_policy", "err", "gone", "breaker", "ask_open", "loop", "port", "waf_env", "fp_env", "dec_env", "kept", "refresh", "mints", "touched", "logged", "agent" }
+    "ip", "vhost", "rule", "by_policy", "err", "gone", "breaker", "ask_open", "loop", "port", "waf_env", "fp_env", "dec_env", "kept", "refresh", "mints", "touched", "logged", "agent", "solved" }
   local ENV = { "-", "-", "-", "-", "-", "-", "0", "1", "2", "LogOnly", "no" }
   local MODES = { "enforce", "enforce", "enforce", "logonly", "off" }
   local seen, n = {}, 0
@@ -134,7 +134,7 @@ if WHAT == "order" then
       ip = one { "a", "a", "a", "a", "c", "b" }, vhost = one { "a", "a", "a", "a", "c", "b" }, rule = one { "a", "a", "a", "a", "a", "a", "t", "c", "b", "b", "o", "s", "y" }, by_policy = yes(0.5),
       err = one { "-", "-", "-", "-", "timeout", "connect:_refused", "http_500_body=x", "decode_failed", "bridge_token_missing" },
       gone = yes(0.15), breaker = yes(0.1), ask_open = yes(0.1), loop = yes(0.2), port = one { "2083", "2087", "2096", "2082" },
-      waf_env = one(ENV), fp_env = one(ENV), dec_env = one(ENV), kept = yes(0.3), refresh = yes(0.8), mints = yes(0.9), touched = yes(0.3), logged = yes(0.2), agent = one { "is", "is", "is", "is", "empty", "none" } }
+      waf_env = one(ENV), fp_env = one(ENV), dec_env = one(ENV), kept = yes(0.3), refresh = yes(0.8), mints = yes(0.9), touched = yes(0.3), logged = yes(0.2), agent = one { "is", "is", "is", "is", "empty", "none" }, solved = yes(0.2) }
       if f.agent ~= "is" then f.browser = false end
     local l = {}
     for i, k in ipairs(FIELDS) do local v = f[k] l[i] = v == true and "1" or v == false and "0" or v end
@@ -154,7 +154,7 @@ if WHAT == "order" then
         cookie and plain(cookie) or "-", "\t", why, said, "\n")
     end
   end
-  assert(#ever == 7, "asked for no more than " .. ever .. ": something that cfm_panel.lua needs is not here")
+  assert(#ever == 8, "asked for no more than " .. ever .. ": something that cfm_panel.lua needs is not here")
   return
 end
 

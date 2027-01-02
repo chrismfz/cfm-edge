@@ -14,6 +14,7 @@
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
+use MIME::Base64 ();
 use CfmEdge;    # tests/lib: a worker crash or a [crit] fails every case
 
 master_on();
@@ -95,6 +96,7 @@ our $SERVER = q{
         local s = require("cjson").decode(ffi.string(b, ffi.C.cfm_native_status_v1(b, 16384))).flow.panel
         local function all(t) local l = {} for k, v in pairs(t) do l[#l + 1] = k .. "=" .. v end table.sort(l) return #l > 0 and table.concat(l, " ") or "-" end
         ngx.say("did ", all(s.did), "; same ", all(s.same), "; differ ", s.differ, " short ", s.short, " skipped ", s.skipped, " failed ", s.failed, " lacked ", s.lacked, " unasked ", s.unasked)
+        if ngx.var.arg_row then ngx.say("in a row ", s.row) end
     } }
 };
 # cfm_panel.lua's part, and what it may do otherwise
@@ -111,6 +113,7 @@ our $COMPARED = $HTTP . q{
             int cfm_waf_decide_v1(void *r, const in_t *in, const how_t *how, out_t *out);
             void cfm_panel_said_v1(void *r, int what, int ip, int vhost, int rule, int policy);
             void cfm_panel_away_v1(void *r, int away);
+            int cfm_panel_solved_v1(void *r);
         ]]
         local function give(to, s) to.data, to.len = ffi.cast("const unsigned char *", s), #s end
         local keep
@@ -119,7 +122,7 @@ our $COMPARED = $HTTP . q{
             local i, h, o, r = ffi.new("in_t"), ffi.new("how_t"), ffi.new("out_t"), base.get_request()
             local arg = ngx.req.get_uri_args()
             i.size, h.size, o.size = ffi.sizeof(i), ffi.sizeof(h), ffi.sizeof(o)
-            keep = { ngx.req.get_method(), ngx.var.uri, arg.query or ngx.var.args or "", ngx.var.host, ngx.var.remote_addr, arg.cookie or "", "" }
+            keep = { ngx.req.get_method(), ngx.var.uri, arg.query or ngx.var.args or "", ngx.var.host, ngx.var.remote_addr, arg.cookie or ngx.var.http_cookie or "", "" }
             i.max_headers, i.body_budget, i.body_flags, i.body_read, h.wide, h.after_challenge, h.after_high_risk = 1000, 2048, 2, 32768, 32768, 1, 5
             give(i.method, keep[1]) give(i.uri, keep[2]) give(i.query, keep[3]) give(i.host, keep[4]) give(i.client, keep[5]) give(i.peer, keep[5]) give(i.cookie, keep[6]) give(i.body, keep[7])
             give(h.count_as, keep[5])
@@ -132,8 +135,10 @@ our $COMPARED = $HTTP . q{
             if ngx.var.uri == "/" then
                 ngx.header["X-CFM-Panel-Scope"], ngx.header["X-CFM-Panel-Clearance"] = "panel:2083", arg.word or "missing"
                 if not arg.nosay then ffi.C.cfm_panel_said_v1(r, 0, 0, 0, 0, 0) end
+                if arg.good then ngx.header["X-CFM-Panel-Clearance"], ngx.header["Set-Cookie"], ngx.var.cfm_upstream = "clearance_valid", "cfm_clearance_p2083=n", "cfm_panel_origin" return end
                 if (ngx.var.http_user_agent or ""):find("Moz") then
                     ffi.C.cfm_panel_away_v1(r, arg.away and 1 or 0)
+                    if not arg.away and not arg.nosolved and ffi.C.cfm_panel_solved_v1(r) == 1 then arg.away = true end
                     if not arg.away then
                         ngx.header["Cache-Control"] = "no-store"
                         return ngx.redirect(arg.to or "/__cfm_challenge?next=" .. ngx.escape_uri(ngx.var.request_uri), 307)
@@ -145,6 +150,9 @@ our $COMPARED = $HTTP . q{
     }
 };
 our $WHO = "CF-Connecting-IP: 203.0.113.9";
+# a good clearance of .9's for 2083
+sub token { my $exp = time + 600; my $mac = Digest::SHA::hmac_sha256_hex("1|$exp|203.0.113.9|srv.example|panel:2083|n", $TOKEN);
+    MIME::Base64::encode_base64url(qq({"v":"1","exp":$exp,"ip":"203.0.113.9","host":"srv.example","scope":"panel:2083","nonce":"n","hmac":"$mac"})) }
 sub who { my ($ip, @more) = @_; join("\n", "CF-Connecting-IP: 203.0.113.$ip", "Host: srv.example", @more) }
 our $MOZ = "User-Agent: Mozilla/5.0";
 
@@ -510,5 +518,105 @@ $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" pan
 --- error_code eval: [403, 200, 200, 200, 403, 200, 403, 200]
 --- response_body_like eval
 ["403", "renewed", "^cpsrvd", "waited", "403", qr/^did -; same waf=1; differ 0 short 0 skipped 2 failed 0 lacked 0 unasked 0$/, "403", "^" . quotemeta('[cfm_panel] $cfm_panel_mode is "odd", which is none: cfm_panel.lua decides')]
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: a solved challenge whose cookie does not come back
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{
+    location = /__cfm_verify { cfm_flow solved 2083; access_by_lua_block { return } content_by_lua_block {
+        ngx.header["Set-Cookie"] = ({ good = { "x=1", "cfm_clearance_p2083=a.b; Path=/" }, other = "cfm_clearance_p2087=a.b", web = "cfm_clearance=a.b", none = "cfm_clearance_p2083=; Path=/" })[ngx.var.arg_is]
+        ngx.say("verify")
+    } }
+}
+--- user_files eval: [@main::FILES]
+--- request eval
+["GET /", "GET /__cfm_verify?is=other", "GET /__cfm_verify?is=web", "GET /__cfm_verify?is=no", "GET /", "GET /__cfm_verify?is=good", "GET /login/?a", "POST /login/\nuser=a", "GET /", "GET /", "GET /", "GET /x?a=union", "GET /", "GET /__cfm_verify?is=none", "GET /", "GET /status", "GET /log"]
+--- more_headers eval
+[(main::who(9, $main::MOZ)) x 8, main::who(9, "User-Agent: Mozilla/other"), main::who(10, $main::MOZ), main::who(43, $main::MOZ), main::who(9, $main::MOZ), "CF-Connecting-IP: 203.0.113.9\nHost: other.example\n$main::MOZ", (main::who(11, $main::MOZ)) x 2, "", ""]
+--- error_code eval: [307, 200, 200, 200, 307, 200, 200, 200, 307, 307, 403, 403, 307, 200, 200, 200, 200]
+--- response_body_like eval
+["307", ("verify") x 3, "307", "verify", "^cpsrvd GET /login/", "^cpsrvd POST /login/ 6", "307", "307", "403", "403", "307", "verify", "^cpsrvd",
+ qr/^did challenge=5 decision=1 solved=3 waf=1; same -; differ 0 short 0 skipped 0 failed 0 lacked 0 unasked 0$/,
+ # (each of them once, and nobody else)
+ qr/^(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.9 solved the challenge and came back without a good cookie: it reaches the panel's login; said once a minute of it\n(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.11 solved .*\n(?:(?!.*came back).*\n)*$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: where the Lua decides, it asks that here
+--- http_config eval: $main::COMPARED
+--- config eval
+$main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" panel()/r . q{
+    location = /__cfm_verify { cfm_flow solved 2083; access_by_lua_block { return } content_by_lua_block { ngx.header["Set-Cookie"] = "cfm_clearance_p2083=a.b; Path=/" ngx.say("verify") } }
+}
+--- user_files eval: [@main::FILES]
+--- request eval
+["GET /", "GET /__cfm_verify", "GET /", "GET /?nosolved=1", "GET /status"]
+--- more_headers eval
+[map { $_ ? "$_\nX-Mode: compare" : "" } (main::who(9, $main::MOZ)) x 4, ""]
+--- error_code eval: [307, 200, 200, 307, 200]
+--- response_body_like eval
+["307", "verify", "^cpsrvd", "307", qr/^did -; same challenge=1 solved=1; differ 0 short 1 skipped 0 failed 0 lacked 0 unasked 0$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 18: solved needs a port
+--- config
+    cfm_flow solved x;
+--- must_die
+--- error_log
+"cfm_flow" directive needs a port
+
+
+
+=== TEST 19: in a row, until one comes with a good cookie
+--- http_config eval: $main::HTTP
+--- config eval
+$main::SERVER . q{ location = /__cfm_verify { cfm_flow solved 2083; access_by_lua_block { return } content_by_lua_block { ngx.header["Set-Cookie"] = "cfm_clearance_p2083=a.b; Path=/" ngx.say("verify") } } }
+--- user_files eval: [@main::FILES]
+--- request eval
+["GET /__cfm_verify", "GET /__cfm_verify", "GET /", "GET /", "GET /", "GET /status?row=1", "GET /", "GET /status?row=1"]
+--- more_headers eval
+[main::who(9, $main::MOZ), main::who(10, $main::MOZ), main::who(9, $main::MOZ), main::who(9, $main::MOZ), main::who(10, $main::MOZ), "", main::who(9, $main::MOZ, "Cookie: cfm_clearance_p2083=" . main::token()), ""]
+--- response_body_like eval
+["verify", "verify", ("^cpsrvd") x 3, "in a row 2", "^cpsrvd", "in a row 0"]
+--- no_error_log
+[error]
+
+
+
+=== TEST 20: a CFM from before `cfm_flow solved`, which does not ask
+--- http_config eval: $main::COMPARED
+--- config eval: $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" panel()/r
+--- user_files eval: [@main::FILES]
+--- request eval: ["GET /?nosolved=1", "GET /status"]
+--- more_headers eval: [main::who(9, $main::MOZ) . "\nX-Mode: compare", ""]
+--- error_code eval: [307, 200]
+--- response_body_like eval: ["307", qr/^did -; same challenge=1; differ 0 short 0 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: in a row, where the Lua decides; a port that is not compared counts for nothing there
+--- http_config eval: $main::COMPARED
+--- config eval
+$main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" panel()/r
+    . q{ location = /__cfm_verify { cfm_flow solved 2083; access_by_lua_block { return } content_by_lua_block { ngx.header["Set-Cookie"] = "cfm_clearance_p2083=a.b; Path=/" ngx.say("verify") } } }
+--- user_files eval: [@main::FILES]
+--- request eval
+[("GET /__cfm_verify") x 3, "GET /", "GET /", "GET /", "GET /", "GET /status?row=1", "GET /?good=1", "GET /status?row=1"]
+--- more_headers eval
+[map({ main::who($_, $main::MOZ) } 9, 10, 11), map({ main::who($_, $main::MOZ, "X-Mode: compare") } 9, 10, 9), main::who(11, $main::MOZ, "X-Mode: off"), "",
+ main::who(9, $main::MOZ, "X-Mode: compare", "Cookie: cfm_clearance_p2083=" . main::token()), ""]
+--- response_body_like eval
+[("verify") x 3, ("^cpsrvd") x 4, qr/^did -; same solved=3; differ 0 short 0 .*\nin a row 2$/, "^cpsrvd", qr/^did -; same cleared=1 solved=3; differ 0 short 0 .*\nin a row 0$/]
 --- no_error_log
 [error]

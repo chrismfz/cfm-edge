@@ -147,10 +147,11 @@ EOF
 daemon_up() {   # (with "no page": its other listener does not run)
     rm -f "$R/daemon/page.conf"
     [ -n "${1:-}" ] || cat >"$R/daemon/page.conf" <<'EOF'
+map $arg_solved $clearance { default "cfm_clearance_p$http_x_cfm_panel_port=a.b; Path=/"; "" ""; }
 server {
     listen 127.0.0.1:9098;
     location = /__cfm_challenge { return 200 "challenge $http_x_cfm_panel_port $http_x_forwarded_for $host\n"; }
-    location = /__cfm_verify { return 200 "verify $http_x_cfm_panel_port $http_x_cfm_tls\n"; }
+    location = /__cfm_verify { add_header Set-Cookie $clearance; return 200 "verify $http_x_cfm_panel_port $http_x_cfm_tls\n"; }
 }
 EOF
     cat >"$R/daemon/nginx.conf" <<EOF
@@ -284,6 +285,18 @@ is "the daemon's answer is nonsense: the challenge" "$(ask 2083 203.0.113.69 / -
 is "a program is let in" "$(ask 2083 $V / -A curl/8)" "200 cfm_panel_origin"
 ask 2096 $V '/__cfm_challenge?next=%2F' -A "$MOZ" >/dev/null
 is "the page comes, for this port and visitor" "$(cat "$R/b")" "challenge 2096 $V srv.example.com"
+# who solves one and comes back without a good cookie is not sent round for ever
+W=198.51.100.77
+is "a browser that has to solve one" "$(ask 2087 $W /login/ -A "$MOZ")" "307 cfm_panel_2087"
+ask 2087 $W '/__cfm_verify' -A "$MOZ" -d a=1 >/dev/null
+is "  it did not pass" "$(ask 2087 $W /login/ -A "$MOZ")" "307 cfm_panel_2087"
+ask 2087 $W '/__cfm_verify?solved=1' -A "$MOZ" -d a=1 >/dev/null
+is "  it did, and has no cookie: the panel's login" "$(ask 2087 $W /login/ -A "$MOZ") $(head_of x-cfm-panel-clearance)" "200 cfm_panel_origin missing"
+is "  nor is the one that it has any good" "$(ask 2087 $W /login/ -A "$MOZ" -H 'Cookie: cfm_clearance_p2087=a.b') $(head_of x-cfm-panel-clearance)" "200 cfm_panel_origin bad_sig"
+is "  its login goes there, whole" "$(ask 2087 $W /login/ -A "$MOZ" -d 'user=root&pass=x') $(tail -n 1 "$R/b")" "200 cfm_panel_origin body 16 $(printf 'user=root&pass=x' | md5sum | cut -d' ' -f1)"
+is "  on that port only" "$(ask 2096 $W / -A "$MOZ")" "307 cfm_panel_2096"
+is "  and that browser only" "$(ask 2087 $W /login/ -A "$MOZ another")" "307 cfm_panel_2087"
+is "  and it is in the log, once" "$(grep -ac "scope=panel:2087 ip=$W solved the challenge and came back without a good cookie" "$R/edge/logs/error.log")" 1
 ask 2087 $V /__cfm_verify -A "$MOZ" -H 'X-CFM-TLS: forged' -H 'X-CFM-Panel-Port: 2083' -d a=1 >/dev/null
 is "and its check, without what the visitor says of himself (relayed: no fingerprint)" "$(sed 's/ *$//' "$R/b")" "verify 2087"
 # a visitor of his own: what his connection says of him, by cfm-edge, and not what he does. On the web's port too
@@ -431,7 +444,7 @@ is "  what only looks like it is: another address, a POST, another page, one by 
 if [ "$MODE" = compare ]; then
     c="$(counts)"
     is "cfm-edge would have done the same, every time" "$(n differ) $(n short)" "0 0"
-    check "  and compared every way to end ($(grep '^same' <<<"$c" | tr -d '"'))" test -z "$(for w in bad_login own exempt waf decision cleared daemon_away challenge program rest; do [ "$(n same.$w)" -ge 1 ] 2>/dev/null || echo "$w"; done)"
+    check "  and compared every way to end ($(grep '^same' <<<"$c" | tr -d '"'))" test -z "$(for w in bad_login own exempt waf decision cleared daemon_away challenge program rest solved; do [ "$(n same.$w)" -ge 1 ] 2>/dev/null || echo "$w"; done)"
     check "  the daemon's own question apart" test "$(n own)" -ge 3
     grep -a 'native_differ' "$R/edge/logs/error.log" | head -5 | cut -c1-400 | sed 's/^/        /' || true
     grep -a 'ask_differ' "$R/edge/logs/error.log" | head -3 | cut -c1-300 | sed 's/^/        /' || true
