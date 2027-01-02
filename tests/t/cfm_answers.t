@@ -170,7 +170,11 @@ our $HTTP = q{
             end
             -- what the address is remembered as, by whoever wrote it down
             function V.mark(path) return raw(host, path, { "X-Mark: 1\r\n" }):match("X%-Marked: ([^\r]*)") end
-            function V.shown(path, more) return raw(host, path, { "X-CFM-Cache-Debug: 1\r\n" .. (more or "") }):match("\n[Xx]%-[Cc][Ff][Mm]%-[Cc]ache: ([^\r]*)") or "nothing" end
+            function V.shown(path, more)
+                local all = {}
+                for l in raw(host, path, { "X-CFM-Cache-Debug: 1\r\n" .. (more or "") }):gmatch("\n[Xx]%-[Cc][Ff][Mm]%-[Cc]ache: ([^\r]*)") do all[#all + 1] = l end
+                return #all > 0 and table.concat(all, " + ") or "nothing"
+            end
             function V.ask(path, more)
                 local h, b = raw(host, path, more)
                 return V.read(h, b, more and more.method), h, b
@@ -550,7 +554,7 @@ answer_differ
 main::t(q{
     trio(function(V)
         local l = {}
-        for _, p in ipairs { "/p", "/p", "/p?c=a", "/p?c=a", "/p?status=404", "/app/x", "/own", "/p?h_x-cfm-cache=theirs" } do l[#l + 1] = p .. ": " .. V.shown(p) end
+        for _, p in ipairs { "/p", "/p", "/p?c=a", "/p?c=a", "/p?status=404", "/app/x", "/own", "/p?h_x-cfm-cache=theirs", "/p?h_x-cfm-cache=theirs&h_x-cfm-cache=two" } do l[#l + 1] = p .. ": " .. V.shown(p) end
         l[#l + 1] = "logged in: " .. V.shown("/p", "Cookie: PHPSESSID=1\r\n")
         l[#l + 1] = "a stranger: " .. V.shown("/p", "CF-Connecting-IP: 203.0.113.9\r\n") .. " | " .. V.shown("/p?h_x-cfm-cache=theirs", "CF-Connecting-IP: 203.0.113.9\r\n")
         return table.concat(l, "\n")
@@ -574,6 +578,7 @@ main::t(q{
 /app/x: observe static=on micro=60s gen=11 microcache=bypass:location
 /own: observe static=on micro=60s gen=11 microcache=bypass:location
 /p?h_x-cfm-cache=theirs: observe static=on micro=60s gen=11 status=MISS store=yes microcache=would/60s
+/p?h_x-cfm-cache=theirs&h_x-cfm-cache=two: observe static=on micro=60s gen=11 status=MISS store=yes microcache=would/60s
 logged in: observe static=on micro=60s gen=11 status=HIT microcache=bypass:auth:PHPSESSID
 a stranger: nothing | theirs
 observe static=on micro=5s+30s gen=12 status=MISS store=yes microcache=would/5s
@@ -581,7 +586,7 @@ observe static=on micro=5s+30s gen=12 status=HIT microcache=would/5s
 observe static=on micro=off gen=15 status=MISS store=yes
 nothing
 observe static=on micro=60s gen=14 microcache=bypass:trial
-looks=13
+looks=14
 nothing
 --- no_error_log
 [error]
