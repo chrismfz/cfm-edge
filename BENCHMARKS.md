@@ -1006,3 +1006,22 @@ run above and 12 to 17 % in others is not the code's doing, as this pair shows; 
 | cPanel's API | 150 µs | 186 µs | 103 µs |
 
 Comparing costs 0 to 65 µs a request (the rows' own spread is 15 to 55 µs). These ports have some thousands of requests a day on a node, so it is not seen there. All 144,000 of `compare` ended the same. Not measured: TLS, a solved challenge, a body.
+
+## 2027-01-02: what follows for an answer of a page that may be stored, by cfm-edge (NATIVE-FLOW.md, "Step 6")
+
+**What:** `ONLY='cached page;page, a crawler' MIDDLE=on MIDDLE_BEFORE=on ANSWERS=on ANSWERS_BEFORE=off make bench-flow`, one CFM and one cfm-edge for both sides, over TLS: the first has the answer's cookies, its lifetime and whether it may be
+stored by cfm-edge, the other by `cfm_cache.lua`. The requests themselves are cfm-edge's to their end on both. Four pairs, each side first as often as the other; CPU of the worker. New rows: a page that is fetched and stored (another address each time),
+with an ad's cookie, one whose site sets a session, and a copy with an ad's cookie taken out.
+
+| Request | cfm-edge | `cfm_cache.lua` | change | while compared (three pairs) |
+|---|---:|---:|---:|---:|
+| cached page, a copy | 109 µs | 114 µs | -5.2 % (± 0.9) | -1.9 % (± 1.8) |
+| cached page, a copy of one with an ad's cookie | 108 µs | 110 µs | -2.3 % (± 1.3) | +1.6 % (± 2.7) |
+| cached page, fetched and stored | 1133 µs | 1143 µs | -0.9 % (± 0.2) | +0.1 % (± 0.4) |
+| cached page, fetched and stored without an ad's cookie | 1149 µs | 1176 µs | -2.3 % (± 0.3) | +1.0 % (± 0.6) |
+| cached page, fetched and not to be stored | 1052 µs | 1062 µs | -1.0 % (± 0.2) | +1.0 % (± 0.7) |
+| cached page, a client with a session (from the site) | 956 µs | 958 µs | -0.1 % (± 0.2) | 0.0 % (± 0.7) |
+| page, a crawler of the bypass list (no page cache) | 884 µs | 882 µs | +0.2 % (± 0.4) | not measured |
+
+No kind of request costs more than by the Lua. **There is little to win here while the Lua's filter still runs** to see that it has nothing to do: that goes with the Lua. Another program was using the machine in some of the runs.
+Against CFM's main of the day, whose `cfm.lua` had the requests on both sides, single runs lay between -13 and +4 %, which was their noise.
