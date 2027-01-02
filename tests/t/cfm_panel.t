@@ -6,7 +6,7 @@
 #   4     one that leaves meanwhile;
 #   5     more questions than a worker has connections do not open the door;
 #   6     the daemon away, its page gone, its answers nonsense;
-#   7     a list, a switch or the WAF's settings not there: that check is left out, and counted;
+#   7     a list or a switch not there: that check is left out, and counted; the WAF's settings not there: as it ships;
 #   8     the node's modes, a header line too many, an IPv6 address for a host;
 #   9     compared: the same, another end, a question the Lua never put, another question to the WAF, and a verdict that counts once;
 #   10    a fault of ours (the ASan build only): to cPanel;
@@ -384,15 +384,15 @@ $main::SERVER . q{
 --- config eval: $main::SERVER
 --- user_files eval: [["rules.json", $main::RULES]]
 --- request eval
-["GET /x?a=union", "GET /", "GET /cpsess1/x", "GET /status", "GET /log"]
+["GET /x?a=b", "GET /", "GET /cpsess1/x", "GET /status", "GET /log", "GET /x?a=union"]
 --- more_headers eval
-[main::who(9), main::who(9, $main::MOZ), main::who(9), "", ""]
+[main::who(9), main::who(9, $main::MOZ), main::who(9), "", "", main::who(9)]
 --- error_code eval
-[(200) x 5]
+[(200) x 5, 403]
 --- response_headers eval
-["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None"]
+["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None", "!X-Lua\nX-CFM-Action: block"]
 --- response_body_like eval
-["^cpsrvd", "^cpsrvd", "^cpsrvd", qr/^did no_secret=1 rest=2; same -; differ 0 short 0 skipped 0 failed 0 lacked [1-9]\d* unasked 0$/, quotemeta("[cfm_panel] no clearance can be checked (missing_clearance_secret)")]
+["^cpsrvd", "^cpsrvd", "^cpsrvd", qr/^did no_secret=1 rest=2; same -; differ 0 short 0 skipped 0 failed 0 lacked [1-9]\d* unasked 0$/, quotemeta("[cfm_panel] no clearance can be checked (missing_clearance_secret)"), "403"]
 
 
 

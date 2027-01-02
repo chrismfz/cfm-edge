@@ -1,5 +1,5 @@
 //! What a node sets for its WAF, outside of the judge (`cfm_waf::judge::Node` has the rules' modes, times and counts): whether it is on, how much of a request it reads, and
-//! what follows from a hit. The names are CFM's, and the defaults those that CFM's `cfm_waf.lua` ships (`tests/settings.rs` holds them together).
+//! what follows from a hit. The names are CFM's, and the defaults those that CFM's `cfm_waf.lua` ships for an edge without the daemon's file (`make test-rust` compares them).
 
 use crate::body::Budgets;
 
@@ -94,7 +94,7 @@ impl Settings {
         (self.lines > 0).then_some(self.too_many)
     }
 
-    /// Which of them are not the same, by name: for the log, next to what the Lua told a worker.
+    /// Which of them are not the same, by name: for tests.
     pub fn differ(&self, o: &Settings) -> Vec<&'static str> {
         [
             ("enabled", self.enabled == o.enabled),

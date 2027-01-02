@@ -1422,7 +1422,7 @@ not answer. In this order:
    of a body the Lua puts back.
 2. **CFM: the rules file is the one place for a mode.** Its Lua and its daemon take each
    rule's mode, the modes by tag and the held ban from it, instead of a copy each with a
-   test that compares them. A node still overrides in `cfm_waf_config.lua`. The changes
+   test that compares them. A node overrides in `[waf]` of its `detectors.conf` (until 2027-01-02 in `cfm_waf_config.lua`). The changes
    approved in CFM's `docs/waf-rules-ledger.md` come after it, written once.
 3. **CFM: native decides a hit too.** The Lua keeps the gates that only the host can answer,
    and a rule that the engine did not report (`nr=`, an error, no engine) has an answer of
@@ -1899,7 +1899,7 @@ So the edge's start path removes CFM's `cfm-waf.conf` when the binary lacks
 removes its drop-in on a binary without `ngx_cfm`.
 
 **Kill switches:** `cfm edge waf off` takes the directive out, and with it the whole WAF; a single rule
-is switched off by its mode in `cfm_waf_config.lua`, or by an exclude.
+is switched off on a node by its mode in `[waf]` of `detectors.conf`, or by an exclude.
 
 ## Tests and gates (CLAUDE.md, both repos)
 

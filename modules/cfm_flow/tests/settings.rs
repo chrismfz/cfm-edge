@@ -3,7 +3,42 @@
 use cfm_flow::body::Budgets;
 use cfm_flow::settings::{Settings, TooMany};
 
-/// What CFM's `cfm_waf.lua` ships (its `CFG`). That a running edge is told the same by it is looked at where both are: `cfm-conf.sh`.
+/// What CFM's `cfm_waf.lua` goes by where the daemon's file does not say, its `CFG`, is the same: `make test-rust` has its directory in `CFM_LUA`.
+#[test]
+fn as_the_lua_ships_them() {
+    let Some(dir) = std::env::var_os("CFM_LUA") else { return };
+    let out = std::process::Command::new("luajit")
+        .arg("-e")
+        .arg(
+            r#"package.path = os.getenv("CFM_LUA") .. "/?.lua"
+            ngx = { now = os.time, log = function() end, decode_base64 = function() end, ERR = 0, WARN = 1, INFO = 2 }
+            local c, n = require("cfm_waf").get_config(), { [true] = "1", [false] = "0" }
+            for _, k in ipairs { "enabled", "wc_cart_crawl_redirect", "push_cooldown_sec", "max_header_lines", "max_header_lines_mode", "body_scan_wide" } do print(k, n[c[k]] or c[k]) end
+            for k, v in pairs(c.body_scan_budget) do print("body_scan_budget_" .. k, v) end
+            print("auth_window_sec", c.auth_window_sec)"#,
+        )
+        .env("CFM_LUA", dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (mut s, mut n) = (Settings::default(), 0);
+    // (so that what it says is what it is held to, and nothing that was there already)
+    for (name, other) in [("enabled", "0"), ("wc_cart_crawl_redirect", "0"), ("push_cooldown_sec", "1"), ("max_header_lines", "0"), ("max_header_lines_mode", "block"), ("body_scan_wide", "1")] {
+        assert!(s.set(name, other));
+    }
+    for l in String::from_utf8(out.stdout).unwrap().lines() {
+        let (name, value) = l.split_once('\t').unwrap();
+        if name == "auth_window_sec" {
+            assert_eq!(value, cfm_waf::judge::Node::default().logins.0.to_string());
+        } else {
+            assert!(s.set(name, value), "{l}");
+        }
+        n += 1;
+    }
+    assert_eq!((n, s.differ(&Settings::default())), (12, vec![]));
+}
+
+/// What it is without a word of the daemon's.
 #[test]
 fn as_it_ships() {
     let s = Settings::default();

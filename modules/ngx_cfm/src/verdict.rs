@@ -1,8 +1,8 @@
 //! The WAF's verdict on a request that cfm-edge does itself (NATIVE-FLOW.md, steps 5.4 b and 5.6): what
 //! `cfm.lua` and its `cfm_waf_native_request.lua` give `cfm_waf_decide_v1` for the same request.
 //!
-//! Before a worker's Lua has told what the node sets for itself (`cfm_waf_config.lua`, by `cfm_waf_node_v1`), nobody
-//! here knows it, and requests are `cfm.lua`'s:
+//! What the node sets for its WAF is in the daemon's file (waf_settings.rs). Where an older CFM's does not say it, a worker's Lua tells it, and until
+//! then nobody here knows it, and requests are `cfm.lua`'s:
 //!
 //! ```c
 //! void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget);
@@ -24,6 +24,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cfm_flow::body::Budgets;
+use cfm_flow::settings::Settings;
 use cfm_tables::{address, always_alone, never_alone};
 use ngx::ffi::{ngx_http_request_t, ngx_pool_cleanup_add};
 
@@ -92,17 +93,13 @@ pub extern "C" fn cfm_waf_headers_v1(how: c_int) {
 
 /// What the node sets, by the daemon's file (waf_settings.rs), else as this worker's Lua told it.
 fn told() -> Option<Told> {
-    match waf_settings::settings() {
-        Some(s) => Some(Told { enabled: s.enabled, max_headers: s.max_headers(), body_budget: s.budgets.other as usize }),
-        None => TOLD.get(),
-    }
+    let of = |s: Settings| Told { enabled: s.enabled, max_headers: s.max_headers(), body_budget: s.budgets.other as usize };
+    waf_settings::settings().map(of).or_else(|| TOLD.get()).or_else(|| waf_settings::no_file().map(of))
 }
 
 fn budgets() -> Option<(Budgets, usize)> {
-    match waf_settings::settings() {
-        Some(s) => Some((s.budgets, s.wide as usize)),
-        None => BUDGETS.get(),
-    }
+    let of = |s: Settings| (s.budgets, s.wide as usize);
+    waf_settings::settings().map(of).or_else(|| BUDGETS.get()).or_else(|| waf_settings::no_file().map(of))
 }
 
 fn more_headers() -> c_int {

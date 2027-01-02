@@ -2,7 +2,8 @@
 //! the daemon's file of switches (node.rs, its `w` lines; CFM's `[waf]` in `detectors.conf`). A worker knows them from its start, and a change without a reload.
 //!
 //! A file without `w on` is an older CFM's: then it is as it was, and a worker has them from its first request through the Lua (`cfm_waf_told_v1`,
-//! `cfm_waf_budgets_v1`, `cfm_waf_headers_v1`, `cfm_waf_node_v1`, `cfm_hit_told_v1`). Where the file says, what those told counts for nothing.
+//! `cfm_waf_budgets_v1`, `cfm_waf_headers_v1`, `cfm_waf_node_v1`, `cfm_hit_told_v1`). Where the file says, what those told counts for nothing. Where there is no
+//! file at all, and no Lua told anything, it is as it ships ([`no_file`]): a port of cPanel's that is this module's must not wait for the daemon's first one to have a WAF.
 //!
 //! The Lua asks, as long as it is there:
 //!
@@ -72,6 +73,11 @@ pub fn with<T>(f: impl FnOnce(&Own) -> T) -> Option<T> {
 
 pub fn settings() -> Option<Settings> {
     with(|o| o.settings)
+}
+
+/// As it ships, where there is no file of the daemon's that could say otherwise.
+pub fn no_file() -> Option<Settings> {
+    crate::node::held().is_none().then(Settings::default)
 }
 
 pub fn judge() -> Option<Rc<Node>> {
