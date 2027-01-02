@@ -408,7 +408,14 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         }
         let how = &*how;
         // cfm-edge has asked about this request itself, just now (verdict.rs)
-        if crate::verdict::given(r) {
+        let given = crate::verdict::given(r);
+        crate::panel::asked(r, |ours, as_| {
+            let mut all = ours.differ(&*input);
+            // (whether the host is one of cPanel's names matters to the web's rules on a session's pages, which are not looked at there)
+            all.extend(as_.differ(how).into_iter().filter(|n| *n != "site" || how.flags & CRITICAL_ONLY != 0));
+            all
+        });
+        if given {
             HELD.with_borrow(|h| h.say(&mut *out));
             return 0;
         }

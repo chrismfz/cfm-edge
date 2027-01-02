@@ -248,16 +248,8 @@ EOF
     if grep -qE "^[[:space:]]*cfm_tables[[:space:]]+$R/lib/edge-tables\.bin[[:space:]]+spare=$R/spare/edge-tables\.bin;" "$R/conf/nginx.conf"; then
         tab_file="$CFM/scripts/tests/fixtures/edge_tables.bin"
         if [ -f "$tab_file" ]; then
-            # tab_at SECONDS FILE: written then. The 8 bytes at 32, and the checksum at 40
-            # over the file with its own 32 bytes zero
-            tab_at() {
-                local le
-                le="$(printf '%016x' "$1" | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\\x\8\\x\7\\x\6\\x\5\\x\4\\x\3\\x\2\\x\1/')"
-                # shellcheck disable=SC2059  # the escapes are the point
-                { head -c 32 "$tab_file"; printf "$le"; head -c 32 /dev/zero; tail -c +73 "$tab_file"; } >"$2.new"
-                { head -c 40 "$2.new"; openssl dgst -sha256 -binary "$2.new"; tail -c +73 "$2.new"; } >"$2.tmp"
-                rm -f "$2.new"; chmod 0644 "$2.tmp"; mv "$2.tmp" "$2"
-            }
+            # shellcheck source=tests/tables-at.sh
+            . "$(dirname "$0")/tables-at.sh"
             mkdir -p "$R/spare"; chmod 0755 "$R/spare"
             tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
             TAB=1

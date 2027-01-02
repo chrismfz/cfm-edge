@@ -52,7 +52,7 @@ use ngx::ffi::{
 };
 use ngx::{ngx_log_error, ngx_string};
 
-use crate::flow::var;
+use crate::flow::{self, var};
 use crate::shared::{safe, sha256, str_of};
 use crate::watch::{self, Held, Watch};
 
@@ -896,15 +896,18 @@ unsafe fn known<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
         let ip = s(&raw const (*(*r).connection).addr_text);
         let peer: &[u8] = var(r, "realip_remote_addr");
         let (path, args) = (s(&raw const (*r).uri), s(&raw const (*r).args));
+        // (on cPanel's ports it is one of these, as `cfm_panel.lua` asks: `panel:<port>`, and an IPv6 address for a host without its brackets)
+        let panel = flow::panel_of(r);
+        let host: &[u8] = var(r, "host");
         Question {
             ip,
-            host: var(r, "host"),
+            host: if panel.is_some() { crate::panel::host(host) } else { host },
             path,
             args,
             method: s(&raw const (*r).method_name),
             scheme: var(r, "scheme"),
-            scope: b"web",
-            plain: args.is_empty() && s(&raw const (*r).unparsed_uri) == path,
+            scope: panel.map_or(b"web", |p| p.scope.as_bytes()),
+            plain: panel.is_none() && args.is_empty() && s(&raw const (*r).unparsed_uri) == path,
             proxied: !peer.is_empty() && peer != ip,
             ..Default::default()
         }
@@ -919,18 +922,22 @@ unsafe fn question<'a>(r: *mut ngx_http_request_t) -> Question<'a> {
     // SAFETY: as above
     unsafe {
         let q = known(r);
+        let panel = flow::panel_of(r).is_some();
         let ours = var(r, "cfm_geo_native") == b"on";
         let country: &[u8] = if ours { var(r, "cfm_geo_cc") } else { b"" };
-        // through a trusted proxy the handshake is the proxy's
-        let tls = (!q.proxied).then(|| Tls {
+        // through a trusted proxy the handshake is the proxy's; and of cPanel's ports the daemon was never told of one: what it makes of them (a crowd of one
+        // browser) is for sites
+        let tls = (!q.proxied && !panel).then(|| Tls {
             tuple: var(r, "cfm_tls_tuple"),
             ja4: var(r, "cfm_ja4"),
             ja4n: var(r, "cfm_ja4n"),
             rtt: var(r, "cfm_tls_rtt"),
             syn: var(r, "cfm_syn"),
         });
+        let ua: &[u8] = var(r, "http_user_agent");
         Question {
-            ua: var(r, "http_user_agent"),
+            // (there `cfm_panel.lua` has a word for one that sent none)
+            ua: if ua.is_empty() && panel && crate::panel::agent(r).is_none() { b"-" } else { ua },
             country: if country.len() == 2 && country.iter().all(u8::is_ascii_alphabetic) { country } else { b"" },
             tls,
             asn: match crate::geo::asn_of(r) {
@@ -1056,20 +1063,43 @@ pub enum Got {
     NotAsked,
 }
 
+/// Why [`outcome`] has no answer.
+pub enum Without {
+    /// the daemon gave one that is an error's: it is there
+    Error,
+    /// there is no token to ask with
+    Token,
+    /// no connection is left here, which says nothing of the daemon
+    Full,
+    /// nobody there, too late, cut short, or it is being left alone
+    Silence,
+}
+
 /// The answer to a question, once.
 pub fn answer(id: u64) -> Got {
-    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return Got::None };
+    match outcome(id) {
+        Ok((body, kept)) => Got::Answer(body, kept),
+        Err(Without::Full | Without::Token) => Got::NotAsked,
+        Err(Without::Error | Without::Silence) => Got::None,
+    }
+}
+
+/// The same, and why there is none.
+pub fn outcome(id: u64) -> Result<(Vec<u8>, bool), Without> {
+    let Some((w, i)) = worker().and_then(|w| w.of(id).map(|i| (w, i))) else { return Err(Without::Silence) };
     if let Some(a) = w.asks[i].ask.as_mut().filter(|a| matches!(a.state, State::Waiting)) {
         // it is still on its way, and nobody waits for it any longer
         a.waits = Waits::No;
-        return Got::None;
+        return Err(Without::Silence);
     }
     let state = w.asks[i].ask.as_mut().map(|a| core::mem::replace(&mut a.state, State::Waiting));
     w.forget(i);
     match state {
-        Some(State::Is { body, kept }) => Got::Answer(body, kept),
-        Some(State::Not(No::Full | No::NoToken)) => Got::NotAsked,
-        _ => Got::None,
+        Some(State::Is { body, kept }) => Ok((body, kept)),
+        Some(State::Not(No::Full)) => Err(Without::Full),
+        Some(State::Not(No::NoToken)) => Err(Without::Token),
+        Some(State::Not(No::Http(_))) => Err(Without::Error),
+        _ => Err(Without::Silence),
     }
 }
 
