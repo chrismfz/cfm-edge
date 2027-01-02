@@ -122,7 +122,7 @@ our $COMPARED = $HTTP . q{
             local i, h, o, r = ffi.new("in_t"), ffi.new("how_t"), ffi.new("out_t"), base.get_request()
             local arg = ngx.req.get_uri_args()
             i.size, h.size, o.size = ffi.sizeof(i), ffi.sizeof(h), ffi.sizeof(o)
-            keep = { ngx.req.get_method(), ngx.var.uri, arg.query or ngx.var.args or "", ngx.var.host, ngx.var.remote_addr, arg.cookie or "", "" }
+            keep = { ngx.req.get_method(), ngx.var.uri, arg.query or ngx.var.args or "", ngx.var.host, ngx.var.remote_addr, arg.cookie or ngx.var.http_cookie or "", "" }
             i.max_headers, i.body_budget, i.body_flags, i.body_read, h.wide, h.after_challenge, h.after_high_risk = 1000, 2048, 2, 32768, 32768, 1, 5
             give(i.method, keep[1]) give(i.uri, keep[2]) give(i.query, keep[3]) give(i.host, keep[4]) give(i.client, keep[5]) give(i.peer, keep[5]) give(i.cookie, keep[6]) give(i.body, keep[7])
             give(h.count_as, keep[5])
