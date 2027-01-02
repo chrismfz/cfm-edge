@@ -63,6 +63,8 @@ pub static ANY: AtomicBool = AtomicBool::new(false);
 const GONE_SECS: u64 = 30;
 /// A clearance's life where the daemon does not say it, as `cfm_panel.lua`.
 const LIFE: u32 = 2700;
+/// For so long nothing is compared after the daemon wrote other settings or another token: the Lua looks at its own copies every 10 s, this module every second.
+const SETTLED_SECS: i64 = 15;
 /// The client went away before there was an answer: the Lua may not have been through.
 const LEFT: u16 = 499;
 
@@ -71,6 +73,8 @@ thread_local! {
     static ENV: OnceCell<[Option<Vec<u8>>; 3]> = const { OnceCell::new() };
     /// when it was last said that two ends differ
     static TOLD: Cell<i64> = const { Cell::new(0) };
+    /// the settings and the token this worker had at the last request that was compared, and when they were others
+    static NEW: Cell<Option<((u64, u64), i64)>> = const { Cell::new(None) };
 }
 
 /// A request on its way here. In its pool, the data of a clean-up.
@@ -88,7 +92,7 @@ struct State {
     id: u64,
     waits: bool,
     learnt: Learnt,
-    /// this worker was not told yet what the node sets for its WAF, and the Lua tells it with this request
+    /// this worker was not told yet what the node sets for its WAF, and the Lua tells it with this request; or the two may go by other settings just now
     skipped: bool,
     /// was the WAF asked here, and by the Lua?
     waf: (bool, bool),
@@ -153,7 +157,12 @@ pub unsafe fn way(r: *mut ngx_http_request_t, port: &Panel) -> ngx_int_t {
         let compare = match flow::indexed(r, port.mode) {
             b"on" => false,
             b"compare" => true,
-            _ => return declined,
+            was => {
+                if !matches!(was, b"" | b"off") && first("mode") {
+                    ngx_log_error!(NGX_LOG_WARN, (*(*r).connection).log, "[cfm_panel] $cfm_panel_mode is {:?}, which is none: cfm_panel.lua decides, and nothing is compared; said once a minute", safe(was));
+                }
+                return declined;
+            }
         };
         let s = state(r);
         if !s.is_null() && !(*s).compare && !(*s).over {
@@ -161,12 +170,13 @@ pub unsafe fn way(r: *mut ngx_http_request_t, port: &Panel) -> ngx_int_t {
         }
         if compare {
             if s.is_null() && r == (*r).main {
-                // (a panic here is nobody's trouble: there is nothing to compare then)
-                let _ = catch_unwind(AssertUnwindSafe(|| {
+                beside(r, || {
+                    let skipped = !settled();
                     if let Some(s) = new(r, port, true) {
+                        s.skipped = skipped;
                         let _ = look(s);
                     }
-                }));
+                });
             }
             return declined;
         }
@@ -180,6 +190,31 @@ pub unsafe fn way(r: *mut ngx_http_request_t, port: &Panel) -> ngx_int_t {
     }
 }
 
+/// Next to the Lua a fault changes nothing for anybody. It is counted all the same: here the request would have gone to cPanel as it is.
+///
+/// # Safety
+/// As [`way`]'s, or `r` is over with its memory still there.
+unsafe fn beside<T: Default>(r: *mut ngx_http_request_t, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        flow::panel(flow::PANEL_FAILED);
+        // SAFETY: as above
+        unsafe { ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "[cfm_panel] cfm-edge failed on a request that cfm_panel.lua decides"); }
+        T::default()
+    })
+}
+
+/// Does the Lua go by the same settings as this module by now? Noticed at a request, as the Lua does: whose copy is older than 10 s then reads anew.
+fn settled() -> bool {
+    let (has, now) = ((crate::node::loads(), crate::ask::tokens()), ngx_time() as i64);
+    // (a worker's first: both have just read them)
+    let (had, mut at) = NEW.get().unwrap_or((has, 0));
+    if has != had {
+        at = now;
+    }
+    NEW.set(Some((has, at)));
+    now - at >= SETTLED_SECS
+}
+
 /// What nginx calls must not unwind into it: a fault here leaves the request to cPanel, whatever was to become of it.
 ///
 /// # Safety
@@ -191,7 +226,7 @@ unsafe fn guarded(r: *mut ngx_http_request_t, port: &Panel, f: impl FnOnce() -> 
         unsafe {
             let s = state(r);
             if !s.is_null() {
-                (*s).over = true;
+                ((*s).over, (*s).waits) = (true, false);
             }
             ngx_log_error!(NGX_LOG_ERR, (*(*r).connection).log, "[cfm_panel] cfm-edge failed on a request, which goes to cPanel as it is");
             to_panel(r, port)
@@ -360,10 +395,11 @@ unsafe fn waf(s: &mut State) -> Waf {
     unsafe {
         let (r, mut out) = (s.r, Decision::empty());
         let p = verdict::at_panel(r, s.compare, &mut out);
-        s.waf.0 = true;
-        // (the Lua tells it at a worker's first request, and this one is not that; without its rules there is no verdict either)
+        // (without the rules there is no verdict for the Lua either, and it is not heard asking)
+        s.waf.0 = p.as_ref().is_some_and(|p| p.said.is_some());
+        // (the Lua tells it at a worker's first request, and this one is not that)
         let Some(p) = p else {
-            s.skipped = s.compare;
+            s.skipped |= s.compare;
             if !s.compare {
                 flow::panel(flow::PANEL_LACKED);
             }
@@ -382,7 +418,8 @@ unsafe fn waf(s: &mut State) -> Waf {
         if s.compare {
             return is;
         }
-        if p.said.is_none() {
+        // (a rule that could not say, or a login that could not be counted: the engine says so in the log)
+        if p.said.is_none() || out.lacks() {
             flow::panel(flow::PANEL_LACKED);
         }
         let a = asks(r, &s.port);
@@ -527,7 +564,7 @@ unsafe fn said(s: &mut State) -> Said {
             Err(Without::Full) => {
                 flow::panel(flow::PANEL_UNASKED);
                 if first("full") {
-                    ngx_log_error!(NGX_LOG_WARN, (*(*s.r).connection).log, "[cfm_panel] the daemon could not be asked, for no connection is left: nobody is let in for it; said once a minute");
+                    ngx_log_error!(NGX_LOG_WARN, (*(*s.r).connection).log, "[cfm_panel] the daemon could not be asked, for no connection is left: its word is missing, and a browser meets the challenge all the same; said once a minute");
                 }
                 Said::Nonsense
             }
@@ -658,23 +695,28 @@ unsafe fn compared<'a>(r: *mut ngx_http_request_t) -> Option<&'a mut State> {
     }
 }
 
-/// The engine is asked about a request: by `cfm_panel.lua`, as we did? `of` says what is not the same of the two questions.
+/// The engine is asked about a request: by `cfm_panel.lua`, as we did? `of` says what is not the same of the two questions. False: something is not, and our verdict is
+/// not for it. True for everybody else's request.
 ///
 /// # Safety
 /// `r` is live, in its worker's thread.
-pub unsafe fn asked(r: *mut ngx_http_request_t, of: impl FnOnce(&In, &Decide) -> Vec<&'static str>) {
+pub unsafe fn asked(r: *mut ngx_http_request_t, of: impl FnOnce(&In, &Decide) -> Vec<&'static str>) -> bool {
     if verdict::asks_itself() {
-        return;
+        return true;
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: as above
-        unsafe {
-            let Some(s) = compared(r) else { return };
-            if !core::mem::replace(&mut s.waf.1, true) && s.waf.0 && !s.skipped {
-                s.names.extend(verdict::panel_question(r, of).unwrap_or_default());
+    // SAFETY: as above; a fault is no "same"
+    unsafe {
+        beside(r, || {
+            let Some(s) = compared(r) else { return true };
+            if core::mem::replace(&mut s.waf.1, true) || !s.waf.0 {
+                return true;
             }
-        }
-    }));
+            let names = verdict::panel_question(r, of).unwrap_or_default();
+            let same = names.is_empty();
+            s.names.extend(names);
+            same
+        })
+    }
 }
 
 /// See the module's text.
@@ -742,9 +784,9 @@ unsafe fn sent<'a>(r: *mut ngx_http_request_t, name: &[u8], begins: &[u8]) -> Op
 }
 
 unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: nginx calls it with a request that is over, its memory still there
-        unsafe {
+    // SAFETY: nginx calls it with a request that is over, its memory still there
+    unsafe {
+        beside(r, || {
             let Some(s) = compared(r) else { return };
             let (status, port) = ((*r).headers_out.status as u16, s.port);
             s.over = true;
@@ -780,6 +822,12 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
                 }
                 return;
             }
+            // the Lua may have been the first to see what the daemon wrote this very second
+            crate::node::look_now((*(*r).connection).log);
+            crate::ask::look_now((*(*r).connection).log);
+            if !settled() {
+                return flow::panel(flow::PANEL_SKIPPED);
+            }
             flow::panel(if end.is_err() { flow::PANEL_SHORT } else { flow::PANEL_DIFFER });
             let now = ngx_time() as i64;
             if TOLD.replace(now) != now {
@@ -789,7 +837,7 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
                     names.join(","), port.scope, by, status, safe(did.up), safe(did.clearance), s.known.path
                 );
             }
-        }
-    }));
+        })
+    }
     Status::NGX_DECLINED.into()
 }

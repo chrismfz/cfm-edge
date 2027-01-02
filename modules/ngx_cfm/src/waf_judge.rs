@@ -284,7 +284,12 @@ impl Decision {
 
     /// Nothing matched, and there is nothing to say of it in the log.
     pub(crate) fn quiet(&self) -> bool {
-        self.hits == 0 && self.notes == 0 && self.silents == 0 && self.uncounted == 0 && self.failed == 0
+        self.hits == 0 && self.notes == 0 && !self.lacks()
+    }
+
+    /// Something could not be said, for a reason that is not the request's.
+    pub(crate) fn lacks(&self) -> bool {
+        self.silents != 0 || self.uncounted != 0 || self.failed != 0
     }
 }
 
@@ -409,13 +414,13 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
         let how = &*how;
         // cfm-edge has asked about this request itself, just now (verdict.rs)
         let given = crate::verdict::given(r);
-        crate::panel::asked(r, |ours, as_| {
+        let same = crate::panel::asked(r, |ours, as_| {
             let mut all = ours.differ(&*input);
-            // (whether the host is one of cPanel's names matters to the web's rules on a session's pages, which are not looked at there)
-            all.extend(as_.differ(how).into_iter().filter(|n| *n != "site" || how.flags & CRITICAL_ONLY != 0));
+            all.extend(as_.differ(how));
             all
         });
-        if given {
+        // (an answer to another question is none: this one is then answered anew)
+        if given && same {
             HELD.with_borrow(|h| h.say(&mut *out));
             return 0;
         }

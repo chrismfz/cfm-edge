@@ -156,10 +156,10 @@ struct Counts {
     same: AtomicU64,
     differ: AtomicU64,
     /// the rest of the way, compared (`middle.rs`): the same end, another, a fact that is not the same, something `cfm.lua` never learnt
-    panel: PanelCounts,
     middle: [AtomicU64; MIDDLE.len()],
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
+    panel: PanelCounts,
     get: [AtomicU64; GET.len()],
     get_failed_at: AtomicU64,
     hits: [AtomicU64; HIT.len()],
@@ -199,7 +199,8 @@ struct PanelCounts {
     gone_at: AtomicU64,
 }
 
-/// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something. Done here: it failed, and the request went to cPanel;
+/// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something, or the node's settings are new. It failed: where it
+/// decides, the request went to cPanel. Done here:
 /// a list, a rule or a switch was not there, and that step was left out; the daemon could not be asked, for no connection is left.
 const PANEL: [&str; 6] = ["differ", "short", "skipped", "failed", "lacked", "unasked"];
 pub const PANEL_DIFFER: usize = 0;

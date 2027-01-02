@@ -276,6 +276,23 @@ pub fn with_token(f: impl FnOnce(&[u8])) {
     }
 }
 
+/// How often this worker found another token.
+pub fn tokens() -> u64 {
+    // SAFETY: as above
+    worker().map_or(0, |w| unsafe { (*w.token).loads() })
+}
+
+/// Looks at the token's file now.
+///
+/// # Safety
+/// Not from within [`with_token`].
+pub unsafe fn look_now(log: *mut ngx_log_t) {
+    if let Some(w) = worker() {
+        // SAFETY: as above
+        unsafe { (*w.token).look_now(log) };
+    }
+}
+
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum No {
