@@ -17,4 +17,5 @@ pub mod panel;
 pub mod question;
 pub mod reply;
 pub mod seen;
+pub mod settings;
 pub mod stamp;

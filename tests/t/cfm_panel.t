@@ -6,11 +6,12 @@
 #   4     one that leaves meanwhile;
 #   5     more questions than a worker has connections do not open the door;
 #   6     the daemon away, its page gone, its answers nonsense;
-#   7     a list, a switch or the WAF's settings not there: that check is left out, and counted;
+#   7     a list or a switch not there: that check is left out, and counted; the WAF's settings not there: as it ships;
 #   8     the node's modes, a header line too many, an IPv6 address for a host;
 #   9     compared: the same, another end, a question the Lua never put, another question to the WAF, and a verdict that counts once;
 #   10    a fault of ours (the ASan build only): to cPanel;
-#   11-14 the directive.
+#   11-14 the directive;
+#   22-23 what the node sets for its WAF, from the daemon's file: no Lua told this worker anything.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -100,6 +101,7 @@ our $SERVER = q{
     } }
 };
 # cfm_panel.lua's part, and what it may do otherwise
+our $UNTOLD = $HTTP =~ s/^ +ffi\.C\.cfm_waf_(node|told|budgets)_v1.*\n//mgr;
 our $COMPARED = $HTTP . q{
     init_by_lua_block {
         local ffi, base = require "ffi", require "resty.core.base"
@@ -382,15 +384,15 @@ $main::SERVER . q{
 --- config eval: $main::SERVER
 --- user_files eval: [["rules.json", $main::RULES]]
 --- request eval
-["GET /x?a=union", "GET /", "GET /cpsess1/x", "GET /status", "GET /log"]
+["GET /x?a=b", "GET /", "GET /cpsess1/x", "GET /status", "GET /log", "GET /x?a=union"]
 --- more_headers eval
-[main::who(9), main::who(9, $main::MOZ), main::who(9), "", ""]
+[main::who(9), main::who(9, $main::MOZ), main::who(9), "", "", main::who(9)]
 --- error_code eval
-[(200) x 5]
+[(200) x 5, 403]
 --- response_headers eval
-["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None"]
+["!X-Lua\nX-Up: [cfm_panel_origin]", "!X-Lua\nX-Up: [cfm_panel_origin]\nX-CFM-Action: bypass_validator_degraded\nX-CFM-Panel-Clearance: missing_clearance_secret", "!X-Lua\nX-Up: [cfm_panel_origin]", "!X-None", "!X-None", "!X-Lua"]
 --- response_body_like eval
-["^cpsrvd", "^cpsrvd", "^cpsrvd", qr/^did no_secret=1 rest=2; same -; differ 0 short 0 skipped 0 failed 0 lacked [1-9]\d* unasked 0$/, quotemeta("[cfm_panel] no clearance can be checked (missing_clearance_secret)")]
+["^cpsrvd", "^cpsrvd", "^cpsrvd", qr/^did no_secret=1 rest=2; same -; differ 0 short 0 skipped 0 failed 0 lacked [1-9]\d* unasked 0$/, quotemeta("[cfm_panel] no clearance can be checked (missing_clearance_secret)"), "403"]
 
 
 
@@ -618,5 +620,42 @@ $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" pan
  main::who(9, $main::MOZ, "X-Mode: compare", "Cookie: cfm_clearance_p2083=" . main::token()), ""]
 --- response_body_like eval
 [("verify") x 3, ("^cpsrvd") x 4, qr/^did -; same solved=3; differ 0 short 0 .*\nin a row 2$/, "^cpsrvd", qr/^did -; same cleared=1 solved=3; differ 0 short 0 .*\nin a row 0$/]
+--- no_error_log
+[error]
+
+
+
+=== TEST 22: what the node sets for its WAF, from the daemon's file: as it ships, from the first request on
+--- http_config eval: $main::UNTOLD
+--- config eval: $main::SERVER
+--- user_files eval: [["t.bin", $main::TABLES], ["n", main::node("w on")], @main::FILES[2, 3]]
+--- request eval
+["GET /x?a=union", "GET /status"]
+--- more_headers eval
+[main::who(9), ""]
+--- error_code eval
+[403, 200]
+--- response_body_like eval
+["403", qr/^did waf=1; .* lacked 0 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 23: and otherwise: a rule's mode; the WAF off; a file that does not say
+--- http_config eval: $main::UNTOLD
+--- config eval
+$main::SERVER . q{ location = /put { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
+    local dir = ngx.config.prefix() .. "html/" assert(os.rename(dir .. ngx.var.arg_f, dir .. "n")) ngx.sleep(1.3) ngx.say("put") } } }
+--- timeout: 10
+--- user_files eval
+[["t.bin", $main::TABLES], ["n", main::node("w on", "w 301 logonly")], ["n2", main::node("w on", "w enabled 0")], ["n3", main::node()], @main::FILES[2, 3]]
+--- request eval
+["GET /x?a=union", "GET /put?f=n2", "GET /x?a=union", "GET /status", "GET /put?f=n3", "GET /x?a=union", "GET /status", "GET /log"]
+--- more_headers eval
+[main::who(9), "", main::who(9), "", "", main::who(9), "", ""]
+--- response_body_like eval
+["^cpsrvd", "put", "^cpsrvd", qr/^did rest=2; .* lacked 0 /, "put", "^cpsrvd", qr/^did rest=3; .* lacked 1 /,
+ quotemeta("[cfm_panel_waf] logonly=would_logonly scope=panel:2083") . ".* rule_id=301"]
 --- no_error_log
 [error]

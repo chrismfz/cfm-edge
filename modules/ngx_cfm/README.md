@@ -137,7 +137,7 @@ CFM's Lua reads the line and decides as it does on its own detectors' tags.
   the verdict needs it, and decides, for a client with and without a solved challenge. A judge that panics costs its verdict: the
   strongest action of the hits stands in for it, or, where even the rules could not be asked, rule 614's hit. It is the one that CFM asks
   (since 2026-12-30); the calls above for a request, its hits and their files are the CFM's before it.
-- **What a node sets for itself.** `int cfm_waf_node_v1(const unsigned char *name, size_t name_len, const unsigned char *value, size_t value_len)`
+- **What a node sets for its WAF** is in the daemon's file (`cfm_node`, `src/waf_settings.rs`); `unsigned int cfm_waf_settings_v1(cfm_waf_settings_t *out)` is what the Lua is given of it. By a file of an older CFM the Lua tells it: `int cfm_waf_node_v1(const unsigned char *name, size_t name_len, const unsigned char *value, size_t value_len)`
   (since engine 22; `src/waf_judge.rs`, `Node::set` in `cfm_waf/src/judge.rs`): a rule's mode by its number, or a setting by CFM's name for it, for this worker until
   it ends. 1: taken; 0: none that this engine knows, which CFM says in the log.
 - **Off costs nothing.** Without the directive nothing of it runs; each

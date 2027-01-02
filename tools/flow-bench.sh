@@ -97,7 +97,7 @@ edge() {
     # (a checkout from before it has no such map, and takes no notice)
     if [ "$1" = now ]; then echo "\"~.\" ${ANSWERS:-compare};"; else echo "\"~.\" ${ANSWERS_BEFORE:-compare};"; fi >"$r/conf/cfm-answers.conf"
     local rows about
-    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; if grep -qa cfm_waf_settings_v1 "$bin"; then echo 'w on'; echo 'end 7'; else echo 'end 6'; fi)"
     about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$r/lib/edge-node.policy"
     echo 'return "0123456789abcdef0123456789abcdef"' >"$r/lib/lua/cfm_bridge_token.lua"

@@ -1,8 +1,8 @@
 //! The WAF's verdict on a request that cfm-edge does itself (NATIVE-FLOW.md, steps 5.4 b and 5.6): what
 //! `cfm.lua` and its `cfm_waf_native_request.lua` give `cfm_waf_decide_v1` for the same request.
 //!
-//! Before a worker's Lua has told what the node sets for itself (`cfm_waf_config.lua`, by `cfm_waf_node_v1`), nobody
-//! here knows it, and requests are `cfm.lua`'s:
+//! What the node sets for its WAF is in the daemon's file (waf_settings.rs). Where an older CFM's does not say it, a worker's Lua tells it, and until
+//! then nobody here knows it, and requests are `cfm.lua`'s:
 //!
 //! ```c
 //! void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget);
@@ -24,6 +24,7 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use cfm_flow::body::Budgets;
+use cfm_flow::settings::Settings;
 use cfm_tables::{address, always_alone, never_alone};
 use ngx::ffi::{ngx_http_request_t, ngx_pool_cleanup_add};
 
@@ -32,6 +33,7 @@ use crate::shared::str_of;
 use crate::waf_excludes;
 use crate::waf_judge::{Decide, Decision, cfm_waf_decide_v1};
 use crate::waf_request::In;
+use crate::waf_settings;
 
 /// What `cfm.lua` reads of a body at the most, and of one in a wider look (`body_scan_wide`).
 pub const BODY_CUT: usize = 32_768;
@@ -89,9 +91,24 @@ pub extern "C" fn cfm_waf_headers_v1(how: c_int) {
     HEADERS.set(how);
 }
 
+/// What the node sets, by the daemon's file (waf_settings.rs), else as this worker's Lua told it.
+fn told() -> Option<Told> {
+    let of = |s: Settings| Told { enabled: s.enabled, max_headers: s.max_headers(), body_budget: s.budgets.other as usize };
+    waf_settings::settings().map(of).or_else(|| TOLD.get()).or_else(|| waf_settings::no_file().map(of))
+}
+
+fn budgets() -> Option<(Budgets, usize)> {
+    let of = |s: Settings| (s.budgets, s.wide as usize);
+    waf_settings::settings().map(of).or_else(|| BUDGETS.get()).or_else(|| waf_settings::no_file().map(of))
+}
+
+fn more_headers() -> c_int {
+    waf_settings::settings().map_or_else(|| HEADERS.get(), |s| waf_settings::more_headers(&s) as c_int)
+}
+
 /// Does this worker know what a request with a body needs?
 pub fn knows_bodies() -> bool {
-    BUDGETS.get().is_some()
+    budgets().is_some()
 }
 
 /// # Safety
@@ -161,7 +178,7 @@ pub struct Body<'a> {
 /// # Safety
 /// `r` is live, in its worker's thread.
 pub unsafe fn before(r: *mut ngx_http_request_t) -> Result<Before, Left> {
-    let told = TOLD.get().ok_or(Left::WafSettings)?;
+    let told = told().ok_or(Left::WafSettings)?;
     // SAFETY: as above; what is pointed to lives through the call
     unsafe {
         let (host, uri) = (var(r, "host"), str_of(&(*r).uri));
@@ -197,7 +214,7 @@ pub unsafe fn before(r: *mut ngx_http_request_t) -> Result<Before, Left> {
 /// # Safety
 /// As [`before`]'s.
 unsafe fn question<T>(r: *mut ngx_http_request_t, runs: &Runs, body: &Body, f: impl FnOnce(&In, &Decide) -> T) -> Result<T, Left> {
-    let told = TOLD.get().ok_or(Left::WafSettings)?;
+    let told = told().ok_or(Left::WafSettings)?;
     // SAFETY: as above; what is pointed to lives through the call
     unsafe {
         let addr = str_of(&(*(*r).connection).addr_text);
@@ -208,10 +225,10 @@ unsafe fn question<T>(r: *mut ngx_http_request_t, runs: &Runs, body: &Body, f: i
         let no_length = !body.read && var(r, "http_content_length").is_empty() && var(r, "cfm_body_buffered") != b"1";
         let budget = match type_of(r) {
             b"" => told.body_budget,
-            ctype => BUDGETS.get().ok_or(Left::WafSettings)?.0.of(ctype) as usize,
+            ctype => budgets().ok_or(Left::WafSettings)?.0.of(ctype) as usize,
         };
         // (without a body there is no second look)
-        let wide = BUDGETS.get().map_or(BODY_CUT, |b| b.1.min(BODY_CUT));
+        let wide = budgets().map_or(BODY_CUT, |b| b.1.min(BODY_CUT));
         let input = In::of(
             &(*r).method_name,
             str_of(&(*r).uri),
@@ -238,7 +255,7 @@ pub struct Panel {
 
 /// Is the node's WAF off? None: this worker was not told yet what the node sets.
 pub fn is_off() -> Option<bool> {
-    TOLD.get().map(|t| !t.enabled)
+    told().map(|t| !t.enabled)
 }
 
 /// The engine's question there, for `f`: no site sets anything, and nobody reads a body.
@@ -246,7 +263,7 @@ pub fn is_off() -> Option<bool> {
 /// # Safety
 /// As [`before`]'s.
 pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, &Decide) -> T) -> Option<T> {
-    let told = TOLD.get()?;
+    let told = told()?;
     // SAFETY: as above; what is pointed to lives through the call
     unsafe {
         let addr = str_of(&(*(*r).connection).addr_text);
@@ -254,9 +271,9 @@ pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, 
         let key = ip.and_then(|ip| cfm_tables::client(ip, t));
         let budget = match type_of(r) {
             b"" => told.body_budget,
-            ctype => BUDGETS.get()?.0.of(ctype) as usize,
+            ctype => budgets()?.0.of(ctype) as usize,
         };
-        let wide = BUDGETS.get().map_or(BODY_CUT, |b| b.1.min(BODY_CUT));
+        let wide = budgets().map_or(BODY_CUT, |b| b.1.min(BODY_CUT));
         let input = In::of(
             &(*r).method_name,
             str_of(&(*r).uri),
@@ -280,11 +297,11 @@ pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, 
 /// As [`before`]'s.
 pub unsafe fn at_panel(r: *mut ngx_http_request_t, compared: bool, out: &mut Decision) -> Option<Panel> {
     LAST.set((0, 0));
-    let told = TOLD.get()?;
+    let told = told()?;
     // SAFETY: as above
     unsafe {
         let many = told.max_headers != 0 && crate::waf::headers(r).len() > told.max_headers as usize;
-        let headers = if many { HEADERS.get() } else { 0 };
+        let headers = if many { more_headers() } else { 0 };
         let ask = |input: &In, how: &Decide| {
             ASKS.set(true);
             let rc = cfm_waf_decide_v1(r.cast(), input, how, ptr::from_mut(out));

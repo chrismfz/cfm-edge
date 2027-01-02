@@ -73,7 +73,7 @@ sed "${paths[@]}" -e "s#^user cfm;#user nobody $NOBODY_GROUP;\npid $R/edge/nginx
 sed "${paths[@]}" -e 's#@ENGINE@#cfm-edge#g' -e "s#@LISTENER_DEST@#here#g" "$LISTENERS" >"$R/edge/cfm-panel-listeners.conf"
 # what every node has of its daemon: its switches, and its lists (panel.bin: front-tables.py)
 if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/edge/nginx.conf"; then
-    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 2700' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 2700' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'w on'; echo 'end 7')"
     about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$R/lib/edge-node.policy"
 fi

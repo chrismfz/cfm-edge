@@ -22,6 +22,7 @@ fn as_cfm_writes_it() {
         assert_eq!(n.tests(ip.parse().unwrap()), is, "{ip}");
     }
     assert_eq!((n.panel(), n.policies(), n.clearance()), ([Some("logonly"), None, Some("off")], Some(true), Some((3600, true))));
+    assert_eq!(n.waf(), Some(&[("402".to_string(), "logonly".to_string()), ("block_ttl_sec".into(), "60".into())][..]));
     assert!(Node::open(&include_bytes!("node.policy")[..60], |b| Some(sha256::digest(b))).is_err());
 }
 
@@ -33,6 +34,22 @@ fn the_panel_ports() {
     let n = of(&format!("{ALL}p decision enforce\np policy off\nend 8\n")).unwrap();
     assert_eq!((n.panel(), n.whole().is_some()), ([None, Some("off"), Some("enforce")], true));
     assert!(of(&format!("{ALL}p waf off\np waf off\nend 8\n")).unwrap().whole().is_none());
+}
+
+/// What the node sets for its WAF. Which names and values there are is for who reads them.
+#[test]
+fn the_wafs() {
+    assert_eq!(of(&format!("{ALL}end 6\n")).unwrap().waf(), None);
+    let n = of(&format!("{ALL}w on\nend 7\n")).unwrap();
+    assert_eq!((n.waf(), n.whole().is_some()), (Some(&[][..]), true));
+    let n = of(&format!("{ALL}w on\nw block_ttl_sec 60\nw 402 logonly\nend 9\n")).unwrap();
+    let own = [("block_ttl_sec".to_string(), "60".to_string()), ("402".into(), "logonly".into())];
+    assert_eq!((n.waf(), n.whole().is_some()), (Some(&own[..]), true));
+    // without the first the daemon does not speak for all of them
+    assert_eq!(of(&format!("{ALL}w 402 logonly\nend 7\n")).unwrap().waf(), None);
+    for bad in ["w on\nw on", "w 402 block\nw 402 logonly", "w 402 \nw on", "w  x\nw on", "w a b c\nw on"] {
+        assert!(of(&format!("{ALL}{bad}\nend 8\n")).unwrap().whole().is_none(), "{bad}");
+    }
 }
 
 #[test]

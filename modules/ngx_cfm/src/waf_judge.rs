@@ -172,6 +172,11 @@ pub unsafe extern "C" fn cfm_waf_node_v1(name: *const u8, name_len: usize, value
     NODE.with_borrow_mut(|n| Rc::make_mut(n).set(name, value)).into()
 }
 
+/// What the node sets for the judge: by the daemon's file (waf_settings.rs), else as this worker's Lua told it.
+fn node() -> Rc<Node> {
+    crate::waf_settings::judge().unwrap_or_else(|| NODE.with_borrow(Rc::clone))
+}
+
 fn listed(skip: *const u32, n: usize) -> bool {
     n == 0 || (n <= MAX_SKIPS && !skip.is_null())
 }
@@ -273,7 +278,7 @@ impl Decide {
 
 /// How long the window is in which rule 501 counts a client's logins, for a worker's own node.
 pub(crate) fn logins_secs() -> u32 {
-    NODE.with_borrow(|n| n.limit(501)).map_or(20, |(secs, _)| secs)
+    node().limit(501).map_or(20, |(secs, _)| secs)
 }
 
 impl Decision {
@@ -441,7 +446,7 @@ pub unsafe extern "C" fn cfm_waf_decide_v1(r: *mut c_void, input: *const In, how
             Some(Some(l)) => l,
             Some(None) => return NO_LINE,
         };
-        let node = NODE.with_borrow(Rc::clone);
+        let node = node();
         let said = catch_unwind(AssertUnwindSafe(|| {
             asked(r, input, |q| {
                 // the body of a DELETE or a GET is rule 448's alone

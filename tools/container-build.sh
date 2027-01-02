@@ -187,7 +187,7 @@ if [ "$MODE" = build ]; then
 
     # shellcheck disable=SC2016
     run --rm --network host "${args[@]}" -v "${OUT}:/out${Z:+:z}" "$in" bash -c "$prologue$first"'
-        cp -a /src /work && cd /work && rm -rf build dist
+        mkdir /work && tar -C /src --exclude=./build --exclude=./dist --exclude="./modules/*/target" -cf - . | tar -C /work -xpf - && cd /work
         make rpm
         cp -p dist/*.rpm /out/
         chown -R --reference=/src /out

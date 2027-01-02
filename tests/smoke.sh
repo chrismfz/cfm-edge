@@ -58,6 +58,7 @@ check "exports cfm_waf_body_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | g
 check "exports cfm_waf_decide_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_decide_v1"
 check "exports cfm_waf_excluded_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_excluded_v1"
 check "exports cfm_waf_node_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_node_v1"
+check "exports cfm_waf_settings_v1 for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw cfm_waf_settings_v1"
 for f in cfm_upload_v1 cfm_throttle_v1 cfm_tables_addr_v1 cfm_tables_client_v1; do
     check "exports $f for FFI" bash -c "nm -D --defined-only '$BIN' | grep -qw $f"
 done
