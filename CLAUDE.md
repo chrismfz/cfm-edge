@@ -217,7 +217,7 @@ a canary**.
   for. `smoke.sh` fails when the checks of the package it was told it tests
   (`CFM_EDGE_PKG`, set by `container-build.sh`) did not run. It skips the
   QUIC handshake only where the system OpenSSL is older than 3.2, the first
-  with a QUIC client (EL8's 1.1.1, Debian 12's and Ubuntu 22.04 / 24.04's
+  with a QUIC client (EL8's 1.1.1, Debian 12's and Ubuntu 24.04's
   3.0; EL9, EL10 and Debian 13 run it, so every `test-all` does); an
   unreadable openssl version fails it. It also skips the curl HTTP/3 request
   where curl lacks HTTP/3 (every EL curl today; Debian 13's has it).
@@ -252,7 +252,7 @@ a canary**.
 make release      # = make lint package test-all: build on EL8 (its %check
                   #   enforces the ELF + OpenSSL hardening); smoke + cfm-conf
                   #   of the rpm on EL8/9/10 and of its .deb on Debian 12/13 +
-                  #   Ubuntu 22.04/24.04 (CFM_DIR=../cfm), and Test::Nginx
+                  #   Ubuntu 24.04 (CFM_DIR=../cfm), and Test::Nginx
                   #   on Debian 13; all passed = both stamped
 ```
 

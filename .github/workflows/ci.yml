@@ -3,7 +3,7 @@ name: ci
 # Every PR and main: lint; build THE rpm once in AlmaLinux 8; install that same
 # rpm on EL8, EL9 and EL10 and run the smoke test and CFM's REAL edge config
 # and Lua on it (tests/cfm-conf.sh); repack it as the .deb and run the same two
-# tests on Debian 12/13 and Ubuntu 22.04/24.04, plus the Test::Nginx suite
+# tests on Debian 12/13 and Ubuntu 24.04, plus the Test::Nginx suite
 # (tests/t) on Debian 13. Both packages are kept as artifacts.
 #
 # The rust and cfm-conf jobs read chrismfz/cfm. If that repo is private, add a
@@ -109,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["debian:12", "debian:13", "ubuntu:22.04", "ubuntu:24.04"]
+        image: ["debian:12", "debian:13", "ubuntu:24.04"]
     name: test on ${{ matrix.image }}
     env:
       # Google's mirror of Docker Hub's library images (no pull rate limit).

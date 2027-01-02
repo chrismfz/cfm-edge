@@ -87,8 +87,9 @@ on EL8, EL9 and EL10. It needs only glibc, pcre2 and zlib from the system;
 OpenSSL is static and LuaJIT is private. The same
 binary also runs on Debian and Ubuntu, which is why private files live under
 `/usr/lib/cfm-edge` and not `/usr/lib64`. **`make deb`** repacks that rpm as
-`dist/deb/cfm-edge_<v>-<r>_amd64.deb` for Debian 12+ / Ubuntu 22.04+ (the
-unit's `ProtectProc=` needs systemd 247): the same files, with no dpkg
+`dist/deb/cfm-edge_<v>-<r>_amd64.deb` for Debian 12+ / Ubuntu 24.04+ (the
+unit's `ProtectProc=` needs systemd 247, so 22.04 should do too, but is not
+tested): the same files, with no dpkg
 conffile (`/etc` is seeded by postinst from `/usr/share/cfm-edge/defaults/`,
 `packaging/config-files.list`) and the upgrade restart as a dpkg trigger;
 `tools/build-deb.sh` lists every difference. A *fully* static nginx is not an option: `cjson.so` is
@@ -121,7 +122,7 @@ make help               # every target, one line each
 make doctor             # does this host have what a build needs?
 make package            # THE rpm: built in AlmaLinux 8 -> dist/el8/cfm-edge-<nginx>-<YYYYMMDD.HHMMSS>.x86_64.rpm
 make deb                # that rpm repacked as a .deb -> dist/deb/
-make test-all           # smoke + cfm-conf: the rpm on EL8/9/10, its .deb on Debian 12/13, Ubuntu 22.04/24.04; + Test::Nginx
+make test-all           # smoke + cfm-conf: the rpm on EL8/9/10, its .deb on Debian 12/13, Ubuntu 24.04; + Test::Nginx
 make test-nginx         # the Test::Nginx suite (tests/t) on the .deb, Debian 13
 make sources            # fetch + verify everything into SOURCES/
 make rpm-el9            # build in a clean AlmaLinux 9 container -> dist/el9/
