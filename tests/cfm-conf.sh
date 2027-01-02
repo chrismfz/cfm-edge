@@ -1640,10 +1640,13 @@ EOF
 /raw -X PUT -H 'Content-Type: image/png' -d EICAR
 EOF
     sleep 1
+    # A body that the client sent chunked goes on with a Content-Length where nginx had all of it when it asked the site, and chunked where not (ngx_http_proxy_module.c, reading_body):
+    # that is the machine's load, and no mode's doing. So which of the two it was is left out, and that there was one of them, and one only, is kept.
+    bo_framed() { awk '/ \/(x\.zip|contact(\.php)?) HTTP.* (600000|6) [0-9a-f]+$/ { n = gsub(/[|](content-length=[0-9]+|transfer-encoding=chunked)/, ""); $0 = $0 " framed=" n } { print }'; }
     bo_json() { while IFS= read -r l; do printf '%s %s\n' "${l%%\{*}" "$(tr '{},' '\n\n\n' <<<"${l#*\{}" | grep . | LC_ALL=C sort | paste -sd, -)"; done; }
     for h in off on whole; do
         # (curl has another boundary each time, and so the body another sum)
-        grep -aF "$h.example.com" "$B/logs/o.log" | bo_same $h | sed -E 's/x-request-id=[0-9a-f]+/x-request-id=ID/g; /boundary=/s/ [0-9a-f]{32}$/ SUM/; s/boundary=-*[A-Za-z0-9]+/boundary=B/' | LC_ALL=C sort >"$R/bo.o.$h" || true
+        grep -aF "$h.example.com" "$B/logs/o.log" | bo_same $h | bo_framed | sed -E 's/x-request-id=[0-9a-f]+/x-request-id=ID/g; /boundary=/s/ [0-9a-f]{32}$/ SUM/; s/boundary=-*[A-Za-z0-9]+/boundary=B/' | LC_ALL=C sort >"$R/bo.o.$h" || true
         grep -avF ' /nginx/waf/stats ' "$B/logs/t.log" | grep -aF "\"$h.example.com\"" | sed -E 's/boundary=-*[A-Za-z0-9]+/boundary=B/' | bo_same $h | bo_json | LC_ALL=C sort >"$R/bo.t.$h" || true
         { grep -aF "host=$h.example.com" "$B/logs/s.log" || true; cat "$B"/scan/*.note "$B"/inline/*.note 2>/dev/null | sed 's/}{/}\n{/g' | grep -aF "\"$h.example.com\"" || true; } | sed -E 's/(file=[0-9]+) [0-9a-f]{32}/\1/' | bo_same $h | bo_json | LC_ALL=C sort >"$R/bo.s.$h"
         tail -n "+$((bo_lines + 1))" "$R/logs/access.log" | grep -aF " host=$h.example.com " | grep -aoE " (client|method|uri|status|up|pass|mwhy|sch|xfp_out|ucache)=(\"[^\"]*\"|[^ ]*)" | paste -sd' ' | sed 's/  client=/\n client=/g' \
@@ -1657,6 +1660,8 @@ EOF
         check "with a body: ${x% *}, by cfm.lua alone and $h ($(wc -l <"$R/bo.$bo_f.$h"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge "$3" ]' _ "$R/bo.$bo_f.off" "$R/bo.$bo_f.$h" "${x##* }"
         [ "$(cat "$R/bo.$bo_f.off")" = "$(cat "$R/bo.$bo_f.$h")" ] || LC_ALL=C sort "$R/bo.$bo_f.off" "$R/bo.$bo_f.$h" | uniq -u | head -8 | cut -c1-900 | sed 's/^/        /'
     done; done
+    check "with a body: one that came chunked reaches the site with one length, by all three" \
+        bash -c '[ "$(cat "$@" | grep -c " framed=1$")" -ge 12 ] && ! cat "$@" | grep " framed=" | grep -qv " framed=1$"' _ "$R/bo.o.off" "$R/bo.o.on" "$R/bo.o.whole"
     # every end was there, or it proves nothing
     for x in 'HTTP/[0-9.]+ 403.*x-cfm-action: block(\||$)' 'x-cfm-action: block_pc' 'x-cfm-action: challenge(\||$)' 'x-cfm-action: logonly(\||$)' 'x-cfm-action: logonly_pc' 'HTTP/[0-9.]+ 303.*x-cfm-action: challenge_resume' \
         'x-cfm-action: clam_block' 'x-cfm-action: block_replayed' 'logins: .*login_capped_pc' 'back .*allow_cookie.*the site' 'set-cookie: cfm_clearance=ANOTHER.*allow_cookie'; do
