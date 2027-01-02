@@ -67,6 +67,7 @@
 
 use core::ffi::{c_char, c_void};
 
+mod answers;
 mod certs;
 mod clear;
 mod ask;
@@ -304,6 +305,16 @@ impl HttpModule for Module {
             }
             if Module::main_conf(&*cf).is_some_and(|m| m.own) {
                 certs::callback::take_over(cf);
+            }
+        }
+        // (the first of this module's header filters to go in, so the last of them to run)
+        // SAFETY: as above
+        unsafe {
+            if Module::main_conf(&*cf).is_some_and(|m| m.cache.configured()) {
+                let Some(there) = answers::install(cf) else { return Status::NGX_ERROR.into() };
+                if let Some(m) = Module::main_conf_mut(&*cf) {
+                    m.answers = there;
+                }
             }
         }
         if http3::ANY.load(Ordering::Relaxed) {
@@ -793,6 +804,7 @@ unsafe extern "C" fn init_process(cycle: *mut ngx_cycle_t) -> ngx_int_t {
     guard::start(mcf.is_some_and(|m| m.guard), log);
     // SAFETY: init_process: the zone of this worker's own cycle
     unsafe { waf_rate::init_worker(mcf.map_or(ptr::null_mut(), |m| m.throttle), &waf_rate::THROTTLE) };
+    answers::start(mcf.is_some_and(|m| m.answers));
     cache::start(mcf.is_some_and(|m| m.cache_keep == 1), mcf.is_some_and(|m| m.cache_hide == 1));
     let zone = mcf.map_or(ptr::null_mut(), |m| m.flow);
     // SAFETY: init_process, before any request: this process' own cycle and its zone
