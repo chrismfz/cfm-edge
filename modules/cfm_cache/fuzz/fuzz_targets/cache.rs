@@ -2,6 +2,7 @@
 //! refused or answered from; as a request and an answer under a site's policy, no panic, and a `why`
 //! that is fit for a log; and what may never be stored is not, whatever stands around it.
 #![no_main]
+use cfm_cache::answered::{Deed, From, Look, Said, deed, version};
 use cfm_cache::{key, page, for_everyone, set_cookie, store, wrote, Answer, Done, Line, Policies, Request, Wrote};
 use libfuzzer_sys::fuzz_target;
 
@@ -71,6 +72,15 @@ fuzz_target!(|d: &[u8]| {
             ..Default::default()
         };
         assert!(log_fit(store(&a)));
+        // what follows: nothing opens the cache to an answer with the visitor's own cookie, and the header is one line
+        let (may, v) = (store(&a), version(at(0), b"t2"));
+        let own = matches!(line, Line::Site(_));
+        let d = deed(From::Expired, 200, Some(&Said { yes: may.is_ok(), own, secs: 60, old: 5 }));
+        assert!(!own || Deed { drop: true, ..Deed::default() } == d);
+        assert!(v >= 0);
+        let why = page(p, &q).err();
+        let l = Look { asset: true, page: Some((60, 5)), version: v as u64, status: b"MISS", stored: Some(may.as_ref().map(|()| ()).map_err(|w| &w[..])), why: why.as_deref() };
+        assert!(l.text().bytes().all(|c| (b' '..=b'~').contains(&c)));
         let cc = [at(1), b"PRIVATE", at(2)].concat();
         assert!(store(&Answer { cache_control: &cc, ..a }).is_err());
         let session = b"PHPSESSID=1; path=/";

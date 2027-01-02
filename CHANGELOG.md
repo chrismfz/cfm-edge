@@ -17,6 +17,7 @@ Fixed / Hardened / Security / Removed**.
   among them, the rules run.
 
 ### Fixed
+- A fault while an answer of the page cache is looked at no longer ends the worker: the answer is not stored, its visitor has it, and a stored copy is given without any cookie but the edge's own.
 - Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
   So it is for a mode that the file has for what an uploaded file is called (401, 414, 415), for what a second look at a longer body finds (427, 428), for the rules of
@@ -25,6 +26,9 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **What follows for an answer of a site with the page cache on can be cfm-edge's too** (NATIVE-FLOW.md, step 6): may it be stored, which cookies leave it, for how long is it good, does the old copy go, and the `X-CFM-Cache` header. By host in
+  `/etc/cfm-edge/cfm-answers.conf` with the next CFM, whose configuration compares it with `cfm_cache.lua` by default: `answers` in the native status counts `same` and `differ`. Nothing changes until a host is `on`. No order of upgrade: without the
+  variable `$cfm_cache_answers` there is no such filter, and an older cfm-edge takes no notice of it.
 - **Requests with a body can go their whole way without the Lua** (NATIVE-FLOW.md, step 5.6), on a host with `whole` in `/etc/cfm-edge/cfm-middle.conf`: forms, logins and uploads, any method; the form that is kept while its visitor solves a challenge and comes
   back; the limit of logins; the visitor who waits for ClamAV. The site gets the same bytes the same way, and what streams goes on streaming. No host has it unless it is put there, and it needs `on` in `cfm-post.conf`. With the next CFM what
   cfm-edge would have read, asked the WAF and handed to ClamAV is compared with `cfm.lua` for every request with a body (`body_same`, `body_differ`). **Put `whole` only where this cfm-edge runs**: an older one takes the word for off.

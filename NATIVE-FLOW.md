@@ -85,7 +85,7 @@ Each is built, compared, then on for one site, one node, eight; its Lua goes one
 | 3 | **Asking the daemon**: the client, the edge's copy of its answers, the breaker. `cfm.lua` still says when; compared by asking once and reading twice. *Built, compared by default: "Step 3" below* | - | - |
 | 4 | **A POST through a challenge**: keeping it and putting it back. *Built, compared by default: "Step 4" below* | - | - |
 | 5 | **The middle**: clearance, the WAF's verdict, a country's or network's deny, the decision, the traffic rules, inline ClamAV, the Site Cache's locations. `cfm.lua` is empty after it | all but the panel's | 3, 4, and the WAF's excludes natively |
-| 6 | **Around it**: the origin's connections (*built, "Step 6" below*), the header filter (HTTP/3's header: *built, there too*; the cookies of a page that is stored, the debug header) and the log phase's mark, which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
+| 6 | **Around it**: the origin's connections (*built, "Step 6" below*), the header filter (HTTP/3's header: *built, there too*; the cookies of a page that is stored, the debug header: *built, compared by default, there too*) and the log phase's mark (*there too*), which run for every request; the pages the daemon reads, purge | - | any time; good for a day between two others |
 | 7 | **The panel ports**, and the tunnel for account transfers: a plan of its own, `NATIVE-PANEL.md` | all | 5 |
 | 8 | **lua-nginx-module, LuaJIT and the Lua libraries leave the build** | | 7, on all nodes for a release |
 
@@ -376,11 +376,35 @@ All else is nginx's. CFM's configuration keeps no connection for the next reques
 **What the daemon is told with a solved challenge** (`modules/ngx_cfm/src/stamp.rs`, `modules/cfm_flow/src/stamp.rs`): `$cfm_tls_stamp`, the client's TLS, HTTP/2 and TCP in one text, for
 `proxy_set_header X-CFM-TLS $cfm_tls_stamp;` on `/__cfm_verify`, the panel's ports too. CFM's `cfm_tlsfp.lua` made it. It decided at once: the same fields byte for byte, by random connections through both. So a visitor's way through the challenge's check has no Lua.
 
+**What follows for an answer of a site with the page cache on** (`modules/ngx_cfm/src/answers.rs`, `modules/cfm_cache/src/answered.rs`): may nginx store it, which cookies leave it, for how long is it good, does the old copy go;
+of a site on trial, whether it could have been stored; and `X-CFM-Cache`, the header that shows it to CFM's own. By host in `/etc/cfm-edge/cfm-answers.conf`:
+
+```nginx
+map $host $cfm_cache_answers { hostnames; default compare; include /etc/cfm-edge/cfm-answers.con[f]; }   # "example.com on;"
+```
+
+- **`compare`**: `cfm_cache.lua` does it. cfm-edge's header filter is in front of the Lua's and around it: it works out what it would do, lets the Lua and all behind it run, and then looks at what was done: what the Lua asked and by which version,
+  `$cfm_sc_unsafe`, the lifetime and the old copy's, whether the old copy went, each `Set-Cookie` line, the log line's word, the header. `same`, `differ`, and a line a second and worker in the error log with the names of what differs, nothing of the site's or the
+  visitor's. CFM's `edge_health` `native-cache` warns of one. It costs what a second look costs, so it is for days.
+- **`on`**: cfm-edge does it, and leaves `done` in the variable, at which the Lua stands back: its header filter, and its part of the log phase.
+- **There is no directive.** cfm-edge looks for the variable by its name when it reads the configuration. So CFM's configuration passes `-t` on a cfm-edge from before this, which never says `done`, and the Lua goes on; an older CFM has no such
+  variable, and then there is no filter. No package has to wait for the other.
+- **The rules are not written twice**: the Lua's question (`cfm_cache_answer_v1`) and this one are the same function. What was the Lua's own is in `answered.rs`.
+- **In doubt nothing is stored and the visitor is served.** `$cfm_sc_unsafe` is "1" before anything is asked. A panic is caught, for the Lua's question too, which ended a worker before: nothing is stored, the lines of an answer that was fetched go on as the
+  site sent them, and a copy loses every cookie but the edge's own, for they are another visitor's. So does a copy whose host has no policy any more.
+- **What is stored** are the headers as the site sent them: nginx reads `proxy_no_cache` after all header filters, and writes what it got from the site. So a tracking cookie is in the file, and is taken out of every copy as it is given; the
+  edge's own line (the cleared visitor's new cookie, `$cfm_edge_sc`) was never the site's, and is in no file.
+- **The pages that cannot be stored** are in one memory: cfm-edge's (`cfm_cache::marks`, step 5.4), which its log handler writes whoever did the answer, and which both sides ask. The Lua's dict is written and read only on a cfm-edge that has no such memory; then
+  all of this is the Lua's too, whatever the host's mode is.
+- **Only where the configuration has set `$cfm_sc_unsafe`**, which is the HTTPS server. Behind `cfm_clear_guard`, so a line for the challenge's cookie that a site sends is no reason to keep its page out.
+- Tests: `tests/t/cfm_answers.t`, each case by three hosts, one a mode, and the bytes of what is stored; `tests/cfm-conf.sh` ("the answers"): CFM's real configuration and Lua by four, the fourth without `cfm.lua` either.
+
+**Before `on` is used anywhere**: a day of `same` on all nodes with no `differ`. Then a site of ours, its pages asked with and without the clearance cookie, and the stored files next to it.
+
 What is left of this step is not for any time, as the table above says, but for after step 5, each for its own reason:
 
 | Still Lua | Waits for |
 |---|---|
-| Whether a page that is fetched may be stored, which cookies go from it, the debug header (`cfm_cache.lua`); in the log phase, the mark of a page that may not | the three move together, and the mark is read at step 5's place |
 | `/cfm-admin/purge-ip` | what it takes away is what `cfm.lua` keeps in its shared dict. With step 5 that dict goes, and what is left is cfm-edge's own |
 | `/cfm-admin/native-stats`, `/cfm-admin/lua-stats` | half of each is counted by the Lua itself |
 | `/__ssl_debug`, the health probe of CFM's DNAT failsafe | **on purpose the last.** With a `cfm.lua` that does not run, the probe has to fail, so that CFM hands the sites to their own server. Step 2 had broken that on every node (the node's own requests meet no Lua there): CFM's configuration has `cfm_flow off;` in that location since 2027-01-01, and `tests/cfm-conf.sh` breaks the file and looks |

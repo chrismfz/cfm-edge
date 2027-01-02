@@ -16,6 +16,8 @@
 # MIDDLE=on|all|whole|off  who has a request from the first step to the last in the first (cfm_middle; default: compare, cfm.lua): on, a GET; all: one with a hit of the WAF too; whole: and
 #                      one with a body
 # MIDDLE_BEFORE=       the same of the other checkout
+# ANSWERS=on|off       who does what follows for an answer of a site with the page cache on, in the first ($cfm_cache_answers; default: compare, cfm_cache.lua)
+# ANSWERS_BEFORE=      the same of the other checkout
 #
 # It FAILS when a request is not answered as it should be, or an edge logs an error.
 set -euo pipefail
@@ -62,7 +64,9 @@ http {
   access_log off; keepalive_requests 1000000; client_max_body_size 0;
   map \$arg_host\$arg_ua \$said { default '{"clrrv":0,"ip_action":"allow","vhost_action":"allow"}'; "~^refused" '{"clrrv":0,"ip_action":"block","vhost_action":"allow"}'; "~unsolved" '{"clrrv":0,"ip_action":"allow","vhost_action":"challenge"}'; }
   server { listen 127.0.0.1:80; listen 127.0.0.1:443 ssl; ssl_certificate $T/pem/fullchain.pem; ssl_certificate_key $T/pem/privkey.pem;
-    location / { add_header Cache-Control "max-age=600"; default_type text/css; return 200 "body{color:#123456}\n"; } }
+    location / { add_header Cache-Control "max-age=600"; default_type text/css; return 200 "body{color:#123456}\n"; }
+    location /ad/ { add_header Set-Cookie "_ga=GA1.2.1234567890.1767312345; expires=Sat, 01 Jan 2028 00:00:00 GMT; path=/"; return 200 "a page\n"; }
+    location /own/ { add_header Set-Cookie "PHPSESSID=0123456789abcdef0123456789; path=/; HttpOnly"; return 200 "a page\n"; } }
   server { listen unix:$T/daemon.sock; default_type application/json;
     location = /nginx/decision { return 200 \$said; }
     location = /nginx/ippolicy { return 200 '{"action":"","armed":false,"ttl":30}'; }
@@ -90,6 +94,8 @@ edge() {
     # (bodies are cfm-edge's only where the POSTs are kept here)
     [ "$1" != now ] && [ "${MIDDLE_BEFORE:-}" != whole ] || echo "\"~.\" ${POST:-on};" >"$r/conf/cfm-post.conf"
     if [ "$1" = now ]; then echo "\"~.\" ${MIDDLE:-compare};"; else echo "\"~.\" ${MIDDLE_BEFORE:-compare};"; fi >"$r/conf/cfm-middle.conf"
+    # (a checkout from before it has no such map, and takes no notice)
+    if [ "$1" = now ]; then echo "\"~.\" ${ANSWERS:-compare};"; else echo "\"~.\" ${ANSWERS_BEFORE:-compare};"; fi >"$r/conf/cfm-answers.conf"
     local rows about
     rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
     about="1 $(date +%s)"
@@ -118,6 +124,9 @@ sleep 2.5   # both have read the daemon's files
 # who had them, in the first: a bench of cfm-edge's whole way that cfm.lua answered says nothing
 who="$(curl -s -m 5 -H 'X-CFM-Token: 0123456789abcdef0123456789abcdef' http://127.0.0.1:19080/cfm-admin/native-stats | grep -oE '"(get|left|hit|body)_[a-z_]+":[1-9][0-9]*' | tr -d '"' | paste -sd' ' || true)"
 echo; echo "Requests of the first by cfm-edge from the first step to the last (get_), and why the others were cfm.lua's (left_): ${who:-none}"
+did="$(curl -s -m 5 -H 'X-CFM-Token: 0123456789abcdef0123456789abcdef' http://127.0.0.1:19080/cfm-admin/native-stats | grep -oE '"answers":\{[^}]*\}' || true)"
+echo "What followed for the answers of pages that may be stored, in the first: ${did:-not reported}"
+if grep -qE '"(differ|failed|none)":[1-9]' <<<"$did"; then echo "flow-bench: an answer was not done as cfm_cache.lua does it" >&2; exit 1; fi
 if [[ "${MIDDLE:-}" = @(on|all|whole) ]] && ! grep -q 'get_site:' <<<"$who"; then echo "flow-bench: MIDDLE=on, and cfm-edge had none" >&2; exit 1; fi
 # (nobody listens for the log's lines, and there is no site's certificate)
 said="$(cat "$T/now/logs/error.log" ${BASE:+"$T/before/logs/error.log"} | awk '/\[(error|crit|alert|emerg)\]/ && !/ingest\.sock|cfm_certs_/' )"
