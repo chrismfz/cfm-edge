@@ -233,12 +233,15 @@ struct PanelCounts {
     gone_at: AtomicU64,
     /// who solved a challenge
     solved: [[AtomicU64; WAYS]; SOLVED],
-    /// so many of them were let in one after the other, and no good cookie came in between
+    /// so many of them were let in, each another browser, since a good cookie came last; and who
     row: AtomicU64,
+    row_of: [AtomicU64; ROW],
 }
 
-/// Places for who solved a challenge on cPanel's ports. A node has some dozens an hour.
+/// Places for who solved a challenge on cPanel's ports. A node has some dozens a day.
 const SOLVED: usize = 256;
+/// The row is counted to here.
+const ROW: usize = 8;
 
 /// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something, or the node's settings are new. It failed: where it
 /// decides, the request went to cPanel. Done here:
@@ -275,10 +278,16 @@ pub fn panel_end(why: Why, compared: bool, own: bool) {
     }
 }
 
-/// One more browser without a good cookie was let in.
-pub fn panel_row() {
-    if let Some(n) = counts() {
-        n.panel.row.fetch_add(1, Relaxed);
+/// `who` was let in without a good cookie. The same browser counts once in a row, however often it comes.
+pub fn panel_row(who: &str) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(n) = counts() else { return };
+    let mut h = DefaultHasher::new();
+    who.hash(&mut h);
+    let (h, len) = (h.finish(), (n.panel.row.load(Relaxed) as usize).min(ROW));
+    if len < ROW && !n.panel.row_of[..len].iter().any(|w| w.load(Relaxed) == h) {
+        n.panel.row_of[len].store(h, Relaxed);
+        n.panel.row.store(len as u64 + 1, Relaxed);
     }
 }
 

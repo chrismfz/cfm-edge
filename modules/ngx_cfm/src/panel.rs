@@ -562,7 +562,7 @@ unsafe fn who(r: *mut ngx_http_request_t, scope: &str) -> String {
     unsafe { format!("{scope}|{}|{}|{}", String::from_utf8_lossy(str_of(&(*(*r).connection).addr_text)), host(var(r, "host")).escape_ascii(), var(r, "http_user_agent").escape_ascii()) }
 }
 
-/// Did this browser solve this port's challenge a short while ago? Then it is let in, and that is said. `row`: whether a good cookie would be seen here, too.
+/// Did this browser solve this port's challenge a short while ago? Then it is let in, and that is said. `row`: a good cookie would be seen here, too, and it is counted how many come without one.
 ///
 /// # Safety
 /// As [`way`]'s.
@@ -574,14 +574,14 @@ unsafe fn solved(r: *mut ngx_http_request_t, scope: &str, row: bool) -> bool {
             return false;
         }
         flow::panel(flow::PANEL_LET_IN);
-        if flow::first_in(&format!("solved|{who}"), ngx_time() as u64, SOLVED_SECS) {
-            if row {
-                flow::panel_row();
-            }
+        if row {
+            flow::panel_row(&who);
+        }
+        if first(&format!("solved|{who}")) {
             let ip = str_of(&(*(*r).connection).addr_text);
             ngx_log_error!(
                 NGX_LOG_WARN, (*(*r).connection).log,
-                "[cfm_panel] scope={} ip={} solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it", scope, safe(ip)
+                "[cfm_panel] scope={} ip={} solved the challenge and came back without a good cookie: it reaches the panel's login; said once a minute of it", scope, safe(ip)
             );
         }
         true
@@ -834,7 +834,7 @@ pub unsafe extern "C" fn cfm_panel_solved_v1(r: *mut c_void) -> c_int {
         }
         beside(r, || {
             let s = compared(r);
-            let yes = flow::panel_of(r).is_some_and(|p| solved(r, p.scope, s.is_some()));
+            let yes = flow::panel_of(r).is_some_and(|p| solved(r, p.scope, s.as_ref().is_some_and(|s| !s.skipped)));
             if let Some(s) = s {
                 s.learnt.solved = Some(yes);
             }
@@ -888,7 +888,7 @@ unsafe extern "C" fn phase(r: *mut ngx_http_request_t) -> ngx_int_t {
                 names.push("waf");
             }
             if !SOLVED.load(Relaxed) {
-                s.learnt.solved = Some(false);
+                s.learnt.solved.get_or_insert(false);
             }
             let end = end_with(&s.known, &s.learnt);
             match &end {

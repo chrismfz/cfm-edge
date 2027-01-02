@@ -135,6 +135,7 @@ our $COMPARED = $HTTP . q{
             if ngx.var.uri == "/" then
                 ngx.header["X-CFM-Panel-Scope"], ngx.header["X-CFM-Panel-Clearance"] = "panel:2083", arg.word or "missing"
                 if not arg.nosay then ffi.C.cfm_panel_said_v1(r, 0, 0, 0, 0, 0) end
+                if arg.good then ngx.header["X-CFM-Panel-Clearance"], ngx.header["Set-Cookie"], ngx.var.cfm_upstream = "clearance_valid", "cfm_clearance_p2083=n", "cfm_panel_origin" return end
                 if (ngx.var.http_user_agent or ""):find("Moz") then
                     ffi.C.cfm_panel_away_v1(r, arg.away and 1 or 0)
                     if not arg.away and not arg.nosolved and ffi.C.cfm_panel_solved_v1(r) == 1 then arg.away = true end
@@ -541,7 +542,7 @@ $main::SERVER . q{
 ["307", ("verify") x 3, "307", "verify", "^cpsrvd GET /login/", "^cpsrvd POST /login/ 6", "307", "307", "403", "403", "307", "verify", "^cpsrvd",
  qr/^did challenge=5 decision=1 solved=3 waf=1; same -; differ 0 short 0 skipped 0 failed 0 lacked 0 unasked 0$/,
  # (each of them once, and nobody else)
- qr/^(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.9 solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it\n(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.11 solved .*\n(?:(?!.*came back).*\n)*$/]
+ qr/^(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.9 solved the challenge and came back without a good cookie: it reaches the panel's login; said once a minute of it\n(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.11 solved .*\n(?:(?!.*came back).*\n)*$/]
 --- no_error_log
 [error]
 
@@ -599,5 +600,23 @@ $main::SERVER . q{ location = /__cfm_verify { cfm_flow solved 2083; access_by_lu
 --- more_headers eval: [main::who(9, $main::MOZ) . "\nX-Mode: compare", ""]
 --- error_code eval: [307, 200]
 --- response_body_like eval: ["307", qr/^did -; same challenge=1; differ 0 short 0 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 21: in a row, where the Lua decides; a port that is not compared counts for nothing there
+--- http_config eval: $main::COMPARED
+--- config eval
+$main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" panel()/r
+    . q{ location = /__cfm_verify { cfm_flow solved 2083; access_by_lua_block { return } content_by_lua_block { ngx.header["Set-Cookie"] = "cfm_clearance_p2083=a.b; Path=/" ngx.say("verify") } } }
+--- user_files eval: [@main::FILES]
+--- request eval
+[("GET /__cfm_verify") x 3, "GET /", "GET /", "GET /", "GET /", "GET /status?row=1", "GET /?good=1", "GET /status?row=1"]
+--- more_headers eval
+[map({ main::who($_, $main::MOZ) } 9, 10, 11), map({ main::who($_, $main::MOZ, "X-Mode: compare") } 9, 10, 9), main::who(11, $main::MOZ, "X-Mode: off"), "",
+ main::who(9, $main::MOZ, "X-Mode: compare", "Cookie: cfm_clearance_p2083=" . main::token()), ""]
+--- response_body_like eval
+[("verify") x 3, ("^cpsrvd") x 4, qr/^did -; same solved=3; differ 0 short 0 .*\nin a row 2$/, "^cpsrvd", qr/^did -; same cleared=1 solved=3; differ 0 short 0 .*\nin a row 0$/]
 --- no_error_log
 [error]
