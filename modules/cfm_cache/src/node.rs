@@ -5,6 +5,8 @@
 //! s <switch> <number>
 //! t <one of the WAF's test addresses>
 //! p <waf|policy|decision> <off|logonly|enforce>    the panel ports' PANEL_WAF_MODE and its two; not there: enforce
+//! w on                     what the node sets for its WAF is in this file, by the next lines; the rest is as it ships
+//! w <setting> <value>      one that the node has otherwise (`cfm_flow`'s settings.rs, `cfm_waf`'s judge; a rule's mode by its number)
 //! end <how many lines>
 //! ```
 //!
@@ -36,6 +38,9 @@ pub struct Node {
     tests: Vec<IpAddr>,
     /// in the order of [`PANEL`]
     panel: [Option<&'static str>; 3],
+    /// the daemon says what the node sets for its WAF
+    waf: bool,
+    own: Vec<(String, String)>,
     unknown: usize,
 }
 
@@ -81,6 +86,12 @@ impl Node {
                 // (twice is once too many)
                 at.zip(mode).is_some_and(|(at, mode)| self.panel[at].replace(mode).is_none())
             }
+            (Some("w"), Some("on"), None, _) => !core::mem::replace(&mut self.waf, true),
+            // (which names there are, and which values, the WAF's own readers know. Twice is once too many)
+            (Some("w"), Some(name), Some(value), None) if !name.is_empty() && !value.is_empty() && name.len() <= 64 && self.own.iter().all(|(n, _)| n != name) => {
+                self.own.push((name.into(), value.into()));
+                true
+            }
             (Some("s"), Some("cookie_life"), Some(n), None) => match number(n) {
                 Some(n) if (1..=LIFE_MAX).contains(&n) && self.life.is_none() => {
                     self.life = Some(n as u32);
@@ -122,6 +133,11 @@ impl Node {
     /// What the daemon has for the panel ports: of their WAF, a fingerprint's policy and its own decision. None: nothing but the usual.
     pub fn panel(&self) -> [Option<&'static str>; 3] {
         self.panel
+    }
+
+    /// What the node sets for its WAF, name by name; None: this file's daemon does not say, and the Lua knows it.
+    pub fn waf(&self) -> Option<&[(String, String)]> {
+        self.waf.then_some(&self.own)
     }
 
     /// Client policies (`FP_POLICY`); None: the file does not say.
