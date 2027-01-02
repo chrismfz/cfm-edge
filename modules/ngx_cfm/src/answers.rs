@@ -302,7 +302,13 @@ unsafe extern "C" fn header_filter(r: *mut ngx_http_request_t) -> ngx_int_t {
             // (an old copy at once and the fetch behind it share their variables)
             b"on" | DONE => {
                 flow::set(r, at, DONE);
-                act(r, w);
+                // (what can go wrong is caught where it is known what to do about it: this is for the rest)
+                if catch_unwind(AssertUnwindSafe(|| act(r, w))).is_err() {
+                    if w.page {
+                        flow::set(r, VARS[UNSAFE].load(Relaxed) as ngx_int_t, b"1");
+                    }
+                    failed(r);
+                }
                 next()
             }
             b"compare" => {
