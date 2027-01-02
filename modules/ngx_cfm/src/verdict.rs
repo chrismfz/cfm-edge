@@ -7,11 +7,13 @@
 //! ```c
 //! void cfm_waf_told_v1(int enabled, uint32_t max_headers, uint32_t body_budget);
 //! void cfm_waf_budgets_v1(const uint32_t *of, size_t n);
+//! void cfm_waf_headers_v1(int how);
 //! ```
 //!
 //! after the last of them: is the WAF on, how many header lines are read, and how much of a body whose
 //! type is not named: the engine reads the query by it too. And how much of one of each type, in this order: any other, a form, JSON, XML, multipart;
 //! the sixth: how much the second look reads (`body_scan_wide`). Without these, a request that names a type is `cfm.lua`'s.
+//! `how`, for cPanel's ports: what becomes of a request with more header lines than are read: 0 nothing, 1 it is logged, 2 refused (`max_header_lines_mode`); 1 before it is told.
 //!
 //! A verdict with a hit is `cfm.lua`'s request, but where `$mode` is `all` (hit.rs). It is not judged twice (a login would count twice): the next
 //! `cfm_waf_decide_v1` for the same request, with nothing of another between, is given this one ([`given`]).
@@ -56,6 +58,7 @@ thread_local! {
     /// for requests that name a type: [`cfm_waf_budgets_v1`]'s, and how far the second look goes
     static BUDGETS: Cell<Option<(Budgets, usize)>> = const { Cell::new(None) };
     static TOLD: Cell<Option<Told>> = const { Cell::new(None) };
+    static HEADERS: Cell<c_int> = const { Cell::new(1) };
     /// the request whose verdict is still the last one: its address and its connection's number
     static LAST: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
 }
@@ -78,6 +81,12 @@ pub unsafe extern "C" fn cfm_waf_budgets_v1(of: *const u32, n: usize) {
     // SAFETY: as above
     let &[other, form, json, xml, multipart, wide] = unsafe { &*(of as *const [u32; 6]) };
     BUDGETS.set(Some((Budgets { other, form, json, xml, multipart }, wide as usize)));
+}
+
+/// See the module's text. In a worker's own thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn cfm_waf_headers_v1(how: c_int) {
+    HEADERS.set(how);
 }
 
 /// Does this worker know what a request with a body needs?
@@ -219,6 +228,99 @@ unsafe fn question<T>(r: *mut ngx_http_request_t, runs: &Runs, body: &Body, f: i
     }
 }
 
+/// On cPanel's ports (panel.rs).
+pub struct Panel {
+    /// None: there is no verdict
+    pub said: Option<Said>,
+    /// it has more header lines than are read: 0 no, or nobody minds; 1 that is logged; 2 refused
+    pub headers: c_int,
+}
+
+/// Is the node's WAF off? None: this worker was not told yet what the node sets.
+pub fn is_off() -> Option<bool> {
+    TOLD.get().map(|t| !t.enabled)
+}
+
+/// The engine's question there, for `f`: no site sets anything, and nobody reads a body.
+///
+/// # Safety
+/// As [`before`]'s.
+pub unsafe fn panel_question<T>(r: *mut ngx_http_request_t, f: impl FnOnce(&In, &Decide) -> T) -> Option<T> {
+    let told = TOLD.get()?;
+    // SAFETY: as above; what is pointed to lives through the call
+    unsafe {
+        let addr = str_of(&(*(*r).connection).addr_text);
+        let (ip, t) = (address(addr), crate::tables::tables());
+        let key = ip.and_then(|ip| cfm_tables::client(ip, t));
+        let budget = match type_of(r) {
+            b"" => told.body_budget,
+            ctype => BUDGETS.get()?.0.of(ctype) as usize,
+        };
+        let wide = BUDGETS.get().map_or(BODY_CUT, |b| b.1.min(BODY_CUT));
+        let input = In::of(
+            &(*r).method_name,
+            str_of(&(*r).uri),
+            b"",
+            str_of(&(*r).args),
+            crate::panel::host(var(r, "host")),
+            var(r, "http_cookie"),
+            (told.max_headers, false, budget, BODY_CUT),
+            (addr, addr, ip.zip(t).and_then(|(ip, t)| t.proxy(ip)) == Some(true)),
+            (b"", None),
+        )
+        .unread();
+        let how = Decide::of(false, &[], key.as_deref().map_or(addr, str::as_bytes), wide, (LOGONLY, BLOCK), None);
+        Some(f(&input, &how))
+    }
+}
+
+/// The verdict there. `compared`: the Lua is to have the same one, whatever it is: what it counts is counted.
+///
+/// # Safety
+/// As [`before`]'s.
+pub unsafe fn at_panel(r: *mut ngx_http_request_t, compared: bool, out: &mut Decision) -> Option<Panel> {
+    LAST.set((0, 0));
+    let told = TOLD.get()?;
+    // SAFETY: as above
+    unsafe {
+        let many = told.max_headers != 0 && crate::waf::headers(r).len() > told.max_headers as usize;
+        let headers = if many { HEADERS.get() } else { 0 };
+        let ask = |input: &In, how: &Decide| {
+            ASKS.set(true);
+            let rc = cfm_waf_decide_v1(r.cast(), input, how, ptr::from_mut(out));
+            ASKS.set(false);
+            rc
+        };
+        if panel_question(r, ask)? != 0 {
+            return Some(Panel { said: None, headers });
+        }
+        if compared {
+            hold(r);
+        }
+        Some(Panel { said: Some(if out.quiet() { Said::Clean } else { Said::Hit }), headers })
+    }
+}
+
+/// The next to ask about this request is given the last verdict. Without memory it has another made: a login that counts twice, no more.
+///
+/// # Safety
+/// As [`name`]'s.
+unsafe fn hold(r: *mut ngx_http_request_t) {
+    // SAFETY: as above
+    unsafe {
+        let end = ngx_pool_cleanup_add((*r).pool, 0);
+        if !end.is_null() {
+            (*end).handler = Some(ended);
+            LAST.set(name(r));
+        }
+    }
+}
+
+/// Is what the engine is being asked just now cfm-edge's own question?
+pub fn asks_itself() -> bool {
+    ASKS.get()
+}
+
 /// The type that the request names, as the Lua reads it: the first line that is not empty.
 ///
 /// # Safety
@@ -254,12 +356,7 @@ pub unsafe fn verdict(r: *mut ngx_http_request_t, runs: &Runs, body: &Body, out:
         if out.quiet() {
             return Ok(Said::Clean);
         }
-        // (without it the Lua asks anew: a login that counts twice, no more)
-        let end = ngx_pool_cleanup_add((*r).pool, 0);
-        if !end.is_null() {
-            (*end).handler = Some(ended);
-            LAST.set(name(r));
-        }
+        hold(r);
         Ok(Said::Hit)
     }
 }

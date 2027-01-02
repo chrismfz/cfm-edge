@@ -413,7 +413,7 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool, whole: Whole) -> Result
 ///
 /// # Safety
 /// `r` is live, in its worker's thread.
-unsafe fn denied(r: *mut ngx_http_request_t, cleared: bool) -> Option<bool> {
+pub unsafe fn denied(r: *mut ngx_http_request_t, cleared: bool) -> Option<bool> {
     // SAFETY: as above
     let said = unsafe {
         let ours = var(r, "cfm_geo_native") == b"on";

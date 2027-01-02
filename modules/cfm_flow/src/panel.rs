@@ -378,7 +378,7 @@ impl Where {
     }
 }
 
-/// What ended it.
+/// What ended it, in the order of [`WHY`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
     BadLogin,
@@ -400,6 +400,10 @@ pub enum Why {
     /// nothing above was for it
     Rest,
 }
+
+/// Their names, for the counts.
+pub const WHY: [&str; 13] =
+    ["bad_login", "internal", "own", "exempt", "waf", "policy", "decision", "cleared", "no_secret", "daemon_away", "challenge", "program", "rest"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct End {
@@ -491,6 +495,75 @@ fn blocks(d: &Decision) -> bool {
     [d.ip, d.vhost, d.rule].contains(&Act::Block)
 }
 
+// ── next to a live `cfm_panel.lua` ──
+
+/// What the Lua learnt by asking, as it says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Learnt {
+    pub said: Option<Said>,
+    /// does it take the daemon for away? It looks only for a browser that would meet the challenge
+    pub away: Option<bool>,
+}
+
+/// What a request's end shows of what the Lua did. Empty: no such header.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Did<'a> {
+    pub status: u16,
+    /// `$cfm_upstream`
+    pub up: &'a [u8],
+    /// `X-CFM-Panel-Scope`, `X-CFM-Panel-Clearance`, `X-CFM-Action`, `Cache-Control`, `Location`
+    pub scope: &'a [u8],
+    pub clearance: &'a [u8],
+    pub action: &'a [u8],
+    pub cache: &'a [u8],
+    pub location: &'a [u8],
+    /// this port's clearance is set anew
+    pub cookie: bool,
+}
+
+/// The end that cfm-edge would have come to, with what the Lua learnt. An error: something that is needed for it and that the Lua never asked.
+pub fn end_with(k: &Known, l: &Learnt) -> Result<End, Ask> {
+    let mut k = *k;
+    loop {
+        match next(&k) {
+            Next::End(e) => return Ok(e),
+            Next::Ask(Ask::Decision) if l.said.is_some() => k.said = l.said,
+            // (one word for the two of them: whatever it has it from)
+            Next::Ask(Ask::PageGone | Ask::LeftAlone) if l.away.is_some() => (k.page_gone, k.left_alone) = (l.away, l.away),
+            Next::Ask(a) => return Err(a),
+        }
+    }
+}
+
+/// What the two do not have in common: words for the log, with nothing in them that a client sent. `scope` and `to` are the port's and [`challenge`]'s.
+pub fn differ(e: &End, k: &Known, d: &Did, scope: &[u8], to: &[u8]) -> Vec<&'static str> {
+    const UP: [&[u8]; 3] = [b"cfm_panel_origin", b"cfm_panel_passthrough", b"cfm_block_policy"];
+    let was = match d.status {
+        _ if UP[..2].contains(&d.up) => Some(Where::Panel),
+        307 => Some(Where::Challenge),
+        403 => Some(Where::Refused),
+        404 => Some(Where::Nowhere),
+        _ => None,
+    };
+    if was != Some(e.to) {
+        return vec!["end"];
+    }
+    let door = if e.door { (scope, k.clearance.map_or("", Clearance::word).as_bytes()) } else { Default::default() };
+    [
+        ("upstream", if e.up.is_empty() { !UP.contains(&d.up) } else { e.up.as_bytes() == d.up }),
+        ("door", (d.scope, d.clearance) == door),
+        ("action", d.action == e.action.as_bytes()),
+        ("cookie", d.cookie == e.refresh),
+        // (what cPanel itself says there is its own)
+        ("cache", e.to.cache().is_none_or(|c| d.cache == c.as_bytes())),
+        ("location", e.to != Where::Challenge || d.location == to),
+    ]
+    .into_iter()
+    .filter(|(_, same)| !same)
+    .map(|(name, _)| name)
+    .collect()
+}
+
 // ── the log's lines; CFM's `waf_fp_hunt` reads the WAF's and the decision's by their words ──
 
 /// What a client sent, in a line of the log: one line, whatever is in it.
@@ -500,11 +573,26 @@ fn clean(v: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// The longest path in a line: there has to be room for what is behind it, in nginx's 2,048 bytes.
+const PATH_MOST: usize = 512;
+
+/// A path: in a field of its own whatever is in it, for who reads the line takes it apart at its blanks.
+fn path_of(uri: &[u8]) -> Vec<u8> {
+    let mut o = Vec::with_capacity(uri.len());
+    clean(uri, &mut o);
+    let mut o = o.split(|&c| c == b' ').collect::<Vec<_>>().join(&b"\\x20"[..]);
+    if o.len() > PATH_MOST {
+        o.truncate(PATH_MOST);
+        o.extend(b"...");
+    }
+    o
+}
+
 fn line(start: &str, fields: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = start.as_bytes().to_vec();
     for (name, v) in fields {
         out.extend([b" ", name.as_bytes(), b"="].concat());
-        clean(v, &mut out);
+        if *name == "uri" { out.extend(path_of(v)) } else { clean(v, &mut out) }
     }
     out
 }

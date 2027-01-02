@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::catch_unwind;
 
 use cfm_cache::Node;
-use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t};
+use ngx::ffi::{ngx_command_t, ngx_conf_t, ngx_cycle_t, ngx_log_t};
 
 use crate::certs::MainConf;
 use crate::shared::sha256;
@@ -70,6 +70,24 @@ pub fn status(o: &mut String) {
 /// What the file has; None: there is none.
 pub fn held() -> Option<&'static Node> {
     worker()?.held()
+}
+
+/// How often this worker found something new in it.
+pub fn loads() -> u64 {
+    worker().map_or(0, Watch::loads)
+}
+
+/// Looks at the file now.
+///
+/// # Safety
+/// In a worker's own thread, and nothing of what [`held`] gave is used after it.
+pub unsafe fn look_now(log: *mut ngx_log_t) {
+    // SAFETY: as above
+    unsafe {
+        if let Some(w) = ptr::addr_of!(WORKER).read().as_mut() {
+            w.look_now(log);
+        }
+    }
 }
 
 fn worker() -> Option<&'static Watch<Node>> {

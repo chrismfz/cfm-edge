@@ -21,7 +21,18 @@ fn as_cfm_writes_it() {
     for (ip, is) in [("203.0.113.7", true), ("::ffff:203.0.113.7", true), ("2001:db8::7", true), ("203.0.113.8", false), ("2001:db8::8", false)] {
         assert_eq!(n.tests(ip.parse().unwrap()), is, "{ip}");
     }
+    assert_eq!((n.panel(), n.policies(), n.clearance()), ([Some("logonly"), None, Some("off")], Some(true), Some((3600, true))));
     assert!(Node::open(&include_bytes!("node.policy")[..60], |b| Some(sha256::digest(b))).is_err());
+}
+
+/// They are no part of what the sites need: without them, and with them, it is whole.
+#[test]
+fn the_panel_ports() {
+    let n = of(&format!("{ALL}end 6\n")).unwrap();
+    assert_eq!((n.panel(), n.whole().is_some()), ([None; 3], true));
+    let n = of(&format!("{ALL}p decision enforce\np policy off\nend 8\n")).unwrap();
+    assert_eq!((n.panel(), n.whole().is_some()), ([None, Some("off"), Some("enforce")], true));
+    assert!(of(&format!("{ALL}p waf off\np waf off\nend 8\n")).unwrap().whole().is_none());
 }
 
 #[test]
@@ -32,7 +43,7 @@ fn not_whole() {
         assert!(of(&format!("{}end 5\n", ALL.replace(&format!("{l}\n"), ""))).unwrap().whole().is_none(), "{l}");
     }
     // one too many, or that this build does not know
-    for l in ["s cadence 1", "s new 1", "s cadence 2", "s cadence", "t ", "t 1.2.3", "t 1.2.3.4 5", "x", "", "s cookie_life 60"] {
+    for l in ["s cadence 1", "s new 1", "s cadence 2", "s cadence", "t ", "t 1.2.3", "t 1.2.3.4 5", "x", "", "s cookie_life 60", "p waf", "p waf on", "p waf off 1", "p other off"] {
         assert!(of(&format!("{ALL}{l}\nend 7\n")).unwrap().whole().is_none(), "{l}");
     }
     for life in ["0", "2592001", "-1", "x", "99999999999999999999"] {

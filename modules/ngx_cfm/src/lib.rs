@@ -82,6 +82,7 @@ mod log;
 mod middle;
 mod node;
 mod origin;
+mod panel;
 mod shared;
 mod stamp;
 mod stats;
@@ -108,7 +109,7 @@ use cfm_body::markers::Needles;
 use cfm_body::{Limits, Policy, Scanner};
 use ngx::core::Status;
 use ngx::ffi::{
-    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE1, NGX_CONF_TAKE12, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_CONF_1MORE, NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE1, NGX_CONF_TAKE123, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
     NGX_HTTP_MAIN_CONF, NGX_HTTP_MAIN_CONF_OFFSET, NGX_HTTP_MODULE, NGX_HTTP_SRV_CONF, NGX_HTTP_UPS_CONF,
     NGX_HTTP_VAR_NOCACHEABLE, NGX_LOG_INFO, ngx_array_push, ngx_chain_t, ngx_command_t,
     ngx_conf_set_flag_slot, ngx_conf_set_str_slot, ngx_conf_t, ngx_cycle_t, ngx_flag_t, ngx_http_add_variable,
@@ -252,6 +253,7 @@ impl HttpModule for Module {
         waf::ANY.store(false, Ordering::Relaxed);
         guard::ANY.store(false, Ordering::Relaxed);
         flow::ANY.store(false, Ordering::Relaxed);
+        panel::ANY.store(false, Ordering::Relaxed);
         http3::ANY.store(false, Ordering::Relaxed);
         stats::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(
@@ -339,6 +341,10 @@ impl HttpModule for Module {
         }
         // SAFETY: as above
         if !unsafe { Module::main_conf(&*cf).is_none_or(|m| !m.middle.is() || middle::install(cf)) } {
+            return Status::NGX_ERROR.into();
+        }
+        // SAFETY: as above
+        if panel::ANY.load(Ordering::Relaxed) && !unsafe { panel::install(cf) } {
             return Status::NGX_ERROR.into();
         }
         // SAFETY: as above
@@ -572,7 +578,7 @@ static mut NGX_HTTP_CFM_COMMANDS: [ngx_command_t; 25] = [
     },
     ngx_command_t {
         name: ngx_string!("cfm_flow"),
-        type_: (NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE12) as ngx_uint_t,
+        type_: (NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF | NGX_CONF_TAKE123) as ngx_uint_t,
         set: Some(flow::directive),
         conf: NGX_HTTP_LOC_CONF_OFFSET as ngx_uint_t,
         offset: 0,

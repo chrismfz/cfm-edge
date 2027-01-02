@@ -153,6 +153,11 @@ impl In {
         }
     }
 
+    /// It has a body that nobody read, or none: nothing is said of one, nor of the address as it was sent.
+    pub(crate) fn unread(self) -> In {
+        In { raw_uri: Str::none(), body_flags: BODY_UNREAD, ..self }
+    }
+
     /// What is not the same in another's.
     ///
     /// # Safety
