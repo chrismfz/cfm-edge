@@ -18,6 +18,7 @@ Fixed / Hardened / Security / Removed**.
 
 ### Fixed
 - A fault while an answer of the page cache is looked at no longer ends the worker: the answer is not stored, its visitor has it, and a stored copy is given without any cookie but the edge's own. So is a copy that nothing can be said of because there are no policies, whoever asks (`cfm_cache_answer_v1`).
+- The WAF: on a site that set a rule to log only, a tag of that rule that does more elsewhere could still bring a challenge, where the engine had no answer for the rule (614). No rule of CFM's has such a tag today.
 - Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
   So it is for a mode that the file has for what an uploaded file is called (401, 414, 415), for what a second look at a longer body finds (427, 428), for the rules of
@@ -1315,4 +1316,3 @@ Fixed / Hardened / Security / Removed**.
   Go, Lua and scripts use none of them (no `aio`, `thread_pool` or
   `stub_status`), and a module CFM does not use is attack surface. `make
   test-all` runs `-t` on CFM's real config, so a later use fails the build.
-

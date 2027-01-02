@@ -1025,3 +1025,21 @@ with an ad's cookie, one whose site sets a session, and a copy with an ad's cook
 
 No kind of request costs more than by the Lua. **There is little to win here while the Lua's filter still runs** to see that it has nothing to do: that goes with the Lua. Another program was using the machine in some of the runs.
 Against CFM's main of the day, whose `cfm.lua` had the requests on both sides, single runs lay between -13 and +4 %, which was their noise.
+
+## 2027-01-02: rule 303 reads 32 KB of a body
+
+`make bench-waf`, the same cfm-edge and CFM's rules before and after 303's rev 2, which looks for the shapes of an attack in all that is held of a body. A form is decoded once more for it, any other body is
+read as it was sent, and JSON, which was read to 32 KB before, not at all (its row was 1 % the other way in the run before). With the same rules on both sides the two differ by 1 % at the most, but for the shortest requests (up to 14 %).
+
+| Request | before | now |
+|---|---:|---:|
+| GET | 17 µs | 17 µs |
+| login, 100 bytes | 46 µs | 47 µs |
+| form, 36 KB | 2.04 ms | 2.23 ms |
+| form, 1000 fields | 1.20 ms | 1.25 ms |
+| JSON, 38 KB | 843 µs | 914 µs |
+| multipart, 300 parts | 1.10 ms | 1.16 ms |
+| photo, 200 KB | 1.25 ms | 1.38 ms |
+| photo, 3 MB | 1.31 ms | 1.46 ms |
+
+A tenth of a millisecond for an upload. Decoding every body a second time was 15 to 18 % for a photo. The second question on a longer body costs more than this, and goes once the other rules read 32 KB ("CFM's rules read 32 KB of every body", above).
