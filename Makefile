@@ -391,8 +391,8 @@ fuzz-tables: sources ## libFuzzer + ASan on cfm_tables (the edge tables' check a
 fuzz-clear: sources ## libFuzzer + ASan on cfm_clear (the clearance cookie; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_clear/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-token cookies}" tools/fuzz-body.sh
 
-fuzz-flow: sources ## libFuzzer + ASan on cfm_flow (which bodies are read, where a kept form's visitor goes, the daemon's word; FUZZ_SECONDS)
-	FUZZ_DIR=$(CURDIR)/modules/cfm_flow/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-body}" tools/fuzz-body.sh
+fuzz-flow: sources ## libFuzzer + ASan on cfm_flow (which bodies are read, where a kept form's visitor goes, the daemon's word, cPanel's ports; FUZZ_SECONDS)
+	FUZZ_DIR=$(CURDIR)/modules/cfm_flow/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-body panel}" tools/fuzz-body.sh
 
 fuzz-fp: sources ## libFuzzer + ASan on cfm_fp (the ClientHello's fingerprints, the tls_fp tuple; FUZZ_SECONDS)
 	FUZZ_DIR=$(CURDIR)/modules/cfm_fp/fuzz FUZZ_TARGETS="$${FUZZ_TARGETS:-hello tuple}" tools/fuzz-body.sh

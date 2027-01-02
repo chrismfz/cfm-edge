@@ -171,37 +171,58 @@ pub unsafe fn refresh(r: *mut ngx_http_request_t) {
     // SAFETY: as above; the request's own strings, used only in this call
     unsafe {
         let Some(node) = crate::node::held().and_then(|n| n.whole()) else { return };
-        let (ip, host, now) = (str_of(&(*(*r).connection).addr_text), var(r, "host"), ngx_time() as i64);
+        let (ip, host) = (str_of(&(*(*r).connection).addr_text), var(r, "host"));
+        let b = Whose { host, scope: "web", cookie: "cfm_clearance" };
+        renew(r, &b, var(r, "cookie_cfm_clearance"), (node.life, node.refresh), true);
+        if node.cadence {
+            pace(r, ip, &cfm_clear::normalize_host(host), ngx_time() as u64);
+        }
+    }
+}
+
+/// What a clearance is for, and its cookie's name.
+pub struct Whose<'a> {
+    pub host: &'a [u8],
+    pub scope: &'a str,
+    pub cookie: &'a str,
+}
+
+/// The cookie is made anew, for `life` seconds again. `had`: the client's, which goes out again where there can be no new one (`anew`: there is to be). `touch`: the daemon hears
+/// now and then that it is there.
+///
+/// # Safety
+/// As [`refresh`]'s.
+pub unsafe fn renew(r: *mut ngx_http_request_t, whose: &Whose, had: &[u8], (life, anew): (u32, bool), touch: bool) {
+    // SAFETY: as above; the request's own strings, used only in this call
+    unsafe {
+        let (ip, host, now) = (str_of(&(*(*r).connection).addr_text), whose.host, ngx_time() as i64);
         let mut token = None;
-        if node.refresh {
+        if anew {
             crate::ask::with_token(|secret| {
                 let mut raw = [0u8; 16];
                 if RAND_bytes(raw.as_mut_ptr(), raw.len() as c_int) != 1 {
                     ERR_clear_error();
                     return;
                 }
-                let b = Bound { ip, host, scope: b"web", secret };
-                token = cfm_clear::mint(&b, now + i64::from(node.life), &cfm_clear::base64(&raw), &digest);
+                let b = Bound { ip, host, scope: whose.scope.as_bytes(), secret };
+                token = cfm_clear::mint(&b, now + i64::from(life), &cfm_clear::base64(&raw), &digest);
             });
         }
-        let had = var(r, "cookie_cfm_clearance");
-        let more = format!("; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}", node.life, if var(r, "scheme") == b"https" { "; Secure" } else { "" });
-        let line = [b"cfm_clearance=", token.as_deref().unwrap_or(had), more.as_bytes()].concat();
+        let more = format!("; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{}", life, if var(r, "scheme") == b"https" { "; Secure" } else { "" });
+        let line = [whose.cookie.as_bytes(), b"=", token.as_deref().unwrap_or(had), more.as_bytes()].concat();
         flow::header(r, "Set-Cookie", &line, "set-cookie");
         // (the guard takes out what a site says of this cookie)
         crate::guard::ours(r, &line);
         let host = cfm_clear::normalize_host(host);
-        let who = format!("{}|{}", String::from_utf8_lossy(ip), String::from_utf8_lossy(&host));
-        if flow::first_in(&who, now as u64, THERE_SECS) {
+        let more = if whose.scope == "web" { String::new() } else { format!("|{}", whose.scope) };
+        let who = format!("{}|{}{more}", String::from_utf8_lossy(ip), String::from_utf8_lossy(&host));
+        if touch && flow::first_in(&who, now as u64, THERE_SECS) {
             let mut body = String::from("{\"ip\":");
             json(&mut body, ip);
             body.push_str(",\"host\":");
             json(&mut body, &host);
-            let _ = write!(body, ",\"scope\":\"web\",\"ttl_sec\":{}}}", node.life);
+            let _ = write!(body, ",\"scope\":\"{}\",\"ttl_sec\":{life}}}", whose.scope);
             crate::ask::tell(b"/nginx/ok/touch", body.as_bytes());
-        }
-        if node.cadence {
-            pace(r, ip, &host, now as u64);
         }
     }
 }

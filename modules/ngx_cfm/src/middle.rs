@@ -206,6 +206,15 @@ unsafe fn facts(r: *mut ngx_http_request_t, floor: bool) -> String {
 /// # Safety
 /// `r` is live.
 unsafe fn sent<'a>(r: *mut ngx_http_request_t, name: &[u8]) -> &'a [u8] {
+    // SAFETY: as above
+    unsafe { sent_as(r, name, |_| true) }.unwrap_or_default()
+}
+
+/// The first of them whose value is such.
+///
+/// # Safety
+/// As [`sent`]'s.
+pub unsafe fn sent_as<'a>(r: *mut ngx_http_request_t, name: &[u8], such: impl Fn(&[u8]) -> bool) -> Option<&'a [u8]> {
     // SAFETY: as above; nginx's list, parts of `nelts` elements each, a `hash` of 0 for one that was taken out
     unsafe {
         let mut part: *const _ = &raw const (*r).headers_out.headers.part;
@@ -213,13 +222,14 @@ unsafe fn sent<'a>(r: *mut ngx_http_request_t, name: &[u8]) -> &'a [u8] {
             let all = (*part).elts as *const ngx_table_elt_t;
             for i in 0..(*part).nelts as usize {
                 let h = &*all.add(i);
-                if h.hash != 0 && str_of(&h.key).eq_ignore_ascii_case(name) {
-                    return str_of(&*(&raw const h.value));
+                let value: &[u8] = str_of(&*(&raw const h.value));
+                if h.hash != 0 && str_of(&h.key).eq_ignore_ascii_case(name) && such(value) {
+                    return Some(value);
                 }
             }
             part = (*part).next;
         }
-        &[]
+        None
     }
 }
 

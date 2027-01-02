@@ -142,6 +142,29 @@ impl Json<'_> {
     }
 }
 
+/// The daemon's own words for the address, the site and the rule, for the log: what [`Act`] leaves out is here. An `ip_action` or `vhost_action` that it does not
+/// name is `allow`; a rule's, none. None: it is no JSON object.
+pub fn words(body: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)> {
+    let mut j = Json { b: body, at: 0 };
+    let (mut ip, mut vhost, mut rule) = (None, None, None);
+    j.object(DEEP, |name, v| {
+        let to = match name {
+            b"ip_action" => &mut ip,
+            b"vhost_action" => &mut vhost,
+            b"rule_action" => &mut rule,
+            _ => return,
+        };
+        *to = match v {
+            Value::Text(t) => Some(t),
+            Value::No => None,
+            _ => Some(b"?".to_vec()),
+        };
+    })?;
+    j.space();
+    let or = |v: Option<Vec<u8>>| v.unwrap_or_else(|| b"allow".to_vec());
+    (j.at == body.len()).then(|| (or(ip), or(vhost), rule))
+}
+
 /// What the daemon says of an upload whose visitor waits: what was found, where it is to be refused (`block` is true). None: it passes.
 pub(crate) fn blocked(body: &[u8]) -> Option<Vec<u8>> {
     let (mut j, mut block, mut what) = (Json { b: body, at: 0 }, false, Vec::new());
@@ -270,7 +293,7 @@ pub fn read(body: &[u8], host: &[u8], kept: bool) -> Option<Whole> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Act, Throttle, fields_differ, may_keep, read};
+    use super::{Act, Throttle, fields_differ, may_keep, read, words};
 
     #[test]
     fn what_differs() {
@@ -306,6 +329,20 @@ mod tests {
         }
         for bad in ["", "[]", "{", r#"{"a":1}x"#] {
             assert_eq!(read(bad.as_bytes(), b"a.gr", false), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn its_own_words() {
+        let of = |s: &str| words(s.as_bytes()).map(|(a, b, c)| [Some(a), Some(b), c].map(|t| t.map_or("-".into(), |t| String::from_utf8(t).unwrap())).join(" "));
+        for (s, want) in [
+            (r#"{"ip_action":"block","vhost_action":"shed","rule_action":"observe"}"#, Some("block shed observe")),
+            (r#"{"x":1}"#, Some("allow allow -")),
+            (r#"{"ip_action":false,"vhost_action":1,"rule_action":false}"#, Some("allow ? -")),
+            (r#"{"ip_action":"#, None),
+            ("[]", None),
+        ] {
+            assert_eq!(of(s).as_deref(), want, "{s}");
         }
     }
 

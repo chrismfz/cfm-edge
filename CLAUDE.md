@@ -83,7 +83,7 @@ a canary**.
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, a `cfm_fp` change `make fuzz-fp`, a
-  change of `cfm_flow`'s `body.rs` or `answer.rs` `make fuzz-flow`, a
+  change of `cfm_flow`'s `body.rs`, `answer.rs` or `panel.rs` `make fuzz-flow`, a
   `cfm_tables` change `make fuzz-tables`, a `cfm_log` change `make fuzz-log` and a `cfm_cache` change `make fuzz-cache` (the files in
   their `tests/` are CFM's fixtures too: change them there first), and a `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
   `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
@@ -129,7 +129,8 @@ a canary**.
   workers.
 - **cPanel's ports: whatever breaks on our side, cPanel's own login answers** (operator, 2027-01-01; NATIVE-PANEL.md). Nothing of that goes to the web's ports. `modules/cfm_tunnel` (C, made after nginx's
   `ngx_http_tunnel_module.c`) carries the account transfers: an nginx bump compares the two again, for it lives on `ignore_input` and `ngx_http_upstream_process_upgraded`, and no transfer may come by for
-  weeks to show a mistake. A change to it runs `tests/t/cfm_tunnel.t`, `tests/panel-conf.sh` and the ASan build, and a real transfer before it is on for a port.
+  weeks to show a mistake. `cfm_flow panel` (`modules/cfm_flow/src/panel.rs`, `modules/ngx_cfm/src/panel.rs`) is held against the real `cfm_panel.lua` by `tests/panel-conf.sh`, twice: compared, and deciding itself. A change to either, or to the Lua, runs it; what a visitor can
+  bring about (no connection left for a question, a page of his that failed) must not open the front door. A change to the tunnel runs `tests/t/cfm_tunnel.t`, `tests/panel-conf.sh` and the ASan build, and a real transfer before it is on for a port.
 - **Never read or set a request's bits through the Rust bindings** (`(*r).discard_body()`, `.keepalive()`, `.internal()`, …).
   bindgen places the bits of `ngx_http_request_s` two off from C's: they begin in the middle of a 32-bit word, behind `port`.
   `discard_body()` answered `keepalive`, and every upload on a kept connection was left out (2026-12-29; found by

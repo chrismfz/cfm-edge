@@ -80,7 +80,7 @@ GET /status
     location / { cfm_flow all @w; }
 --- must_die
 --- error_log
-"cfm_flow" directive takes "static" and a named location, "front" and a variable, or "off"
+"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, or "off"
 
 
 
@@ -89,7 +89,7 @@ GET /status
     location / { cfm_flow static /w; }
 --- must_die
 --- error_log
-"cfm_flow" directive takes "static" and a named location, "front" and a variable, or "off"
+"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, or "off"
 
 
 

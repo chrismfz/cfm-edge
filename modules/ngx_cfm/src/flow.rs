@@ -24,6 +24,8 @@
 //! phase. **If it panics, the Lua does run**: the location inherits the server's `cfm.lua`, all of it, and that is what the
 //! request gets. In a location without the directive the handler does nothing, also in one inside a location that has it.
 //!
+//! `cfm_flow panel <port> $mode;` (server and location, inherited; `off` in a location of the edge's own) is for the listeners of cPanel's ports: `panel.rs`.
+//!
 //! The counts of all workers are in shared memory, in the status as `flow`.
 
 use core::ffi::{c_char, c_int, c_void};
@@ -31,6 +33,7 @@ use core::ptr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::Relaxed};
 
+use cfm_flow::panel::{WHY, Why};
 use cfm_flow::seen::{self, Place};
 use cfm_tables::said::{self, WAYS};
 use cfm_tables::front::{self, Edge, Listed, Pass, Refuse, Verdict as Front};
@@ -57,7 +60,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5744; // "CFMFLOWD"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5745; // "CFMFLOWE"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -70,6 +73,19 @@ enum FrontConf {
     Unset,
     Off,
     On { mode: ngx_int_t, vars: Vars },
+    Panel(Panel),
+}
+
+/// `cfm_flow panel`: whose port it is. The texts live as long as the configuration.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Panel {
+    pub mode: ngx_int_t,
+    /// `$cfm_upstream`
+    pub up: ngx_int_t,
+    /// `panel:<port>`: whom a clearance is for, and the daemon's question
+    pub scope: &'static str,
+    /// its variable: `cookie_cfm_clearance_p<port>`
+    pub cookie: &'static str,
 }
 pub type Vars = [ngx_int_t; 5];
 const FLOW: usize = 0;
@@ -143,6 +159,7 @@ struct Counts {
     middle: [AtomicU64; MIDDLE.len()],
     /// when there was last another end or something never learnt
     middle_at: AtomicU64,
+    panel: PanelCounts,
     get: [AtomicU64; GET.len()],
     get_failed_at: AtomicU64,
     hits: [AtomicU64; HIT.len()],
@@ -166,6 +183,87 @@ struct Counts {
     there: [[AtomicU64; WAYS]; THERE],
     /// the bans last said in the log
     said: [[AtomicU64; WAYS]; SAID],
+}
+
+/// cPanel's ports (panel.rs).
+#[repr(C)]
+struct PanelCounts {
+    /// compared: the same end, by what ended it; of the node's own addresses (the daemon's question, once a minute) all together
+    same: [AtomicU64; WHY.len()],
+    own: AtomicU64,
+    /// done here, by what ended it
+    did: [AtomicU64; WHY.len()],
+    /// [`PANEL`], and when last
+    other: [(AtomicU64, AtomicU64); PANEL.len()],
+    /// the challenge's page did not come: when, in ms
+    gone_at: AtomicU64,
+}
+
+/// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something, or the node's settings are new. It failed: where it
+/// decides, the request went to cPanel. Done here:
+/// a list, a rule or a switch was not there, and that step was left out; the daemon could not be asked, for no connection is left.
+const PANEL: [&str; 6] = ["differ", "short", "skipped", "failed", "lacked", "unasked"];
+pub const PANEL_DIFFER: usize = 0;
+pub const PANEL_SHORT: usize = 1;
+pub const PANEL_SKIPPED: usize = 2;
+pub const PANEL_FAILED: usize = 3;
+pub const PANEL_LACKED: usize = 4;
+pub const PANEL_UNASKED: usize = 5;
+
+pub fn panel(what: usize) {
+    if let Some(n) = counts() {
+        n.panel.other[what].0.fetch_add(1, Relaxed);
+        n.panel.other[what].1.store(now() as u64, Relaxed);
+    }
+}
+
+/// What became of a request there. `own`: it is the node's.
+pub fn panel_end(why: Why, compared: bool, own: bool) {
+    if let Some(n) = counts() {
+        let to = match (compared, own) {
+            (true, true) => &n.panel.own,
+            (true, false) => &n.panel.same[why as usize],
+            (false, _) => &n.panel.did[why as usize],
+        };
+        to.fetch_add(1, Relaxed);
+    }
+}
+
+pub fn panel_page_gone() {
+    if let Some(n) = counts() {
+        n.panel.gone_at.store(wall_ms(), Relaxed);
+    }
+}
+
+/// These `secs`?
+pub fn panel_page_is_gone(secs: u64) -> bool {
+    counts().is_some_and(|n| wall_ms().saturating_sub(n.panel.gone_at.load(Relaxed)) < secs * 1000)
+}
+
+/// As the Lua's `ngx.now()`, whose mark for the same is over to the ms.
+fn wall_ms() -> u64 {
+    // SAFETY: nginx's cached time, written by this thread
+    let t = unsafe { &*ngx_cached_time };
+    t.sec as u64 * 1000 + t.msec as u64
+}
+
+fn panel_status(n: &PanelCounts, o: &mut String) {
+    use core::fmt::Write;
+    let all = |o: &mut String, name: &str, of: &[AtomicU64]| {
+        let _ = write!(o, r#""{name}":{{"#);
+        for (i, (why, a)) in WHY.iter().zip(of).filter(|(_, a)| a.load(Relaxed) > 0).enumerate() {
+            let _ = write!(o, r#"{}"{why}":{}"#, if i == 0 { "" } else { "," }, a.load(Relaxed));
+        }
+        o.push_str("},");
+    };
+    o.push_str(r#","panel":{"#);
+    all(o, "same", &n.same);
+    all(o, "did", &n.did);
+    let _ = write!(o, r#""own":{},"page_gone_at":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed) / 1000);
+    for (name, (a, at)) in PANEL.iter().zip(&n.other) {
+        let _ = write!(o, r#","{name}":{},"{name}_at":{}"#, a.load(Relaxed), at.load(Relaxed));
+    }
+    o.push('}');
 }
 
 const MIDDLE: [&str; 4] = ["middle_same", "middle_differ", "middle_fact", "middle_short"];
@@ -361,14 +459,14 @@ fn counts() -> Option<&'static Counts> {
     unsafe { COUNTS.load(Relaxed).as_ref() }
 }
 
-/// `cfm_flow static @writes;`, `cfm_flow front $mode;`, `cfm_flow off;`
+/// `cfm_flow static @writes;`, `cfm_flow front $mode;`, `cfm_flow panel <port> $mode;`, `cfm_flow off;`
 ///
 /// # Safety
 /// nginx calls it with the configuration being parsed and this module's location conf.
 pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t, conf: *mut c_void) -> *mut c_char {
-    const TAKES: &core::ffi::CStr = c"takes \"static\" and a named location, \"front\" and a variable, or \"off\"";
+    const TAKES: &core::ffi::CStr = c"takes \"static\" and a named location, \"front\" and a variable, \"panel\" with a port and a variable, or \"off\"";
     let no = |why: &'static core::ffi::CStr| why.as_ptr() as *mut c_char;
-    // SAFETY: as above; NGX_CONF_TAKE12: one or two arguments
+    // SAFETY: as above; NGX_CONF_TAKE123: one to three arguments
     unsafe {
         let c = &mut (*(conf as *mut LocConf)).flow;
         if c.on || c.front != FrontConf::Unset {
@@ -376,7 +474,28 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
         }
         let args = core::slice::from_raw_parts((*(*cf).args).elts as *const ngx_str_t, (*(*cf).args).nelts);
         let index = |name: &'static str| ngx_http_get_variable_index(cf, &mut ngx_str_t { len: name.len(), data: name.as_ptr() as *mut u8 });
+        let of = |v: &ngx_str_t| ngx_http_get_variable_index(cf, &mut ngx_str_t { len: v.len - 1, data: v.data.add(1) });
         let front = match (str_of(&args[1]), args.get(2)) {
+            (b"panel", Some(port)) if args.len() == 4 && args[3].len > 1 && str_of(&args[3]).starts_with(b"$") => {
+                let Some(port) = core::str::from_utf8(str_of(port)).ok().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p > 0) else { return no(c"needs a port") };
+                let kept = |t: String| -> Option<&'static str> {
+                    let to = ngx_pnalloc((*cf).pool, t.len()) as *mut u8;
+                    if to.is_null() {
+                        return None;
+                    }
+                    ptr::copy_nonoverlapping(t.as_ptr(), to, t.len());
+                    Some(core::str::from_utf8_unchecked(core::slice::from_raw_parts(to, t.len())))
+                };
+                let (Some(scope), Some(cookie)) = (kept(format!("panel:{port}")), kept(format!("cookie_cfm_clearance_p{port}"))) else { return no(c"has no memory") };
+                let p = Panel { mode: of(&args[3]), up: index("cfm_upstream"), scope, cookie };
+                if p.mode < 0 || p.up < 0 {
+                    return no(c"no room for its variables");
+                }
+                c.front = FrontConf::Panel(p);
+                crate::panel::ANY.store(true, Relaxed);
+                true
+            }
+            _ if args.len() > 3 => return no(TAKES),
             (b"off", None) => {
                 c.front = FrontConf::Off;
                 return ptr::null_mut();
@@ -507,6 +626,9 @@ pub fn status(o: &mut String) {
             for (name, a) in all {
                 let _ = write!(o, r#","{name}":{}"#, n(a));
             }
+            if crate::panel::ANY.load(Relaxed) {
+                panel_status(&c.panel, o);
+            }
             if crate::middle::on() {
                 for (name, a) in GET.iter().zip(&c.get) {
                     let _ = write!(o, r#","{name}":{}"#, n(a));
@@ -534,6 +656,18 @@ pub fn status(o: &mut String) {
     o.push('}');
 }
 
+/// The port of cPanel's whose listener this request came to.
+///
+/// # Safety
+/// `r` is live, or over with its pool still there.
+pub unsafe fn panel_of(r: *mut ngx_http_request_t) -> Option<Panel> {
+    // SAFETY: as above
+    match unsafe { Module::location_conf(&*r) }.map(|c| c.flow) {
+        Some(Conf { on: false, front: FrontConf::Panel(p), .. }) => Some(p),
+        _ => None,
+    }
+}
+
 enum Verdict {
     Refuse,
     Writes,
@@ -545,6 +679,9 @@ unsafe extern "C" fn access(r: *mut ngx_http_request_t) -> ngx_int_t {
     // SAFETY: nginx calls it with a live request in its access phase
     unsafe {
         let Some(c) = Module::location_conf(&*r).map(|c| c.flow) else { return Status::NGX_DECLINED.into() };
+        if let (false, FrontConf::Panel(p)) = (c.on, c.front) {
+            return crate::panel::way(r, &p);
+        }
         if let Some(rc) = crate::get::again(r) {
             return rc;
         }
@@ -905,13 +1042,27 @@ impl Edge for Live {
     }
 
     fn policy(&mut self) -> Option<Policy> {
-        let t = crate::tables::tables().filter(|t| t.any_policy())?;
+        // SAFETY: as in `var`
+        let (id, policy) = unsafe { policy(self.r) }?;
+        self.id = id;
+        policy
+    }
+}
+
+/// The client's fingerprint, and the policy armed for it. None: no policy is armed at all, or it has no fingerprint.
+///
+/// # Safety
+/// `r` is live, in its worker's thread.
+pub unsafe fn policy(r: *mut ngx_http_request_t) -> Option<(u32, Option<Policy>)> {
+    let t = crate::tables::tables().filter(|t| t.any_policy())?;
+    // SAFETY: as above
+    unsafe {
         // through a trusted proxy the handshake is the proxy's
-        if self.var("realip_remote_addr") != self.addr() {
+        if var(r, "realip_remote_addr") != str_of(&(*(*r).connection).addr_text) {
             return None;
         }
-        self.id = keys::fingerprint(self.var("cfm_tls_tuple"), sha256)?;
-        t.policy(self.id, now()).flatten()
+        let id = keys::fingerprint(var(r, "cfm_tls_tuple"), sha256)?;
+        Some((id, t.policy(id, now()).flatten()))
     }
 }
 
@@ -1016,7 +1167,7 @@ pub unsafe fn indexed<'a>(r: *mut ngx_http_request_t, index: ngx_int_t) -> &'a [
 ///
 /// # Safety
 /// `r` is live, in its worker's thread.
-unsafe fn find(r: *mut ngx_http_request_t, name: &'static str) -> *mut ngx_http_variable_value_t {
+pub unsafe fn find(r: *mut ngx_http_request_t, name: &'static str) -> *mut ngx_http_variable_value_t {
     let data = name.as_ptr() as *mut u8;
     // SAFETY: as above; nginx only reads the name
     unsafe { ngx_http_get_variable(r, &mut ngx_str_t { len: name.len(), data }, ngx_hash_key(data, name.len())) }

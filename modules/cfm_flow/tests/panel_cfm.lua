@@ -119,7 +119,7 @@ local function well()
 end
 
 if WHAT == "order" then
-  local PATHS = { internal = "/__cfm_verify", own = "/json-api/x", exempt = "/ping", session = "/cpsess12/x", door = "/login/", other = "/x\n\127\195\169" }
+  local PATHS = { internal = "/__cfm_verify", own = "/json-api/x", exempt = "/ping", session = "/cpsess12/x", door = "/login/", other = "/x y\n\127\195\169" }
   local FIELDS = { "path", "bad_login", "browser", "waf_mode", "fp_mode", "dec_mode", "policies", "alone", "test", "waf_on", "waf", "headers", "fp", "clear", "secret", "denied",
     "ip", "vhost", "rule", "by_policy", "err", "gone", "breaker", "ask_open", "loop", "port", "waf_env", "fp_env", "dec_env", "kept", "refresh", "mints", "touched", "logged", "agent" }
   local ENV = { "-", "-", "-", "-", "-", "-", "0", "1", "2", "LogOnly", "no" }

@@ -14,6 +14,16 @@ fn the_file_of_the_first_steps() {
     assert!(!t.any_policy());
 }
 
+/// `tests/panel.bin` is the same, with a deny.
+#[test]
+fn the_file_of_the_panel_ports() {
+    let b = include_bytes!("../../../tests/panel.bin");
+    let t = Tables::open(b.to_vec(), |_| b[40..72].try_into().ok()).unwrap();
+    let ip = |s: &str| address(s.as_bytes()).unwrap();
+    assert_eq!(t.denied(ip("203.0.113.65"), None, None, 1_800_000_000), Answer::Yes { mode: Mode::Enforce, wide: false });
+    assert_eq!((t.denied(ip("203.0.113.66"), None, None, 1_800_000_000), t.alone(ip("10.9.9.9"))), (Answer::No, Some(true)));
+}
+
 /// The file's own, which this test does not check: it is another crate's to say what SHA-256 is.
 fn sha(_: &[u8]) -> [u8; 32] {
     include_bytes!("../../../tests/front.bin")[40..72].try_into().unwrap()

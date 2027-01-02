@@ -332,7 +332,7 @@ impl Doing {
 ///
 /// # Safety
 /// `r` is live, in its worker's thread.
-unsafe fn evidence(r: *mut ngx_http_request_t, rule: u32, text: &[u8]) {
+pub unsafe fn evidence(r: *mut ngx_http_request_t, rule: u32, text: &[u8]) {
     // SAFETY: as above
     unsafe {
         let addr = str_of(&(*(*r).connection).addr_text);

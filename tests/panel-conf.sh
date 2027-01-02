@@ -8,6 +8,9 @@
 # decisions and one for its challenge page. Every end a request has there, what cPanel gets of it, a terminal, a large upload, an
 # account transfer, and the daemon away: whatever breaks on our side, cPanel's own login has to answer.
 #
+# All of it twice: with CFM's cfm_panel.lua deciding and cfm-edge comparing, as the nodes have it (not one difference may be found), and then with
+# cfm-edge deciding itself (`cfm_flow panel`, PANEL_MODE=on), where the Lua would answer 500 to whoever still met it. And the lines that both write are held side by side.
+#
 # Not here: a fingerprint's `deny` (its list is made of a handshake nobody knows before; CFM's cfm_panel_fppolicy_test.lua has it).
 #
 # Run as root where 2082 to 2096, 9098 and 12082 to 12222 are free. Never touches /etc/cfm-edge or /var/lib/cfm.
@@ -19,6 +22,7 @@ BIN="${BIN:-/usr/sbin/cfm-edge}"
 LISTENERS="$CFM/configs/cfm-panel-listeners.conf.in"
 for f in "$CFM/configs/cfm-edge.conf" "$LISTENERS"; do [ -f "$f" ] || { echo "no $f" >&2; exit 2; }; done
 
+MODE="${PANEL_MODE:-compare}"
 fail=0
 ok()   { printf '  ok    %s\n' "$*"; }
 bad()  { printf '  FAIL  %s\n' "$*"; fail=1; }
@@ -41,8 +45,9 @@ asan_setup "$BIN" "$R"
 
 # ── what cfm-edge holds its own order against (modules/cfm_flow, panel.rs) is still what CFM's cfm_panel.lua does ──
 T="$(dirname "$0")/../modules/cfm_flow/tests"
+[ "$MODE" = compare ] && once="order:panel_cfm text:panel_text" || once=""
 same() { [ "$(sha256sum <"$1")" = "$(sha256sum <"$2")" ]; } # (EL9's and EL10's images have no cmp and no diff)
-for w in order:panel_cfm text:panel_text; do
+for w in $once; do
     if BIN="$BIN" "$T/panel_cfm.sh" "$CFM" "${w%%:*}" >"$R/${w#*:}.tsv" 2>"$R/panel_cfm.err" && same "$R/${w#*:}.tsv" "$T/${w#*:}.tsv"; then
         ok "${w#*:}.tsv is what cfm_panel.lua does"
     else
@@ -66,6 +71,19 @@ paths=(-e "s#/etc/cfm-edge/#$R/edge/#g" -e "s#/var/log/cfm-edge/#$R/edge/logs/#g
 sed -i -e "s#/var/lib/cfm/#$R/lib/#g" "$R"/lib/lua/*.lua
 sed "${paths[@]}" -e "s#^user cfm;#user nobody $NOBODY_GROUP;\npid $R/edge/nginx.pid;#" "$CFM/configs/cfm-edge.conf" >"$R/edge/nginx.conf"
 sed "${paths[@]}" -e 's#@ENGINE@#cfm-edge#g' -e "s#@LISTENER_DEST@#here#g" "$LISTENERS" >"$R/edge/cfm-panel-listeners.conf"
+# what every node has of its daemon: its switches, and its lists (panel.bin: front-tables.py)
+if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/edge/nginx.conf"; then
+    rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 2700' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    about="1 $(date +%s)"
+    printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$R/lib/edge-node.policy"
+fi
+# shellcheck source=tests/tables-at.sh
+. "$(dirname "$0")/tables-at.sh"
+tab_file="$(dirname "$0")/panel.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"
+if [ "$MODE" = on ]; then
+    for p in 12082 12083 12086 12087 12095 12096 12222; do echo "$p on;"; done >"$R/edge/cfm-panel.conf"
+    echo 'ngx.log(ngx.ERR, "the Lua of the panel ports ran") return ngx.exit(500)' >"$R/lib/lua/cfm_panel.lua"
+fi
 chmod -R a+rX "$R/lib" "$R/edge"; chown nobody "$R/lib/nginx"
 left="$(grep -hnE '/etc/cfm-edge|/var/log/cfm-edge|/var/lib/cfm/|/run/' "$R/edge/nginx.conf" "$R/edge/cfm-panel-listeners.conf" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
 [ -z "$left" ] || { bad "the configuration names live paths that this test does not map:"; echo "$left" | sed 's/^/        /'; exit 1; }
@@ -151,7 +169,7 @@ http {
         203.0.113.68 '{"clrrv":0,"ip_action":"challenge","vhost_action":"challenge"}';
         203.0.113.69 '{"ip_action":';
     }
-    server { listen unix:$DAEMON; default_type application/json; location = /nginx/decision { return 200 \$said; } location / { return 200 '{}'; } }
+    server { listen unix:$DAEMON; listen unix:$R/spare/cfm_nginx.sock; default_type application/json; location = /nginx/decision { return 200 \$said; } location / { return 200 '{}'; } }
     include $R/daemon/page.con[f];
 }
 EOF
@@ -166,6 +184,19 @@ if "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -t 2>"$R/t.out"; then ok "-t wit
 for _ in $(seq 1 50); do [ -s "$R/edge/nginx.pid" ] && break; sleep 0.1; done
 
 MOZ='Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0'
+# what cfm-edge counts there: n NAME, or n same.NAME / did.NAME
+counts() { curl -s -m 5 -H "X-CFM-Token: $TOK" http://127.0.0.1:9080/cfm-admin/native-stats | grep -o '"panel":{.*' | sed -E 's/"(same|did)":\{([^}]*)\}/\n\1 \2\n/g' | sed -n '1,/}/p' || true; }
+n() { case $1 in *.*) counts | grep -E "^${1%%.*} " ;; *) counts | grep -vE '^(same|did) ' ;; esac | grep -oE "\"${1##*.}\":[0-9]+" | head -1 | cut -d: -f2 || true; }
+# A worker hears from its first request to cfm.lua (or cfm_panel.lua) what the node sets for its WAF. Until then it does not compare, and has no WAF of its own there
+warm() {
+    local i
+    for i in $(seq 1 120); do
+        curl -s -o /dev/null -m 5 --interface 127.0.0.77 -H "CF-Connecting-IP: 198.51.100.$((i % 200 + 1))" -H "Host: site.example" -H 'Connection: close' -A "$MOZ" "http://127.0.0.1:9080/warm?$i" &
+        [ $((i % 30)) != 0 ] || wait
+    done
+    wait
+}
+warm
 scheme() { case $1 in 2082 | 2086 | 2095) echo http ;; *) echo https ;; esac; }
 # ask PORT WHO PATH [curl's]: a visitor of address WHO; the head in $R/h, the body in $R/b, and "<status> <what $cfm_upstream was>"
 ask() {
@@ -227,6 +258,13 @@ is "what climbs out of a session's path is not in it" "$(ask 2083 $V /cpsess1/..
 is "one that the daemon blocks" "$(ask 2087 203.0.113.66 / -A "$MOZ")" "403 cfm_panel_2087"
 is "  also a program" "$(ask 2087 203.0.113.66 /login/ -A curl)" "403 cfm_panel_2087"
 is "one that a policy blocks" "$(ask 2087 203.0.113.67 / -A "$MOZ")" "403 cfm_block_policy"
+is "one that an armed deny has, by the edge's own list" "$(ask 2087 203.0.113.65 / -A "$MOZ")" "403 cfm_block_policy"
+is "  which is for the front door" "$(ask 2087 203.0.113.65 /x -A "$MOZ")" "200 cfm_panel_origin"
+is "an address that is left alone: no WAF looks at it" "$(ask 2087 10.1.2.3 /.env -A "$MOZ")" "200 cfm_panel_origin"
+n_ok="$(printf 'a%.0s' $(seq 1 700))"
+is "a long path, with blanks in it and words like the log's" "$(ask 2087 203.0.113.11 "/$n_ok%20rule_id=1%20ip=8.8.8.8/.env" -A "$MOZ")" "403 cfm_panel_2087"
+is "  and a short one" "$(ask 2087 203.0.113.12 "/a%20rule_id=1%20ip=8.8.8.8/.env" -A "$MOZ")" "403 cfm_panel_2087"
+is "  all of the log's line is there" "$(grep -aE 'cfm_panel_waf.* ip=203\.0\.113\.(11|12) ' "$R/edge/logs/error.log" | grep -cE ' uri=/a[^ ]* method=GET reason=[^ ]* rule_id=[0-9]+ ua=Mozilla')" 2
 
 # ── The front door ──
 n_ok=0; n_all=0
@@ -326,7 +364,7 @@ echo "  (a slow client that still writes has $(slow) of 1500000 bytes by the Lua
 for p in 2083 2087 2096; do echo "cfm_tunnel https://127.0.0.1:$p;" >"$R/edge/cfm-tunnel-$p.conf"; done
 if grep -q "cfm-tunnel-2087" "$R/edge/cfm-panel-listeners.conf"; then
     "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -t 2>"$R/t.out" || { bad "-t with cfm_tunnel"; cat "$R/t.out"; }
-    "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -s reload; sleep 1.5
+    "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf" -s reload; sleep 1.5; warm
     n_lua="$(grep -c 'cfm_panel_tunnel] start' "$R/edge/logs/error.log" || true)"
     transfers "cfm-edge" 2087
     # the end, with a client that is slow to read and still says something: nothing of it may be lost
@@ -346,8 +384,9 @@ else
     bad "CFM's listeners have no place for cfm-tunnel-<port>.conf: cfm_tunnel was not tried"
 fi
 
+warm # (new workers since the reload)
 # ── The daemon is away ── (a clearance still holds: the edge checks it itself)
-quit "$R/daemon"; rm -f "$DAEMON"
+quit "$R/daemon"; rm -f "$DAEMON" "$R/spare/cfm_nginx.sock"
 n_ok=0; n_all=0
 for port in 2082 2083 2086 2087 2095 2096; do
     n_all=$((n_all + 1)); a="$(ask $port 203.0.113.9 "/?away=$port" -A "$MOZ")"
@@ -364,13 +403,13 @@ a=""; for _ in $(seq 1 20); do a="$(ask 2083 203.0.113.9 "/?back=$RANDOM" -A "$M
 is "it is back: so is the challenge" "$a" "307 cfm_panel_2083"
 
 # ── Its decisions come, its challenge page does not ── (another listener of the daemon's)
-quit "$R/daemon"; rm -f "$DAEMON"; daemon_up "no page"
+quit "$R/daemon"; rm -f "$DAEMON" "$R/spare/cfm_nginx.sock"; daemon_up "no page"
 # go PORT PATH: a browser that follows where it is sent: the status it ends with, the steps, and who answers
 go() { curl -gskL --max-redirs 6 -o "$R/b" -w '%{http_code} %{num_redirects}' --max-time 10 --interface 127.0.0.77 --resolve "srv.example.com:1$1:127.0.0.1" -H "CF-Connecting-IP: 203.0.113.10" -A "$MOZ" "https://srv.example.com:1$1$2" || true; echo " $(head -1 "$R/b")"; }
 is "nobody serves the page: the first browser is sent there and back, and has the login" "$(go 2083 /login/)" "200 2 cpsrvd 2083"
 is "  the next ones go straight to it, on any port" "$(go 2087 /) $(go 2096 /)" "200 0 cpsrvd 2087 200 0 cpsrvd 2096"
 is "  a blocked one does not" "$(ask 2083 203.0.113.66 / -A "$MOZ")" "403 cfm_panel_2083"
-quit "$R/daemon"; rm -f "$DAEMON"; daemon_up
+quit "$R/daemon"; rm -f "$DAEMON" "$R/spare/cfm_nginx.sock"; daemon_up
 # the daemon's own question leaves no line in the logs of the visitors. Nobody else's can look like it, and a process of this machine hides nothing else
 n_was="$(wc -l <"$R/edge/logs/access-panel.log")" all_was="$(wc -l <"$R/edge/logs/access.log")"
 for ua in 'cfm-panel-front-door/1' 'Mozilla/5.0 (X11; Linux x86_64) cfm-panel-front-door/1'; do
@@ -389,16 +428,45 @@ sleep 0.3
 is "  what only looks like it is: another address, a POST, another page, one by dot segments; and a site's" \
     "$(($(wc -l <"$R/edge/logs/access-panel.log") - n_was)) $(($(wc -l <"$R/edge/logs/access.log") - all_was))" "4 5"
 
+if [ "$MODE" = compare ]; then
+    c="$(counts)"
+    is "cfm-edge would have done the same, every time" "$(n differ) $(n short)" "0 0"
+    check "  and compared every way to end ($(grep '^same' <<<"$c" | tr -d '"'))" test -z "$(for w in bad_login own exempt waf decision cleared daemon_away challenge program rest; do [ "$(n same.$w)" -ge 1 ] 2>/dev/null || echo "$w"; done)"
+    check "  the daemon's own question apart" test "$(n own)" -ge 3
+    grep -a 'native_differ' "$R/edge/logs/error.log" | head -5 | cut -c1-400 | sed 's/^/        /' || true
+    grep -a 'ask_differ' "$R/edge/logs/error.log" | head -3 | cut -c1-300 | sed 's/^/        /' || true
+    is "  and asked the daemon the same" "$(grep -ac 'ask_differ' "$R/edge/logs/error.log")" 0
+else
+    is "the Lua never ran" "$(grep -ac 'the Lua of the panel ports ran' "$R/edge/logs/error.log")" 0
+    is "nothing failed, nothing was missing" "$(n failed) $(n lacked) $(n unasked)" "0 0 0"
+    check "cfm-edge did it all ($(counts | grep '^did' | tr -d '"'))" test "$(n did.challenge)" -ge 50 -a "$(n did.cleared)" -ge 1 -a "$(n did.daemon_away)" -ge 6
+fi
+
 # ── The daemon's secret is not there ── (an edge that starts without it)
 quit "$R/edge"; rm -f "$R/lib/lua/cfm_bridge_token.lua"
 "$BIN" -p "$R/edge/" -c "$R/edge/nginx.conf"; sleep 0.5
 is "no secret: a browser is not sent round and round" "$(ask 2083 $V / -A "$MOZ")" "200 cfm_panel_origin"
 
 # ── What the edge wrote ──
+# its own lines on the panel ports, as CFM's waf_fp_hunt reads them (the time, the process and nginx's own end of it left out)
+grep -aoE '\[cfm_panel_(waf|decision|fppolicy)\] .*' "$R/edge/logs/error.log" | sed 's/, client: .*//' | grep -v native_differ | sort -u >"$R/lines"
+if [ -n "${PANEL_LINES:-}" ]; then
+    check "its lines in the log are those of the Lua ($(wc -l <"$R/lines"))" same "$R/lines" "$PANEL_LINES"
+    { grep -vxFf "$PANEL_LINES" "$R/lines"; echo "-- and the Lua's that are not here:"; grep -vxFf "$R/lines" "$PANEL_LINES"; } | head -8 | cut -c1-300 | sed 's/^/        /' || true
+fi
 check "no error of the Lua's" bash -c "! grep -aE 'request_failure|attempt to|lua entry thread|\[alert\]|\[emerg\]|exited on signal' '$R/edge/logs/error.log' | grep -v 'RLIMIT_NOFILE' | grep ."
 grep -aE 'request_failure|attempt to|lua entry thread|\[alert\]|exited on signal' "$R/edge/logs/error.log" | grep -v RLIMIT_NOFILE | head -5 | cut -c1-300 || true
 quit "$R/edge"; quit "$R/daemon"; quit "$R/cpanel"
 asan_check || fail=1
 # shellcheck disable=SC2034  # asan_check reads it: the EXIT trap has nothing left to check
 ASAN_DIR=""
+if [ "$MODE" = compare ]; then
+    cp "$R/lines" /tmp/cfm-edge-panel.lines
+    is "nor was there a difference later" "$(grep -ac 'native_differ' "$R/edge/logs/error.log")" 0
+    rm -f "$DAEMON"
+    echo; echo "== and with cfm-edge deciding itself"
+    PANEL_MODE=on PANEL_LINES=/tmp/cfm-edge-panel.lines "$0" "$CFM" || fail=1
+    rm -f /tmp/cfm-edge-panel.lines
+fi
+[ "$MODE" = compare ] || { [ "$fail" = 0 ] && exit 0; tail -25 "$R/edge/logs/error.log" | cut -c1-400; exit 1; }
 if [ "$fail" = 0 ]; then echo "PANEL CONF OK"; else echo "PANEL CONF FAILED"; tail -25 "$R/edge/logs/error.log" | cut -c1-400; exit 1; fi

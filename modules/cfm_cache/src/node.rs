@@ -4,6 +4,7 @@
 //! CFMNODE1 <content number> <written, Unix seconds> <SHA-256>
 //! s <switch> <number>
 //! t <one of the WAF's test addresses>
+//! p <waf|policy|decision> <off|logonly|enforce>    the panel ports' PANEL_WAF_MODE and its two; not there: enforce
 //! end <how many lines>
 //! ```
 //!
@@ -33,8 +34,13 @@ pub struct Node {
     cache: Option<bool>,
     pages: Option<bool>,
     tests: Vec<IpAddr>,
+    /// in the order of [`PANEL`]
+    panel: [Option<&'static str>; 3],
     unknown: usize,
 }
+
+const PANEL: [&str; 3] = ["waf", "policy", "decision"];
+const PANEL_MODES: [&str; 3] = ["off", "logonly", "enforce"];
 
 /// All of them, from a file that has them all.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +76,11 @@ impl Node {
         let mut words = row.split(' ');
         match (words.next(), words.next(), words.next(), words.next()) {
             (Some("t"), Some(ip), None, _) => ip.parse::<IpAddr>().map(|ip| self.tests.push(ip.to_canonical())).is_ok(),
+            (Some("p"), Some(name), Some(mode), None) => {
+                let (at, mode) = (PANEL.iter().position(|p| *p == name), PANEL_MODES.iter().find(|m| **m == mode));
+                // (twice is once too many)
+                at.zip(mode).is_some_and(|(at, mode)| self.panel[at].replace(mode).is_none())
+            }
             (Some("s"), Some("cookie_life"), Some(n), None) => match number(n) {
                 Some(n) if (1..=LIFE_MAX).contains(&n) && self.life.is_none() => {
                     self.life = Some(n as u32);
@@ -106,6 +117,21 @@ impl Node {
             cache: self.cache?,
             pages: self.pages?,
         })
+    }
+
+    /// What the daemon has for the panel ports: of their WAF, a fingerprint's policy and its own decision. None: nothing but the usual.
+    pub fn panel(&self) -> [Option<&'static str>; 3] {
+        self.panel
+    }
+
+    /// Client policies (`FP_POLICY`); None: the file does not say.
+    pub fn policies(&self) -> Option<bool> {
+        self.policies
+    }
+
+    /// A clearance's life in seconds, and whether its cookie is made anew; None: the file does not say.
+    pub fn clearance(&self) -> Option<(u32, bool)> {
+        self.life.zip(self.refresh)
     }
 
     /// Is it one of the WAF's test addresses?
