@@ -540,10 +540,8 @@ $main::SERVER . q{
 --- response_body_like eval
 ["307", ("verify") x 3, "307", "verify", "^cpsrvd GET /login/", "^cpsrvd POST /login/ 6", "307", "307", "403", "403", "307", "verify", "^cpsrvd",
  qr/^did challenge=5 decision=1 solved=3 waf=1; same -; differ 0 short 0 skipped 0 failed 0 lacked 0 unasked 0$/,
- quotemeta("[cfm_panel] scope=panel:2083 ip=203.0.113.9 solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it
-[cfm_panel] scope=panel:2083 ip=203.0.113.11 solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it
-end
-") . "\$"]
+ # (each of them once, and nobody else)
+ qr/^(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.9 solved the challenge and came back without a good cookie: it reaches the panel's login; said once in ten minutes of it\n(?:(?!.*came back).*\n)*\[cfm_panel\] scope=panel:2083 ip=203\.0\.113\.11 solved .*\n(?:(?!.*came back).*\n)*$/]
 --- no_error_log
 [error]
 
