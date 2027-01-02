@@ -100,6 +100,7 @@ mod waf_excludes;
 mod waf_judge;
 mod waf_rate;
 mod waf_request;
+mod waf_settings;
 use core::ptr;
 use std::borrow::Cow;
 use std::sync::OnceLock;

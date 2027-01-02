@@ -22,6 +22,7 @@ fn as_cfm_writes_it() {
         assert_eq!(n.tests(ip.parse().unwrap()), is, "{ip}");
     }
     assert_eq!((n.panel(), n.policies(), n.clearance()), ([Some("logonly"), None, Some("off")], Some(true), Some((3600, true))));
+    assert_eq!(n.waf(), Some(&[("402".to_string(), "logonly".to_string()), ("block_ttl_sec".into(), "60".into())][..]));
     assert!(Node::open(&include_bytes!("node.policy")[..60], |b| Some(sha256::digest(b))).is_err());
 }
 

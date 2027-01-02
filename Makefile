@@ -361,10 +361,12 @@ test-rust: ## cargo test of the parsers (cfm_body and cfm_waf against php -S, cf
 	cd modules/cfm_tables && cargo test --locked --release
 	cd modules/cfm_log && cargo test --locked --release
 	for f in h2fp_field.txt tls_rtt_tcpfp_field.txt; do cmp "modules/cfm_flow/tests/$$f" "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/$$f" || exit 1; done
+	cmp modules/cfm_flow/tests/waf_settings.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/waf_settings.txt"
 	cd modules/cfm_flow && CFM_FLOW_LUA=1 cargo test --locked --release
 	cmp modules/cfm_cache/tests/cases.txt "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache_cases.txt"
 	cmp modules/cfm_cache/tests/site_cache.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.policy"
 	cmp modules/cfm_cache/tests/site_cache.hosts "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/site_cache.hosts"
+	cmp modules/cfm_cache/tests/node.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_node.policy"
 	cmp modules/cfm_cache/tests/http3.policy "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_http3.policy"
 	cmp modules/cfm_cache/tests/http3.asks "$(or $(CFM_DIR),../cfm)/scripts/tests/fixtures/edge_http3.asks"
 	cd modules/cfm_cache && cargo test --locked --release

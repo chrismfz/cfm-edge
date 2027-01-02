@@ -72,7 +72,8 @@ questions are asked through its caller, so that a test can answer them and nothi
    - The way back is the switch, for one release. In that release the Lua also decides where the engine gives no verdict at all.
 5. **The Lua is gone**, with its record in CFM's `edge-native/0021-waf-verdict`. What that asked of the engine (22):
    - **A node's own settings** (`cfm_waf_node_v1`): the modes, times and limits of CFM's `cfm_waf_config.lua`, told by each worker before its first
-     request. Before, such a node was the Lua's to decide.
+     request. Before, such a node was the Lua's to decide. Since 2027-01-02 they are in the daemon's file (`cfm_node`, `waf_settings.rs`; CFM's `[waf]` in `detectors.conf`, its
+     `edge-native/0027`), known from a worker's start and changed without a reload; what a Lua tells counts only where that file does not say.
    - **No verdict without a hit of 614**: where even the rules could not be asked, for something in the request made the engine fall over, the
      answer is rule 614's hit (`WAF_UNREAD:ENGINE`), not -4. CFM's Lua gave up on the engine after three errors, and went on alone; now a worker
      always asks, for a sender who found an error could switch the WAF off with it. So it is with a panic in what the rules on a request share; one rule

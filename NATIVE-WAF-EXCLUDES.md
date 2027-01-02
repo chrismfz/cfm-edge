@@ -195,7 +195,7 @@ the two agreed: a matter of what was seen, not of days. CFM's package waits for 
 
 ## Not here
 
-- **A node's own WAF settings** (`/etc/cfm/cfm_waf_config.lua`, a Lua program that no node has) as a plain file: apart, and only if wanted.
+- **A node's own WAF settings**: done apart on 2027-01-02 (`waf_settings.rs`; `NATIVE-WAF-DECIDE.md`).
 - **Challenge excludes** and the ClamAV override. The daemon decides the first; cfm-edge has the second already.
 - **What an exclude may be**: who may write which, for how long. That is the daemon's API and stays there.
 - **`cfm.lua` itself.** When the main flow is native, it asks the same matcher from inside, and `cfm_waf_excluded_v1` goes.

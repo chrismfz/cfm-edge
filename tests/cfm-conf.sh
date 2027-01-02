@@ -474,20 +474,27 @@ if [ -n "${WAF_RULES:-}" ]; then
     check "native WAF: and who passes ($jd_got)" grep -qE '^([0-9]+/allow ){2}$' <<<"$jd_got"
     jd_got="$(jd_one -F "f=@$R/raw.php;filename=a.jpg" -F 'g=1' "$jd_u/wp-admin/admin-ajax.php")$(jd_one -d 'b=<?php eval($_POST[1]);' "$jd_u/index.php")"
     check "native WAF: an upload and a form ($jd_got)" test "$jd_got" = "$jd_block$jd_block"
-    # A node with settings of its own: the engine is told, and one that cannot be read costs itself alone.
-    printf 'return { rule_secret_file_path = "logonly", rule_xss = "nonsense", xmlrpc_jetpack_nets = { { 1 }, true } }\n' >"$R/lib/lua/cfm_waf_config.lua"; chmod a+r "$R/lib/lua/cfm_waf_config.lua"
-    if "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; then
-        for _ in $(seq 40); do
-            jd_got="$(jd_all /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd')"
-            grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got" && break
-            sleep 0.5
-        done
-        check "native WAF: a node's own settings ($jd_got)" grep -qE '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' <<<"$jd_got"
-        check "native WAF: and those that nobody knows are said" bash -c "grep -hq 'cfm_waf_config.lua: NOT applied' '$R'/logs/*.log"
-        rm -f "$R/lib/lua/cfm_waf_config.lua"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
-    else
-        bad "native WAF: a node's own settings: the edge did not reload"
-    fi
+    # A node with settings of its own, from the daemon's file and without a reload: a value that nobody knows costs itself alone, and the Lua goes by the same.
+    jd_node() { # LINE...: the node's file with these of the WAF's
+        local rows about
+        rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; printf 'w %s\n' on "$@"; echo "end $((7 + $#))")"
+        about="$((++jd_seq)) $(date +%s)"
+        printf 'CFMNODE1 %s %s\n%s\n' "$about" "$(printf '%s\n%s\n' "$about" "$rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$rows" >"$R/lib/edge-node.policy.new"
+        chmod 0644 "$R/lib/edge-node.policy.new"; mv "$R/lib/edge-node.policy.new" "$R/lib/edge-node.policy"
+    }
+    jd_seq=0
+    jd_until() { # PATTERN PATH...: until it answers so, for the workers look at the file once a second
+        local want="$1" _; shift
+        for _ in $(seq 20); do jd_got="$(jd_all "$@")"; ! grep -qE "$want" <<<"$jd_got" || return 0; sleep 0.5; done; return 1
+    }
+    jd_node '104 logonly' '302 nonsense' 'body_scan_budget_urlencoded 16'
+    check "native WAF: a node's own settings, without a reload" jd_until '^[0-9]+/logonly [0-9]+/challenge[a-z_]* 403/block $' /.env '/a?q=<script>alert(1)</script>' '/a?f=../../../../etc/passwd'
+    check "native WAF: and those that nobody knows are said" bash -c "grep -hq \"of the WAF's settings NOT applied: 302\" '$R'/logs/*.log"
+    jd_node 'enabled 0'
+    check "native WAF: off" jd_until '^([0-9]+/allow ){2}$' /.env '/a?f=../../../../etc/passwd'
+    jd_node
+    check "native WAF: and on again" jd_until '^403/block 403/block $' /.env '/a?f=../../../../etc/passwd'
+    rm -f "$R/lib/edge-node.policy"; "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 1.5
     check "native WAF: a verdict on each of them" bash -c "cat '$R'/logs/*.log >/dev/null && ! grep -hE 'kind=waf_no_answer ' '$R'/logs/*.log"
 fi
 
@@ -946,7 +953,7 @@ if grep -qE '^[[:space:]]*cfm_ask[[:space:]]' "$R/conf/nginx.conf"; then
     if grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then
         ak_whole=1
         echo "all.example.com on;" >"$R/conf/cfm-middle.conf"
-        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+        ak_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'w on'; echo 'end 7')"
         ak_about="1 $(date +%s)"
         printf 'CFMNODE1 %s %s\n%s\n' "$ak_about" "$(printf '%s\n%s\n' "$ak_about" "$ak_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ak_rows" >"$R/lib/edge-node.policy"
         chmod 0644 "$R/lib/edge-node.policy"
@@ -1132,7 +1139,7 @@ if [ -f "$CFM/configs/lua/cfm_waf_native_request.lua" ] && grep -q cfm_waf_push_
     printf 'return "%s"\n' "$ht_tok" >"$R/lib/lua/cfm_bridge_token.lua"; chmod a+r "$R/lib/lua/cfm_bridge_token.lua"
     printf '%s\n' "off.example.com off;" "cmp.example.com compare;" "on.example.com on;" "all.example.com all;" >"$R/conf/cfm-middle.conf"
     echo '"~." on;' >"$R/conf/cfm-flow.conf"; echo '"~." on;' >"$R/conf/cfm-ask.conf"
-    ht_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    ht_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'w on'; echo 'end 7')"
     ht_about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$ht_about" "$(printf '%s\n%s\n' "$ht_about" "$ht_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$ht_rows" >"$R/lib/edge-node.policy"
     chmod 0644 "$R/lib/edge-node.policy"
@@ -1432,7 +1439,7 @@ fi
 # Requests with a body (NATIVE-FLOW.md step 5.6), through CFM's real configuration, rules and Lua: every request by three hosts, cfm.lua alone (off), cfm.lua with what cfm-edge
 # would have read, asked and handed over held against it (on), and cfm-edge itself (whole). Each host has clients of its own. The answers with all their headers, the lines in
 # both logs, what the daemon hears, what ClamAV gets, and all that the site gets, its headers and the sum of the body, have to be the same.
-if grep -q cfm_waf_budgets_v1 "$CFM/configs/lua/cfm_waf_native_request.lua" 2>/dev/null; then
+if grep -q cfm_waf_settings_v1 "$CFM/configs/lua/cfm_waf_native_request.lua" 2>/dev/null; then
     bo_live=/var/run/cfm/cfm_nginx.sock; bo_pend=/var/lib/cfm/scanner/pending
     if [ -e "$bo_live" ] || [ -e /var/lib/cfm/scanner ]; then bad "with a body: $bo_live or /var/lib/cfm/scanner is there: a live node?"; else
     bo_tok="the-requests-with-a-body-check-of-this-run-only-01234"
@@ -1441,7 +1448,7 @@ if grep -q cfm_waf_budgets_v1 "$CFM/configs/lua/cfm_waf_native_request.lua" 2>/d
     # (which form cfm-edge keeps is the same by all three, as on every node: what it is called in the log is the section before this one's)
     echo '"~." on;' >"$R/conf/cfm-post.conf"
     echo '"~." on;' >"$R/conf/cfm-flow.conf"; echo '"~." on;' >"$R/conf/cfm-ask.conf"
-    bo_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"
+    bo_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'w on'; echo 'end 7')"
     bo_about="1 $(date +%s)"
     printf 'CFMNODE1 %s %s\n%s\n' "$bo_about" "$(printf '%s\n%s\n' "$bo_about" "$bo_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$bo_rows" >"$R/lib/edge-node.policy"
     chmod 0644 "$R/lib/edge-node.policy"
@@ -1827,7 +1834,7 @@ http { access_log off; default_type application/json; server { listen unix:$pg_l
 EOF
             "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf"
             echo "nat.example.com on;" >"$R/conf/cfm-middle.conf"; echo "nattry.example.com on;" >>"$R/conf/cfm-middle.conf"; echo '"~." on;' >"$R/conf/cfm-flow.conf"
-            pg_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'end 6')"; pg_about="3 $(date +%s)"
+            pg_rows="$(printf 's %s\n' 'cookie_refresh 1' 'cookie_life 3600' 'cadence 1' 'policies 1' 'site_cache 1' 'micro_cache 1'; echo 'w on'; echo 'end 7')"; pg_about="3 $(date +%s)"
             printf 'CFMNODE1 %s %s\n%s\n' "$pg_about" "$(printf '%s\n%s\n' "$pg_about" "$pg_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$pg_rows" >"$R/lib/edge-node.policy"; chmod 0644 "$R/lib/edge-node.policy"
             tab_file="$(dirname "$0")/front.bin" tab_at "$(date +%s)" "$R/lib/edge-tables.bin"; wx_put 12 "end 0"
             pg_rows="$(printf 'h %s 1758585600100 1 60 0\n' lua.example.com nat.example.com; printf 'h %s 1758585600101 1 3600 0\nm 1\n' luatry.example.com nattry.example.com; echo 'end 4')"; pg_about="9 $(date +%s)"

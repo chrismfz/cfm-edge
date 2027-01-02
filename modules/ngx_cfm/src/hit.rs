@@ -61,9 +61,17 @@ pub extern "C" fn cfm_hit_told_v1(push_secs: u32, redirect: c_int) {
     NODE.set((push_secs > 0).then_some(Node { push_secs, redirect: redirect != 0 }));
 }
 
+/// By the daemon's file (waf_settings.rs), else as this worker's Lua told it.
+fn node() -> Option<Node> {
+    match crate::waf_settings::settings() {
+        Some(s) => Some(Node { push_secs: s.push_secs, redirect: s.redirect }),
+        None => NODE.get(),
+    }
+}
+
 /// Does this worker know what the node sets, so that a hit can be done here?
 pub fn knows_node() -> bool {
-    NODE.get().is_some()
+    node().is_some()
 }
 
 /// For the log, as the Lua's `log_sanitize`: what would end a line, or act on a terminal, as `\xNN`.
@@ -105,7 +113,7 @@ impl Hit {
     unsafe fn of(r: *mut ngx_http_request_t, cleared: bool, any: bool) -> Option<Hit> {
         // SAFETY: as above
         unsafe {
-            let node = NODE.get()?;
+            let node = node()?;
             let (verdict, after) = crate::waf_judge::held(r, any)?;
             let peer = var(r, "realip_remote_addr");
             let proxied = !peer.is_empty() && peer != str_of(&(*(*r).connection).addr_text);

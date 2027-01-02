@@ -71,3 +71,19 @@ fn header_lines() {
     };
     assert_eq!((of("0"), of("5"), of("100"), of("5000")), ((1000, None), (100, Some(TooMany::Refused)), (100, Some(TooMany::Refused)), (5000, Some(TooMany::Refused))));
 }
+
+/// What CFM's daemon hands over for each line of `[waf]` is taken, here or by the judge, and never by both.
+#[test]
+fn what_cfm_hands_over() {
+    let (mut here, mut there) = (0, 0);
+    for l in include_str!("waf_settings.txt").lines().filter(|l| !l.starts_with('#')) {
+        let given = l.split('\t').nth(2).unwrap();
+        let Some((name, value)) = given.split_once(' ') else { continue };
+        match (Settings::default().set(name, value), cfm_waf::judge::Node::default().set(name, value)) {
+            (true, false) => here += 1,
+            (false, true) => there += 1,
+            both => panic!("{l}: {both:?}"),
+        }
+    }
+    assert!(here > 10 && there > 20, "{here} {there}");
+}

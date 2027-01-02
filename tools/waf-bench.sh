@@ -91,13 +91,6 @@ http {
       local get = cfg.get
       cfg.get = function(...) local c = get(...); c.waf_judge = "$judge"; return c end
     end
-    if "$modes" == "logonly" then
-      package.preload.cfm_waf_config = function()
-        local own = {}
-        for _, r in pairs(require "cfm_waf_modes") do own[r.name] = "logonly" end
-        return own
-      end
-    end
     waf, util, ffi = require "cfm_waf", require "cfm_waf_util", require "ffi"
     -- as on a cPanel node, whose Apache hands every such name to the panel
     require("cfm_panel_hosts").proxy_hosts_reach_panel = function() return true end
@@ -109,6 +102,16 @@ http {
     -- CLOCK_THREAD_CPUTIME_ID, in microseconds: the worker's own time, not the clock's.
     function cpu() ffi.C.clock_gettime(3, ts); return tonumber(ts.s) * 1e6 + tonumber(ts.n) / 1e3 end
     require("cfm_tables").addr = function(ip) return false, ov.proxy == ip:lower() end
+  }
+  # (no cfm_node here, so a worker goes by what it is told: every engine since 22 takes it)
+  init_worker_by_lua_block {
+    if "$modes" == "logonly" then
+      pcall(ffi.cdef, "int cfm_waf_node_v1(const char *name, size_t name_len, const char *value, size_t value_len);")
+      for id in pairs(require "cfm_waf_modes") do
+        id = tostring(id)
+        assert(ffi.C.cfm_waf_node_v1(id, #id, "logonly", 7) == 1)
+      end
+    end
   }
   server {
     listen 127.0.0.1:$port;

@@ -10,7 +10,8 @@
 #   8     the node's modes, a header line too many, an IPv6 address for a host;
 #   9     compared: the same, another end, a question the Lua never put, another question to the WAF, and a verdict that counts once;
 #   10    a fault of ours (the ASan build only): to cPanel;
-#   11-14 the directive.
+#   11-14 the directive;
+#   22-23 what the node sets for its WAF, from the daemon's file: no Lua told this worker anything.
 use Test::Nginx::Socket 'no_plan';
 use Digest::SHA 'sha256', 'sha256_hex';
 use FindBin;
@@ -100,6 +101,7 @@ our $SERVER = q{
     } }
 };
 # cfm_panel.lua's part, and what it may do otherwise
+our $UNTOLD = $HTTP =~ s/^ +ffi\.C\.cfm_waf_(node|told|budgets)_v1.*\n//mgr;
 our $COMPARED = $HTTP . q{
     init_by_lua_block {
         local ffi, base = require "ffi", require "resty.core.base"
@@ -620,3 +622,39 @@ $main::SERVER =~ s/ngx.header\["X-Lua"\] = "ran"/ngx.header["X-Lua"] = "ran" pan
 [("verify") x 3, ("^cpsrvd") x 4, qr/^did -; same solved=3; differ 0 short 0 .*\nin a row 2$/, "^cpsrvd", qr/^did -; same cleared=1 solved=3; differ 0 short 0 .*\nin a row 0$/]
 --- no_error_log
 [error]
+
+
+
+=== TEST 22: what the node sets for its WAF, from the daemon's file: as it ships, from the first request on
+--- http_config eval: $main::UNTOLD
+--- config eval: $main::SERVER
+--- user_files eval: [["t.bin", $main::TABLES], ["n", main::node("w on")], @main::FILES[2, 3]]
+--- request eval
+["GET /x?a=union", "GET /status"]
+--- more_headers eval
+[main::who(9), ""]
+--- error_code eval
+[403, 200]
+--- response_body_like eval
+["403", qr/^did waf=1; .* lacked 0 /]
+--- no_error_log
+[error]
+
+
+
+=== TEST 23: and otherwise: a rule's mode; the WAF off; a file that does not say
+--- http_config eval: $main::UNTOLD
+--- config eval
+$main::SERVER . q{ location = /put { cfm_flow off; access_by_lua_block { return } content_by_lua_block {
+    local dir = ngx.config.prefix() .. "html/" assert(os.rename(dir .. ngx.var.arg_f, dir .. "n")) ngx.sleep(1.3) ngx.say("put") } } }
+--- timeout: 10
+--- user_files eval
+[["t.bin", $main::TABLES], ["n", main::node("w on", "w 301 logonly")], ["n2", main::node("w on", "w enabled 0")], ["n3", main::node()], @main::FILES[2, 3]]
+--- request eval
+["GET /x?a=union", "GET /put?f=n2", "GET /x?a=union", "GET /status", "GET /put?f=n3", "GET /x?a=union", "GET /status"]
+--- more_headers eval
+[main::who(9), "", main::who(9), "", "", main::who(9), ""]
+--- response_body_like eval
+["^cpsrvd", "put", "^cpsrvd", qr/^did rest=2; .* lacked 0 /, "put", "^cpsrvd", qr/^did rest=3; .* lacked 1 /]
+--- error_log
+rule_id=301

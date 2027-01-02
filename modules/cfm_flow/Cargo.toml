@@ -13,5 +13,9 @@ crate-type = ["rlib"]
 [dependencies]
 cfm-tables = { path = "../cfm_tables" }
 
+# (its judge has the rest of what CFM's daemon hands over: tests/settings.rs)
+[dev-dependencies]
+cfm-waf = { path = "../cfm_waf" }
+
 [profile.release]
 panic = "abort"

@@ -387,6 +387,7 @@ nm -D --defined-only "$bin" | grep -qw cfm_waf_rate_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_body_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_decide_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_node_v1
+nm -D --defined-only "$bin" | grep -qw cfm_waf_settings_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_excluded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_waf_loaded_v1
 nm -D --defined-only "$bin" | grep -qw cfm_upload_v1
