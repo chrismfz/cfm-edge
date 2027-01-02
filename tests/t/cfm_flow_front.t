@@ -69,7 +69,7 @@ __DATA__
     cfm_flow front on;
 --- must_die
 --- error_log
-"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, or "off"
+"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, "solved" and a port, or "off"
 
 
 
@@ -78,7 +78,7 @@ __DATA__
     cfm_flow static @w;
 --- must_die
 --- error_log
-"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, or "off"
+"cfm_flow" directive takes "static" and a named location, "front" and a variable, "panel" with a port and a variable, "solved" and a port, or "off"
 
 
 

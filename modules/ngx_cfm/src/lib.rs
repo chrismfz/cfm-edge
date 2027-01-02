@@ -254,6 +254,7 @@ impl HttpModule for Module {
         guard::ANY.store(false, Ordering::Relaxed);
         flow::ANY.store(false, Ordering::Relaxed);
         panel::ANY.store(false, Ordering::Relaxed);
+        panel::SOLVED.store(false, Ordering::Relaxed);
         http3::ANY.store(false, Ordering::Relaxed);
         stats::ANY.store(false, Ordering::Relaxed);
         type Get = unsafe extern "C" fn(

@@ -6,7 +6,7 @@ use cfm_flow::panel::{self, Ask, Asks, Clearance, End, HEADER_LINES, Known, Mode
 /// Our line for what is so, and how the Lua's own name for that end begins.
 fn ours(so: &str) -> (String, &'static str) {
     let f: Vec<&str> = so.split(' ').collect();
-    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _, port, waf_env, fp_env, dec_env, kept, refresh, mints, touched, logged, agent] = f[..]
+    let [path, bad_login, browser, waf_mode, fp_mode, dec_mode, policies, alone, test, waf_on, waf, headers, fp, clear, secret, denied, ip, vhost, rule, by_policy, err, gone, breaker, ask_open, _, port, waf_env, fp_env, dec_env, kept, refresh, mints, touched, logged, agent, solved] = f[..]
     else {
         panic!("{so}")
     };
@@ -136,6 +136,10 @@ fn ours(so: &str) -> (String, &'static str) {
                 }
                 "Q"
             }
+            Ask::Solved => {
+                k.solved = Some(yes(solved));
+                "S"
+            }
             Ask::PageGone => {
                 k.page_gone = Some(yes(gone));
                 "G"
@@ -188,6 +192,7 @@ fn ours(so: &str) -> (String, &'static str) {
         Why::Challenge => "human_entry_challenge_",
         Why::Program => "non_browser_entry_passthrough_",
         Why::Rest => "default_passthrough",
+        Why::Solved => "solved_no_good_cookie",
     };
     (line, why)
 }
@@ -324,13 +329,17 @@ fn next_to_the_lua() {
     use cfm_flow::panel::{Did, Learnt, differ, end_with};
     let k = Known { path: Path::Door, browser: true, alone: Some(false), waf: Some(Waf::Nothing), policy: Some(Policy::None), clearance: Some(Clearance::None("expired")), denied: Some(false), ..Default::default() };
     let allow = Some(Said::Decision(Decision::default()));
-    let of = |k: &Known, said, away| end_with(k, &Learnt { said, away }).map(|e| e.why);
+    let of = |k: &Known, said, away| end_with(k, &Learnt { said, away, solved: Some(false) }).map(|e| e.why);
     assert_eq!(of(&k, None, None), Err(Ask::Decision));
     assert_eq!(of(&k, allow, None), Err(Ask::PageGone));
     assert_eq!((of(&k, allow, Some(false)), of(&k, allow, Some(true)), of(&k, Some(Said::Away), None)), (Ok(Why::Challenge), Ok(Why::DaemonAway), Ok(Why::DaemonAway)));
     assert_eq!(of(&Known { waf: None, ..k }, allow, None), Err(Ask::Waf));
 
-    let e = end_with(&k, &Learnt { said: allow, away: Some(false) }).unwrap();
+    let last = |away, solved| end_with(&k, &Learnt { said: allow, away: Some(away), solved }).map(|e| (e.why, e.to));
+    assert_eq!((last(false, None), last(true, None)), (Err(Ask::Solved), Ok((Why::DaemonAway, Where::Panel))));
+    assert_eq!(last(false, Some(true)), Ok((Why::Solved, Where::Panel)));
+
+    let e = end_with(&k, &Learnt { said: allow, away: Some(false), solved: Some(false) }).unwrap();
     let did = Did { status: 307, up: b"cfm_panel_2083", scope: b"panel:2083", clearance: b"expired", action: b"", cache: b"no-store", location: b"/c", cookie: false };
     let is = |e: &End, k: &Known, d: Did| differ(e, k, &d, b"panel:2083", b"/c").join(",");
     assert_eq!(is(&e, &k, did), "");
@@ -357,5 +366,5 @@ fn next_to_the_lua() {
     assert_eq!(is(&e, &own, Did { up: b"cfm_panel_2083", ..did }), "end");
     assert_eq!(is(&e, &own, Did { scope: b"panel:2083", ..did }), "door");
     // the names are in the order of the ends
-    assert_eq!((panel::WHY[Why::BadLogin as usize], panel::WHY[Why::DaemonAway as usize], panel::WHY[Why::Rest as usize], panel::WHY.len()), ("bad_login", "daemon_away", "rest", Why::Rest as usize + 1));
+    assert_eq!((panel::WHY[Why::BadLogin as usize], panel::WHY[Why::DaemonAway as usize], panel::WHY[Why::Solved as usize], panel::WHY.len()), ("bad_login", "daemon_away", "solved", Why::Solved as usize + 1));
 }

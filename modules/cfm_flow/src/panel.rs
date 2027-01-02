@@ -3,7 +3,7 @@
 //!
 //! **Whatever is not known lets the request through to cPanel**, whose own login answers then: a WAF without an answer, a policy that
 //! cannot be looked up, a daemon that is away. So for what failed or is in doubt the caller says [`Waf::Nothing`], [`Policy::None`],
-//! [`Said::Away`], and `Some(false)` for `denied`, `page_gone` and `left_alone`. Never `None`: that is asked again, for ever. A request that it
+//! [`Said::Away`], and `Some(false)` for `denied`, `page_gone`, `left_alone` and `solved`. Never `None`: that is asked again, for ever. A request that it
 //! cannot bring to an end goes to [`Where::Panel`].
 //!
 //! **The caller's own**, as the Lua does it: the cookie's text (the old one goes out again, with a new life, where none can be made or
@@ -342,6 +342,8 @@ pub struct Known {
     pub page_gone: Option<bool>,
     /// the daemon is being left alone, for it did not answer (whoever asks it: also what the sites' requests found)
     pub left_alone: Option<bool>,
+    /// this browser solved this port's challenge a short while ago: it has no good cookie, and another challenge would give it none either
+    pub solved: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -353,6 +355,7 @@ pub enum Ask {
     Decision,
     PageGone,
     LeftAlone,
+    Solved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -399,11 +402,13 @@ pub enum Why {
     Program,
     /// nothing above was for it
     Rest,
+    /// it solved the challenge and came back without a good cookie: to be logged
+    Solved,
 }
 
 /// Their names, for the counts.
-pub const WHY: [&str; 13] =
-    ["bad_login", "internal", "own", "exempt", "waf", "policy", "decision", "cleared", "no_secret", "daemon_away", "challenge", "program", "rest"];
+pub const WHY: [&str; 14] =
+    ["bad_login", "internal", "own", "exempt", "waf", "policy", "decision", "cleared", "no_secret", "daemon_away", "challenge", "program", "rest", "solved"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct End {
@@ -488,7 +493,10 @@ fn end(k: &Known) -> Result<End, Ask> {
     }
     // Only what is known of the node opens the door, never one visitor's failed page.
     let away = answered == Some(false) || k.page_gone.ok_or(Ask::PageGone)? || (answered.is_none() && k.left_alone.ok_or(Ask::LeftAlone)?);
-    Ok(if away { at_door(Where::Panel, Why::DaemonAway) } else { at_door(Where::Challenge, Why::Challenge) })
+    if away {
+        return Ok(at_door(Where::Panel, Why::DaemonAway));
+    }
+    Ok(if k.solved.ok_or(Ask::Solved)? { at_door(Where::Panel, Why::Solved) } else { at_door(Where::Challenge, Why::Challenge) })
 }
 
 fn blocks(d: &Decision) -> bool {
@@ -503,6 +511,8 @@ pub struct Learnt {
     pub said: Option<Said>,
     /// does it take the daemon for away? It looks only for a browser that would meet the challenge
     pub away: Option<bool>,
+    /// and whether the browser solved one before; asked last
+    pub solved: Option<bool>,
 }
 
 /// What a request's end shows of what the Lua did. Empty: no such header.
@@ -530,6 +540,7 @@ pub fn end_with(k: &Known, l: &Learnt) -> Result<End, Ask> {
             Next::Ask(Ask::Decision) if l.said.is_some() => k.said = l.said,
             // (one word for the two of them: whatever it has it from)
             Next::Ask(Ask::PageGone | Ask::LeftAlone) if l.away.is_some() => (k.page_gone, k.left_alone) = (l.away, l.away),
+            Next::Ask(Ask::Solved) if l.solved.is_some() => k.solved = l.solved,
             Next::Ask(a) => return Err(a),
         }
     }
