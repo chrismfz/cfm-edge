@@ -24,7 +24,8 @@
 //! phase. **If it panics, the Lua does run**: the location inherits the server's `cfm.lua`, all of it, and that is what the
 //! request gets. In a location without the directive the handler does nothing, also in one inside a location that has it.
 //!
-//! `cfm_flow panel <port> $mode;` (server and location, inherited; `off` in a location of the edge's own) is for the listeners of cPanel's ports: `panel.rs`.
+//! `cfm_flow panel <port> $mode;` (server and location, inherited; `off` in a location of the edge's own) is for the listeners of cPanel's ports, and
+//! `cfm_flow solved <port>;` for the locations there that a solved challenge's cookie comes from: `panel.rs`.
 //!
 //! The counts of all workers are in shared memory, in the status as `flow`.
 
@@ -60,7 +61,7 @@ const THERE: usize = 4096;
 const SEEN: usize = 6144;
 const SEEN_SECS: u64 = 60;
 const TOLD: usize = 16_000;
-const MAGIC: u64 = 0x4346_4d46_4c4f_5745; // "CFMFLOWE"
+const MAGIC: u64 = 0x4346_4d46_4c4f_5746; // "CFMFLOWF"
 const ZONE: usize = 3 << 20;
 
 /// How many requests a second a user agent has, all its clients together, under a rule that throttles: 20 in 2 s, as the Lua.
@@ -74,6 +75,40 @@ enum FrontConf {
     Off,
     On { mode: ngx_int_t, vars: Vars },
     Panel(Panel),
+    /// `cfm_flow solved`: from here comes the clearance of this port of cPanel's
+    Solved(Port),
+}
+
+/// A port of cPanel's. The texts live as long as the configuration.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Port {
+    /// `panel:<port>`: whom a clearance is for, and the daemon's question
+    pub scope: &'static str,
+    /// its variable: `cookie_cfm_clearance_p<port>`
+    pub cookie: &'static str,
+}
+
+/// [`Port::scope`] and [`Port::cookie`], or why not.
+///
+/// # Safety
+/// `cf` is the configuration being read.
+unsafe fn port(cf: *mut ngx_conf_t, port: &ngx_str_t) -> Result<Port, &'static core::ffi::CStr> {
+    // SAFETY: as above; the pool's own memory, written whole
+    unsafe {
+        let port = core::str::from_utf8(str_of(port)).ok().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p > 0).ok_or(c"needs a port")?;
+        let kept = |t: String| -> Option<&'static str> {
+            let to = ngx_pnalloc((*cf).pool, t.len()) as *mut u8;
+            if to.is_null() {
+                return None;
+            }
+            ptr::copy_nonoverlapping(t.as_ptr(), to, t.len());
+            Some(core::str::from_utf8_unchecked(core::slice::from_raw_parts(to, t.len())))
+        };
+        match (kept(format!("panel:{port}")), kept(format!("cookie_cfm_clearance_p{port}"))) {
+            (Some(scope), Some(cookie)) => Ok(Port { scope, cookie }),
+            _ => Err(c"has no memory"),
+        }
+    }
 }
 
 /// `cfm_flow panel`: whose port it is. The texts live as long as the configuration.
@@ -82,9 +117,8 @@ pub struct Panel {
     pub mode: ngx_int_t,
     /// `$cfm_upstream`
     pub up: ngx_int_t,
-    /// `panel:<port>`: whom a clearance is for, and the daemon's question
+    /// as [`Port`]'s
     pub scope: &'static str,
-    /// its variable: `cookie_cfm_clearance_p<port>`
     pub cookie: &'static str,
 }
 pub type Vars = [ngx_int_t; 5];
@@ -197,18 +231,25 @@ struct PanelCounts {
     other: [(AtomicU64, AtomicU64); PANEL.len()],
     /// the challenge's page did not come: when, in ms
     gone_at: AtomicU64,
+    /// who solved a challenge
+    solved: [[AtomicU64; WAYS]; SOLVED],
 }
+
+/// Places for who solved a challenge on cPanel's ports. A node has some dozens an hour.
+const SOLVED: usize = 256;
 
 /// Compared: another end or another question; something the Lua never asked; not compared, for this worker lacks something, or the node's settings are new. It failed: where it
 /// decides, the request went to cPanel. Done here:
 /// a list, a rule or a switch was not there, and that step was left out; the daemon could not be asked, for no connection is left.
-const PANEL: [&str; 6] = ["differ", "short", "skipped", "failed", "lacked", "unasked"];
+const PANEL: [&str; 7] = ["differ", "short", "skipped", "failed", "lacked", "unasked", "let_in"];
 pub const PANEL_DIFFER: usize = 0;
 pub const PANEL_SHORT: usize = 1;
 pub const PANEL_SKIPPED: usize = 2;
 pub const PANEL_FAILED: usize = 3;
 pub const PANEL_LACKED: usize = 4;
 pub const PANEL_UNASKED: usize = 5;
+/// whoever decides: it solved the challenge, came back without a good cookie, and was let in
+pub const PANEL_LET_IN: usize = 6;
 
 pub fn panel(what: usize) {
     if let Some(n) = counts() {
@@ -245,6 +286,18 @@ fn wall_ms() -> u64 {
     // SAFETY: nginx's cached time, written by this thread
     let t = unsafe { &*ngx_cached_time };
     t.sec as u64 * 1000 + t.msec as u64
+}
+
+/// `who` has solved a challenge just now.
+pub fn panel_solved(who: &str) {
+    if let Some(n) = counts() {
+        said::remember(&n.panel.solved, who, now() as u64);
+    }
+}
+
+/// Did it, these `secs`?
+pub fn panel_has_solved(who: &str, secs: u32) -> bool {
+    counts().is_some_and(|n| said::remembers(&n.panel.solved, who, now() as u64, secs))
 }
 
 fn panel_status(n: &PanelCounts, o: &mut String) {
@@ -459,12 +512,12 @@ fn counts() -> Option<&'static Counts> {
     unsafe { COUNTS.load(Relaxed).as_ref() }
 }
 
-/// `cfm_flow static @writes;`, `cfm_flow front $mode;`, `cfm_flow panel <port> $mode;`, `cfm_flow off;`
+/// `cfm_flow static @writes;`, `cfm_flow front $mode;`, `cfm_flow panel <port> $mode;`, `cfm_flow solved <port>;`, `cfm_flow off;`
 ///
 /// # Safety
 /// nginx calls it with the configuration being parsed and this module's location conf.
 pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t, conf: *mut c_void) -> *mut c_char {
-    const TAKES: &core::ffi::CStr = c"takes \"static\" and a named location, \"front\" and a variable, \"panel\" with a port and a variable, or \"off\"";
+    const TAKES: &core::ffi::CStr = c"takes \"static\" and a named location, \"front\" and a variable, \"panel\" with a port and a variable, \"solved\" and a port, or \"off\"";
     let no = |why: &'static core::ffi::CStr| why.as_ptr() as *mut c_char;
     // SAFETY: as above; NGX_CONF_TAKE123: one to three arguments
     unsafe {
@@ -477,16 +530,10 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
         let of = |v: &ngx_str_t| ngx_http_get_variable_index(cf, &mut ngx_str_t { len: v.len - 1, data: v.data.add(1) });
         let front = match (str_of(&args[1]), args.get(2)) {
             (b"panel", Some(port)) if args.len() == 4 && args[3].len > 1 && str_of(&args[3]).starts_with(b"$") => {
-                let Some(port) = core::str::from_utf8(str_of(port)).ok().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p > 0) else { return no(c"needs a port") };
-                let kept = |t: String| -> Option<&'static str> {
-                    let to = ngx_pnalloc((*cf).pool, t.len()) as *mut u8;
-                    if to.is_null() {
-                        return None;
-                    }
-                    ptr::copy_nonoverlapping(t.as_ptr(), to, t.len());
-                    Some(core::str::from_utf8_unchecked(core::slice::from_raw_parts(to, t.len())))
+                let Port { scope, cookie } = match self::port(cf, port) {
+                    Ok(p) => p,
+                    Err(why) => return no(why),
                 };
-                let (Some(scope), Some(cookie)) = (kept(format!("panel:{port}")), kept(format!("cookie_cfm_clearance_p{port}"))) else { return no(c"has no memory") };
                 let p = Panel { mode: of(&args[3]), up: index("cfm_upstream"), scope, cookie };
                 if p.mode < 0 || p.up < 0 {
                     return no(c"no room for its variables");
@@ -496,6 +543,14 @@ pub unsafe extern "C" fn directive(cf: *mut ngx_conf_t, _cmd: *mut ngx_command_t
                 true
             }
             _ if args.len() > 3 => return no(TAKES),
+            (b"solved", Some(port)) => {
+                c.front = match self::port(cf, port) {
+                    Ok(p) => FrontConf::Solved(p),
+                    Err(why) => return no(why),
+                };
+                crate::panel::ANY.store(true, Relaxed);
+                true
+            }
             (b"off", None) => {
                 c.front = FrontConf::Off;
                 return ptr::null_mut();
@@ -664,6 +719,18 @@ pub unsafe fn panel_of(r: *mut ngx_http_request_t) -> Option<Panel> {
     // SAFETY: as above
     match unsafe { Module::location_conf(&*r) }.map(|c| c.flow) {
         Some(Conf { on: false, front: FrontConf::Panel(p), .. }) => Some(p),
+        _ => None,
+    }
+}
+
+/// The port of cPanel's whose clearance comes from this request's location.
+///
+/// # Safety
+/// As [`panel_of`]'s.
+pub unsafe fn solved_of(r: *mut ngx_http_request_t) -> Option<Port> {
+    // SAFETY: as above
+    match unsafe { Module::location_conf(&*r) }.map(|c| c.flow) {
+        Some(Conf { on: false, front: FrontConf::Solved(p), .. }) => Some(p),
         _ => None,
     }
 }
