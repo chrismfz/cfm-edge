@@ -651,10 +651,11 @@ $main::SERVER . q{ location = /put { cfm_flow off; access_by_lua_block { return 
 --- user_files eval
 [["t.bin", $main::TABLES], ["n", main::node("w on", "w 301 logonly")], ["n2", main::node("w on", "w enabled 0")], ["n3", main::node()], @main::FILES[2, 3]]
 --- request eval
-["GET /x?a=union", "GET /put?f=n2", "GET /x?a=union", "GET /status", "GET /put?f=n3", "GET /x?a=union", "GET /status"]
+["GET /x?a=union", "GET /put?f=n2", "GET /x?a=union", "GET /status", "GET /put?f=n3", "GET /x?a=union", "GET /status", "GET /log"]
 --- more_headers eval
-[main::who(9), "", main::who(9), "", "", main::who(9), ""]
+[main::who(9), "", main::who(9), "", "", main::who(9), "", ""]
 --- response_body_like eval
-["^cpsrvd", "put", "^cpsrvd", qr/^did rest=2; .* lacked 0 /, "put", "^cpsrvd", qr/^did rest=3; .* lacked 1 /]
---- error_log
-rule_id=301
+["^cpsrvd", "put", "^cpsrvd", qr/^did rest=2; .* lacked 0 /, "put", "^cpsrvd", qr/^did rest=3; .* lacked 1 /,
+ quotemeta("[cfm_panel_waf] logonly=would_logonly scope=panel:2083") . ".* rule_id=301"]
+--- no_error_log
+[error]
