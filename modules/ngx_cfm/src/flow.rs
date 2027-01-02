@@ -195,7 +195,7 @@ struct PanelCounts {
     did: [AtomicU64; WHY.len()],
     /// [`PANEL`], and when last
     other: [(AtomicU64, AtomicU64); PANEL.len()],
-    /// the challenge's page did not come
+    /// the challenge's page did not come: when, in ms
     gone_at: AtomicU64,
 }
 
@@ -230,13 +230,20 @@ pub fn panel_end(why: Why, compared: bool, own: bool) {
 
 pub fn panel_page_gone() {
     if let Some(n) = counts() {
-        n.panel.gone_at.store(now() as u64, Relaxed);
+        n.panel.gone_at.store(wall_ms(), Relaxed);
     }
 }
 
 /// These `secs`?
 pub fn panel_page_is_gone(secs: u64) -> bool {
-    counts().is_some_and(|n| (now() as u64).saturating_sub(n.panel.gone_at.load(Relaxed)) < secs)
+    counts().is_some_and(|n| wall_ms().saturating_sub(n.panel.gone_at.load(Relaxed)) < secs * 1000)
+}
+
+/// As the Lua's `ngx.now()`, whose mark for the same is over to the ms.
+fn wall_ms() -> u64 {
+    // SAFETY: nginx's cached time, written by this thread
+    let t = unsafe { &*ngx_cached_time };
+    t.sec as u64 * 1000 + t.msec as u64
 }
 
 fn panel_status(n: &PanelCounts, o: &mut String) {
@@ -251,7 +258,7 @@ fn panel_status(n: &PanelCounts, o: &mut String) {
     o.push_str(r#","panel":{"#);
     all(o, "same", &n.same);
     all(o, "did", &n.did);
-    let _ = write!(o, r#""own":{},"page_gone_at":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed));
+    let _ = write!(o, r#""own":{},"page_gone_at":{}"#, n.own.load(Relaxed), n.gone_at.load(Relaxed) / 1000);
     for (name, (a, at)) in PANEL.iter().zip(&n.other) {
         let _ = write!(o, r#","{name}":{},"{name}_at":{}"#, a.load(Relaxed), at.load(Relaxed));
     }

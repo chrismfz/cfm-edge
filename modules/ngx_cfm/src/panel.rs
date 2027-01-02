@@ -21,7 +21,8 @@
 //! ```
 //!
 //! `said`: what became of its question: `what` 0, a decision (`ip`, `vhost`, `rule`: 0 none of these, 1 throttle, 2 challenge, 3 block; `policy`: only an armed policy wants the
-//! block), 1 an answer that is none, 2 no answer. `away`: whether it takes the daemon for away. `gone`: the challenge's page did not come, for nobody took the connection.
+//! block), 1 an answer that is none, 2 no answer. `away`: whether it takes the daemon for away: 0 no, 1 yes, 2 yes, for its
+//! own client leaves it alone, which nobody here knows. `gone`: the challenge's page did not come, for nobody took the connection.
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
@@ -711,6 +712,9 @@ pub unsafe extern "C" fn cfm_panel_away_v1(r: *mut c_void, away: c_int) {
         // SAFETY: as above
         let Some(s) = (unsafe { (r as *mut ngx_http_request_t).as_mut().and_then(|r| compared(r)) }) else { return };
         s.learnt.away = Some(away != 0);
+        if away == 2 {
+            return;
+        }
         // what it would be here, as of now
         let ours = match s.learnt.said {
             Some(Said::Away) => true,
