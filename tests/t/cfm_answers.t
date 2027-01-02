@@ -172,7 +172,7 @@ our $HTTP = q{
             function V.mark(path) return raw(host, path, { "X-Mark: 1\r\n" }):match("X%-Marked: ([^\r]*)") end
             function V.shown(path, more)
                 local all = {}
-                for l in raw(host, path, { "X-CFM-Cache-Debug: 1\r\n" .. (more or "") }):gmatch("\n[Xx]%-[Cc][Ff][Mm]%-[Cc]ache: ([^\r]*)") do all[#all + 1] = l end
+                for l in raw(host, path, { "X-CFM-Cache-Debug: 1\r\n" .. (more or "") }):gmatch("\n[Xx][%-_][Cc][Ff][Mm][%-_][Cc]ache: ([^\r]*)") do all[#all + 1] = l end
                 return #all > 0 and table.concat(all, " + ") or "nothing"
             end
             function V.ask(path, more)
@@ -209,7 +209,7 @@ our $HTTP = q{
         end
     }
     # the site: every page another one, and each cookie has the page's number
-    server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2; location / { content_by_lua_block {
+    server { listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2; lua_transform_underscores_in_response_headers off; location / { content_by_lua_block {
         local a, d = ngx.req.get_uri_args(), ngx.shared.seen
         local n, c = d:incr("n", 1, 0), {}
         -- `then_…`: from the second time that this address is asked for
@@ -554,7 +554,7 @@ answer_differ
 main::t(q{
     trio(function(V)
         local l = {}
-        for _, p in ipairs { "/p", "/p", "/p?c=a", "/p?c=a", "/p?status=404", "/app/x", "/own", "/p?h_x-cfm-cache=theirs", "/p?h_x-cfm-cache=theirs&h_x-cfm-cache=two" } do l[#l + 1] = p .. ": " .. V.shown(p) end
+        for _, p in ipairs { "/p", "/p", "/p?c=a", "/p?c=a", "/p?status=404", "/app/x", "/own", "/p?h_x-cfm-cache=theirs", "/p?h_x-cfm-cache=theirs&h_x-cfm-cache=two", "/p?h_x_cfm_cache=theirs" } do l[#l + 1] = p .. ": " .. V.shown(p) end
         l[#l + 1] = "logged in: " .. V.shown("/p", "Cookie: PHPSESSID=1\r\n")
         l[#l + 1] = "a stranger: " .. V.shown("/p", "CF-Connecting-IP: 203.0.113.9\r\n") .. " | " .. V.shown("/p?h_x-cfm-cache=theirs", "CF-Connecting-IP: 203.0.113.9\r\n")
         return table.concat(l, "\n")
@@ -579,6 +579,7 @@ main::t(q{
 /own: observe static=on micro=60s gen=11 microcache=bypass:location
 /p?h_x-cfm-cache=theirs: observe static=on micro=60s gen=11 status=MISS store=yes microcache=would/60s
 /p?h_x-cfm-cache=theirs&h_x-cfm-cache=two: observe static=on micro=60s gen=11 status=MISS store=yes microcache=would/60s
+/p?h_x_cfm_cache=theirs: theirs + observe static=on micro=60s gen=11 status=MISS store=yes microcache=would/60s
 logged in: observe static=on micro=60s gen=11 status=HIT microcache=bypass:auth:PHPSESSID
 a stranger: nothing | theirs
 observe static=on micro=5s+30s gen=12 status=MISS store=yes microcache=would/5s
@@ -586,7 +587,7 @@ observe static=on micro=5s+30s gen=12 status=HIT microcache=would/5s
 observe static=on micro=off gen=15 status=MISS store=yes
 nothing
 observe static=on micro=60s gen=14 microcache=bypass:trial
-looks=14
+looks=15
 nothing
 --- no_error_log
 [error]

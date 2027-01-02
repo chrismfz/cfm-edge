@@ -488,6 +488,11 @@ unsafe fn act(r: *mut ngx_http_request_t, w: What) {
     }
 }
 
+/// Is it that header? By its very name: `x_cfm_cache` is another one, the site's, and the Lua leaves it too.
+fn shows(h: &ngx_table_elt_t) -> bool {
+    str_of(&h.key).eq_ignore_ascii_case(SHOWS.as_bytes())
+}
+
 /// The header, alone of its name.
 ///
 /// # Safety
@@ -496,7 +501,7 @@ unsafe fn show(r: *mut ngx_http_request_t, text: &str) {
     // SAFETY: as above
     unsafe {
         for h in cache::lines(&raw const (*r).headers_out.headers.part) {
-            if cache::named(h, "x-cfm-cache") {
+            if shows(h) {
                 h.hash = 0;
             }
         }
@@ -520,7 +525,7 @@ struct Plan {
 /// As [`act`]'s.
 unsafe fn header_now(r: *mut ngx_http_request_t) -> Option<Vec<u8>> {
     // SAFETY: as above
-    unsafe { cache::lines(&raw const (*r).headers_out.headers.part).iter().find(|h| cache::named(h, "x-cfm-cache")).map(|h| str_of(&h.value).to_vec()) }
+    unsafe { cache::lines(&raw const (*r).headers_out.headers.part).iter().find(|h| shows(h)).map(|h| str_of(&h.value).to_vec()) }
 }
 
 impl Plan {
