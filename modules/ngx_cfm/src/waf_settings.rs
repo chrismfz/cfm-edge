@@ -13,7 +13,7 @@
 //! unsigned int cfm_waf_settings_v1(cfm_waf_settings_t *out);
 //! ```
 //!
-//! 0: the file does not say, and the Lua goes by what it ships; else a number that is another one with every new content. `size` is the caller's; `more_headers`:
+//! 0: the file does not say, and the Lua stays with what it has, at first what it ships; else a number that is another one with every new content. `size` is the caller's; `more_headers`:
 //! 0 nobody minds, 1 logged, 2 refused; `login_secs`: in how many seconds rule 501 counts a client's logins.
 
 use core::fmt::Write;

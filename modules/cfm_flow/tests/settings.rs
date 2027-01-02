@@ -6,7 +6,11 @@ use cfm_flow::settings::{Settings, TooMany};
 /// What CFM's `cfm_waf.lua` goes by where the daemon's file does not say, its `CFG`, is the same: `make test-rust` has its directory in `CFM_LUA`.
 #[test]
 fn as_the_lua_ships_them() {
-    let Some(dir) = std::env::var_os("CFM_LUA") else { return };
+    let Some(dir) = std::env::var_os("CFM_LUA") else {
+        // (with CFM_FLOW_LUA, `make test-rust`'s, it has to run)
+        assert!(std::env::var_os("CFM_FLOW_LUA").is_none(), "CFM_LUA is not set");
+        return eprintln!("not compared with CFM's Lua: CFM_LUA is not set");
+    };
     let out = std::process::Command::new("luajit")
         .arg("-e")
         .arg(

@@ -28,7 +28,7 @@ Fixed / Hardened / Security / Removed**.
 ### Added
 - **What a node sets for its WAF needs no Lua**: cfm-edge has the defaults itself, and a node's own from the daemon's file of switches (`cfm_node`; `[waf]` in the next CFM's `detectors.conf`). A worker knows them from its start, a change is there within a
   second and without a reload, and a setting that is not known is said in the error log and changes nothing (`waf_settings` in the native status). An older CFM goes on telling them by its Lua. **Upgrade it with CFM, or first**: an older cfm-edge leaves every
-  request to the Lua while the next CFM's daemon writes the new lines.
+  request of a site to the Lua while the next CFM's daemon writes the new lines, and a port of cPanel's that is `on` has no WAF there, for that CFM's Lua tells it nothing.
 - **What follows for an answer of a site with the page cache on can be cfm-edge's too** (NATIVE-FLOW.md, step 6): may it be stored, which cookies leave it, for how long is it good, does the old copy go, and the `X-CFM-Cache` header. By host in
   `/etc/cfm-edge/cfm-answers.conf` with the next CFM, whose configuration compares it with `cfm_cache.lua` by default: `answers` in the native status counts `same` and `differ`. Nothing changes until a host is `on`. No order of upgrade: without the
   variable `$cfm_cache_answers` there is no such filter, and an older cfm-edge takes no notice of it.

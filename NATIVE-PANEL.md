@@ -138,7 +138,8 @@ server {
   - **The engine is told that there is a body that nobody read** (`body_unread`). Else rule 501 takes cPanel's logins for cut ones.
   - **The WAF's excludes are not asked**, as today.
   - **The WAF's settings without Lua.** *Built (2027-01-02, `waf_settings.rs`).* A worker learned them from its first request through the Lua (`cfm_waf_told_v1`), so without the panel's Lua a port that is asked before any site would have
-    had no WAF. Now the defaults are cfm-edge's, and a node's own stand in the daemon's file (`cfm_node`, its `w` lines). With a file from an older CFM, which has no `w on`, it is as it was.
+    had no WAF. Now the defaults are cfm-edge's, and a node's own stand in the daemon's file (`cfm_node`, its `w` lines). With a file from an older CFM, which has no `w on`, it is as it was: a port that is `on` has its WAF only once the Lua told the worker, or the new daemon wrote its file. So no port is `on` before both
+    packages are of 2027-01-02 or later, and running.
   - **The three modes** are in the node's file (`cfm_node`), `p waf logonly`, **but only where one is not `enforce`**: a line that an older cfm-edge does not know switches its native way off for all sites, and no node has another mode today. *Built.*
   - **The redirect to the challenge stays a path** (`/__cfm_challenge?…`). With nginx's own `Location` it would get a name without the port (`port_in_redirect off`), and the visitor would land on 443.
   - **The list of step 3** is matched on nginx's decoded path. It moves as data with one fixture, which the web's step 0d, its Lua and the daemon's Go read too.
