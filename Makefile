@@ -13,7 +13,7 @@
 #                     an image, made again each week. EDGE_BUILDER=0: no image)
 #   make deb          the same files as a .deb (repacked, not rebuilt) -> dist/deb/
 #   make test-all     smoke + cfm-conf of that rpm on EL8, EL9 and EL10, and of
-#                     its .deb on Debian 12/13 and Ubuntu 22.04/24.04, and
+#                     its .deb on Debian 12/13 and Ubuntu 24.04, and
 #                     the Test::Nginx suite (tests/t) on Debian 13; the
 #                     images side by side, the suite beside them from 16 CPUs
 #                     up; their logs in build/test-logs
@@ -76,7 +76,7 @@ EL_IMAGES   ?= $(addprefix quay.io/almalinuxorg/almalinux:,8 9 10)
 # The .deb's test images: mirror.gcr.io is Google's mirror of Docker Hub's
 # library images (Docker Hub rate-limits anonymous pulls).
 DEB_IMAGES  ?= mirror.gcr.io/library/debian:12 mirror.gcr.io/library/debian:13 \
-               mirror.gcr.io/library/ubuntu:22.04 mirror.gcr.io/library/ubuntu:24.04
+               mirror.gcr.io/library/ubuntu:24.04
 # Test::Nginx's image: its archive has every Perl module the suite needs
 TEST_NGINX_IMAGE ?= mirror.gcr.io/library/debian:13
 TOPDIR      := $(CURDIR)/build/rpmbuild
@@ -189,13 +189,13 @@ package: rpm-el8 ## THE shipped rpm: built on EL8 -> dist/el8/
 
 # The .deb is THE rpm's files repacked (tools/build-deb.sh says why and what
 # changes), so it never needs a build of its own: make package first.
-deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 22.04+) -> dist/deb/
+deb: ## The shipped rpm repacked as a .deb (Debian 12+ / Ubuntu 24.04+) -> dist/deb/
 	tools/build-deb.sh
 
 # The el8-built rpm, installed into each image (IMAGE= overrides the image,
 # not which rpm: tools/container-build.sh 8 reads dist/el8), then its .deb
 # (repacked here first, so it is THIS rpm's) in each of DEB_IMAGES.
-test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 22.04/24.04, + Test::Nginx (stamps .tested)
+test-all: sources ## Smoke + CFM config tests: the rpm on EL8/9/10, its .deb on Debian 12/13 + Ubuntu 24.04, + Test::Nginx (stamps .tested)
 	rm -f $(PKG_DIR)/.tested $(DEB_DIR)/.tested
 	tools/build-deb.sh
 	@# Side by side, TEST_IMAGES_JOBS= at a time (default 2 per CPU);

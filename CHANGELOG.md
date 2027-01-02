@@ -208,6 +208,8 @@ Fixed / Hardened / Security / Removed**.
 - **`make release` is shorter.** What a build needs (EL8's packages, the Rust toolchain) is installed once a week into an image of the build host and not for every
   build, and the tests of `make test-all` that waited for each other run side by side (Test::Nginx too, on a host with 16 CPUs or more). The package is the same: each build still compiles everything from the sources, and no
   test was taken out. `EDGE_BUILDER=0` builds without the image.
+- **Ubuntu 22.04 is no longer tested**, in CI or by `make test-all`: no node with an edge runs it. Nothing in the .deb changes for it; Debian 12 / 13 and Ubuntu 24.04 stay. One can still be asked for:
+  `IMAGE=mirror.gcr.io/library/ubuntu:22.04 tools/container-build.sh deb smoke cfm-conf`.
 - `cfm_waf_excludes`: the same list written again, as CFM's daemon does every minute, is compared and not read again.
 
 ### Security
