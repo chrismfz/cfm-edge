@@ -182,7 +182,8 @@ stored any more (`cfm_cache_drop_v1`). The status codes of an origin in trouble 
 
 **S5 as built** (CFM's side; nothing changes here). CFM's `cfm_cache.lua` asks and acts: no word from the module is "do not
 cache". Left in it, to go with CFM's main flow: the choice of location, the marks of pages that cannot be stored (the other
-shared dict; cfm-edge's own since NATIVE-FLOW.md's step 5.4), the debug stamp and the switches. The live counts are the daemon's, from its log lines. `tests/cases.txt` has no Lua
+shared dict; cfm-edge's own since NATIVE-FLOW.md's step 5.4), the debug stamp and the switches. What it does with an answer (the header filter) cfm-edge can do itself since
+2027-01-02, by host, and is compared with until then (NATIVE-FLOW.md, "Step 6"). The live counts are the daemon's, from its log lines. `tests/cases.txt` has no Lua
 behind it any more: it is what a changed rule changes, in both repositories.
 
 **A trial** (2026-12-30). A site whose page cache is off is not judged at all, so nobody knows what turning it on would give. With `m 1` in its

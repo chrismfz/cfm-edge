@@ -197,6 +197,8 @@ pub struct MainConf {
     pub cache: crate::watch::Conf,
     /// its remembered pages
     pub cache_marks: *mut ngx_shm_zone_t,
+    /// the configuration has `$cfm_cache_answers` (answers.rs)
+    pub answers: bool,
     pub waf_excludes: crate::watch::Conf,
     pub http3: crate::watch::Conf,
     /// `cfm_node` (node.rs)
@@ -251,6 +253,7 @@ impl Default for MainConf {
             tables: Default::default(),
             cache: Default::default(),
             cache_marks: ptr::null_mut(),
+            answers: false,
             waf_excludes: Default::default(),
             http3: Default::default(),
             node: Default::default(),

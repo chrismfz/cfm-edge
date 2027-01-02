@@ -366,6 +366,9 @@ each process says at info whether it is. The native status has the list's number
 the daemon writes (`/var/lib/cfm/site-cache.policy`; the lines: `modules/cfm_cache/src/policy.rs`).
 Without it every answer is "not reported". **It stores and serves nothing**: `proxy_cache` does.
 
+- `$cfm_cache_answers` (`src/answers.rs`; NATIVE-FLOW.md, "Step 6"), by a `map` in the configuration and with no directive: who does what follows for an
+  answer of a site with the page cache on. `on`: this module, in a header filter in front of the Lua's, which then finds `done` there; `compare`: the Lua, with
+  this module's word held against what it did; anything else, or no such variable: nobody here. It needs `cfm_cache_policy`, and `$cfm_sc_unsafe` set by the server. `answers` in the status.
 - For LuaJIT's FFI, in `src/cache.rs`: `cfm_cache_page_v1` and `cfm_cache_asset_v1` (may this request be
   served from a stored page, a stored file), `cfm_cache_answer_v1` (may this answer of the site be
   stored; it can take the cookies of ads and statistics out of it). Each with the policy's version,

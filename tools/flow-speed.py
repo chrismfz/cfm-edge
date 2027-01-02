@@ -60,6 +60,10 @@ CASES = {
     "page, a banned client": (True, "GET", "/shop/shoes/", HOST, {"CF-Connecting-IP": BANNED}, None, 403),
     "page, refused by the daemon": (True, "GET", "/shop/?n=%d", "refused.example.gr", {}, None, 403),
     "cached page, a copy": (True, "GET", "/shop/shoes/", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
+    "cached page, a copy of one with an ad's cookie": (True, "GET", "/ad/shoes/", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
+    "cached page, fetched and stored": (True, "GET", "/shop/?n=%d", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
+    "cached page, fetched and stored without an ad's cookie": (True, "GET", "/ad/?n=%d", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
+    "cached page, fetched and not to be stored": (True, "GET", "/own/?n=%d", "pages.example.gr", {"Cookie": "a=b"}, None, 200),
     "cached page, a client with a session": (True, "GET", "/shop/shoes/", "pages.example.gr", {}, None, 200),
     # (each a client of its own, whom the daemon has not heard of lately; then one client again and again)
     "a hit that is logged": (True, "GET", "/shop/?n=%d", HOST, {**BARE, "CF-Connecting-IP": "198.18.%d.%d"}, None, 200),

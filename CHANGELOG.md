@@ -17,6 +17,7 @@ Fixed / Hardened / Security / Removed**.
   among them, the rules run.
 
 ### Fixed
+- A fault while an answer of the page cache is looked at no longer ends the worker: the answer is not stored, its visitor has it, and a stored copy is given without any cookie but the edge's own. So is a copy that nothing can be said of because there are no policies, whoever asks (`cfm_cache_answer_v1`).
 - Where the WAF's verdict itself fails on a request, what stands in for it could do less than the verdict would have: where a node raises a rule that does
   less for some of what it finds (418 and nine others), and the rules file has a tag above that rule. None of those ten has such a tag in CFM's file today.
   So it is for a mode that the file has for what an uploaded file is called (401, 414, 415), for what a second look at a longer body finds (427, 428), for the rules of
@@ -25,6 +26,9 @@ Fixed / Hardened / Security / Removed**.
   challenges too. This one is with CFM's own rules.
 
 ### Added
+- **What follows for an answer of a site with the page cache on can be cfm-edge's too** (NATIVE-FLOW.md, step 6): may it be stored, which cookies leave it, for how long is it good, does the old copy go, and the `X-CFM-Cache` header. By host in
+  `/etc/cfm-edge/cfm-answers.conf` with the next CFM, whose configuration compares it with `cfm_cache.lua` by default: `answers` in the native status counts `same` and `differ`. Nothing changes until a host is `on`. No order of upgrade: without the
+  variable `$cfm_cache_answers` there is no such filter, and an older cfm-edge takes no notice of it.
 - **`cfm_flow panel <port> $mode;`: what becomes of a request to cPanel's ports, by cfm-edge** (NATIVE-PANEL.md, P2). With the next CFM, whose listeners have it, `cfm_panel.lua` goes on deciding, and cfm-edge says at the end of each request whether it
   would have done the same (`compare`): `[cfm_panel] native_differ` in the error log, `flow.panel` in the status. With `on` for a port, in `/etc/cfm-edge/cfm-panel.conf`, it decides itself and no Lua runs there; no node has that yet. Whatever fails or is missing then leads to cPanel's own login.
   **The next CFM's listeners need this cfm-edge**: upgrade it first.

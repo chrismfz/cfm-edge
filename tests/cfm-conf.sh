@@ -1713,6 +1713,9 @@ http {
         location /who { return 200 "\$server_port:\$connection:\$connection_requests \$host\n"; }
         location /product { add_header Set-Cookie "woocommerce_recently_viewed=7; path=/"; return 200 "\$request_id [\$http_cookie]\n"; }
         location /private { add_header Cache-Control "private"; return 200 "\$request_id\n"; }
+        location /asleep { if (-f $R/origin2/awake) { add_header Set-Cookie "PHPSESSID=1; path=/"; } add_header Set-Cookie "_ga=2; path=/"; return 200 "\$request_id\n"; }
+        location /aslip { if (-f $R/origin2/awake) { return 404; } return 200 "\$request_id\n"; }
+        location /both { add_header Set-Cookie "_fbp=1; path=/"; add_header Set-Cookie "PHPSESSID=1; path=/"; add_header Set-Cookie "_ga=1; path=/"; return 200 "\$request_id\n"; }
         location /missing { return 404; }
         location /ill { return 503; }
         location /longname { add_header Set-Cookie "a_session_by_a_name_that_is_cut_short=1; path=/"; return 200 "\$request_id\n"; }
@@ -1912,7 +1915,41 @@ LIST
             pg_log() { tail -n "+$((pg_lines + 1))" "$R/logs/access.log" | grep -aE " host=$1(try)?\.example\.com " | grep -oaE ' (method|uri|status|up|pass|mwhy|ucache|sch|xfp_out)=("[^"]*"|[^ ]*)' | paste -sd' ' | sed 's/  method=/\n method=/g'; }
             pg_log lua >"$R/pg.llua"; pg_log nat >"$R/pg.lnat"
             pg_all="$(wc -l <"$R/pg.lua")"; pg_page="$(($(pg_n get_page) - ${pg_page0:-0}))"; pg_left="$(($(pg_n left_pages) - ${pg_left0:-0}))"
-            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf" -s stop 2>/dev/null || true; rm -f "$pg_live"; mv "$R/cfm_cache.before" "$R/lib/lua/cfm_cache.lua"
+            mv "$R/cfm_cache.before" "$R/lib/lua/cfm_cache.lua"
+            # What follows for an answer ($cfm_cache_answers; NATIVE-FLOW.md, "Step 6"): by CFM's Lua alone, by it with cfm-edge's word held against it, by cfm-edge, and by
+            # cfm-edge where the request met no Lua either: every header of every answer, every line of the log and the bytes of what is stored have to be the same.
+            if grep -qE '^[[:space:]]*map \$host \$cfm_cache_answers ' "$R/conf/nginx.conf"; then
+                an_hosts="anl anc ann anm"
+                printf '%s off;\n' anl.example.com anltry.example.com anlold.example.com >"$R/conf/cfm-answers.conf"
+                printf '%s on;\n' ann.example.com anntry.example.com annold.example.com anm.example.com anmtry.example.com anmold.example.com >>"$R/conf/cfm-answers.conf"
+                printf '%s on;\n' anm.example.com anmtry.example.com anmold.example.com >"$R/conf/cfm-middle.conf"
+                pg_rows="$(for h in $an_hosts; do printf 'h %s.example.com 1758585600200 1 60 0\nh %stry.example.com 1758585600201 1 3600 0\nm 1\nh %sold.example.com 1758585600202 1 5 0\no 30\n' $h $h $h; done; echo 'end 12')"; pg_about="10 $(date +%s)"
+                printf 'CFMCACHE1 %s %s\n%s\n' "$pg_about" "$(printf '%s\n%s\n' "$pg_about" "$pg_rows" | openssl dgst -sha256 -r | cut -d' ' -f1)" "$pg_rows" >"$R/lib/site-cache.new"; chmod 0644 "$R/lib/site-cache.new"; mv "$R/lib/site-cache.new" "$R/lib/site-cache.policy"
+                "$BIN" -p "$R" -c "$R/conf/nginx.conf" -s reload; sleep 2.5
+                for _ in $(seq 60); do pg_ask warm.example.com 203.0.113.95 http:9080 / -o /dev/null >/dev/null; done
+                pg_lines="$(wc -l <"$R/logs/access.log")"; an_err="$(wc -l <"$R/logs/error.log")"
+                # one of ours, who may see the header (and passes cfm.lua by, which is why each is fetched)
+                an_look() { # host's first label
+                    local p; while read -r p; do printf 'look %s ' "$p"
+                        curl -sk -o /dev/null -D - --max-time 5 --interface 127.0.0.77 --resolve "$1$(cut -d: -f1 <<<"$p").example.com:9043:127.0.0.1" -H 'X-CFM-Cache-Debug: 1' -H 'Accept-Encoding: gzip' "https://$1$(cut -d: -f1 <<<"$p").example.com:9043$(cut -d: -f2 <<<"$p")" \
+                            | tr -d '\r' | grep -iE '^(HTTP/|x-cfm-cache:|set-cookie:)' | sed 's/^HTTP[^ ]* //' | paste -sd'|' || true
+                    done <<<$':/page\n:/own\n:/own\n:/ad\n:/missing\n:/a.css\n:/wp-admin/x\ntry:/page\nold:/page\nnone:/page\n:/__cfm_challenge'
+                }
+                # an old copy: given at once with the fetch behind it, and gone with a page that sets a cookie now, or is no more
+                an_old() { local p; for p in /asleep /aslip /page; do printf 'old %s %s ' "$1" "$p"; pg_ask "$2old.example.com" 203.0.113.96 https:9043 "$p"; done; }
+                # what is stored, as it is: the address, the site's headers, the page
+                an_files() { { grep -rlaE "^KEY: .*//$1(try|old)?\.example\.com" "$R/cache" || true; } | while read -r f; do
+                    echo "$(basename "$(dirname "$(dirname "$(dirname "$f")")")") $(sed -n '/^KEY: /,$p' "$f" | tr -d '\r' | grep -av '^Date: ' | paste -sd'|')"; done | sed -E "s/$1(try|old)?\.example/H\1.example/g; s/[0-9a-f]{32}/ANSWER/g" | LC_ALL=C sort; }
+                rm -f "$R/origin2/awake"; an_n() { sed -E "s/$1(try|old|none)?\.example/H\1.example/g" | awk 'BEGIN { for (; j < 32; j++) h = h "[0-9a-f]" } { while (match($0, h)) { i = substr($0, RSTART, 32); if (!(i in n)) n[i] = ++k; $0 = substr($0, 1, RSTART - 1) "answer" n[i] substr($0, RSTART + 32) } print }'; }
+                for h in $an_hosts; do { pg_run "$h" "${h}try"; an_look "$h"; } >"$R/an.$h"; an_old 1 "$h" >"$R/an.old.$h"; an_old 2 "$h" >>"$R/an.old.$h"; done
+                touch "$R/origin2/awake"; sleep 6.5
+                for t in 3 4; do for h in $an_hosts; do an_old "$t" "$h" >>"$R/an.old.$h"; done; sleep 1; done
+                for h in $an_hosts; do an_n "$h" <"$R/an.old.$h" >>"$R/an.$h"; an_files "$h" >"$R/an.f.$h"; done
+                sleep 0.3; for h in $an_hosts; do tail -n "+$((pg_lines + 1))" "$R/logs/access.log" | grep -aE " host=$h(try|old)?\.example\.com " | grep -oaE ' (method|uri|status|up|pass|mwhy|ucache|sch|xfp_out)=("[^"]*"|[^ ]*)' | paste -sd' ' | sed 's/  method=/\n method=/g' >"$R/an.l.$h"; done
+                an_all="$(wc -l <"$R/an.anl")"; an_says="$(sc_seen | grep -o '"answers":{[^}]*}' || true)"; an_differ="$(tail -n "+$((an_err + 1))" "$R/logs/error.log" | grep -aE 'answer_differ|cfm_cache_answers|\[cfm_cache\]' | head -3 | cut -c1-300 || true)"
+                rm -f "$R/conf/cfm-answers.conf"
+            fi
+            "$BIN" -p "$R/pgd/" -c "$R/pgd/nginx.conf" -s stop 2>/dev/null || true; rm -f "$pg_live"
             rm -f "$R/conf/cfm-middle.conf" "$R/conf/cfm-flow.conf" "$R/lib/edge-node.policy" "$R/lib/edge-tables.bin" "$R/lib/waf-excludes.policy"
         fi
         "$BIN" -p "$R/origin2/" -c "$R/origin2/nginx.conf" -s quit 2>/dev/null || true
@@ -1954,6 +1991,24 @@ LIST
         paste -d'\n' "$R/pg.llua" "$R/pg.lnat" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        cfm-edge " substr($0, 1, 400) }'
         check "pages by cfm-edge: it did them itself ($pg_page asked of the cache, $pg_left left)" test "$pg_page" -ge 15 -a "$pg_left" = 0
     elif grep -qE '^[[:space:]]*cfm_node[[:space:]]' "$R/conf/nginx.conf"; then bad "pages by cfm-edge: not tried"; fi
+    if [ -n "${an_all:-}" ]; then
+        an_show() { paste -d'\n' "$1" "$2" | awk 'NR % 2 { l = $0; next } l != $0 && n++ < 6 { print "        Lua      " substr(l, 1, 400) "\n        '"$3"' " substr($0, 1, 400) }'; }
+        for h in anc ann anm; do
+            case $h in anc) an_is="compared" ;; ann) an_is="by cfm-edge" ;; anm) an_is="by cfm-edge, as the request" ;; esac
+            check "the answers, $an_is: every header is the one that CFM's Lua gives ($an_all answers, $(grep -c 'X-CFM-Cache: observe\|x-cfm-cache: observe' "$R/an.$h" || true) with the header that shows it)" \
+                bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" = 71 ] && [ "$(grep -ciE "x-cfm-cache: observe" "$1")" = 10 ] && grep -q "^old 3 /asleep .*answer1" "$1"' _ "$R/an.anl" "$R/an.$h"
+            an_show "$R/an.anl" "$R/an.$h" "$h     "
+            check "the answers, $an_is: what is stored is the same, byte for byte but for the date ($(wc -l <"$R/an.f.$h") copies)" \
+                bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 8 ] && ! grep -qE "PHPSESSID|cfm_clearance" "$1" "$2"' _ "$R/an.f.anl" "$R/an.f.$h"
+            an_show "$R/an.f.anl" "$R/an.f.$h" "$h     "
+            check "the answers, $an_is: the log's lines too ($(wc -l <"$R/an.l.$h"))" bash -c '[ "$(cat "$1")" = "$(cat "$2")" ] && [ "$(wc -l <"$1")" -ge 60 ]' _ "$R/an.l.anl" "$R/an.l.$h"
+            an_show "$R/an.l.anl" "$R/an.l.$h" "$h     "
+        done
+        an_c() { grep -oE "\"$1\":[0-9]+" <<<"$an_says" | cut -d: -f2 || true; }
+        check "the answers: cfm-edge had them, compared and by itself (${an_says:-nothing said})" \
+            test "$(an_c same)" -ge 20 -a "$(an_c storable)" -ge 10 -a "$(an_c kept_out)" -ge 10 -a "$(an_c copies)" -ge 10 -a "$(an_c trials)" -ge 4 -a "$(an_c looks)" -ge 18
+        check "the answers: no difference, no fault, none that nothing could be said of (${an_differ:-nothing in the log})" test "$(an_c differ)$(an_c failed)$(an_c none)" = 000 -a -z "$an_differ"
+    elif grep -qE '^[[:space:]]*map \$host \$cfm_cache_answers ' "$R/conf/nginx.conf"; then bad "the answers: not tried"; fi
     # (the sites of an address belong to different people: no connection serves two requests)
     for p in 80 443; do
         [ "$p" = 80 ] && said="$or_80" || said="$or_443"
@@ -1975,7 +2030,7 @@ LIST
     check "site cache: but no page that sets a cookie now is stored behind one ($sc_late)" test "$sc_late" = kept/site
     check "site cache: the old copy of a page that sets a cookie now is gone ($sc_turned)" test "$sc_turned" = site/1/0
     check "site cache: on trial nothing comes from a copy or is stored, and the answer is whole ($sc_trial)" test "$sc_trial" = site/site/site/1/none
-    if grep -q cfm_micro_trial "$R/lib/lua/cfm_cache.lua"; then # (a CFM from before 2026-12-30 does not ask about the answer)
+    if grep -qE 'cfm_micro_trial|trial_answer' "$R/lib/lua/cfm_cache.lua"; then # (a CFM from before 2026-12-30 does not ask about the answer)
         check "site cache: a trial says what each would have been ($sc_tried)" \
             test "$sc_tried" = '2mwhy="auth:PHPSESSID" 3mwhy="trial" 2mwhy="uncacheable:setcookie:PHPSESSID" '
     fi
