@@ -67,6 +67,7 @@ for t in $TARGETS; do
     # the corpus is what carries over; an old run's findings and logs do not
     rm -f "$art"/crash-* "$art"/leak-* "$art"/timeout-* "$art"/oom-* "$art"/slow-unit-* "$art"/fuzz-*.log
     cp -n "$FUZZ_DIR/seeds/"* "$corpus/" 2>/dev/null || true
+    mkdir -p "$FUZZ_DIR/regressions" # (git keeps no empty one: no input ever failed there)
     echo "==> $t: the regressions"
     "$OUT/bin/$t" -runs=0 -artifact_prefix="$art/" "$FUZZ_DIR/regressions" >"$OUT/$t.regressions.log" 2>&1 \
         || { echo "FAIL  $t: a regression input fails again (log: $OUT/$t.regressions.log)" >&2; fail=1; continue; }

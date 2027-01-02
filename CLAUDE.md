@@ -83,7 +83,7 @@ a canary**.
   on stays in `fuzz/regressions/`; a `cfm_certs` change runs `make
   fuzz-certs` the same way, a `cfm_waf` change `make fuzz-waf`, a
   `cfm_geo` change `make fuzz-geo`, a `cfm_fp` change `make fuzz-fp`, a
-  change of `cfm_flow`'s `body.rs` or `answer.rs` `make fuzz-flow`, a
+  change of `cfm_flow`'s `body.rs`, `answer.rs` or `panel.rs` `make fuzz-flow`, a
   `cfm_tables` change `make fuzz-tables`, a `cfm_log` change `make fuzz-log` and a `cfm_cache` change `make fuzz-cache` (the files in
   their `tests/` are CFM's fixtures too: change them there first), and a `cfm_clear` change `make fuzz-clear` (its `tests/tokens.txt` is also CFM's
   `scripts/tests/fixtures/clearance_tokens.txt`, and `tests/setcookies.txt` its
